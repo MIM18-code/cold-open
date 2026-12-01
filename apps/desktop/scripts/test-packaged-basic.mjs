@@ -9,7 +9,7 @@
 // with Chromium's page debugger switched on.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -94,6 +94,37 @@ function verifyModelAndInference() {
   const transcript = rows.find(row => typeof row.text === 'string');
   check(transcript && /fellow\s+americans/i.test(transcript.text) && /country/i.test(transcript.text), `Speech fixture transcription did not contain expected words: ${JSON.stringify(rows)}`);
   console.log('PASS bundled Parakeet checksums and offline licensed speech fixture, with user cache denied');
+}
+
+/** `Cold Open export`, as scripts and agents run it: headless from the bundle, sealed or not. It writes what it reports,
+ * refuses to replace a file, and removes the throwaway profile it ran in. */
+async function cliChecks() {
+  const run = (...args) => spawnSync(binary, args, { cwd: root, env, encoding: 'utf8', timeout: 60000 });
+  const pdf = output('cli.pdf'), fountain = output('cli.fountain');
+  const done = run('export', join(fixtures, 'edge.fdx'), '--pdf', pdf, '--fountain', fountain, '--json');
+  check(done.status === 0, `Cold Open export failed: ${done.status} ${done.stderr}`);
+  const result = JSON.parse(done.stdout);
+  check(result.ok && result.outputs.map(o => o.format).join() === 'pdf,fountain', `Unexpected export result: ${done.stdout}`);
+  assert.equal((await PDFDocument.load(readFileSync(pdf))).getPageCount(), result.outputs[0].pages, 'The PDF does not have the pages the command line reported');
+  check(pdfText(pdf).trim().length > 0 && fileText(fountain).trim().length > 0, 'The command line wrote an empty PDF or Fountain file');
+  const again = run('export', join(fixtures, 'edge.fdx'), '--pdf', pdf);
+  check(again.status === 4 && /already exists/.test(again.stderr), `The command line replaced an existing file: ${again.status} ${again.stderr}`);
+  const version = run('--version');
+  assert.equal(version.stdout.trim(), expectedVersion, 'The command line reports another version');
+  // The cold-open shim finds the command line in this app, as it would in /Applications.
+  const shim = spawnSync(join(here, 'cold-open'), ['--version'], { cwd: root, env: { ...env, COLD_OPEN_APP: appPath }, encoding: 'utf8', timeout: 60000 });
+  assert.equal(shim.stdout.trim(), expectedVersion, `The cold-open shim did not run this app: ${shim.status} ${shim.stderr}`);
+  // The copy inside the app, linked onto PATH as the Homebrew cask does, runs the app it sits in with no setting.
+  const bundled = join(appPath, 'Contents/Resources/bin/cold-open');
+  check((statSync(bundled).mode & 0o111) === 0o111, 'The app\'s cold-open shim is not executable');
+  const linked = output('bin/cold-open');
+  mkdirSync(dirname(linked), { recursive: true });
+  symlinkSync(bundled, linked);
+  const onPath = spawnSync('cold-open', ['--version'], { cwd: root, env: { ...env, PATH: `${dirname(linked)}:${env.PATH}` }, encoding: 'utf8', timeout: 60000 });
+  assert.equal(onPath.stdout.trim(), expectedVersion, `The app's cold-open shim did not run its app: ${onPath.status} ${onPath.stderr}`);
+  const profiles = readdirSync(join(root, 'tmp')).filter(name => name.startsWith('cold-open-cli-'));
+  check(profiles.every(name => !existsSync(join(root, 'tmp', name, 'settings.json'))), 'The command line wrote settings');
+  console.log('PASS command line exports headless, refuses to replace a file, writes no settings, and runs from the app\'s own shim');
 }
 
 /** The sealed app, with nothing attached: it opens its window, ignores the three ways another program could push
@@ -425,7 +456,11 @@ try {
   verifyModelAndInference();
   if (sealed) {
     console.log('The inspect fuse is off, so this runs the sealed-app checks. The full test ran during packaging, before the fuse was set.');
+    await cliChecks();
     await sealedChecks();
-  } else await main();
+  } else {
+    await cliChecks();
+    await main();
+  }
 } catch (error) { console.error(error); process.exitCode = 1; }
 finally { if (process.exitCode || process.env.KEEP_PACKAGED_BASIC_ARTIFACTS === '1') console.log(`Artifacts: ${root}`); else rmSync(root, { recursive: true, force: true }); }

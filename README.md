@@ -56,6 +56,33 @@ Dictation and local voices use two Swift helpers:
 sh scripts/build-helpers.sh       # release builds of native/speech-helper and native/voice-helper
 ```
 
+## Command line
+
+`cold-open export` converts a script without opening a window, for scripts and coding agents. The PDF comes from the same code as File > Export PDF; FDX and Fountain come from the engine's writers.
+
+```bash
+cold-open export "My Script.fdx" --pdf "My Script.pdf"
+cold-open export draft.fountain --fdx draft.fdx --pdf draft.pdf --no-title-page --scene-numbers none
+cold-open export draft.screenplay --pdf blue-pages.pdf --revised-only --json
+```
+
+The PDF options mirror Settings > Printing: `--title-page`/`--no-title-page`, `--scene-numbers both|left|right|none`, `--revised-only`, `--paper letter|a4`, `--header TEXT`, `--no-revision-marks` and `--revision-colors`. When Courier can't print a character, the CLI names each one on stderr and renders the PDF with system fonts, as the app does. Pass `--no-system-fonts` to fail instead. It never replaces an existing output unless you pass `--force`. `--json` prints one result object on stdout, including page counts and any unprintable characters. `cold-open --help` lists everything.
+
+Exit codes: 0 done, 2 bad command line, 3 input can't be read or opened, 4 output exists or can't be written, 5 unprintable characters with `--no-system-fonts`, 6 the script can't be delivered as it is (duplicate scene numbers, or no revised pages), 1 anything else.
+
+The CLI never reads or writes Cold Open's settings, recent files or windows, and it runs beside an open copy of the app. Each run gets a throwaway Chromium profile in `$TMPDIR`.
+
+The Homebrew cask puts `cold-open` on your `PATH`. With the app from the DMG, link the copy inside the app into a folder on your `PATH`, such as `~/.local/bin`:
+
+```bash
+mkdir -p ~/.local/bin
+ln -s "/Applications/Cold Open.app/Contents/Resources/bin/cold-open" ~/.local/bin/cold-open
+```
+
+That copy runs the app it sits in. Set `COLD_OPEN_APP` to run another copy of the app instead. Without the link, call the app's binary directly: `"/Applications/Cold Open.app/Contents/MacOS/Cold Open" export …`. The command line ships from 0.1.0 beta 22.
+
+To run a source checkout's build (`npm run build` first), link the checkout's shim instead: `ln -s "$PWD/apps/desktop/scripts/cold-open" ~/.local/bin/cold-open`. It runs `/Applications/Cold Open.app` when that copy has the command line, and the checkout otherwise; `COLD_OPEN_SOURCE=1` always uses the checkout.
+
 ## Test
 
 ```bash

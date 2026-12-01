@@ -1,6 +1,6 @@
 // PDF export, printing, the print preview, the Printing settings, page breaks in the editor and the page count
 // in the status bar. Pagination comes from the engine (Final Draft's rules); see options.ts and pages.ts.
-import { assertUniqueSceneNumbers, revisionState, type PageLayout, type Script } from "@screenplay/engine";
+import { assertUniqueSceneNumbers, type PageLayout, type Script } from "@screenplay/engine";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import { CHANNELS } from "../../../shared/api.ts";
@@ -9,10 +9,10 @@ import { app, type App, type Feature, type ModalProps } from "../../core/app.ts"
 import { useApp, useEditor, useScript, useSetting } from "../../core/hooks.ts";
 import { desktop, isDesktop, messageBox } from "../../core/platform.ts";
 import { resolveSceneNumbersForDelivery } from "../revisions/settle.ts";
-import { titlePageLines, valuesOf, titleFields } from "../title-page/titlepage.ts";
+import { documentInfo as infoOf, pdfFontNeeds, printDrawings, systemPdfRequest } from "./export-core.ts";
 import { currentPagination, startLivePagination, usePagination } from "./live.ts";
 import { SETTINGS, readPrintSettings } from "./options.ts";
-import { drawPages, pageAt, pageSvg, printDocument, type PageDrawing } from "./pages.ts";
+import { pageAt, pageSvg, printDocument, type PageDrawing } from "./pages.ts";
 import { buildPdf, describeUnprintable, pdfCharacters, unprintable } from "./pdf.ts";
 import "./print.css";
 
@@ -21,21 +21,13 @@ import "./print.css";
  * `revisedOnly` belongs to one preview or export, never to the saved settings, so it can't linger.
  */
 function printable(target: App, script: Script, revisedOnly = false) {
-  const settings = readPrintSettings(target.settings);
-  const doc = target.session.doc;
   const pagination = currentPagination(target, script);
-  const titlePage = settings.titlePage ? titlePageLines(script, pagination.layout.page) : null;
-  const drawings = drawPages(script, pagination, {
-    sceneNumbers: settings.sceneNumbers, header: settings.header, titlePage,
-    revisions: { state: revisionState(doc), marks: settings.revisionMarks, colors: settings.revisionColors, revisedOnly },
-  });
+  const drawings = printDrawings(script, target.session.doc, pagination, readPrintSettings(target.settings), revisedOnly);
   return { pagination, drawings, page: pagination.layout.page };
 }
 
 function documentInfo(target: App, script: Script) {
-  const values = valuesOf(titleFields(script));
-  const title = values.Title?.split("\n")[0] || target.session.name;
-  return { title, ...(values.Author ? { author: values.Author.replace(/\n/g, ", ") } : {}) };
+  return infoOf(script, target.session.name);
 }
 
 /**
@@ -67,9 +59,8 @@ async function exportPdf(target: App, revisedOnly = false): Promise<boolean> {
   const { drawings, page } = printable(target, script, revisedOnly);
   const info = documentInfo(target, script);
   if (!drawings.length) throw new Error("No page has revisions to print.");
-  const missingGlyphs = unprintable(drawings, await pdfCharacters());
   // pdf-lib draws left to right only, so right-to-left lines always go through system rendering.
-  const rtlLines = drawings.some((drawing) => drawing.items.some((item) => item.rtl));
+  const { missing: missingGlyphs, rtl: rtlLines } = await pdfFontNeeds(drawings);
   const systemPdf = isDesktop && (missingGlyphs.length > 0 || rtlLines);
   if (systemPdf && missingGlyphs.length) {
     const choice = await messageBox({ type: "info", message: "Use system-font PDF rendering for this draft?", detail: `${describeUnprintable(missingGlyphs)} need fallback fonts. The fixed page layout is retained, but review non-Latin shaping and glyph coverage in the exported file.`, buttons: ["Use system fonts", "Cancel"], defaultId: 0, cancelId: 1 });
@@ -80,7 +71,7 @@ async function exportPdf(target: App, revisedOnly = false): Promise<boolean> {
   });
   if (!path) return false;
   const bytes = systemPdf
-    ? await desktop.invoke<Uint8Array>("print:pdf", { title: info.title, width: page.width, height: page.height, html: printDocument(drawings, page, info.title) })
+    ? await desktop.invoke<Uint8Array>("print:pdf", systemPdfRequest(drawings, page, info.title))
     : await buildPdf(drawings, page, info);
   await desktop.invoke(CHANNELS.writeFile, path, bytes);
   target.toast(`Exported ${path.split("/").pop()}${revisedOnly ? " (revised pages only)" : ""}`, "success");

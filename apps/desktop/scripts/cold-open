@@ -1,0 +1,72 @@
+#!/bin/bash
+# Cold Open's command line, for scripts and agents:
+#
+#   cold-open export script.fdx --pdf script.pdf
+#   cold-open --help
+#
+# The app carries a copy at Cold Open.app/Contents/Resources/bin/cold-open, which the Homebrew cask links onto
+# PATH. That copy runs the app it sits in. Link either copy into a folder on your PATH, for example:
+#
+#   ln -s "/Applications/Cold Open.app/Contents/Resources/bin/cold-open" ~/.local/bin/cold-open
+#   ln -s "$PWD/apps/desktop/scripts/cold-open" ~/.local/bin/cold-open
+#
+# This checkout's copy runs the installed Cold Open when that copy has the command line, and this checkout's build
+# otherwise.
+#   COLD_OPEN_APP=/path/to/Cold\ Open.app   use that app (either copy)
+#   COLD_OPEN_SOURCE=1                      use this checkout's build (run `npm run build` in apps/desktop first)
+set -euo pipefail
+
+case "${1:-}" in
+  export|help|--help|-h|--version) ;;
+  "") set -- --help ;;
+  *) echo "cold-open: unknown command \"$1\". Run \"cold-open --help\" for the options." >&2; exit 2 ;;
+esac
+
+# This script's real folder, through any symlinks.
+script_dir() {
+  local path="${BASH_SOURCE[0]}" target
+  while [ -L "$path" ]; do
+    target="$(readlink "$path")"
+    case "$target" in /*) path="$target" ;; *) path="$(dirname "$path")/$target" ;; esac
+  done
+  cd "$(dirname "$path")" && pwd -P
+}
+
+# Whether a Cold Open.app has the command line: its bundled main process carries the usage text. An older app would
+# open a window with the arguments instead.
+has_cli() {
+  LC_ALL=C grep -aqF "Usage: cold-open export" "$1/Contents/Resources/app.asar" 2>/dev/null
+}
+
+here="$(script_dir)"
+
+# The copy inside an app bundle runs that app.
+case "$here" in
+  */Contents/Resources/bin)
+    if [ -z "${COLD_OPEN_APP:-}" ]; then exec "${here%/Contents/Resources/bin}/Contents/MacOS/Cold Open" "$@"; fi ;;
+esac
+
+if [ -z "${COLD_OPEN_SOURCE:-}" ]; then
+  if [ -n "${COLD_OPEN_APP:-}" ]; then
+    if ! has_cli "$COLD_OPEN_APP"; then
+      echo "cold-open: $COLD_OPEN_APP has no command line. Update it to a newer Cold Open." >&2
+      exit 1
+    fi
+    exec "$COLD_OPEN_APP/Contents/MacOS/Cold Open" "$@"
+  fi
+  for app in "/Applications/Cold Open.app" "$HOME/Applications/Cold Open.app"; do
+    if [ -d "$app" ] && has_cli "$app"; then exec "$app/Contents/MacOS/Cold Open" "$@"; fi
+  done
+fi
+
+desktop="$(dirname "$here")"
+electron=""
+for modules in "$desktop/node_modules" "$desktop/../../node_modules"; do
+  if [ -f "$modules/electron/path.txt" ]; then electron="$modules/electron/dist/$(cat "$modules/electron/path.txt")"; break; fi
+done
+if [ -z "$electron" ] || [ ! -x "$electron" ] || [ ! -f "$desktop/dist/main/index.js" ]; then
+  echo "cold-open: no Cold Open with the command line. Install a newer Cold Open," >&2
+  echo "or build this checkout: cd \"$desktop\" && npm ci && npm run build" >&2
+  exit 1
+fi
+exec "$electron" "$desktop" "$@"

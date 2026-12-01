@@ -31,6 +31,7 @@ const cask = `cask "cold-open" do
   depends_on macos: :sonoma
 
   app "Cold Open.app"
+  binary "#{appdir}/Cold Open.app/Contents/Resources/bin/cold-open"
 
   zap trash: [
     "~/Library/Application Support/Cold Open",

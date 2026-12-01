@@ -16,6 +16,7 @@ Agents and CI never run `npm run dev` or `npm start`: they put windows on the sc
 ## Processes
 
 - **Main** (`src/main`): windows, the application menu, file dialogs and disk I/O, and services that need Node (sync servers, the speech helper, AI providers). Bundled by esbuild (`scripts/build.mjs`).
+- **Command line** (`src/main/cli`): `Cold Open export …` runs headless in the main process instead of the app. `src/main/entry.ts` picks one or the other before `index.ts` loads, so the command line never takes the single-instance lock or opens the settings. It reads and writes scripts with the renderer's own modules (`features/file/formats.ts`, `features/print/export-core.ts`, `pdf.ts`), and its system-font PDFs go through the print service's hidden window (`renderPdf` in `services/print.ts`). `scripts/cold-open` is the shell shim for `PATH`; the app ships a copy at `Contents/Resources/bin/cold-open`, which runs the app it sits in, and the Homebrew cask links it.
 - **Preload** (`src/preload`): exposes `window.desktop`, a `DesktopBridge` (`src/shared/api.ts`): `invoke(channel, ...args)`, `on(channel, listener)`, and macOS spell checking.
 - **Renderer** (`src/renderer`): the whole UI and the document. The engine runs here; FDX, Fountain and PDF are produced here and written to disk through the main process.
 

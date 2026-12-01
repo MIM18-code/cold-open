@@ -43,7 +43,11 @@ const helper = join(stage, "speech-helper");
 cpSync(builtHelper, helper); strip(helper);
 const parakeet = join(stage, "parakeet-tdt-0.6b-v3");
 await stageParakeet(parakeet);
-const extraResources = [{ from: helper, to: "speech-helper" }, { from: parakeet, to: "parakeet-tdt-0.6b-v3" }];
+// The cold-open command line shim. The Homebrew cask links Resources/bin/cold-open onto PATH, and that copy runs the
+// app it sits in.
+const shims = join(stage, "bin"); mkdirSync(shims);
+cpSync(join(root, "scripts/cold-open"), join(shims, "cold-open"));
+const extraResources = [{ from: helper, to: "speech-helper" }, { from: parakeet, to: "parakeet-tdt-0.6b-v3" }, { from: shims, to: "bin" }];
 
 const voiceBuild = join(repo, "native/voice-helper/.build/release");
 const voiceStage = join(stage, "voice-resources"); mkdirSync(voiceStage, { recursive: true });

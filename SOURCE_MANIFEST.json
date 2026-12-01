@@ -13,7 +13,7 @@
   },
   {
     "path": "README.md",
-    "sha256": "9868485602a45978bb5f4fb28f2417cd3c52d3974f9d74af10c12a1a1e1b6f27"
+    "sha256": "38d25a6403b251367d6c5f7c194246ec71228a6c75b004a69bf6406657a8b22d"
   },
   {
     "path": "THIRD_PARTY_NOTICES.md",
@@ -70,6 +70,10 @@
   {
     "path": "apps/desktop/e2e/breakdown.spec.ts",
     "sha256": "355a4f6c6488582790cfd0f843910160e95e5e1aa7fa37849377f47fffca2d15"
+  },
+  {
+    "path": "apps/desktop/e2e/cli.spec.ts",
+    "sha256": "27becdec61eb45e6b0acfc36bc7519a49ce661531dcc6a5cb2aeb39a2fa934bb"
   },
   {
     "path": "apps/desktop/e2e/collab.spec.ts",
@@ -205,7 +209,7 @@
   },
   {
     "path": "apps/desktop/package.json",
-    "sha256": "5e8b91c2d8d8b3b1669a3d1e991feab2786cd575410a570c3dd5fa86e64b22b7"
+    "sha256": "a9c8733bfed95290a3c378820a61a21cb75f1e65f49180d06b713092863614d4"
   },
   {
     "path": "apps/desktop/playwright.config.ts",
@@ -213,7 +217,11 @@
   },
   {
     "path": "apps/desktop/scripts/build.mjs",
-    "sha256": "f4f1f6bbb1040d8f563d5094ad199411b9a25e064fd3e28c8d928769b7d2f974"
+    "sha256": "1d4c008466efe52e2c88bc89b617493dd7eb7c94d0ee08855908f057ef3f57d4"
+  },
+  {
+    "path": "apps/desktop/scripts/cold-open",
+    "sha256": "605dcbcf1644b6c107ca8eaab2d4fae3c9eb979b7a75a756d585440d6a45c4bc"
   },
   {
     "path": "apps/desktop/scripts/dev.mjs",
@@ -249,7 +257,7 @@
   },
   {
     "path": "apps/desktop/scripts/package.mjs",
-    "sha256": "fe6d0650c6b8c10074f81b4c5155dba8c909858f5f6c174bd34230f629b5b627"
+    "sha256": "9627308f8f9fdf1be02600e50edaf3cc9cc5bdf257bfff0a40b28f45839ce74b"
   },
   {
     "path": "apps/desktop/scripts/parakeet-files.json",
@@ -277,7 +285,7 @@
   },
   {
     "path": "apps/desktop/scripts/test-packaged-basic.mjs",
-    "sha256": "7fe8ff5506ee9d968b6d6f265bf36e58e1fdb423a534949626aeb15ff0c4df5c"
+    "sha256": "afaecf963df574e8c9135865364f23973c71873d9f0ed75f3d053fe612fdaa68"
   },
   {
     "path": "apps/desktop/src/main/ai/backlot.ts",
@@ -324,6 +332,18 @@
     "sha256": "55cec80b9356ace0d6de0ae6f20559096fd37bae0c05baad523f0527aa335c4d"
   },
   {
+    "path": "apps/desktop/src/main/cli/args.ts",
+    "sha256": "0dde40fe7efdf2890ad711dbba159243aa2ad038b2fa92d9a611038241959e3d"
+  },
+  {
+    "path": "apps/desktop/src/main/cli/export.ts",
+    "sha256": "81414cc552c7aac769faa2c85c064cc9b52950f869a67fff36965994dc09000b"
+  },
+  {
+    "path": "apps/desktop/src/main/cli/run.ts",
+    "sha256": "46e9c27d099fa56e938775c8443f813c2db995607852c40aca0fde5fbe500bc7"
+  },
+  {
     "path": "apps/desktop/src/main/context.ts",
     "sha256": "90e39ce4dd8f35e561e8a67ec092902e518148ae84fd8696b51e9e356f7cee32"
   },
@@ -352,6 +372,10 @@
     "sha256": "7e17292e137fe96d0e415c8964b5361df526a0d4204576c423a09d971d21e88e"
   },
   {
+    "path": "apps/desktop/src/main/entry.ts",
+    "sha256": "42141e2223e80a1a523dfdfc2f1674f5cbfab5ce226a0c1723f733a507ebc68e"
+  },
+  {
     "path": "apps/desktop/src/main/file-writer.ts",
     "sha256": "073242068b025e95db6dfbaea40aa8df1df94b05a0b6c0043b976725f45ad779"
   },
@@ -365,7 +389,7 @@
   },
   {
     "path": "apps/desktop/src/main/index.ts",
-    "sha256": "a65d3abbc1d2f168f31808ab5860ba298b8f10dd59646560ceac319b6235044d"
+    "sha256": "3c5ba83d966b217f7acfec2dbb68b1464ebd9c4ee27c2d74a7fadf5be4125dbb"
   },
   {
     "path": "apps/desktop/src/main/launch-switches.ts",
@@ -497,7 +521,7 @@
   },
   {
     "path": "apps/desktop/src/main/services/print.ts",
-    "sha256": "69e6d9f4f98af94d2ec0c9203946c3415fa5bc5f85a246f8f78ce530cd8a7295"
+    "sha256": "2efb8576f9225bed5a7a2143d27bda7b9d3c23ed5517ed109dd3098f714de2f9"
   },
   {
     "path": "apps/desktop/src/main/services/production-baseline.ts",
@@ -988,8 +1012,12 @@
     "sha256": "96c64f056658182ad375785af1e0be68b4480c274601d595f73cc410ad71472f"
   },
   {
+    "path": "apps/desktop/src/renderer/features/file/formats.ts",
+    "sha256": "7848fac9a3574aae6c54aabbc9a8aed0b5955971b63e143d14ee910265c05510"
+  },
+  {
     "path": "apps/desktop/src/renderer/features/file/index.tsx",
-    "sha256": "0dab7ac280454420a0b421d6ed2859ce15f5c7de7b924a4e4962fa6cc0bfa39e"
+    "sha256": "beeada269f79e26e158e4f5c4b0dba8e096d3ff7ff6399fb7448a3f402ec0ee2"
   },
   {
     "path": "apps/desktop/src/renderer/features/file/preflight.ts",
@@ -1116,8 +1144,12 @@
     "sha256": "6323f19d1c69229b67d352fa0a4cdf8e95dbf86e949dfc32708fb15afde17efb"
   },
   {
+    "path": "apps/desktop/src/renderer/features/print/export-core.ts",
+    "sha256": "c9946fa62e2a49f14935dae97f2f0031d1afeff7ad139bc7c396b28cf01ec7ab"
+  },
+  {
     "path": "apps/desktop/src/renderer/features/print/index.tsx",
-    "sha256": "8d7dbcfddee9941c62c9a05b4de9eb4b25b2a81cb93b5be139b001e4338815f0"
+    "sha256": "684728e2e0689b002051765a3097c86365af9ff6f8f3c520595c8aa77e2280d3"
   },
   {
     "path": "apps/desktop/src/renderer/features/print/live.ts",
@@ -1137,7 +1169,7 @@
   },
   {
     "path": "apps/desktop/src/renderer/features/print/pdf.ts",
-    "sha256": "d123beb5a6bde07e8476ec9a9463f7f270138f9909cb6ee2df1fce2c2c20dede"
+    "sha256": "a49dad3e370a4f9912e96b24b12fdeb88719a01a09fc311c27991bf040f0c7a2"
   },
   {
     "path": "apps/desktop/src/renderer/features/print/print.css",
@@ -1598,6 +1630,10 @@
   {
     "path": "apps/desktop/test/casting-provider.test.ts",
     "sha256": "596d4261ad6d084bf357857ac5d82a6e64cfef2a2e52d9d47fddadd23c408bdc"
+  },
+  {
+    "path": "apps/desktop/test/cli.test.ts",
+    "sha256": "11601b92375b27e4379fb8f153666dfe4a21ac6b46000e206885e8cfa6496c57"
   },
   {
     "path": "apps/desktop/test/compact-sides.test.ts",
@@ -2253,7 +2289,7 @@
   },
   {
     "path": "docs/app-architecture.md",
-    "sha256": "931021e355aeac33e10aa2d33ee1dcd20222fd2ddedec10f390ee6c1c3028105"
+    "sha256": "28694c36b7a67072fefb1f41aaee93f84c21e1a178660d13d9c073f48b0f9019"
   },
   {
     "path": "docs/phone-remote/README.md",
@@ -2785,7 +2821,7 @@
   },
   {
     "path": "package-lock.json",
-    "sha256": "e07a27ad43f4446b808fcaf6bf20a60021084467c9fb9f1b308b7284bc8744c6"
+    "sha256": "8f64eda852e621df45c500f6a9718acb6a593b1cef1a56dfff6fe44b4cc2bf2f"
   },
   {
     "path": "package.json",
@@ -3245,7 +3281,7 @@
   },
   {
     "path": "scripts/homebrew-cask.mjs",
-    "sha256": "1817aec8346c08411acea2edde185a143d53bdd112121c922e002546c4bbeff5"
+    "sha256": "c37b957109870d92b8208174aae70b4783b0fcddddfb4aec73c499ae9dc64e56"
   },
   {
     "path": "scripts/prepare-licenses.mjs",

@@ -1,16 +1,16 @@
 // New, Open, Save, Save As, Import, Export (FDX, Fountain and Movie Magic), Revert, recent files,
 // crash-recovery backups, and asking to save before a window closes. PDF export lives in the print feature.
-import { assertUniqueSceneNumbers, isTemplateId, ScreenplayDoc, parseFdx, parseFountain, plainText, sceneEighths, sexFromScript, writeFdx, writeFountain, writeSex, type Script } from "@screenplay/engine";
+import { assertUniqueSceneNumbers, isTemplateId, plainText, sceneEighths, sexFromScript, writeSex } from "@screenplay/engine";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { CHANNELS, NATIVE_EXTENSION, type OpenedFile } from "../../../shared/api.ts";
 import { app, type App, type Feature, type ModalProps } from "../../core/app.ts";
 import { useSessionState } from "../../core/hooks.ts";
+import { baseName, fdxText, fountainText, readSession } from "./formats.ts";
 import { nativeOnlyFeatures } from "./preflight.ts";
-import { decodeNative, encodeNative, isNative, mergeNativeFromDisk, sharesHistory } from "../../core/fileformat.ts";
+import { decodeNative, encodeNative, mergeNativeFromDisk, sharesHistory } from "../../core/fileformat.ts";
 import { desktop, isDesktop, messageBox } from "../../core/platform.ts";
 import { currentPagination } from "../print/live.ts";
-import { titleFields } from "../title-page/titlepage.ts";
 import { historyId, recordVersion } from "../history/index.tsx";
 import { resolveSceneNumbersForDelivery } from "../revisions/settle.ts";
 import { chooseTableReadStorage, restoreTableReadForOpen, writeTableReadSidecar } from "../table-read/sidecar-files.ts";
@@ -24,38 +24,9 @@ const OPEN_FILTERS = [
 const NATIVE_FILTER = [{ name: "Screenplay", extensions: [NATIVE_EXTENSION] }];
 const BACKUP_INTERVAL = 30_000;
 
-function baseName(name: string): string {
-  return name.replace(/\.[^.]+$/, "");
-}
-
-function formatOf(name: string, data: Uint8Array): SourceFormat {
-  // A .screenplay file must decode as one; a damaged one is an error, never re-read as Fountain.
-  if (isNative(data) || name.toLowerCase().endsWith(`.${NATIVE_EXTENSION}`)) return "screenplay";
-  if (/\.fdx$/i.test(name)) return "fdx";
-  const head = new TextDecoder().decode(data.subarray(0, 400));
-  if (/<FinalDraft[\s>]/.test(head)) return "fdx";
-  return "fountain";
-}
-
 /** Read a file of any supported format into a session. */
 export function sessionFromFile(file: OpenedFile): DocumentSession {
-  const format = formatOf(file.name, file.data);
-  const name = baseName(file.name);
-  if (format === "screenplay") {
-    const { doc, historyId } = decodeNative(file.data);
-    const session = new DocumentSession(doc, { path: file.path, format, name, historyId });
-    session.undo.clear();
-    session.dirty = false;
-    session.fileHash = file.fileHash ?? null;
-    return session;
-  }
-  const text = new TextDecoder().decode(file.data);
-  const warnings: string[] = [];
-  const script: Script = format === "fdx" ? parseFdx(text, { warnings }) : parseFountain(text);
-  const session = new DocumentSession(ScreenplayDoc.fromScript(script), { path: file.path, format, name });
-  session.undo.clear();
-  session.dirty = false;
-  session.fileHash = file.fileHash ?? null;
+  const { session, warnings } = readSession(file);
   if (warnings.length) app.toast(`Opened with ${warnings.length} repair${warnings.length === 1 ? "" : "s"}: ${warnings[0]}`, "info");
   return session;
 }
@@ -70,10 +41,9 @@ async function restoredSessionFromFile(file: OpenedFile): Promise<DocumentSessio
 /** Serialize the session in a format. */
 export function serialize(session: DocumentSession, format: SourceFormat): Uint8Array | string {
   if (format === "screenplay") return encodeNative(session.doc, session.name, session.historyId);
-  const warnings: string[] = [];
   const script = session.script();
   if (format === "fdx") {
-    const xml = writeFdx(script, { warnings });
+    const { xml, warnings } = fdxText(script);
     if (warnings.length) {
       const items = `${warnings.length} item${warnings.length === 1 ? "" : "s"}`;
       // Skipped notes, sections and synopses are the usual reason; anything else (control characters, a locked
@@ -85,8 +55,7 @@ export function serialize(session: DocumentSession, format: SourceFormat): Uint8
     }
     return xml;
   }
-  // A script opened from Final Draft keeps its title page as Final Draft's XML; Fountain needs it as fields.
-  return writeFountain({ ...script, titlePage: titleFields(script) });
+  return fountainText(script);
 }
 
 function nextDocumentChannel(): string {

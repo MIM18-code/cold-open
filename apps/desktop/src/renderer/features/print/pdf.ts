@@ -75,7 +75,7 @@ export function pageList(pages: readonly string[]): string {
 }
 
 /** A character as the warning names it: itself, or its code when it can't be seen (a zero-width space, a lone accent). */
-function charName(char: string): string {
+export function charName(char: string): string {
   if (!/^[\p{M}\p{C}\p{Z}]$/u.test(char)) return char;
   return `U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}, an invisible character`;
 }

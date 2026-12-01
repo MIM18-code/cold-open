@@ -45,6 +45,11 @@ async function render(request: PrintRequest, pdfOnly: boolean): Promise<PrintRes
       (printed,reason)=>resolve({printed,...(reason?{reason}:{})})));
   } finally {window?.destroy();await rm(file,{force:true}).catch(()=>undefined);active--;}
 }
+/** The system-font PDF renderer on its own, for `cold-open export` (no window or service context needed). */
+export async function renderPdf(request: PrintRequest): Promise<Uint8Array> {
+  if (!validPrintRequest(request)) throw new Error("Invalid PDF pages.");
+  return render(request, true) as Promise<Uint8Array>;
+}
 export function register(ctx: ServiceContext): void {
   ctx.handle(PRINT_CHANNELS.print,async(_event,request:unknown)=>{if(!validPrintRequest(request))throw new Error("Nothing to print.");return render(request,false);});
   ctx.handle("print:pdf",async(_event,request:unknown)=>{if(!validPrintRequest(request))throw new Error("Invalid PDF pages.");return render(request,true);});
