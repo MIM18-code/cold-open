@@ -124,7 +124,7 @@ test("reopened text reanchors drafts and notes; missing or ambiguous text can be
       for (const sourceText of ["Captured paragraph.", "Gone.", "Captured"]) {
         const id = `ambiguous-${kind}-${sourceText.length}`;
         await assert.rejects(acceptPhoneRecord(session, id, createRecord("note", "Phone", "Keep me."),
-          () => true, { ...attachment, sourceText }), /Insert at cursor/);
+          () => true, { ...attachment, sourceText }), /at the cursor/);
         await acceptPhoneRecord(session, id, createRecord("note", "Phone", "Keep me."),
           () => true, { ...attachment, sourceText, cursor: { paragraphId, offset: 4 } });
         if (kind === "note") {

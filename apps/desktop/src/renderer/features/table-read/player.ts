@@ -1,3 +1,4 @@
+import { errorMessage } from "../../core/errors.ts";
 import { readRevision } from "./workflow.ts";
 import type { ReadCue } from "@screenplay/engine";
 export interface AudioHandle { done: Promise<void>; pause(): void; resume(): Promise<void>; stop(): void; rate(value: number): void; }
@@ -105,7 +106,7 @@ export class ReadPlayer {
     this.stale = stale; this.emit();
   }
   private async wait(g: number) { if (g === this.generation && this.state === "paused") await new Promise<void>((resolve) => { this.unpause = resolve; }); }
-  private fail(error: unknown) { this.stop(); this.state = "error"; this.error = error instanceof Error ? error.message : String(error); this.emit(); }
+  private fail(error: unknown) { this.stop(); this.state = "error"; this.error = errorMessage(error); this.emit(); }
   private async loop(g: number, cues: ReadCue[]) {
     type Outcome = { bytes: Uint8Array; error?: never } | { error: unknown; bytes?: never };
     const fetchCue = (i: number): Promise<Outcome> => cues[i]!.speaker === this.rehearsalSpeaker

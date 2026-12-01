@@ -8,6 +8,7 @@ import { observeNavigation } from "./location-history.ts";
 import { resolveCommands } from "./shortcuts.ts";
 import { CHANNELS, type MenuCommand, type MenuName } from "../../shared/api.ts";
 import type { EditorBridge } from "./editor-bridge.ts";
+import { errorMessage } from "./errors.ts";
 import { desktop } from "./platform.ts";
 import { DocumentSession, ReadOnlyError } from "./session.ts";
 
@@ -203,7 +204,7 @@ export class App {
     try {
       await command.run(this);
     } catch (error) {
-      this.toast(error instanceof Error ? error.message : String(error), "error");
+      this.toast(errorMessage(error), "error");
     }
     this.refreshMenu();
   }

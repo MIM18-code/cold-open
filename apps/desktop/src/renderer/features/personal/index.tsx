@@ -25,7 +25,7 @@ function TargetInput({ value, onCommit }: { value: number; onCommit: (n: number)
         commit(); }}/>;
 }
 const PRESET_LABELS = { writing: "Writing", rewriting: "Rewriting", rehearsal: "Rehearsal" } as const;
-const PRESET_TITLES = { writing: "Script view with only the Navigator open", rewriting: "Script view with the Navigator and Rewrite panel open", rehearsal: "Script view with the Navigator and Table Read panel open" } as const;
+const PRESET_TITLES = { writing: "Write view with only the Scenes sidebar open", rewriting: "Write view with the Scenes and Notes sidebars open", rehearsal: "Write view with the Scenes and Listen sidebars open" } as const;
 function Settings() { const [enabled, setEnabled] = useSetting("personal.goals", false), [target, setTarget] = useSetting("personal.wordGoal", 500), [custom, setCustom] = useSetting<{
     view: string;
     left: string | null;
@@ -37,6 +37,6 @@ function Settings() { const [enabled, setEnabled] = useSetting("personal.goals",
     app.togglePanel(app.ui.leftPanel, false); if (app.ui.rightPanel)
     app.togglePanel(app.ui.rightPanel, false); if (custom.left)
     app.togglePanel(custom.left, true); if (custom.right)
-    app.togglePanel(custom.right, true); }}>Restore saved workspace</button>{note && <p role="status">{note}</p>}<h3>Optional private session goal</h3><label><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)}/>Show a word goal in the status bar</label>{enabled && <label>Session word target<TargetInput value={target} onCommit={n => void setTarget(n)}/></label>}<p>Off by default. Turning goals off removes their display and counting component. There are no streaks, reminders, analytics or story judgments. Counts are net document changes, not a measure of writing quality.</p></div>; }
+    app.togglePanel(custom.right, true); }}>Restore saved workspace</button>{note && <p role="status">{note}</p>}<h3>Optional private session goal</h3><label><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)}/>Show a word goal in the status bar</label>{enabled && <label>Session word target<TargetInput value={target} onCommit={n => void setTarget(n)}/></label>}<p>Off by default. Turning goals off hides the status bar counter and stops counting. There are no streaks, reminders, analytics or story judgments. Counts are net document changes, not a measure of writing quality.</p></div>; }
 const feature: Feature = { id: "personal", settings: [{ id: "personal", title: "Workspace & optional goals", order: 60, component: Settings }], status: [{ id: "personal.goal", order: 70, component: Goal }], commands: (["writing", "rewriting", "rehearsal"] as const).map(name => ({ id: `workspace.preset.${name}`, label: `${name[0]!.toUpperCase() + name.slice(1)} Workspace`, menu: "View" as const, group: "workspace-presets", run: () => preset(name) })) };
 export default feature;

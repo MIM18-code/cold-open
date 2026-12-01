@@ -625,7 +625,7 @@ test("a guest who drops offline and reconnects keeps everyone's work: stranded t
     await host.page.getByLabel("Scene operation source").selectOption("s2");
     await host.page.getByLabel("Scene operation", { exact: true }).selectOption("move");
     await host.page.getByLabel("Move scene before").selectOption("");
-    await host.page.getByRole("button", { name: "Apply reviewed scene operation" }).click();
+    await host.page.getByRole("button", { name: "Move scene" }).click();
     await host.page.evaluate(() => { const s = (window as any).__app.session; s.edit(() => s.doc.insertText("a1", 0, "HOST EDIT ")); });
     await guest.page.evaluate(() => { const s = (window as any).__app.session; s.edit(() => s.doc.insertText("d2", 0, "GUEST TYPED ")); });
     await offline(false);

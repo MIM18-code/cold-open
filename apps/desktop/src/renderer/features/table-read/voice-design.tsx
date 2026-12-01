@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { TABLE_READ, type DesignedAudition, type ReadVoice, type ReaderStatus } from "../../../shared/channels/table-read.ts";
 import { app, type ModalProps } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { desktop, messageBox } from "../../core/platform.ts";
 import { castForScript } from "./casting.ts";
 import { readStoredCast, storedCharacter, writeCast } from "./cast-store.ts";
@@ -55,7 +56,7 @@ export function VoiceDesign({ props, close }: ModalProps<DesignProps>) {
         description: description.trim(), transcript: "The door was open when I arrived. I waited a moment, then stepped inside.", tags: [],
         provenance: `Cold Open VoiceDesign reference voice. Original description; no recorded person. ${share ? "Sharing permitted by the writer." : "Private; do not share."}` });
       if (mounted.current) setAudition(result);
-    } catch (e) { if (mounted.current) setError(String(e)); }
+    } catch (e) { if (mounted.current) setError(errorMessage(e)); }
     finally { if (mounted.current) setBusy(false); }
   };
   const confirmBinding = async () => {
@@ -94,10 +95,10 @@ export function VoiceDesign({ props, close }: ModalProps<DesignProps>) {
       writeCast(app.session, { characters: [storedCharacter({ ...binding, locked: true }, { qwen: voice.id })] });
       await app.setSetting("tableRead.engine", "qwen");
       window.dispatchEvent(new Event(VOICES_CHANGED)); if (mounted.current) close();
-    } catch (e) { if (mounted.current) setError(String(e)); }
+    } catch (e) { if (mounted.current) setError(errorMessage(e)); }
     finally {
       if (saved && !bound && (!retry || !mounted.current)) {
-        await desktop.invoke(TABLE_READ.design, { action: "discard" }).catch((e) => { if (mounted.current) setError(String(e)); });
+        await desktop.invoke(TABLE_READ.design, { action: "discard" }).catch((e) => { if (mounted.current) setError(errorMessage(e)); });
         staged.current = undefined;
         if (mounted.current) setAudition(undefined);
       }

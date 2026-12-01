@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { parseInvite } from "@screenplay/relay/protocol";
 import { app, type Feature, type ModalProps } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { useSessionState, useSetting } from "../../core/hooks.ts";
 import { isDesktop, messageBox } from "../../core/platform.ts";
 import { CollabController, NAME_SETTING, RELAY_SETTING, type CollabState } from "./controller.ts";
@@ -46,7 +47,7 @@ async function copyText(text: string, what: string): Promise<void> {
 }
 
 function run(task: () => Promise<unknown>): void {
-  task().catch((error) => app.toast(error instanceof Error ? error.message : String(error), "error"));
+  task().catch((error) => app.toast(errorMessage(error), "error"));
 }
 
 function InviteField({ label, value, className, note }: { label: string; value: string; className: string; note: string }) {
@@ -181,8 +182,8 @@ function CollabPanel() {
       )}
       <details><summary>Connection diagnostics</summary>
         <p>Live connection: {STATUS_LABEL[state.status]}.</p>
-        <p>Access: {state.readOnly ? "read-only" : "editable"}. Local draft: {app.session.dirty ? "has unsaved changes" : "no unsaved changes"}. Connected means a live transport, not that every peer saved a copy to disk.</p>
-        <p>Use private invites. For the local-network invite, ws: traffic is not encrypted; use a trusted network, Tailscale, or a configured wss: relay. Incoming edits merge through the document; saving and cloud-folder delivery are separate.</p>
+        <p>Access: {state.readOnly ? "read-only" : "editable"}. Local draft: {app.session.dirty ? "has unsaved changes" : "no unsaved changes"}. Connected means changes are syncing live, not that everyone has saved a copy to disk.</p>
+        <p>Use private invites. Local-network invites are not encrypted, so use a trusted Wi-Fi network, Tailscale, or a secure team relay. Incoming edits merge into the script; saving and cloud-folder sync are separate.</p>
       </details>
       <FolderSection />
     </div>
@@ -191,7 +192,7 @@ function CollabPanel() {
 
 function CollabStatus() {
   const state = useCollab();
-  if (state.mode === "idle") return state.folder.active ? <span className="collab-statusbar" title="Local sync service active; remote cloud delivery is not confirmed">{state.folder.error ? "Folder sync needs attention" : "Folder sync on"}</span> : null;
+  if (state.mode === "idle") return state.folder.active ? <button className="collab-statusbar" onClick={() => app.togglePanel("collab", true)} title="Show co-writing and folder sync status">{state.folder.error ? "Folder sync needs attention" : "Folder sync on"}</button> : null;
   const people = state.participants.length;
   return (
     <button className="collab-statusbar" onClick={() => app.togglePanel("collab", true)} title="Show co-writing">
@@ -221,7 +222,7 @@ function JoinModal({ close, props }: ModalProps<{ invite?: string } | undefined>
       // Once this dialog is gone, another one may be open in its place.
       if (!gone.current) close();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure));
+      setError(errorMessage(failure));
     } finally {
       joining.current = false;
       setBusy(false);

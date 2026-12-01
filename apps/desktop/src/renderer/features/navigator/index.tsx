@@ -113,7 +113,7 @@ function Navigator() {
           return scene ? <SceneRow key={scene.sceneId} scene={scene} active={scene.sceneId === caret} draggable={!filtering && !readOnly} tabStop={scene.sceneId === tabStop} /> : null;
         })}
         {!rows.length ? (
-          <div className="empty-note">{filtering ? "No scene matches." : "No scenes yet. A scene starts with a scene heading."}</div>
+          <div className="empty-note">{filtering ? "No scene matches." : "No scenes yet. Add a scene heading in the script to see it here."}</div>
         ) : null}
       </div>
       <div className="navigator-foot navigator-foot-actions">

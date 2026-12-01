@@ -35,7 +35,8 @@ export function register(ctx: ServiceContext,
     const hostStarts = new Map<string, Promise<PhoneHost>>();
     const remembered = new Map<string, { server: PhoneServer; windowId: number; publisher: Invite }>();
     const openScripts = new Map<number, { documentId: string; snapshot: PhoneSnapshot }>();
-    let folder: PhoneFolder | undefined, folderError = "", connectionError = "";
+    // Scan and publish failures clear separately: a good publish says nothing about a take that still fails to import.
+    let folder: PhoneFolder | undefined, folderScanError = "", folderPublishError = "", connectionError = "";
     let networkCache: Awaited<ReturnType<typeof tailscaleNetwork>> = null, networkChecked = 0;
     const networks = async () => {
         if (Date.now() - networkChecked > 5000) {
@@ -97,31 +98,52 @@ export function register(ctx: ServiceContext,
         for (const device of devices.all().filter(d => d.address === host.address && !outdatedPhone(d) && !d.hostname === host.sealed))
             if (!remembered.has(device.id)) host.park(device, devices, guardFor(device.id));
     };
+    const errorText = (e: unknown) =>
+        (e instanceof Error ? e.message : String(e)).replace(/^(?:[A-Za-z]*Error: )+/, "").trim() || "Something went wrong.";
+    const networkError = (e: unknown, forRemembered: boolean, port?: number): Error => {
+        const code = (e as NodeJS.ErrnoException | null)?.code;
+        const msg = errorText(e);
+        if (code === "EADDRINUSE" || msg.includes("EADDRINUSE")) {
+            const p = port ?? (typeof ctx.settings.get("phone.port") === "number" ? ctx.settings.get("phone.port") as number : 4456);
+            const hasRemembered = devices.all().some(d => !d.revoked);
+            return new Error(hasRemembered
+                ? `Port ${p} is in use by another app. Quit the other app using port ${p}, then try again.`
+                : `Port ${p} is in use by another app. Quit the other app using port ${p}, or change Remembered phone port under Advanced.`);
+        }
+        if (code === "EADDRNOTAVAIL" || msg.includes("EADDRNOTAVAIL")) {
+            return new Error(forRemembered
+                ? "This Mac’s Wi-Fi address changed or isn’t available. Reconnect to the original Wi-Fi, or revoke and pair this iPhone again."
+                : "This Mac’s network address changed or isn’t available. Refresh connection and try again.");
+        }
+        return e instanceof Error ? e : new Error(msg);
+    };
     const hostFor = async (address: string, hostname: string, tls?: PhoneTls) => {
         const key = `${address}:${tls ? "https" : "http"}`;
         if (hosts.has(key)) return hosts.get(key)!;
         if (hostStarts.has(key)) return hostStarts.get(key)!;
+        const port = stablePort();
         const pending = (async () => {
             const host = new PhoneHost();
             try {
-                await host.start(address, hostname, stablePort(), tls);
+                await host.start(address, hostname, port, tls);
                 hosts.set(key, host);
                 idleRoutes(host);
                 return host;
-            } catch (e) { await host.stop(); throw e; }
+            } catch (e) { await host.stop(); throw networkError(e, true, port); }
         })();
         hostStarts.set(key, pending);
         try { return await pending; } finally { hostStarts.delete(key); }
     };
     const startFolder = async () => {
-        await folder?.stop(); folder = undefined; folderError = "";
+        await folder?.stop(); folder = undefined; folderScanError = ""; folderPublishError = "";
         if (!devices.folder()) return;
         try {
             folder = new PhoneFolder(devices.folder()!.path, devices, store,
-                () => ctx.broadcast("phone:inbox-changed"), message => { folderError = message; }, devices.folder());
+                () => ctx.broadcast("phone:inbox-changed"), message => { folderScanError = message; }, devices.folder(),
+                () => { folderScanError = ""; });
             await folder.start();
             for (const opened of openScripts.values()) await folder.publish(opened.documentId, opened.snapshot);
-        } catch (e) { folderError = String(e); }
+        } catch (e) { folderScanError = errorText(e); }
     };
     const reportDevice = async (id: string, name?: string) => {
         await devices.seen(id, name);
@@ -238,8 +260,8 @@ export function register(ctx: ServiceContext,
         }
         const answer = await dialog.showMessageBox(window, {
             type: "warning", message: "Delete phone inboxes for other scripts?",
-            detail: "This permanently deletes received notes and dictation for other scripts, including orphaned inboxes. " +
-                "The current script and all active phone pairings are kept. Accepted project notes are unaffected.",
+            detail: "This permanently deletes unreviewed drafts, dictation, scene suggestions, notes and bookmarks waiting in other scripts’ inboxes, including orphaned inboxes. " +
+                "The current script and all active phone pairings are kept. Anything already accepted is unaffected.",
             buttons: ["Cancel", "Delete old inboxes"], defaultId: 0, cancelId: 0,
         });
         if (answer.response !== 1 || event.sender.isDestroyed()) return;
@@ -267,7 +289,7 @@ export function register(ctx: ServiceContext,
                 ...(outdatedPhone(d) ? { pairAgain: true } : {}),
                 // Only a pairing made through Tailscale reaches this Mac away from its Wi-Fi.
                 ...(d.hostname ? { tailscale: true } : {}),
-            })), port: stablePort(), folderChosen: !!devices.folder(), folderError, connectionError,
+            })), port: stablePort(), folderChosen: !!devices.folder(), folderError: folderScanError || folderPublishError, connectionError,
             inbox: owns(event.sender, key) ? await store.list(key) : [],
         };
     });
@@ -300,11 +322,13 @@ export function register(ctx: ServiceContext,
             const protection = browser
                 ? `The link to the iPhone app is encrypted. The Safari link is not: anyone on this Wi-Fi could read the ${snapshot.cues.length} table-read passages it shows. `
                 : "The link is encrypted. ";
+            const hasSafariLink = Boolean(tail || browser);
             const answer = await dialog.showMessageBox(window, {
                 type: "warning", message: "Share this live screenplay with your iPhone?",
                 detail: `A paired phone can read “${snapshot.title}” as you write. ${protection}` +
-                    (remember ? "This iPhone follows this saved script until you revoke it. " : "Pairing expires after two hours. Stop sharing revokes both links. ") +
-                    "Notes and dictated text stay in a local review inbox until you accept or discard them.",
+                    (remember ? "This iPhone follows this saved script until you revoke it. "
+                        : `Pairing expires after two hours. Stop sharing revokes ${hasSafariLink ? "both links" : "the link"}. `) +
+                    "On an editable script, notes go straight into Notes. Writing, dictation and scene suggestions wait in the Review inbox until you accept or discard them.",
                 buttons: ["Cancel", "Start private-network link"], defaultId: 0, cancelId: 0,
             });
             if (answer.response !== 1 || event.sender.isDestroyed() || generation !== (generations.get(id) ?? 0))
@@ -351,7 +375,7 @@ export function register(ctx: ServiceContext,
             if (deviceId) { remembered.delete(deviceId); await devices.revoke(deviceId); }
             // A failure after the link was registered must not leave its stopped server behind.
             if (server && sessions.get(id)?.server === server) { sessions.delete(id); emit(id); }
-            throw e;
+            throw networkError(e, remember);
         }
         finally {
             starting.delete(id);
@@ -410,7 +434,10 @@ export function register(ctx: ServiceContext,
                 connection.server.publish(snapshot);
         }
         // All live recipients are checked before folder I/O can yield to a script switch.
-        try { await folder?.publish(documentId, snapshot); } catch (e) { folderError = String(e); }
+        if (folder) {
+            try { await folder.publish(documentId, snapshot); folderPublishError = ""; }
+            catch (e) { folderPublishError = errorText(e); }
+        }
     };
     ctx.handle("phone:publish", async (event, input: unknown) => {
         const snapshot = validateSnapshot(input), opened = openScripts.get(event.sender.id);
@@ -543,7 +570,7 @@ export function register(ctx: ServiceContext,
                 }
                 await hostFor(device.address, device.hostname ?? device.address, tls);
                 started = true;
-            } catch (e) { failed ||= String(e); }
+            } catch (e) { failed ||= errorText(e); }
         }
         // A pass that tried nothing leaves the message alone while remembered iPhones exist: it may be a certificate
         // renewal's, set elsewhere. Once no active remembered iPhone remains, clear it.
@@ -552,7 +579,7 @@ export function register(ctx: ServiceContext,
         return started || connectionError !== before;
     };
     const restore = ready.then(async () => { await startFolder(); await restoreHosts(); })
-        .catch(e => { connectionError = String(e); })
+        .catch(e => { connectionError = errorText(e); })
         .finally(() => ctx.broadcast("phone:sharing-changed"));
     let restoring = false;
     const retry = setInterval(() => {
@@ -560,7 +587,7 @@ export function register(ctx: ServiceContext,
         restoring = true;
         // Every window refreshes its status on this broadcast, which runs the Tailscale CLI, so only send it on a change.
         void ready.then(restoreHosts).then(changed => { if (changed) ctx.broadcast("phone:sharing-changed"); })
-            .catch(e => { connectionError = String(e); }).finally(() => { restoring = false; });
+            .catch(e => { connectionError = errorText(e); }).finally(() => { restoring = false; });
     }, 30000);
     retry.unref();
     const renewal = setInterval(() => {
@@ -569,7 +596,7 @@ export function register(ctx: ServiceContext,
             if (!tail) return;
             const host = hosts.get(`${tail.address}:https`);
             if (host) host.updateTls(await tailscaleTls(ctx.paths.userData, tail));
-        })().catch(e => { connectionError = String(e); });
+        })().catch(e => { connectionError = errorText(e); });
     }, 24 * 60 * 60 * 1000);
     renewal.unref();
     ctx.onQuit(async () => {

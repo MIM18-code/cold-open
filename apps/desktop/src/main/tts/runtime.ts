@@ -229,7 +229,7 @@ export class ReaderRuntime {
   }
   checkRequirements(id: string, allowLowMemory = false): void {
     const pack = this.models.pack(id);
-    if (!this.worker) throw new Error("Voice helper is missing. Use Apple Premium voices or build native/voice-helper.");
+    if (!this.worker) throw new Error("The voice helper is missing. Reinstall Cold Open, or use Apple Premium voices.");
     // Tests inject a worker and a synthetic platform, never a downloaded model.
     if (this.platform !== "test" && (this.platform !== "darwin" || process.arch !== "arm64" || Number(release().split(".")[0]) < 24)) {
       throw new Error(`This voice pack requires Apple silicon and macOS ${pack.minimumMacOS}+.`);
@@ -239,7 +239,7 @@ export class ReaderRuntime {
   }
   private async load(engine: ReadEngine, signal: AbortSignal): Promise<void> {
     if (engine === "system") { this.releaseModel(); return; }
-    if (!this.worker) throw new Error("Voice helper is missing. Use Apple Premium voices or build native/voice-helper.");
+    if (!this.worker) throw new Error("The voice helper is missing. Reinstall Cold Open, or use Apple Premium voices.");
     if (this.activeEngine === engine && this.activePack === this.packId(engine) && this.worker.isRunning()) return;
     this.beforeLoad?.();
     this.releaseModel();

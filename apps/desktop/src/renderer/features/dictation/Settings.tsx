@@ -6,6 +6,7 @@ import {
   DICTATION, SETTING_DEFAULTS, SETTING_KEYS, SPEECH_ENGINES, type CheckResult, type SpeechEngineName,
 } from "../../../shared/channels/dictation.ts";
 import { app } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { useSetting } from "../../core/hooks.ts";
 import { desktop } from "../../core/platform.ts";
 import { prepareEngine } from "./controller.ts";
@@ -39,7 +40,7 @@ function HelperPath() {
   // answer is what counts, so the shown path is read back from it after every change.
   const run = (channel: string) => {
     setError("");
-    desktop.invoke(channel).then(refresh, (reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason)));
+    desktop.invoke(channel).then(refresh, (reason: unknown) => setError(errorMessage(reason)));
   };
   return (
     <div className="dictation-helper">
@@ -81,7 +82,7 @@ export function DictationSettings() {
       setResult(await desktop.invoke<CheckResult>(DICTATION.check));
     } catch (error) {
       setResult(null);
-      setCheckError(error instanceof Error ? error.message : String(error));
+      setCheckError(errorMessage(error));
     }
     setChecking(false);
   };

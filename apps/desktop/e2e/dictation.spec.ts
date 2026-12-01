@@ -260,8 +260,7 @@ test("a missing helper and a missing model server are explained", async () => {
   await page.evaluate(async () => (window as any).__app.setSetting("dictation.endpoint", "http://127.0.0.1:9"));
   const wav = Array.from(encodeWav([new Float32Array(16000).fill(0.2)]));
   await page.evaluate((bytes) => (window as any).__dictation.processAudio(new Uint8Array(bytes)), wav);
-  await expect(page.locator(".dictation-error")).toContainText(`The speech helper was not found at ${gone}`);
-  await expect(page.locator(".dictation-error")).toContainText("swift build -c release");
+  await expect(page.locator(".dictation-error")).toContainText("The speech helper is missing. Choose it in Settings > Dictation, or reinstall Cold Open.");
   await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
 
   await confirmNextPrompt(electronApp);

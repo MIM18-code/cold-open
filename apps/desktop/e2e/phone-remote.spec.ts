@@ -67,7 +67,7 @@ test("pair the iPhone reader, follow typing and review an anchored suggestion", 
     expect(rows.find(r => r.id === id)?.text).toBe(text);
     const dictation: Take = { ...take, id: randomUUID(), kind: "dictation", text: "Take the last boat." };
     await deliver(pair, dictation, signal);
-    await expect(page.locator("article p").filter({ hasText: /dialogue TAKE THE LAST BOAT\./ })).toBeVisible();
+    await expect(page.locator("article p").filter({ hasText: /Dialogue TAKE THE LAST BOAT\./ })).toBeVisible();
     expect(rows.some(r => r.text === "TAKE THE LAST BOAT.")).toBe(false);
     await page.getByRole("button", { name: "Save to Cuts for review" }).click();
     await expect.poll(async () => (await syncReceipts(pair, signal, [dictation])).get(dictation.id)).toBe("accepted");
@@ -79,7 +79,7 @@ test("pair the iPhone reader, follow typing and review an anchored suggestion", 
     const draft: Take = { ...take, id: randomUUID(), kind: "draft",
       text: "INT. FERRY - NIGHT\n\nMARA\n(quietly)\nKeep the last boat." };
     await deliver(pair, draft, signal);
-    await expect(page.locator("article p").filter({ hasText: /^sceneHeading INT. FERRY - NIGHT$/ })).toBeVisible();
+    await expect(page.locator("article p").filter({ hasText: /^Scene Heading INT. FERRY - NIGHT$/ })).toBeVisible();
     expect(rows.some(r => r.text === "Keep the last boat.")).toBe(false);
     await page.getByRole("button", { name: "Accept draft", exact: true }).click();
     await expect.poll(async () => (await syncReceipts(pair, signal, [draft])).get(draft.id)).toBe("accepted");

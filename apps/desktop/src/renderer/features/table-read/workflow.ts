@@ -1,6 +1,6 @@
 import { compileReadPlan, type ReadCue, type ReadOptions, type Script } from "@screenplay/engine";
 
-export type ListeningMode = "full" | "dialogue" | "range" | "rehearsal" | "compare";
+export type ListeningMode = "full" | "dialogue" | "range" | "compare";
 export interface ReadLocation { paragraphId: string; offset: number; }
 export function modeOptions(options: ReadOptions, mode: ListeningMode): ReadOptions {
   return mode === "dialogue" ? { action: false, headings: false, parentheticals: false, names: false } : options;

@@ -18,8 +18,8 @@ export function Status({ pair, status, takes, back, forget, sendToMac, nextBatch
   const [history, showHistory] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendNote, setSendNote] = useState(""), [sendError, setSendError] = useState("");
-  const current = takes.filter(t => t.room === pair.invite.room);
-  const previous = takes.filter(t => t.room !== pair.invite.room);
+  const current = takes.filter(t => t.room === pair.invite.room || t.room === UNPAIRED);
+  const previous = takes.filter(t => t.room !== pair.invite.room && t.room !== UNPAIRED);
   const unsent = unsentTakes(pair, takes), resend = resendableTakes(pair, takes);
   const terminal = pairingEnded(status);
   async function send() {
@@ -53,7 +53,7 @@ export function Status({ pair, status, takes, back, forget, sendToMac, nextBatch
         }} />
         <Caption>Choose the same folder in the Mac’s Phone panel. When live delivery fails,
           this iPhone saves pending items there. Accepted and Ignored arrive when the live link returns.</Caption>
-        {folderError && <Label accessibilityRole="alert">{folderError}</Label>}
+        {folderError && <Label accessibilityRole="alert" style={{ color: c.danger }}>{folderError}</Label>}
       </View>}
       {pair.remembered && (!terminal || pair.legacy) && (unsent.length > 0 || resend.length > 0) && <View style={{ gap: 8 }}>
         <Action label={unsent.length ? `Send to Mac (${unsent.length} remaining)`
@@ -63,7 +63,7 @@ export function Status({ pair, status, takes, back, forget, sendToMac, nextBatch
         <Caption>AirDrop a takes file to the Mac when this iPhone and the Mac share no network.
           Takes stay pending until the Mac reports a decision.</Caption>
         {sendNote && <Label>{sendNote}</Label>}
-        {sendError && <Label accessibilityRole="alert">{sendError}</Label>}
+        {sendError && <Label accessibilityRole="alert" style={{ color: c.danger }}>{sendError}</Label>}
       </View>}
       <Label accessibilityRole="header" style={{ fontWeight: "700", fontSize: 22 }}>Activity</Label>
       {!current.length && <Caption>Notes, writing and dictation appear here after you send them.</Caption>}

@@ -1,6 +1,7 @@
 import { compileReadPlan, scenesOf, NARRATOR, type ReadCue, type ReadOptions, type Script } from "@screenplay/engine";
 import { useEffect, useRef, useState } from "react";
 import { app } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { useSession } from "../../core/hooks.ts";
 import { desktop } from "../../core/platform.ts";
 import { CHANNELS } from "../../../shared/api.ts";
@@ -44,7 +45,7 @@ export function ReaderExtras({player,engine,voices,options,scope,ready,onExporti
     const off=desktop.on("table-read:export-progress",(raw)=>{const p=raw as {id:string;completed:number;total:number};if(p?.id===activeExport.current)setProgress(p);});
     return()=>{off();if(activeExport.current){activeExport.current=null;void desktop.invoke(TABLE_READ.cancel).catch(()=>undefined);}};
   },[]);
-  const handle=(fn:()=>void|Promise<void>)=>{setError("");void Promise.resolve().then(fn).catch((e)=>setError(e instanceof Error?e.message:String(e)));};
+  const handle=(fn:()=>void|Promise<void>)=>{setError("");void Promise.resolve().then(fn).catch((e)=>setError(errorMessage(e)));};
   const update=()=>{
     let cues=compileReadPlan(session.script(),options);
     // Preserve the original scope, even if the writer moved the caret elsewhere during playback.

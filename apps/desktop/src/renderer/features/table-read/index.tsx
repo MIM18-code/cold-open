@@ -4,6 +4,7 @@ import { CHANNELS, type OpenedFile } from "../../../shared/api.ts";
 import { AI_CHANNELS, AI_SETTINGS, type AiStatus, type ProviderId } from "../../../shared/channels/ai.ts";
 import { TABLE_READ, type ReadEngine, type ReaderStatus, type SynthesisResult } from "../../../shared/channels/table-read.ts";
 import { app, type Feature } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { useScript, useSession, useSessionState, useSetting } from "../../core/hooks.ts";
 import { desktop, messageBox } from "../../core/platform.ts";
 import { AiClientError, runAi, type AiRun } from "../assistant/client.ts";
@@ -67,7 +68,6 @@ function subjectsFor(script: Script, registry: CharacterRegistry) {
   return registry.characters.map((identity, i) => subjectFromPacket(characterEvidence(script, identity),
     registry.characters.filter((_, j) => j !== i).flatMap((other) => [other.displayName, ...other.aliases]), identity.aliases));
 }
-const errorMessage = (e: unknown) => e instanceof Error ? e.message : String(e);
 interface AiPick { suggestions?: CastSuggestion[]; note: string; }
 function ReaderPanel() {
   const session = useSession(), script = useScript(300), sessionState = useSessionState(), player = usePlayer();
@@ -79,12 +79,13 @@ function ReaderPanel() {
   const [alternative, setAlternative] = useState("");
   const effectiveOptions = modeOptions(options, mode);
   const effectiveScope = mode === "full" || mode === "dialogue" ? "all" : scope;
+  const scopeLocked = mode === "full" || mode === "dialogue" || mode === "compare";
   const [resumeLocation, setResumeLocation] = useState<ReadLocation | null>(null);
   useEffect(() => {
     try { setResumeLocation(JSON.parse(localStorage.getItem(`tableRead.resume:${session.path}`) ?? "null")); }
     catch { setResumeLocation(null); }
   }, [session, sessionState.path, player.revision]);
-  const [status, setStatus] = useState<ReaderStatus | null>(null), [error, setError] = useState("");
+  const [status, setStatus] = useState<ReaderStatus | null>(null), [error, setError] = useState(""), [engineError, setEngineError] = useState(false);
   const [preparing, setPreparing] = useState(false), [casting, setCasting] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [aiProvider, setAiProvider] = useState<ProviderId>("ollama"), [castNote, setCastNote] = useState("");
@@ -92,9 +93,10 @@ function ReaderPanel() {
   const [approvedCloud, setApprovedCloud] = useSetting<string[]>("tableRead.cloudCasting", []);
   const [chosenProvider] = useSetting<string>(AI_SETTINGS.provider, "ollama");
   const [query, setQuery] = useState("");
+  const showError = (message: string, isEngine = false) => { setError(message); setEngineError(Boolean(message) && isEngine); };
   const refresh = async () => {
     try { setStatus(await desktop.invoke<ReaderStatus>(TABLE_READ.status)); }
-    catch (e) { setError(errorMessage(e)); }
+    catch (e) { showError(errorMessage(e), true); }
   };
   useEffect(() => {
     const changed = () => { void refresh(); };
@@ -105,7 +107,7 @@ function ReaderPanel() {
   useEffect(() => {
     void desktop.invoke<AiStatus>(AI_CHANNELS.status).then((ai) => setAiProvider(castingProvider(ai))).catch(() => undefined);
   }, [chosenProvider]);
-  useEffect(() => { setError(""); setQuery(""); setCasting(false); setCastNote(""); setScope("scene"); setAlternative(""); }, [session]);
+  useEffect(() => { showError(""); setQuery(""); setCasting(false); setCastNote(""); setScope("scene"); setAlternative(""); }, [session]);
   // Until the writer picks one, use the first engine that is ready; with none ready, Phonon offers its download.
   const engine: ReadEngine = chosenEngine || (["phonon", "kokoro", "ming", "system"] as const).find((id) => status?.engines.some((e) => e.id === id && e.ready)) || "phonon";
   const selected = status?.engines.find((e) => e.id === engine);
@@ -127,8 +129,8 @@ function ReaderPanel() {
     try {
       const updated = patch.locked === undefined ? binding : { ...binding, locked: patch.locked };
       writeCast(session, { characters: [storedCharacter(updated, patch.voices ?? binding.voices)] });
-      setError("");
-    } catch (e) { setError(errorMessage(e)); }
+      showError("");
+    } catch (e) { showError(errorMessage(e)); }
   };
   const chooseVoice = (binding: CastBinding, voice: string) => {
     player.stop();
@@ -136,8 +138,8 @@ function ReaderPanel() {
   };
   const chooseNarrator = (voice: string) => {
     player.stop();
-    try { writeCast(session, { narrator: { [engine]: voice } }); setError(""); }
-    catch (e) { setError(errorMessage(e)); }
+    try { writeCast(session, { narrator: { [engine]: voice } }); showError(""); }
+    catch (e) { showError(errorMessage(e)); }
   };
   const automaticPool = () => {
     // Locked roles keep their voice inside assignEnsemble; this pool is only what automatic casting may pick.
@@ -210,8 +212,8 @@ function ReaderPanel() {
         ...(now.narrator[engine] ? {} : { narrator: { [engine]: cast.narrator[engine] ?? "" } }),
         characters: latest.cast.filter((c) => !c.locked && assignment[c.id]).map((c) => storedCharacter(c, { [engine]: assignment[c.id]! })),
       });
-      setError("");
-    } catch (e) { setError(errorMessage(e)); }
+      showError("");
+    } catch (e) { showError(errorMessage(e)); }
   };
   const recast = (binding: CastBinding) => {
     if (!selected) return;
@@ -232,7 +234,7 @@ function ReaderPanel() {
   };
   const read = (resume = false, originalTake = false) => {
     try {
-      setError(""); app.flushPending();
+      showError(""); app.flushPending();
       const source = session.script();
       let cues = scopedRead(source, effectiveOptions, resume ? "all" : effectiveScope);
       if (mode === "compare") {
@@ -241,7 +243,7 @@ function ReaderPanel() {
         if (!record || !anchor) throw new Error("Choose an attached dialogue alternative.");
         cues = compareTake(source, anchor.paragraphId, originalTake ? source.paragraphs.find((p) => p.id === anchor.paragraphId)!.runs.filter((r) => !r.note).map((r) => r.text).join("") : record.text, effectiveOptions);
       }
-      if (!selected?.ready) throw new Error("Load the selected engine before starting.");
+      if (!selected?.ready) { showError("Load the selected engine before starting.", true); return; }
       const castSource = castForScript(source, readStoredCast(session.doc));
       const resolved = fillCast(castSource.state, engine, selected.voices, false, castGenders(source, castSource.registry), accent);
       currentEngine = engine; currentVoices = voiceMap(resolved, engine);
@@ -255,7 +257,7 @@ function ReaderPanel() {
       if (index < 0) throw new Error("The saved passage was removed. Choose a scene to restart.");
       player.sourceRevision = readRevision(cues); player.sessionId = crypto.randomUUID();
       player.play(cues, index);
-    } catch (e) { setError(errorMessage(e)); }
+    } catch (e) { showError(errorMessage(e)); }
   };
   const openSetup = () => { player.stop(); app.openModal("workspace.settings", { section: "localFeatures" }); };
   const pack = playbackPack(status?.models ?? [], engine, status?.memoryGB);
@@ -263,9 +265,9 @@ function ReaderPanel() {
     if (engine !== "system" && !pack?.installed) { openSetup(); return; }
     const warning = pack && memoryWarning(pack, status?.memoryGB);
     if (warning && await messageBox({ type: "warning", message: "Load with less memory?", detail: warning, buttons: ["Load anyway", "Cancel"], defaultId: 1, cancelId: 1 }) !== 0) return;
-    setError(""); player.stop(); setPreparing(true);
+    showError(""); player.stop(); setPreparing(true);
     try { setStatus(await desktop.invoke<ReaderStatus>(TABLE_READ.prepare, engine, true, warning ? pack?.id : undefined, true)); }
-    catch (e) { await refresh(); setError(errorMessage(e)); }
+    catch (e) { await refresh(); showError(errorMessage(e), true); }
     finally { setPreparing(false); }
   };
   const exportCast = async () => {
@@ -283,39 +285,40 @@ function ReaderPanel() {
     writeCastState(original, currentCast(original.script(), raw));
   };
   const mergeAlias = (suggestion: AliasSuggestion) => {
-    try { mergeStoredCharacters(session, suggestion.aliasCharacterId, suggestion.characterId, storedCharacters(cast)); setError(""); }
-    catch (e) { setError(errorMessage(e)); }
+    try { mergeStoredCharacters(session, suggestion.aliasCharacterId, suggestion.characterId, storedCharacters(cast)); showError(""); }
+    catch (e) { showError(errorMessage(e)); }
   };
   const differentAlias = (suggestion: AliasSuggestion) => {
-    try { ignoreAlias(session, suggestion.characterId, suggestion.name); setError(""); }
-    catch (e) { setError(errorMessage(e)); }
+    try { ignoreAlias(session, suggestion.characterId, suggestion.name); showError(""); }
+    catch (e) { showError(errorMessage(e)); }
   };
-  const handle = (fn: () => Promise<unknown>) => { void fn().catch((e) => setError(errorMessage(e))); };
+  const handle = (fn: () => Promise<unknown>) => { void fn().catch((e) => showError(errorMessage(e))); };
+  const isEngineError = engineError && Boolean(error);
   const visibleCast = cast.cast.filter((c) => [c.name, ...c.aliases].some((name) => name.toLowerCase().includes(query.toLowerCase())));
   const counts = new Map<string, number>(); for (const c of cast.cast) { const v = c.voices[engine]; if (v) counts.set(v, (counts.get(v) ?? 0) + 1); }
   const cue = player.cues[player.index];
   return <section className="table-reader" aria-label="Table read">
     <fieldset className="reader-primary-controls" disabled={exporting}>
     <div className="reader-heading panel-header"><h2>Table read</h2></div>
-    <label className="field"><span>Voice engine</span><select aria-label="Voice engine" value={engine} disabled={preparing} onChange={(e) => { player.stop(); setEngine(e.target.value as ReadEngine); setError(""); }}>
+    <label className="field"><span>Voice engine</span><select aria-label="Voice engine" value={engine} disabled={preparing} onChange={(e) => { player.stop(); setEngine(e.target.value as ReadEngine); showError(""); }}>
       {(status?.engines ?? [{ id: "phonon", tier: "Quick Read", label: "Phonon 31m" }, { id: "ming", tier: "Local presets", label: "Ming 3.0" }, { id: "system", tier: "Built in", label: "Apple Premium voices" }]).map((e) => <option key={e.id} value={e.id}>{e.tier} · {e.label}</option>)}
     </select></label>
     <p className="reader-note">{selected?.note ?? "Checking local voice engines…"}</p>
-    {selected && !selected.ready && <button className="button primary" disabled={!selected.available || preparing} onClick={() => void prepare()}>{preparing ? "Loading…" : pack?.installed ? "Load voice engine" : "Set up voice packs…"}</button>}
-    {preparing && <button className="button" onClick={() => { player.stop(); void desktop.invoke(TABLE_READ.cancel).catch((e) => setError(errorMessage(e))); }}>Cancel loading</button>}
+    {selected && !selected.ready && <button className="button primary" disabled={!selected.available || preparing} onClick={() => void prepare()}>{preparing ? "Loading…" : engine === "system" ? "Check for installed voices" : pack?.installed ? "Load voice engine" : "Set up voice packs…"}</button>}
+    {preparing && <button className="button" onClick={() => { player.stop(); void desktop.invoke(TABLE_READ.cancel).catch((e) => showError(errorMessage(e), true)); }}>Cancel loading</button>}
     <button className="button" disabled={preparing || player.active} onClick={openSetup}>Manage voice packs…</button>
     {engine === "ming" && <p className="reader-note">Free optional local tier, not a subscription. Three documented English presets in this release. Larger casts may share voices; Phonon and Kokoro have more English voices. Custom voice cloning is not included yet.</p>}
     <label className="field"><span>Mode</span><select aria-label="Listening mode" disabled={player.active} value={mode} onChange={(e) => {
       setMode(e.target.value as ListeningMode); player.setRehearsalSpeaker("");
     }}>
       <option value="full">Full script</option><option value="dialogue">Dialogue only</option>
-      <option value="range">Scene or selection</option><option value="rehearsal">Rehearsal</option><option value="compare">Compare takes</option>
+      <option value="range">Scene or selection</option><option value="compare">Compare takes</option>
     </select></label>
     {mode === "compare" && <><label className="field"><span>Alternate line</span><select aria-label="Alternate line" value={alternative} onChange={(e) => setAlternative(e.target.value)}>
       <option value="">Choose an alternative</option>{records(session.doc, "alternative").map((r) => <option key={r.id} value={r.id}>{r.title || r.text.slice(0, 70)}</option>)}
     </select></label><button className="button" disabled={!selected?.ready || player.active} onClick={() => read(false, true)}>Hear original line</button><button className="button" onClick={() => app.togglePanel("rewrite", true)}>Review alternatives…</button></>}
     {resumeLocation && <button className="button" disabled={player.active || !selected?.ready} onClick={() => read(true)}>Resume saved passage</button>}
-    <div className="reader-range"><label className="field"><span>Read</span><select aria-label="Reading range" disabled={player.active} value={scope} onChange={(e) => setScope(e.target.value)}><option value="scene">Current scene</option><option value="all">Whole script</option><option value="caret">From current paragraph</option><option value="selection">Selected paragraphs</option>{scenesOf(script.paragraphs).map((scene) => <option key={scene.sceneId} value={`scene:${scene.sceneId}`}>{scene.heading}</option>)}</select></label></div>
+    <div className="reader-range"><label className="field"><span>Read</span><select aria-label="Reading range" disabled={player.active || scopeLocked} value={mode === "full" || mode === "dialogue" ? "all" : scope} onChange={(e) => setScope(e.target.value)}><option value="scene">Current scene</option><option value="all">Whole script</option><option value="caret">From current paragraph</option><option value="selection">Selected paragraphs</option>{scenesOf(script.paragraphs).map((scene) => <option key={scene.sceneId} value={`scene:${scene.sceneId}`}>{scene.heading}</option>)}</select></label>{scopeLocked && <p className="reader-note">{mode === "compare" ? "Reads the chosen alternate line." : "Reads the whole script."}</p>}</div>
     <div className="reader-transport" role="group" aria-label="Playback">
       <button className="button" aria-label="Previous speech" disabled={!player.active || preparing} onClick={() => player.next(-1)}>‹</button>
       <button className="button primary" disabled={!selected?.ready || preparing} onClick={() => player.state === "playing" || player.state === "loading" ? player.pause() : player.state === "paused" ? player.resume() : read()}>{player.state === "paused" ? "Resume" : player.active ? "Pause" : "Play"}</button>
@@ -337,7 +340,7 @@ function ReaderPanel() {
       <label><input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)}/>Follow the spoken passage</label>
       <p className="reader-note">Selected paragraphs are read in full. Editing leaves the captured reading playing. Apply updated text explicitly after the current speech; unchanged speech stays cached.</p>
     </div></details>
-    {(error || player.error) && <div className="reader-error" role="alert">{error || player.error}<button className="button" onClick={() => { setError(""); player.stop(); void refresh(); }}>Retry setup</button></div>}
+    {(error || player.error) && <div className="reader-error" role="alert">{error || player.error}<button className="button" onClick={() => { showError(""); player.stop(); if (isEngineError) void refresh(); }}>{isEngineError ? "Retry setup" : "Dismiss"}</button></div>}
     <div className="reader-cast-head"><h3>Cast <span>{cast.cast.length}</span></h3><button className="button" disabled={controlsDisabled} onClick={() => void assignAll()}>{casting ? `Casting with ${castingLabel(aiProvider)}…` : "Assign distinct voices"}</button></div>
     {accents.length > 1 && <label className="reader-accent">Accent <select aria-label="Accent for automatic casting" value={accent ?? "any"} disabled={controlsDisabled} onChange={(e) => setAccentChoice(e.target.value)}>
       {accents.map((language) => <option key={language} value={language}>{accentName(language)}</option>)}<option value="any">Any accent</option></select></label>}

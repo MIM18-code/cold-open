@@ -6,6 +6,7 @@ import { type Finding, type FindingKind, type Paragraph, FINDING_KINDS, plainTex
 import { AI_SETTINGS, type AiStatus } from "../../../shared/channels/ai.ts";
 import { AI_CHANNELS } from "../../../shared/channels/ai.ts";
 import type { App } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import { desktop } from "../../core/platform.ts";
 import { runAi, type AiRun } from "../assistant/client.ts";
@@ -426,7 +427,7 @@ export class ProofreadStore {
       this.setAi({ running: false, kept: kept.length });
     } catch (error) {
       if (token !== this.aiToken) return;
-      this.setAi({ running: false, setupRequired: needsAiSetup(error), error: error instanceof Error ? error.message : String(error) });
+      this.setAi({ running: false, setupRequired: needsAiSetup(error), error: errorMessage(error) });
     } finally {
       if (token === this.aiToken) this.aiRun = null;
     }

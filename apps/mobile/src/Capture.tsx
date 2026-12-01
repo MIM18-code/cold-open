@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
-import { AppState, KeyboardAvoidingView, PanResponder, Pressable, TextInput, View } from "react-native";
+import { AppState, KeyboardAvoidingView, Linking, PanResponder, Pressable, TextInput, View } from "react-native";
 import type { Capture as Draft, Passage } from "./store";
 import { useSpeech } from "./useSpeech";
 import { Action, Bar, c, Caption, errorText, Label, NavBar, Symbol } from "./ui";
@@ -31,7 +31,7 @@ export function Capture({ initial, script, ended, waiting, keep, save, reader, r
   const prefix = useRef("");
   const mic = useSpeech(() => { prefix.current = state.current.text.trimEnd(); },
     spoken => update({ row: state.current.row, text: [prefix.current, spoken].filter(Boolean).join(prefix.current.endsWith("\n") ? "" : " ") }));
-  const { phase } = mic, error = saveError || mic.error;
+  const { phase } = mic;
   function commit() {
     const { text, row } = state.current;
     if (!text.trim()) return;
@@ -66,8 +66,8 @@ export function Capture({ initial, script, ended, waiting, keep, save, reader, r
     <NavBar title="Note" leading={<Action label={readerLabel} icon="doc.text" press={reader} />}
       trailing={<Action label="Save" disabled={!text.trim() || phase !== "idle"} press={commit} />} />
     <View style={{ flex: 1, padding: 20, gap: 12 }}>
-      <Caption>{script ? `For “${script}”` : ended ? "This pairing ended. Notes wait on this iPhone until you pair again."
-        : "No Mac paired yet. Notes wait on this iPhone."}</Caption>
+      <Caption>{script ? `For “${script}”` : ended ? "This pairing ended. Tap Script to pair again, or keep taking notes here."
+        : "No Mac paired yet. Tap Pair to connect, or keep taking notes here."}</Caption>
       {row && <View style={{ flexDirection: "row", alignItems: "center", gap: 8, borderLeftWidth: 2, borderColor: c.accent, paddingLeft: 12 }}>
         <View style={{ flex: 1 }}>
           <Caption>{row.scene ? `${row.scene} · attached passage` : "Attached passage"}</Caption>
@@ -80,7 +80,11 @@ export function Capture({ initial, script, ended, waiting, keep, save, reader, r
         placeholder="Type or dictate a note…" scrollEnabled
         style={{ flex: 1, textAlignVertical: "top", fontSize: 20, color: c.ink }} />
       {saved ? <Label accessibilityRole="alert" style={{ color: c.green }}>{saved}</Label> : null}
-      {error ? <Label accessibilityRole="alert" style={{ color: c.danger }}>{error}</Label> : null}
+      {saveError ? <Label accessibilityRole="alert" style={{ color: c.danger }}>{saveError}</Label> : null}
+      {mic.error ? <View style={{ gap: 8 }}>
+        <Label accessibilityRole="alert" style={{ color: c.danger }}>{mic.error}</Label>
+        {/Allow Microphone/i.test(mic.error) && <Action label="Open Settings" press={() => void Linking.openSettings()} />}
+      </View> : null}
       {waiting > 0 && <Caption>{waiting === 1 ? "1 note is" : `${waiting} notes are`} waiting for your Mac.</Caption>}
     </View>
     <Bar><View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", padding: 10,

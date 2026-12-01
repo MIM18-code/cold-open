@@ -1,10 +1,12 @@
 import { plainText } from "@screenplay/engine";
 import { useMemo, useState } from "react";
 import { app, type Feature, type ModalProps } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import type { Selection } from "../../core/editor-bridge.ts";
 import { desktop, isDesktop } from "../../core/platform.ts";
 import { inOtherTextField } from "../../core/keyboard.ts";
+import { ELEMENT_LABELS } from "../editor/rules.ts";
 import { applyPaste, pageFurniture, preparePaste, screenplayPaste, type PasteMode } from "./model.ts";
 interface Captured {
     session: DocumentSession;
@@ -44,7 +46,7 @@ function PasteReview({ props, close }: ModalProps<Captured>) {
                 app.editor?.revealParagraph(ids.at(-1)!, { select: false });
         }
         catch (e) {
-            setError(String(e));
+            setError(errorMessage(e));
         }
     };
     return <div className="roadmap-dialog"><p>Preview before insertion. No lines are discarded automatically. One Undo restores the original draft.</p>
@@ -52,14 +54,13 @@ function PasteReview({ props, close }: ModalProps<Captured>) {
     <label className="field"><span>Clipboard text</span><textarea aria-label="Paste source" rows={8} maxLength={500000} value={text} onChange={(e) => { setText(e.target.value); setRemoved(new Set()); }}/></label>
     <details><summary>Review possible PDF page furniture ({candidates.length})</summary><p>These are guesses, including continuation labels that may be intentional. Check only the exact lines to remove.</p>{candidates.map((c) => <label className="roadmap-check" key={c.line}><input type="checkbox" checked={removed.has(c.line)} onChange={() => setRemoved((old) => { const next = new Set(old); next.has(c.line) ? next.delete(c.line) : next.add(c.line); return next; })}/>{c.reason} · line {c.line + 1}: {c.text || "[blank]"}</label>)}</details>
     <label><input type="checkbox" checked={unwrap} onChange={(e) => setUnwrap(e.target.checked)}/>Join indented lowercase continuation lines (review below)</label>
-    <div aria-label="Paste preview" className="roadmap-preview">{mode === "plain" ? <pre>{result}</pre> : paragraphs.slice(0, 200).map((p, i) => <p key={i}><small>{p.type}</small> {plainText(p.runs)}</p>)}</div>
+    <div aria-label="Paste preview" className="roadmap-preview">{mode === "plain" ? <pre>{result}</pre> : paragraphs.slice(0, 200).map((p, i) => <p key={i}><small>{ELEMENT_LABELS[p.type]}</small> {plainText(p.runs)}</p>)}</div>
     <p>{removed.size} lines selected for removal. {mode === "screenplay" ? `${paragraphs.length} elements; first 200 shown.` : "Literal line breaks preserved inside the current element."}</p>
     {error && <p role="alert">{error}</p>}<div className="modal-actions"><button className="button" onClick={close}>Cancel</button><button className="button primary" onClick={apply}>Paste reviewed text</button></div>
   </div>;
 }
 const feature: Feature = { id: "smart-paste", modals: [{ id: "paste.review", title: "Smart Paste / PDF text cleanup", width: 850, component: PasteReview }], commands: [
         { id: "paste.plain", label: "Paste Literal Text", menu: "Edit", group: "paste-modes", enabled: () => !!app.editor && !app.session.readOnly && !inOtherTextField(), run: () => open("plain", false) },
-        { id: "paste.screenplay", label: "Paste Screenplay with Preview…", menu: "Edit", group: "paste-modes", enabled: () => !!app.editor && !app.session.readOnly && !inOtherTextField(), run: () => open("screenplay", true) },
         { id: "paste.smart", label: "Smart Paste / Clean PDF Text…", menu: "Edit", group: "paste-modes", accelerator: "CmdOrCtrl+Alt+Shift+V", enabled: () => !!app.editor && !app.session.readOnly && !inOtherTextField(), run: () => open("screenplay", true) },
     ] };
 export default feature;

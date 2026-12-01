@@ -21,9 +21,10 @@ import { isScreenplayFile, reopenable, SCREENPLAY_EXTENSIONS } from "./recent-fi
 import { attachDocumentTab, performTabAction } from "./native-tabs.ts";
 import { registerSystemAccent } from "./system-accent.ts";
 import { registerServices } from "./services/index.ts";
+import { resetRecoveryOffer } from "./services/files.ts";
 import { openTakesFile } from "./services/phone.ts";
 import { isTakesFileName } from "./phone/takes.ts";
-import { isWebUrl, menuCommands } from "./page-input.ts";
+import { isWebUrl, menuCommands, orderMenuSections } from "./page-input.ts";
 import { realLocation } from "./safe-fs.ts";
 import { legacyUserDataPath } from "./user-data.ts";
 import { windowBackground } from "./window-theme.ts";
@@ -175,8 +176,13 @@ function createWindow(path?: string, mode: WindowMode = "open", tabParent?: Brow
     // A gone renderer cannot answer a close request or receive messages.
     ready.delete(id); closing.delete(id);
     if (details.reason !== "clean-exit" && !window.isDestroyed()) {
-      void dialog.showMessageBox(window, { type: "error", message: "This window stopped working.", detail: "Your last autosave is kept and offered when you reopen the app.", buttons: ["Reload"] })
-        .then(() => !window.isDestroyed() && window.reload());
+      resetRecoveryOffer();
+      void dialog.showMessageBox(window, {
+        type: "error",
+        message: "This window stopped working.",
+        detail: "Your last recovery copy is kept. Click Reload to reopen this window and choose whether to recover unsaved work.",
+        buttons: ["Reload"],
+      }).then(() => !window.isDestroyed() && window.reload());
     }
   });
   window.webContents.on("did-fail-load", (_event, code, description, url) => console.error(`Window ${id} failed to load ${url}: ${description} (${code})`));
@@ -237,40 +243,79 @@ function rebuildMenu(): void {
     const window = BrowserWindow.getFocusedWindow();
     if (window) ctx.send(window, CHANNELS.runCommand, command.id);
   };
-  const itemsFor = (menu: string): MenuItemConstructorOptions[] => {
+  const toItem = (command: MenuCommand): MenuItemConstructorOptions => ({
+    label: command.label,
+    click: run(command),
+    enabled: command.enabled ?? true,
+    ...(command.accelerator ? { accelerator: command.accelerator } : {}),
+    ...(command.checked !== undefined ? { type: "checkbox" as const, checked: command.checked } : {}),
+  });
+  const joinSections = (sections: MenuItemConstructorOptions[][]): MenuItemConstructorOptions[] => {
     const items: MenuItemConstructorOptions[] = [];
-    let group: string | undefined;
-    for (const command of list.filter((c) => c.menu === menu)) {
-      if (items.length && command.group !== group) items.push({ type: "separator" });
-      group = command.group;
-      items.push({
-        label: command.label,
-        click: run(command),
-        enabled: command.enabled ?? true,
-        ...(command.accelerator ? { accelerator: command.accelerator } : {}),
-        ...(command.checked !== undefined ? { type: "checkbox" as const, checked: command.checked } : {}),
-      });
+    for (const section of sections) {
+      if (!section.length) continue;
+      if (items.length) items.push({ type: "separator" });
+      items.push(...section);
     }
     return items;
   };
-  const template: MenuItemConstructorOptions[] = [{ role: "appMenu" }];
+  const settingsCommand = list.find((c) => c.id === "workspace.settings");
+  const appMenu: MenuItemConstructorOptions = process.platform === "darwin" ? {
+    label: app.name,
+    submenu: [
+      { role: "about" },
+      { type: "separator" },
+      {
+        label: settingsCommand?.label ?? "Settings…",
+        ...(settingsCommand ? (settingsCommand.accelerator ? { accelerator: settingsCommand.accelerator } : {}) : { accelerator: "CmdOrCtrl+," }),
+        enabled: settingsCommand ? (settingsCommand.enabled ?? true) : false,
+        click: () => {
+          const window = BrowserWindow.getFocusedWindow();
+          if (window) ctx.send(window, CHANNELS.runCommand, "workspace.settings");
+        },
+      },
+      { type: "separator" },
+      { role: "services" },
+      { type: "separator" },
+      { role: "hide" },
+      { role: "hideOthers" },
+      { role: "unhide" },
+      { type: "separator" },
+      { role: "quit" },
+    ],
+  } : { role: "appMenu" };
+  const template: MenuItemConstructorOptions[] = [appMenu];
   for (const menu of MENUS) {
-    let items = itemsFor(menu);
+    const filtered = list.filter((c) => c.menu === menu && !(process.platform === "darwin" && menu === "Tools" && c.id === "workspace.settings"));
+    const commandSections = orderMenuSections(menu, filtered);
+    const sections: MenuItemConstructorOptions[][] = commandSections.map((section) => section.map(toItem));
     if (menu === "File") {
-      // With no window focused (all closed on macOS), New and Open still work from the main process.
-      const own: MenuItemConstructorOptions[] = list.length ? [] : [
-        { label: "New", accelerator: "CmdOrCtrl+N", click: () => createWindow() },
-        { label: "Open…", accelerator: "CmdOrCtrl+O", click: () => void openWithoutWindow() },
-      ];
-      items = [...own, { label: "New Window", accelerator: "CmdOrCtrl+Shift+N", click: () => createWindow() }, { type: "separator" }, ...items,
-        { type: "separator" }, { role: "close" }];
+      const newWindowItem: MenuItemConstructorOptions = { label: "New Window", accelerator: "CmdOrCtrl+Shift+N", click: () => createWindow() };
+      if (!list.length) {
+        // With no window focused (all closed on macOS), New and Open still work from the main process.
+        sections.unshift([
+          { label: "New", accelerator: "CmdOrCtrl+N", click: () => createWindow() },
+          newWindowItem,
+          { label: "Open…", accelerator: "CmdOrCtrl+O", click: () => void openWithoutWindow() },
+        ]);
+      } else if (sections.length && commandSections[0]?.some((c) => c.group === "new" || c.group === "files" || c.group === "template" || c.group === "open")) {
+        const afterNew = commandSections[0].findIndex((c) => c.id === "file.new");
+        sections[0]!.splice(afterNew >= 0 ? afterNew + 1 : 0, 0, newWindowItem);
+      } else {
+        sections.unshift([newWindowItem]);
+      }
+      sections.push([{ role: "close" }]);
     }
     if (menu === "Edit") {
-      // Undo and Redo come from the editor (they act on the shared document); clipboard items stay native.
-      items = [...items, { type: "separator" }, { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "pasteAndMatchStyle" },
-        { role: "selectAll" }];
+      // Undo and Redo come from the editor (they act on the shared document); clipboard items stay native right after them.
+      const clipboardItems: MenuItemConstructorOptions[] = [
+        { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "pasteAndMatchStyle" }, { role: "selectAll" },
+      ];
+      if (commandSections[0]?.[0]?.group === "undo") sections.splice(1, 0, clipboardItems);
+      else sections.unshift(clipboardItems);
     }
-    if (menu === "View") items = [...items, { type: "separator" }, { role: "togglefullscreen" }, { role: "toggleDevTools" }];
+    if (menu === "View") sections.push([{ role: "togglefullscreen" }, { role: "toggleDevTools" }]);
+    const items = joinSections(sections);
     if (items.length) template.push({ label: menu, submenu: items });
   }
   template.push(process.platform === "darwin" ? {

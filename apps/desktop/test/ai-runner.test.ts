@@ -163,7 +163,7 @@ test("a model chosen in Settings wins, and the tier picks Anthropic's model", as
 
 test("a provider without a key refuses to start", async () => {
   const { runner } = runnerWith({ "ai.provider": "openai" }, async () => new Response("{}"));
-  await assert.rejects(runner.start("w1", request(), () => undefined), /No API key is set for openai/);
+  await assert.rejects(runner.start("w1", request(), () => undefined), /No API key is set for OpenAI \(API key\)/);
 });
 
 test("provider errors arrive as an error event", async () => {

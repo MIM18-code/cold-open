@@ -163,7 +163,7 @@ export function AssistantPanel() {
           </div>
         ) : null}
         <textarea
-          aria-label="Ask about the script" value={text} rows={3} placeholder="Which scenes need the stunt coordinator?"
+          aria-label="Ask about the script" value={text} rows={3} placeholder={backlotPath ? "Which scenes need the stunt coordinator?" : "Ask about a scene, character, or continuity…"}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) (event.preventDefault(), submit());

@@ -61,7 +61,7 @@ export function ProductionPanel() {
     <div className="production-changes-actions"><button className="button" disabled={readOnly} onClick={() => app.openModal("backlot.handoff")}>Review in Backlot…</button></div>
     <p className="empty-note">{baseline ? "Changes since you last sent this script to Backlot." : "Not sent to Backlot yet, so every scene is new."}</p>
     {production?.error && <p role="status" className="empty-note">{production.error}</p>}
-    {production && !production.error && !production.value && <p className="empty-note">Choose a Backlot project to check schedule impacts.</p>}
+    {production && !production.error && !production.value && <p className="empty-note">Choose a Backlot project in Settings &gt; AI, under Production data, to check schedule impacts.</p>}
     {!matchingProject && production?.value && <p className="empty-note">The selected Backlot project differs from the last handoff.</p>}
     <div className="production-changes-list">{changes.scenes.map(change => {
       const scene = change.after ?? change.before!;

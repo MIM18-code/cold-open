@@ -63,9 +63,9 @@ test("pack confirmation, progress, cancel, resume, verification retry and remova
     await pack.getByRole("button", { name: "Confirm download" }).click();
     await expect(pack.getByRole("progressbar")).toHaveAttribute("value", "524288");
     await pack.getByRole("button", { name: "Cancel download" }).click();
-    await expect(pack.getByRole("alert")).toContainText("cancelled");
+    await expect(pack.getByRole("status")).toContainText("cancelled");
     await run.electronApp.evaluate(() => { (globalThis as any).voiceSetupFixture.mode = "fail"; });
-    await pack.getByRole("button", { name: "Retry…", exact: true }).click();
+    await pack.getByRole("button", { name: "Resume install…", exact: true }).click();
     await pack.getByRole("button", { name: "Confirm download" }).click();
     await expect(pack.getByRole("alert")).toContainText("checksum mismatch");
     await expect(pack).toContainText("Incomplete");

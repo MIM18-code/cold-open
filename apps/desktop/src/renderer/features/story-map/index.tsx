@@ -9,6 +9,7 @@ import {
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 
 import { app, type App, type Feature } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import type { EditorBridge } from "../../core/editor-bridge.ts";
 import { useDocVersion, useSession, useSessionState } from "../../core/hooks.ts";
 import type { DocumentSession } from "../../core/session.ts";
@@ -51,7 +52,7 @@ function edit<T>(change: () => T): T | undefined {
   try {
     return app.session.edit(change);
   } catch (error) {
-    app.toast(error instanceof Error ? error.message : String(error), "error");
+    app.toast(errorMessage(error), "error");
     return undefined;
   }
 }

@@ -20,6 +20,7 @@ export interface FindState {
   matchCase: boolean;
   wholeWord: boolean;
   scope: SearchScope;
+  hasSelectionScope: boolean;
   character: string;
   matches: Match[];
   /** Index of the selected match, or -1. */
@@ -32,7 +33,7 @@ type Listener = () => void;
 
 class Find {
   state: FindState = {
-    open: false, replacing: false, query: "", replacement: "", matchCase: false, wholeWord: false, scope: "all", character: "", matches: [], current: -1, focusRequest: 0,
+    open: false, replacing: false, query: "", replacement: "", matchCase: false, wholeWord: false, scope: "all", hasSelectionScope: false, character: "", matches: [], current: -1, focusRequest: 0,
   };
   private context: SearchContext = {};
   private scopeSelection: { start: Y.RelativePosition; end: Y.RelativePosition; fromId: string; toId: string } | null = null;
@@ -53,14 +54,20 @@ class Find {
   show(replacing: boolean): void {
     // The selected text, when there is some in one paragraph, becomes the search.
     const selection = app.editor?.getSelection();
+    let scope = this.state.scope;
+    let hasSelectionScope = this.state.hasSelectionScope;
     if (!this.state.open) {
       const doc = app.session.doc, current = app.editor?.currentParagraphId();
       this.context = { sceneId: scenesOf(doc.paragraphs()).find((s) => !!current && s.paragraphIds.includes(current))?.sceneId };
       this.scopeSelection = null;
-      if (selection && doc.has(selection.anchor.paragraphId) && doc.has(selection.head.paragraphId)) {
+      const hasRange = !!selection && doc.has(selection.anchor.paragraphId) && doc.has(selection.head.paragraphId)
+        && (selection.anchor.paragraphId !== selection.head.paragraphId || selection.anchor.offset !== selection.head.offset);
+      if (hasRange) {
         const ends = [selection.anchor, selection.head].sort((a,b) => doc.bodyIndex(a) - doc.bodyIndex(b));
         this.scopeSelection = { start: Y.createRelativePositionFromTypeIndex(doc.body, doc.bodyIndex(ends[0]!), 1), end: Y.createRelativePositionFromTypeIndex(doc.body, doc.bodyIndex(ends[1]!), -1), fromId: ends[0]!.paragraphId, toId: ends[1]!.paragraphId };
       }
+      hasSelectionScope = !!this.scopeSelection;
+      if (!hasSelectionScope && scope === "selection") scope = "all";
     }
     let query = this.state.query;
     if (selection && selection.anchor.paragraphId === selection.head.paragraphId && selection.anchor.offset !== selection.head.offset) {
@@ -68,7 +75,7 @@ class Find {
       const text = plainText(doc.paragraphs()[doc.indexOf(selection.anchor.paragraphId)]!.runs);
       query = text.slice(Math.min(selection.anchor.offset, selection.head.offset), Math.max(selection.anchor.offset, selection.head.offset));
     }
-    this.set({ open: true, replacing: replacing || this.state.replacing, query, focusRequest: this.state.focusRequest + 1 });
+    this.set({ open: true, replacing: replacing || this.state.replacing, query, scope, hasSelectionScope, focusRequest: this.state.focusRequest + 1 });
     this.follow();
     this.refresh();
   }
@@ -100,7 +107,7 @@ class Find {
     const offSession = app.onSession((next) => {
       off();
       session = next;
-      this.context = {}; this.scopeSelection = null; this.set({ scope: "all", current: -1 });
+      this.context = {}; this.scopeSelection = null; this.set({ scope: "all", hasSelectionScope: false, current: -1 });
       off = watch();
       this.refresh();
     });
@@ -201,7 +208,8 @@ class Find {
     });
     session.undo.stopCapturing();
     this.refresh();
-    app.toast(`Replaced ${matches.length} match${matches.length === 1 ? "" : "es"} ${formatAccelerator("CmdOrCtrl+Z")} undoes it.`, "success");
+    const undo = app.commands.find((c) => c.id === "editor.undo")?.accelerator ?? "CmdOrCtrl+Z";
+    app.toast(`Replaced ${matches.length} match${matches.length === 1 ? "" : "es"}. ${formatAccelerator(undo)} undoes it.`, "success");
     return matches.length;
   }
 }

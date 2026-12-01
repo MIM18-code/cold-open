@@ -4,6 +4,7 @@ import {
   type TakeResult,
 } from "../../../shared/channels/dictation.ts";
 import { app } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { desktop } from "../../core/platform.ts";
 import { MAX_SECONDS, Recorder } from "./capture.ts";
 import { buildTakeContext } from "./context.ts";
@@ -68,10 +69,10 @@ export function currentContext(): TakeContext {
 function microphoneError(error: unknown): string {
   const name = (error as { name?: string }).name;
   if (name === "NotAllowedError" || name === "SecurityError") {
-    return "Screenplay does not have microphone access. Open System Settings > Privacy & Security > Microphone, turn on Screenplay, then try again.";
+    return "Cold Open does not have microphone access. Open System Settings > Privacy & Security > Microphone, turn on Cold Open, then try again.";
   }
   if (name === "NotFoundError" || name === "OverconstrainedError") return "No microphone was found. Connect one and try again.";
-  return error instanceof Error ? error.message : String(error);
+  return errorMessage(error);
 }
 
 export function unresolved(): boolean {
@@ -88,7 +89,7 @@ export async function startRecording(): Promise<void> {
   try {
     delivery = captureDelivery(app.session, app.editor);
   } catch (error) {
-    return app.toast(error instanceof Error ? error.message : String(error), "error");
+    return app.toast(errorMessage(error), "error");
   }
   const session = app.session;
   starting = true;
@@ -176,7 +177,7 @@ export async function processAudio(wav: Uint8Array, extractCommands = true, dire
   try {
     if ((!direct && !retry) || !delivery) delivery = captureDelivery(app.session, app.editor);
   } catch (error) {
-    return app.toast(error instanceof Error ? error.message : String(error), "error");
+    return app.toast(errorMessage(error), "error");
   }
   directDelivery = direct;
   const takeId = ++takeCounter;
@@ -193,7 +194,7 @@ export async function processAudio(wav: Uint8Array, extractCommands = true, dire
   } catch (error) {
     if (takeId !== currentTake) return;
     app.togglePanel(PANEL, true);
-    store.set({ phase: "idle", stage: "", error: error instanceof Error ? error.message : String(error), retryable: true });
+    store.set({ phase: "idle", stage: "", error: errorMessage(error), retryable: true });
   }
 }
 
@@ -211,7 +212,7 @@ export async function formatText(text: string, extractCommands = true): Promise<
   try {
     if (!reformat || !delivery) delivery = captureDelivery(app.session, app.editor);
   } catch (error) {
-    return app.toast(error instanceof Error ? error.message : String(error), "error");
+    return app.toast(errorMessage(error), "error");
   }
   const submittedDraft = text === store.state.draft ? text : undefined;
   const previous = store.state;
@@ -229,7 +230,7 @@ export async function formatText(text: string, extractCommands = true): Promise<
     if (takeId !== currentTake) return;
     store.set({ ...previous, draft: store.state.draft, phase: previous.take ? "review" : "idle", stage: "",
       ...(reformat && previous.take ? { editing: true, editText: text } : {}),
-      error: error instanceof Error ? error.message : String(error) });
+      error: errorMessage(error) });
   }
 }
 
@@ -267,7 +268,7 @@ export function insertTake(): void {
     app.editor?.setSelection(caret);
     app.editor?.focus();
   } catch (error) {
-    return app.toast(error instanceof Error ? error.message : String(error), "error");
+    return app.toast(errorMessage(error), "error");
   }
   app.toast(`Inserted ${take.elements.length} screenplay elements. Undo restores the previous draft.`, "success");
   store.set({ inserted: true });
@@ -337,7 +338,7 @@ export async function prepareEngine(): Promise<PrepareResult | null> {
     store.set({ prepare: { state: "done", message: prepareMessage(result) } });
     return result;
   } catch (error) {
-    store.set({ prepare: { state: "error", message: error instanceof Error ? error.message : String(error) } });
+    store.set({ prepare: { state: "error", message: errorMessage(error) } });
     return null;
   }
 }

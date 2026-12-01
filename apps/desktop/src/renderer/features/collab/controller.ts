@@ -8,6 +8,7 @@ import { Awareness } from "y-protocols/awareness";
 
 import { SYNC, type HostInfo, type JoinHandoff } from "../../../shared/channels/sync.ts";
 import type { App } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import type { EditorBridge } from "../../core/editor-bridge.ts";
 import { desktop, isDesktop, messageBox } from "../../core/platform.ts";
 import { DocumentSession } from "../../core/session.ts";
@@ -115,7 +116,7 @@ export class CollabController {
         if (!join) return;
         if (join.confirm) this.app.openModal("collab.join", { invite: join.invite });
         else return this.join(join.invite);
-      }).catch((error) => this.app.toast(String(error.message ?? error), "error"));
+      }).catch((error) => this.app.toast(errorMessage(error), "error"));
     }
     return () => {
       offSession();

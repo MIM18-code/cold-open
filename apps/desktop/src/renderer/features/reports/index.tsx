@@ -9,6 +9,7 @@ import { PRINT_CHANNELS } from "../../../shared/channels/print.ts";
 import { revealScene } from "../navigator/structure-data.ts";
 import { CHANNELS } from "../../../shared/api.ts";
 import { app, type Feature, type ModalProps } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { useScript, useSession, useSetting, useApp } from "../../core/hooks.ts";
 import { desktop } from "../../core/platform.ts";
 import { useCurrentPagination } from "../print/live.ts";
@@ -171,12 +172,12 @@ function ReportsModal() {
     : tab === "tagsTag" ? project(tagSummaryColumns, tagsByTag(data.tags), (r) => r.number, (r) => r.paragraphId)
     : { columns: ["Metric", "Value"], numeric: [false, false], rows: [...stats.metrics, ...stats.elements].map((cells, i) => ({ id: String(i), target: "", cells, order: cells })) };
   const filtered = table.rows.filter((r) => r.cells.some((v) => String(v).toLocaleLowerCase().includes(query.toLocaleLowerCase())));
-  const title = `${app.session.name} — ${TABS.find((t) => t.id === tab)!.title}`;
+  const title = `${app.session.name}: ${TABS.find((t) => t.id === tab)!.title}`;
   const handle = (fn: () => Promise<unknown>) => {
     app.flushPending(); setError("");
     // Never export rows from a debounced snapshot after a collaborator or a pending field changed it.
     if (app.session.script() !== script) { setError("The script just changed. Let the report refresh, then export again."); return; }
-    void fn().catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    void fn().catch((e) => setError(errorMessage(e)));
   };
   const visibleIndexes = table.columns.map((_,i)=>i).filter(i=>!(hidden[tab]??[]).includes(String(i)));
   const columns = visibleIndexes.map(i=>table.columns[i]!);
@@ -213,9 +214,9 @@ function ReportsModal() {
       {tab === "elements" && <select aria-label="Reported element" value={element} onChange={(e) => setElement(e.target.value as ElementType)}>{Object.entries(ELEMENT_NAMES).map(([type, name]) => <option key={type} value={type}>{name}</option>)}</select>}
       <span>{filtered.length} {filtered.length === 1 ? "entry" : "entries"}</span>
     </div>
-    {tab === "notes" && <p className="reports-explainer">Includes native, Fountain and imported FDX ScriptNotes. Legacy paragraph notes retain source links. Observed FDX ranges follow source edits. Detached or unsupported ranges are identified without guessed page numbers.</p>}
+    {tab === "notes" && <p className="reports-explainer">Includes script notes, Note elements, and Fountain notes. Notes whose text was deleted or couldn't be matched are listed without a page number.</p>}
     {tab === "sceneCast" && <p className="reports-explainer">Speaking presence, not a production day-out-of-days. Silent cast and shoot-day availability require a reviewed production breakdown.</p>}
-    {(tab === "tagsScene" || tab === "tagsTag") && <p className="reports-explainer">Imported and authored FDX tags; no automatic breakdown is inferred. Missing categories are explicitly unresolved. Use Tag Selected Text to author tags and Review Draft in Backlot for the production handoff.</p>}
+    {(tab === "tagsScene" || tab === "tagsTag") && <p className="reports-explainer">Shows breakdown tags from this script. Use Tools &gt; Tag Selected Text… or the Breakdown panel to add tags, and File &gt; Review Draft in Backlot… to send them to Backlot.</p>}
     {tab === "characters" && <p className="reports-explainer">Cast statistics and appearances. Use Dialogue for the character's complete speeches, extensions and parentheticals.</p>}
     {error && <p role="alert">{error}</p>}
     <div className="reports-scroll">
@@ -261,7 +262,7 @@ function SidesModal({ close }: ModalProps) {
       app.toast(`Exported ${chosen.size} scene${chosen.size === 1 ? "" : "s"} to ${path.split("/").pop()}`, "success");
       if (app.ui.modal === opened) close();
     } catch (e) {
-      setError(`Couldn't export the sides: ${e instanceof Error ? e.message : String(e)}`);
+      setError(`Couldn't export the sides: ${errorMessage(e)}`);
     } finally {
       saving.current = false;
       setBusy(false);
@@ -312,7 +313,7 @@ const feature: Feature = {
   status:[{id:"reports.return",order:85,component:ReturnToReport}],
   commands: [
     { id: "reports.open", label: "Reports…", menu: "Tools", group: "reports", run: (a) => { a.flushPending(); a.openModal("reports.main"); } },
-    { id: "reports.sides", label: "Export Sides…", menu: "File", group: "export", run: (a) => a.openModal("reports.sides") },
+    { id: "reports.sides", label: "Export Sides (.fdx / .fountain)…", menu: "File", group: "export", run: (a) => a.openModal("reports.sides") },
   ],
   modals: [
     { id: "reports.main", title: "Reports", width: "wide", component: ReportsModal },

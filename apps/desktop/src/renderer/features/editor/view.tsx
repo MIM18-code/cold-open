@@ -7,7 +7,7 @@ import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useS
 import { app } from "../../core/app.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import type { Selection } from "../../core/editor-bridge.ts";
-import { useDocVersion, useEditor, useSession, useSessionState, useSetting } from "../../core/hooks.ts";
+import { useApp, useDocVersion, useEditor, useSession, useSessionState, useSetting } from "../../core/hooks.ts";
 import { PageRoomContext } from "../../shell/PageRoomContext.ts";
 import { fitPageZoom, readablePageRoom } from "../../shell/page-room.ts";
 import { formatAccelerator } from "../../shell/Shell.tsx";
@@ -186,13 +186,17 @@ function FirstRunHint() {
 
 function EmptyScriptHint({ onTyped }: { onTyped(): void }) {
   const empty = useEmptyScript();
+  const formatShortcut = useApp((a) => {
+    const command = a.commands.find((c) => c.id === "draftFormat.run");
+    return command ? (command.accelerator ?? "") : "CmdOrCtrl+Shift+Enter";
+  });
   useEffect(() => {
     if (!empty) onTyped();
   }, [empty, onTyped]);
   if (!empty) return null;
   return (
     <section className="editor-welcome" aria-label="Start writing">
-      <div><h2>Start on the page.</h2><p>Type a scene heading below, or bring in a draft.</p><p>Dictating rough text? Select it and use <kbd>⌘⇧Return</kbd> to Format Draft.</p></div>
+      <div><h2>Start on the page.</h2><p>Type a scene heading below, or bring in a draft.</p><p>Dictating rough text? Select it and {formatShortcut ? <>use <kbd>{formatAccelerator(formatShortcut)}</kbd> to Format Draft.</> : "choose Format Draft in the toolbar."}</p></div>
       <div className="editor-welcome-actions"><button className="button" onClick={() => void app.runCommand("file.open")}>Open script…</button><button className="button" onClick={() => void app.runCommand("workspace.recentPinned")}>Recent / Pinned</button></div>
     </section>
   );
@@ -264,7 +268,7 @@ function FindBar() {
       </div>
       <div className="editor-find-row">
         <label>Search in <select aria-label="Search scope" value={state.scope} onChange={(e) => find.update({ scope: e.target.value as SearchScope })}>
-          <option value="all">Whole script</option><option value="scene">Scene where search opened</option><option value="selection">Original selection</option><option value="character">One character's dialogue</option><option value="dialogue">All dialogue</option><option value="action">Action only</option>
+          <option value="all">Whole script</option><option value="scene">Scene where search opened</option><option value="selection" disabled={!state.hasSelectionScope}>Original selection{state.hasSelectionScope ? "" : " (no text selected)"}</option><option value="character">One character's dialogue</option><option value="dialogue">All dialogue</option><option value="action">Action only</option>
         </select></label>
         {state.scope === "character" && <input aria-label="Search character" placeholder="Character name" value={state.character} onChange={(e) => find.update({ character: e.target.value })}/>}
         <small>Scope stays pinned while you move between matches.</small>
@@ -275,7 +279,7 @@ function FindBar() {
             onChange={(event) => find.update({ replacement: event.target.value })} onKeyDown={(event) => keys(event, () => find.replace())} />
           <button className="button" disabled={!count} onClick={() => find.replace()}>Replace</button>
           <button className="button" disabled={!count} onClick={() => find.replaceAll()}>Replace All</button>
-          <details className="replace-preview"><summary>Preview {count} replacements</summary><ul>{state.matches.slice(0,40).map((match,i) => <li key={`${match.paragraphId}:${match.from}:${i}`}>{app.session.doc.has(match.paragraphId) ? plainText(app.session.doc.paragraph(match.paragraphId).runs).slice(Math.max(0,match.from-35),match.to+35) : "Source removed"} → {state.replacement}</li>)}</ul>{count > 40 && <p>Showing the first 40 of {count}; Replace All applies to every current match.</p>}</details>
+          <details className="replace-preview"><summary>Preview {count} replacement{count === 1 ? "" : "s"}</summary><ul>{state.matches.slice(0,40).map((match,i) => <li key={`${match.paragraphId}:${match.from}:${i}`}>{app.session.doc.has(match.paragraphId) ? plainText(app.session.doc.paragraph(match.paragraphId).runs).slice(Math.max(0,match.from-35),match.to+35) : "Source removed"} → {state.replacement === "" ? "(delete)" : state.replacement}</li>)}</ul>{count > 40 && <p>Showing the first 40 of {count}; Replace All applies to every current match.</p>}</details>
         </div>
       ) : null}
     </div>

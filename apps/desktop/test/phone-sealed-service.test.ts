@@ -133,16 +133,52 @@ test("a one-off home pairing offers the Safari link only when asked, and says it
   assert.equal(plain.url, "");
   assert.equal(JSON.parse(plain.pairing).v, 3);
   assert.match(f.dialogs.at(-1)!, /The link is encrypted\./);
+  assert.match(f.dialogs.at(-1)!, /Stop sharing revokes the link\./);
+  assert.match(f.dialogs.at(-1)!, /Writing, dictation and scene suggestions wait in the Review inbox/);
   assert.doesNotMatch(f.dialogs.at(-1)!, /Safari/);
   await f.call("phone:stop");
   const both = await f.call("phone:start", address, snapshot, f.key, false, true) as { pairing: string; url: string };
   assert.match(both.url, /^http:\/\/[\d.]+:\d+\/#[\w-]{43}$/);
   assert.notEqual(new URL(both.url).hash.slice(1), JSON.parse(both.pairing).secret);
   assert.match(f.dialogs.at(-1)!, /The Safari link is not/);
+  assert.match(f.dialogs.at(-1)!, /Stop sharing revokes both links\./);
   const status = await f.status();
   assert.equal(status.url, both.url);
   assert.equal(status.urlEncrypted, false);
   await f.call("phone:stop");
+});
+
+test("socket errors map EADDRINUSE and EADDRNOTAVAIL to plain text, and clear-old-inboxes names every item type", async t => {
+  const address = lanAddresses()[0]?.address;
+  if (!address) { t.skip("Requires a private LAN interface"); return; }
+  // Without remembered devices: EADDRINUSE mentions quitting the other app or changing the port.
+  const fresh = await fixture(t);
+  t.mock.method(PhoneHost.prototype, "start", async () => {
+    throw Object.assign(new Error("listen EADDRINUSE: address already in use"), { code: "EADDRINUSE" });
+  });
+  await assert.rejects(fresh.call("phone:start", address, snapshot, fresh.key, true),
+    (e: unknown) => e instanceof Error && /Quit the other app using port 4456/.test(e.message)
+      && /Remembered phone port/.test(e.message) && !/EADDRINUSE/.test(e.message));
+  // With a remembered device on another address: EADDRINUSE tells the writer to quit the other app without suggesting port change.
+  const otherAddress = address === "192.168.1.20" ? "192.168.1.21" : "192.168.1.20";
+  const existing = await fixture(t, async (devices, key) => { await devices.create(key, otherAddress); await devices.flush(); });
+  t.mock.method(PhoneHost.prototype, "start", async () => {
+    throw Object.assign(new Error("listen EADDRINUSE: address already in use"), { code: "EADDRINUSE" });
+  });
+  await assert.rejects(existing.call("phone:start", address, snapshot, existing.key, true),
+    (e: unknown) => e instanceof Error && /Quit the other app using port 4456/.test(e.message)
+      && !/Remembered phone port/.test(e.message));
+  // EADDRNOTAVAIL maps to plain Wi-Fi guidance.
+  t.mock.method(PhoneHost.prototype, "start", async () => {
+    throw Object.assign(new Error("listen EADDRNOTAVAIL"), { code: "EADDRNOTAVAIL" });
+  });
+  await assert.rejects(existing.call("phone:start", address, snapshot, existing.key, true),
+    (e: unknown) => e instanceof Error && /Wi-Fi address changed/.test(e.message) && !/EADDRNOTAVAIL/.test(e.message));
+  // Clear-old-inboxes names drafts, dictation, scene suggestions, notes and bookmarks.
+  await fresh.call("phone:clear-old-inboxes", fresh.key);
+  const detail = fresh.dialogs.at(-1)!;
+  for (const kind of ["drafts", "dictation", "scene suggestions", "notes", "bookmarks"])
+    assert.ok(detail.includes(kind), `clear-old-inboxes dialog mentions ${kind}`);
 });
 
 // Item numbers below refer to the phone audit of November 2026.

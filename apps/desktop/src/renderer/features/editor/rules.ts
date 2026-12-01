@@ -116,7 +116,7 @@ export const SCENE_PREFIXES = ["INT. ", "EXT. ", "INT./EXT. ", "I/E "];
 export const SCENE_TIMES = ["DAY", "NIGHT", "CONTINUOUS", "LATER", "MORNING", "EVENING", "MOMENTS LATER", "SAME"];
 export const TRANSITIONS = ["CUT TO:", "DISSOLVE TO:", "SMASH CUT TO:", "MATCH CUT TO:", "FADE OUT.", "FADE TO BLACK.", "FADE IN:"];
 export const EXTENSIONS = ["(V.O.)", "(O.S.)", "(O.C.)", "(CONT'D)"];
-const PREFIX = /^(INT\.\/EXT\.|EXT\.\/INT\.|I\/E\.?|INT\.|EXT\.|EST\.)\s+/i;
+export const SCENE_HEADING_PREFIX = /^(INT\.\/EXT\.|EXT\.\/INT\.|I\/E\.?|INT\.|EXT\.|EST\.)\s+/i;
 
 /** A SmartType popup: replace text[from, to) with the chosen item. */
 export interface Suggestions {
@@ -137,7 +137,7 @@ export function characterNames(paragraphs: readonly Paragraph[]): string[] {
 }
 
 function headingParts(text: string): { prefix: string; location: string; time: string | null } | null {
-  const match = PREFIX.exec(text);
+  const match = SCENE_HEADING_PREFIX.exec(text);
   if (!match) return null;
   const rest = text.slice(match[0].length);
   const dash = rest.lastIndexOf(" - ");

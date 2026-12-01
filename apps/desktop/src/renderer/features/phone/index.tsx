@@ -1,4 +1,4 @@
-import { plainText, tagDefinitions, productionChanges, revisionState, compileReadPlan, DEFAULT_READ_OPTIONS, NARRATOR, type Paragraph } from "@screenplay/engine";
+import { plainText, tagDefinitions, productionChanges, revisionState, compileReadPlan, DEFAULT_READ_OPTIONS, FDX_STYLE_NAMES, NARRATOR, type ElementType, type Paragraph } from "@screenplay/engine";
 import { QRCodeSVG } from "qrcode.react";
 import type { Invite } from "@screenplay/relay/protocol";
 import { collab } from "../collab/index.tsx";
@@ -7,6 +7,7 @@ import { DICTATION, type TakeResult, type ProposedElement } from "../../../share
 import { publishToPhone } from "./publisher.ts";
 import { useEffect, useRef, useState } from "react";
 import { app, type Feature } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { desktop, messageBox } from "../../core/platform.ts";
 import { useSession, useSessionState, useDocVersion } from "../../core/hooks.ts";
 import { createRecord } from "../rewrite/records.ts";
@@ -50,6 +51,7 @@ const pathKey = (path: string) => desktop.invoke<string>("phone:path-key", path)
 const moveInbox = (from: string, to: string) => desktop.invoke("phone:move-inbox", from, to);
 const claimKey = (key: string) => desktop.invoke<string>("phone:claim-key", key);
 const adoptLegacy = (legacyKey: string, path: string) => desktop.invoke("phone:adopt-legacy-inbox", legacyKey, path);
+const elementLabel = (type: string) => FDX_STYLE_NAMES[type as ElementType] ?? type;
 
 let productionSession: typeof app.session | undefined;
 let productionSet: string | null = null;
@@ -135,7 +137,13 @@ function PhonePanel() {
     const [formatted, setFormatted] = useState<Record<string, ProposedElement[]>>({});
     const [sceneDestinations, setSceneDestinations] = useState<Record<string, string>>({});
     const attempted = useRef(new Set<string>());
-    const [error, setError] = useState("");
+    const [error, setError] = useState<{ message: string; section: "top" | "pairing" | "devices" | "inbox" } | null>(null);
+    const fail = (section: "top" | "pairing" | "devices" | "inbox", e: unknown) => setError({ section, message: errorMessage(e) });
+    const errorSection = (channel: string): "top" | "pairing" | "devices" | "inbox" =>
+        channel === "phone:set-keep-awake" ? "top"
+            : channel === "phone:revoke" || channel === "phone:choose-folder" ? "devices"
+                : channel === "phone:clear-old-inboxes" || channel === "phone:acknowledge" ? "inbox"
+                    : "pairing";
     const [notesUnfiled, setNotesUnfiled] = useState(false);
     const identity = phoneIdentity(session, historyId);
     const documentId = resolvedKey?.identity === identity ? resolvedKey.key : null;
@@ -159,7 +167,7 @@ function PhonePanel() {
                 }
             } catch (e) {
                 // Notes that can't be filed (a full script, say) stay listed below, where they can be discarded.
-                setError(String(e)); unfiled = true;
+                fail("inbox", e); unfiled = true;
             }
             setNotesUnfiled(unfiled);
             setStatus(next);
@@ -167,7 +175,7 @@ function PhonePanel() {
             // A stopped Tailscale drops out of the list, so keep the choice only while it is still offered.
             setAddress(a => next.addresses.some(n => n.address === a) ? a : next.addresses[0]?.address ?? "");
         } catch (e) {
-            setError(String(e));
+            fail("top", e);
         }
     };
     useEffect(() => {
@@ -176,7 +184,7 @@ function PhonePanel() {
         setSceneDestinations({});
         void phoneDocumentKey(session, historyId, pathKey, moveInbox, claimKey, adoptLegacy).then(key => {
             if (!cancelled) setResolvedKey({ identity, key });
-        }, e => { if (!cancelled) setError(String(e)); });
+        }, e => { if (!cancelled) fail("top", e); });
         return () => { cancelled = true; };
     }, [session, identity]);
     useEffect(() => {
@@ -188,9 +196,9 @@ function PhonePanel() {
             offSharing();
         };
     }, [session, documentId]);
-    const run = async (channel: string, ...args: unknown[]) => {
+    const run = async (channel: string, ...args: unknown[]): Promise<boolean> => {
         setBusy(true);
-        setError("");
+        setError(null);
         try {
             if (channel === "phone:stop") publishers.get(oneOffRoom)?.();
             const result = await desktop.invoke<{ publisher?: Invite; expiresAt?: number | null } | null>(channel, ...args);
@@ -199,15 +207,17 @@ function PhonePanel() {
                 attachPublisher(result.publisher);
             }
             await refresh();
+            return true;
         } catch (e) {
-            setError(String(e));
+            fail(errorSection(channel), e);
+            return false;
         } finally {
             setBusy(false);
         }
     };
     const format = async (item: PhoneInbox) => {
         setBusy(true);
-        setError("");
+        setError(null);
         try {
             const take = await desktop.invoke<TakeResult>(DICTATION.format, {
                 takeId: Date.now(), text: item.text, extractCommands: false,
@@ -215,7 +225,7 @@ function PhonePanel() {
             });
             if (take.error || !take.elements.length) throw new Error(take.error || "No formatted elements returned.");
             if (isCurrent()) setFormatted(f => ({ ...f, [phoneReceiptKey(item)]: take.elements }));
-        } catch (e) { setError(String(e)); }
+        } catch (e) { fail("inbox", e); }
         finally { setBusy(false); }
     };
     useEffect(() => {
@@ -228,6 +238,7 @@ function PhonePanel() {
     }, [status, busy, session, documentId]);
 
     const accept = async (item: PhoneInbox, atCursor = false) => {
+        setError(null);
         try {
             if (!isCurrent() || session.readOnly || !documentId)
                 throw new Error("Choose an editable script first.");
@@ -276,7 +287,7 @@ function PhonePanel() {
             app.toast(`Saved ${destination}. The script text is unchanged.`, "success");
         }
         catch (e) {
-            setError(String(e));
+            fail("inbox", e);
         }
     };
     const stop = async () => {
@@ -295,6 +306,8 @@ function PhonePanel() {
         if (response !== 1) return;
         await run("phone:acknowledge", documentId, item.id, "ignored", item.deviceId);
     };
+    const rememberedDevices = status?.remembered.filter(d => d.scriptId === documentId) ?? [];
+    const inboxItems = status?.inbox.filter(item => item.kind !== "note" || session.readOnly || notesUnfiled) ?? [];
     const tail = status?.addresses.find(a => a.address === address)?.tailscale;
     const steps = status && setupChecklist({ tailscale: status.tailscale, remembered: status.remembered,
       showing: !status.active ? undefined : status.expiresAt ? "one-off" : "remembered",
@@ -323,6 +336,7 @@ function PhonePanel() {
     return <section className="roadmap-dialog phone-panel" aria-label="Phone companion">
     <div className="panel-header"><h2>Phone companion</h2></div>
     <p className="phone-lede">Read the script on your iPhone, and write, dictate or leave notes. Notes go straight into Notes. Writing and dictation arrive here for you to accept or ignore.</p>
+    {error?.section === "top" && <p role="alert">{error.message}</p>}
     {status && steps && (checklistOpen(steps, status.active && !!status.pairing && status.urlEncrypted) ? <section className="phone-setup" aria-label="Use from anywhere">
       {setupBody}
     </section> : <details className="phone-setup phone-setup-fold" aria-label="Use from anywhere">
@@ -357,10 +371,10 @@ function PhonePanel() {
         <label className="field"><span>Remembered phone port</span><input aria-label="Remembered phone port"
           type="number" min={1024} max={65535} value={port} onChange={e => setPort(e.target.value)} /></label>
         <button className="button" disabled={busy || !!status?.remembered.length} onClick={async () => {
-          setError("");
+          setError(null);
           const value = Number(port);
           if (!Number.isInteger(value) || value < 1024 || value > 65535) {
-            setError("Choose a port from 1024 to 65535."); return;
+            fail("pairing", "Choose a port from 1024 to 65535."); return;
           }
           await run("phone:set-port", value);
         }}>Save phone port</button>
@@ -370,18 +384,18 @@ function PhonePanel() {
         onClick={() => void run("phone:start", address, snapshot(), documentId, remember, safari && !tail && !remember)}>
         Start phone pairing…
       </button>
-      {!status?.addresses.length && <p>Connect this Mac to Tailscale or private Wi-Fi first.</p>}
+      {status && !status.addresses.length && <p>Connect this Mac to Tailscale or private Wi-Fi first.</p>}
     </> : <>
       {status.pairing && <figure>
         <QRCodeSVG value={status.pairing} size={220} marginSize={4} title="Private Cold Open phone pairing code" />
         <figcaption>Scan in Cold Open on your iPhone for the live script. If the iPhone won’t accept the code, update Cold Open on it.</figcaption>
-        <button className="button" onClick={() => void run("phone:copy-link", "remote")}>Copy app pairing code</button>
+        <button className="button" onClick={() => void run("phone:copy-link", "remote").then(ok => { if (ok) app.toast("App pairing code copied.", "success"); })}>Copy app pairing code</button>
       </figure>}
-      <p>Encrypted.{status.expiresAt ? ` Expires ${new Date(status.expiresAt).toLocaleTimeString()}.` : " Remembered until revoked."}</p>
+      <p>{status.url && !status.urlEncrypted ? "App link encrypted." : "Encrypted."}{status.expiresAt ? ` Expires ${new Date(status.expiresAt).toLocaleTimeString()}.` : " Remembered until revoked."}</p>
       {status.url && <>
         <label className="field"><span>{status.urlEncrypted ? "Safari link" : "Safari link (not encrypted)"}</span>
           <input aria-label="Private phone pairing link" readOnly value={status.url} /></label>
-        <button className="button" onClick={() => void run("phone:copy-link")}>Copy Safari link</button>
+        <button className="button" onClick={() => void run("phone:copy-link").then(ok => { if (ok) app.toast("Safari link copied.", "success"); })}>Copy Safari link</button>
       </>}
       {!!status.expiresAt && <button className="button" onClick={() => void stop()}>Stop sharing / revoke link</button>}
       {!status.expiresAt && <button className="button" disabled={busy}
@@ -394,8 +408,10 @@ function PhonePanel() {
         </button>
       </>}
     </>}
+    {error?.section === "pairing" && <p role="alert">{error.message}</p>}
     <h3>Remembered iPhones</h3>
-    {status?.remembered.filter(d => d.scriptId === documentId).map(device => <article key={device.id}>
+    {status && !rememberedDevices.length && <p className="empty-note">No remembered iPhones for this script.</p>}
+    {rememberedDevices.map(device => <article key={device.id}>
       <strong>{device.name}</strong>
       <p>Paired {new Date(device.created).toLocaleDateString()}. {device.pairAgain
         ? "Paired with an earlier version, so it no longer connects. Pair this iPhone again, then revoke this entry."
@@ -409,22 +425,26 @@ function PhonePanel() {
     </button>
     <p>Pick the same folder in the iPhone’s Status screen. Items arrive here for review.
       Accepted and Ignored return to the phone when the live link reconnects.</p>
+    {error?.section === "devices" && <p role="alert">{error.message}</p>}
     {status?.folderError && <p role="alert">{status.folderError}</p>}
     {status?.connectionError && <p role="alert">{status.connectionError}</p>}
     <p>Opening another document ends a one-off link. A remembered iPhone resumes when its saved script is open.</p>
     <h3>Review inbox</h3>
     <button className="button" disabled={busy || !documentId}
       onClick={() => void run("phone:clear-old-inboxes", documentId)}>Clear inboxes for other scripts…</button>
-    {status?.inbox.filter(item => item.kind !== "note" || session.readOnly || notesUnfiled).map(item => <article key={phoneReceiptKey(item)}>
+    {error?.section === "inbox" && <p role="alert">{error.message}</p>}
+    {status && !inboxItems.length && <p className="empty-note">No items waiting for review. Writing and dictation sent from your iPhone appear here.</p>}
+    {inboxItems.map(item => <article key={phoneReceiptKey(item)}>
       <strong>{item.kind.startsWith("scene-") ? "Scene suggestion" : item.kind === "bookmark" ? "Phone bookmark" : item.kind === "note" ? "Phone note" : item.kind === "draft" ? "Phone draft" : "Rough dictation"}</strong>
-      <small>{item.created} · captured draft {item.revision}</small>
+      <small>{new Date(item.created).toLocaleString()}</small>
+      {!item.kind.startsWith("scene-") && item.sourceText && <p className="phone-note">{item.kind === "draft" ? "After: " : "Attached to: "}{item.sourceText.length > 120 ? `${item.sourceText.slice(0, 120).trimEnd()}…` : item.sourceText}</p>}
       <p style={{ whiteSpace: "pre-wrap" }}>{item.text}</p>
       {(item.kind === "dictation" || item.kind.startsWith("scene-")) && <>
-        <button className="button" disabled={busy} onClick={() => void format(item)}>Format transcript for review</button>
-        {formatted[phoneReceiptKey(item)]?.map((e, i) => <p key={i}><small>{e.type}</small> {e.text}</p>)}
+        <button className="button" disabled={busy} onClick={() => void format(item)}>{formatted[phoneReceiptKey(item)] ? "Format again" : "Format for review"}</button>
+        {formatted[phoneReceiptKey(item)]?.map((e, i) => <p key={i}><small>{elementLabel(e.type)}</small> {e.text}</p>)}
       </>}
       {item.kind === "draft" && draftElements(item.text).map((e, i) =>
-        <p key={i}><small>{e.type}</small> {e.text}</p>)}
+        <p key={i}><small>{elementLabel(e.type)}</small> {e.text}</p>)}
       {item.kind === "draft" && <p>Accept inserts after the attached passage.</p>}
       {item.kind.startsWith("scene-") && <p>{item.kind === "scene-end" ? "At the end of the script." : `After ${item.sourceText || "the captured Mac scene"}.`}</p>}
       {item.kind === "scene-after" && !phoneSceneAttachment(session.doc, item.paragraphId) && <label className="field">
@@ -442,16 +462,17 @@ function PhonePanel() {
         {item.kind.startsWith("scene-") ? "Accept scene" : item.kind === "bookmark" ? "Accept bookmark" : item.kind === "note" ? "Accept as project note" : item.kind === "draft" ? "Accept draft" : "Save to Cuts for review"}
       </button>
       {!item.kind.startsWith("scene-") && !phoneAttachment(session.doc, { paragraphId: item.paragraphId, sourceText: item.sourceText ?? "" }) &&
-        <button className="button" disabled={session.readOnly || busy} onClick={() => void accept(item, true)}>Insert at cursor</button>}
+        <button className="button" disabled={session.readOnly || busy} onClick={() => void accept(item, true)}>
+          {item.kind === "draft" ? "Insert draft at cursor" : item.kind === "bookmark" ? "Save bookmark at cursor" : item.kind === "note" ? "Save note at cursor" : "Save to Cuts at cursor"}
+        </button>}
       <button className="button"
         onClick={() => void discardItem(item)}>
         {item.kind === "draft" ? "Ignore draft" : "Discard inbox item"}
       </button>
     </article>)}
-    <p>Received items stay in a bounded local inbox until accepted or discarded, even after sharing stops.
-      Saved scripts keep their inbox identity after reopening at the same path. Untitled inboxes belong to this session.
-      Source text that no longer matches is accepted as an unanchored note, never attached to guessed text.</p>
-    {error && <p role="alert">{error}</p>}
+    <p>Items wait here until you accept or discard them, even after sharing stops.
+      Saved scripts keep their inbox when you reopen the file; untitled scripts keep theirs for this session.
+      If the attached passage changed, Accept is disabled and you can place the item at the cursor instead.</p>
     <button className="button" onClick={() => void refresh()}>Refresh connection</button>
   </section>;
 }
@@ -484,7 +505,7 @@ const feature: Feature = { id: "phone", status: [{ id: "phone.sharing", order: 9
                     const added = await filePhoneNotes(session, inbox, live,
                         (id, deviceId) => desktop.invoke("phone:acknowledge", documentKey, id, "accepted", deviceId));
                     if (added && live()) a.toast(added === 1 ? "Added a note from your iPhone to Notes." : `Added ${added} notes from your iPhone to Notes.`, "success");
-                } catch (e) { if (live()) a.toast(String(e), "error"); }
+                } catch (e) { if (live()) a.toast(errorMessage(e), "error"); }
                 finally { filing = false; if (again) { again = false; void fileNotes(); } }
             };
             const resume = async (force = false) => {
@@ -509,10 +530,10 @@ const feature: Feature = { id: "phone", status: [{ id: "phone.sharing", order: 9
                         a.refreshMenu();
                         if (shared && skipped) {
                             skipped = false;
-                            void desktop.invoke("phone:publish", snapshot(false)).catch(e => a.toast(String(e), "error"));
+                            void desktop.invoke("phone:publish", snapshot(false)).catch(e => a.toast(errorMessage(e), "error"));
                         }
                     }
-                } catch (e) { if (!disposed) a.toast(String(e), "error"); }
+                } catch (e) { if (!disposed) a.toast(errorMessage(e), "error"); }
                 finally {
                     resuming = false;
                     if (queued) {
@@ -523,7 +544,7 @@ const feature: Feature = { id: "phone", status: [{ id: "phone.sharing", order: 9
                 }
             };
             const offKey = watchPhoneDocumentKey(session, historyId, pathKey, moveInbox,
-                error => a.toast(String(error), "error"), claimKey, adoptLegacy);
+                error => a.toast(errorMessage(error), "error"), claimKey, adoptLegacy);
             let publishTimer: ReturnType<typeof setTimeout>;
             const offProduction = session.onChange(() => {
                 clearTimeout(publishTimer);
@@ -531,7 +552,7 @@ const feature: Feature = { id: "phone", status: [{ id: "phone.sharing", order: 9
                     // Nothing receives it with no link, no remembered iPhone and no iCloud folder.
                     if (disposed || a.session !== session) return;
                     if (!shared) { skipped = true; return; }
-                    void desktop.invoke("phone:publish", snapshot(false)).catch(e => a.toast(String(e), "error"));
+                    void desktop.invoke("phone:publish", snapshot(false)).catch(e => a.toast(errorMessage(e), "error"));
                 }, 300);
             });
             const offState = session.onState(() => { void resume(); });
@@ -547,7 +568,7 @@ const feature: Feature = { id: "phone", status: [{ id: "phone.sharing", order: 9
             const session = a.session;
             void desktop.invoke("phone:detach").then(() => {
                 if (a.session === session) offIdentity = watch();
-            }, e => a.toast(String(e), "error"));
+            }, e => a.toast(errorMessage(e), "error"));
         });
         const offCommand = desktop.on("phone:command", (raw) => { const command = raw as RemoteCommand, p = getReader(); if (command === "stop")
             p.stop();

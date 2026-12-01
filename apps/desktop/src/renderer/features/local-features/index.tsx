@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { app, type Feature } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { desktop } from "../../core/platform.ts";
 import { AI_CHANNELS, PROVIDER_LABELS, type AiStatus } from "../../../shared/channels/ai.ts";
 import { DICTATION } from "../../../shared/channels/dictation.ts";
@@ -14,7 +15,7 @@ function LocalFeatures(){
   const refresh=async()=>{
     setError("");const results=await Promise.allSettled([desktop.invoke<AiStatus>(AI_CHANNELS.status),desktop.invoke(DICTATION.status)]);
     const [a,s]=results;if(a.status==="fulfilled")setAi(a.value);if(s.status==="fulfilled")setSpeech(s.value);
-    const errors=results.filter((x):x is PromiseRejectedResult=>x.status==="rejected");if(errors.length)setError(errors.map((x)=>String(x.reason)).join(" · "));
+    const errors=results.filter((x):x is PromiseRejectedResult=>x.status==="rejected");if(errors.length)setError(errors.map((x)=>errorMessage(x.reason)).join(" · "));
   };
   useEffect(()=>{void refresh();},[]);
   return <div className="local-features"><p>Writing, saving and ordinary exports work without an AI account. These optional tools run locally unless you explicitly choose a cloud provider for analysis.</p>
@@ -24,7 +25,7 @@ function LocalFeatures(){
     <details><summary>Speech-helper diagnostic status</summary><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{speech?JSON.stringify(speech,null,2):"Not available"}</pre></details>
     <h3>Optional AI analysis</h3>{ai?<><p>Selected provider: {PROVIDER_LABELS[ai.active.provider]}</p><p>{ai.providers.find((p)=>p.provider===ai.active.provider)?.ready?"Provider reports ready. Individual requests can still fail or reach usage limits.":"This provider is not currently ready. Sign-in alone does not enable an unavailable integration."}</p></>:<p>Provider status unavailable.</p>}
     <button className="button" onClick={openAiSetup}>Set up AI…</button>
-    {error&&<p role="alert">{error}</p>}<div className="preference-actions"><button className="button" onClick={()=>void refresh()}>Refresh readiness</button><button className="button" onClick={()=>void desktop.invoke(TABLE_READ.clearCache).then(()=>refresh(),(e)=>setError(String(e)))}>Clear generated speech cache</button></div>
+    {error&&<p role="alert">{error}</p>}<div className="preference-actions"><button className="button" onClick={()=>void refresh()}>Refresh readiness</button><button className="button" onClick={()=>void desktop.invoke(TABLE_READ.clearCache).then(()=>refresh(),(e)=>setError(errorMessage(e)))}>Clear generated speech cache</button></div>
     <p>Clearing speech cache does not remove model weights. Nothing automatically switches from local to cloud.</p>
   </div>;
 }

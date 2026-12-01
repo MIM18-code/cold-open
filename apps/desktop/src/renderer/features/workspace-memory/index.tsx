@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { app, type Feature } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { useSetting } from "../../core/hooks.ts";
 import { CHANNELS } from "../../../shared/api.ts";
 import { desktop, isDesktop } from "../../core/platform.ts";
 import type { EditorBridge } from "../../core/editor-bridge.ts";
+import { openPath } from "../file/index.tsx";
 
 interface PositionMemory { paragraphId: string; offset: number; scrollTop: number; at: number; }
 const pathKeys = new Map<string, Promise<string>>();
@@ -14,14 +16,14 @@ function positionKey(path: string): Promise<string> {
 }
 function RecentWorkspace(){
   const [recent,setRecent]=useState<string[]>([]),[pins,setPins]=useSetting<string[]>("workspace.pinnedScripts",[]),[error,setError]=useState("");
-  useEffect(()=>{void desktop.invoke<string[]>(CHANNELS.recentFiles).then(setRecent,(e)=>setError(String(e)));},[]);
+  useEffect(()=>{void desktop.invoke<string[]>(CHANNELS.recentFiles).then(setRecent,(e)=>setError(errorMessage(e)));},[]);
   const safePins=Array.isArray(pins)?pins.filter((p)=>typeof p==="string").slice(0,20):[];
   // Only offer entries still present in the main-process verified recent-file collection.
   const listed=[...recent].sort((a,b)=>Number(safePins.includes(b))-Number(safePins.includes(a)));
-  return <div><p>Open a recent script without replacing the draft in this window. Pinned entries stay at the top.</p>
+  return <div><p>Open a recent script. Pinned entries stay at the top.</p>
     {error&&<p role="alert">{error}</p>}
     <div className="file-choice-list">{listed.map((path)=><div className="workspace-recent-item" key={path} style={{display:"flex",gap:8}}>
-      <button className="file-choice list-row" onClick={()=>void desktop.invoke(desktop.platform==="darwin"?CHANNELS.newTab:CHANNELS.newWindow,path).then(()=>app.closeModal(),(e)=>setError(String(e)))}><strong>{path.split("/").pop()}</strong><small>{path}</small></button>
+      <button className="file-choice list-row" onClick={()=>void openPath(path).then(()=>app.closeModal(),(e)=>setError(errorMessage(e)))}><strong>{path.split("/").pop()}</strong><small>{path}</small></button>
       <button className="button" aria-label={`${safePins.includes(path)?"Unpin":"Pin"} ${path.split("/").pop()}`} aria-pressed={safePins.includes(path)} onClick={()=>void setPins(safePins.includes(path)?safePins.filter((p)=>p!==path):[...safePins,path].slice(-20))}>{safePins.includes(path)?"Unpin":"Pin"}</button>
     </div>)}</div>
     {!listed.length&&<p>No recent scripts yet. Open a script to add it here.</p>}
@@ -29,7 +31,7 @@ function RecentWorkspace(){
   </div>;
 }
 function MemorySettings(){const [restore,setRestore]=useSetting("workspace.restorePosition",true),[windows,setWindows]=useSetting("workspace.restoreWindows",false);return <div><label><input type="checkbox" checked={restore} onChange={(e)=>void setRestore(e.target.checked)}/>Return to the last writing position when reopening a saved script</label><p>Positions are stored in this Mac’s settings, not in the screenplay or cloud. Missing paragraphs fall back to the start. </p><label><input type="checkbox" checked={windows} onChange={(e)=>setWindows(e.target.checked)}/>Reopen saved scripts and window positions when launching</label><p>Up to 20 saved scripts reopen as separate windows. Unsaved work uses the existing recovery prompt. Missing or linked files are skipped. Turn this off before opening private drafts on a shared Mac.</p><button className="button" onClick={()=>app.openModal("workspace.recentPinned")}>Recent and pinned scripts</button></div>;}
-const feature:Feature={id:"workspace-memory",commands:[{id:"workspace.recentPinned",label:"Recent and Pinned Scripts…",menu:"File",group:"new",run:(a)=>a.openModal("workspace.recentPinned")}],modals:[{id:"workspace.recentPinned",title:"Recent and pinned scripts",width:760,component:RecentWorkspace}],settings:[{id:"workspaceMemory",title:"Workspace memory",order:19,component:MemorySettings}],activate(a){
+const feature:Feature={id:"workspace-memory",commands:[{id:"workspace.recentPinned",label:"Recent and Pinned Scripts…",menu:"File",group:"open",run:(a)=>a.openModal("workspace.recentPinned")}],modals:[{id:"workspace.recentPinned",title:"Recent and pinned scripts",width:760,component:RecentWorkspace}],settings:[{id:"workspaceMemory",title:"Workspace memory",order:19,component:MemorySettings}],activate(a){
   let boundSession = a.session;
   let editor:EditorBridge|null=null, offSelection=()=>{},offState=()=>{},timer:ReturnType<typeof setTimeout>|undefined,epoch=0,key:string|null=null;
   let scroller:HTMLElement|null=null,scrolled=()=>{},typing=false;

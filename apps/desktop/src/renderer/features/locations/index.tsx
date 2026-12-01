@@ -9,7 +9,7 @@ function navigate(a: App, direction: -1 | 1): void {
         if (!a.editor)
             return false;
         if (!moveLocation(session, a.editor, direction))
-            a.toast(direction < 0 ? "No earlier surviving location in this document." : "No later surviving location in this document.");
+            a.toast(direction < 0 ? "No earlier location to go back to." : "No later location to go forward to.");
         return true;
     };
     if (perform())

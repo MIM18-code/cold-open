@@ -3,6 +3,7 @@ import {
 } from "@screenplay/engine";
 import { useState } from "react";
 import { app, type ModalProps } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { useScript, useSession } from "../../core/hooks.ts";
 
 export function SceneNumberStatus() {
@@ -26,7 +27,7 @@ export function SceneNumberConflicts({ close }: ModalProps) {
       session.undo.stopCapturing();
       session.edit(() => replaceSceneNumber(session.doc, id, old, values[id] ?? old));
       session.undo.stopCapturing(); setError("");
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    } catch (e) { setError(errorMessage(e)); }
   };
   const reveal = (id: string) => { close(); app.setView("script"); requestAnimationFrame(() => app.editor?.revealParagraph(id)); };
   return <div className="roadmap-dialog">
@@ -43,7 +44,7 @@ export function SceneNumberConflicts({ close }: ModalProps) {
     {conflicts.map((conflict) => <fieldset key={conflict.number}><legend>Duplicate {conflict.number}</legend>{conflict.headings.map((h) => {
       const old = script.paragraphs.find((p) => p.id === h.id)?.sceneNumber ?? "";
       return <form className="field" key={h.id} onSubmit={(e) => { e.preventDefault(); if (!session.readOnly && values[h.id] && values[h.id] !== old) apply(h.id, old); }}><button type="button" className="button" onClick={() => reveal(h.id)}>{h.heading || "Untitled scene"}</button>
-        {issued.get(h.id) === conflict.number && <span>Issued in the last locked Final Draft draft.</span>}
+        {issued.get(h.id) === conflict.number && <span>Issued in the last locked draft imported from Final Draft.</span>}
         <label>New number for {h.heading || "untitled scene"}<input aria-label={`New number for ${h.heading || "untitled scene"}`} maxLength={24} value={values[h.id] ?? old} disabled={session.readOnly} onChange={(e) => setValues({ ...values, [h.id]: e.target.value })}/></label>
         <button type="submit" className="button" disabled={session.readOnly || !values[h.id] || values[h.id] === old}>Apply this number</button></form>;
     })}</fieldset>)}

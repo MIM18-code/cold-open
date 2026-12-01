@@ -36,7 +36,7 @@ export function Reader({ rows, people, status, showStatus, compose, note }: Prop
     const anchor = (follow && people.cursor) || selected || visible.current;
     const { row, changed } = readerAnchor(rows, anchor, previous.current, visible.current);
     if (!row) {
-      Alert.alert("Choose a passage", "The selected passage is gone. Tap a visible paragraph before writing, dictating or adding a note.");
+      Alert.alert("Choose a passage", "Tap a paragraph in the script before writing or dictating.");
       return;
     }
     if (changed) Alert.alert("The selected passage was removed", `Attach to this nearby passage?\n\n${row.text.slice(0, 240)}`, [
@@ -150,7 +150,7 @@ export function Reader({ rows, people, status, showStatus, compose, note }: Prop
         borderBottomWidth: 0.5, borderColor: c.line, gap: 8 }}>
         <View accessible accessibilityLabel={status}
           style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-          <StatusDot status={status} /><Caption>{status}</Caption>
+          <StatusDot status={status} /><View style={{ flex: 1 }}><Caption>{status}</Caption></View>
         </View>
         {ended && <Action label="Pair again" icon="link" press={showStatus} />}
         {people.writers.length > 0 && <ScrollView horizontal showsHorizontalScrollIndicator={false}

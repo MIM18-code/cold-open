@@ -30,5 +30,5 @@ export function parseBreakdown(answer: string): { elements: unknown[] } {
     const value: unknown = JSON.parse(answer.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""));
     if (value && typeof value === "object" && "elements" in value && Array.isArray(value.elements)) return { elements: value.elements };
   } catch { /* A malformed answer gets one fresh request before the panel reports it. */ }
-  throw new Error("The model did not return an elements array as JSON. Try suggesting again.");
+  throw new Error("The AI's reply couldn't be read. Try Suggest again.");
 }

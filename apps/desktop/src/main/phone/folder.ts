@@ -52,6 +52,9 @@ export class FolderGuard {
       throw new Error("The phone inbox folder moved or became a link. Choose the folder again.");
   }
 }
+const errMessage = (e: unknown) =>
+  (e instanceof Error ? e.message : String(e)).replace(/^(?:[A-Za-z]*Error: )+/, "").trim() || "Could not read the folder.";
+
 export class PhoneFolder {
   private guards = new Map<string, FolderGuard>();
   private watchers: FSWatcher[] = [];
@@ -65,9 +68,10 @@ export class PhoneFolder {
   private readonly store: PhoneInboxStore;
   private readonly changed: () => void;
   private readonly onError: (message: string) => void;
+  private readonly onClean?: () => void;
   constructor(path: string, devices: PhoneDevices, store: PhoneInboxStore,
-      changed: () => void, onError: (message: string) => void, grant?: FolderGrant) {
-    this.devices = devices; this.store = store; this.changed = changed; this.onError = onError;
+      changed: () => void, onError: (message: string) => void, grant?: FolderGrant, onClean?: () => void) {
+    this.devices = devices; this.store = store; this.changed = changed; this.onError = onError; this.onClean = onClean;
     this.root = new FolderGuard(path, grant);
   }
   private async directory(path: string, create = false) {
@@ -125,7 +129,7 @@ export class PhoneFolder {
     for (const path of [this.root.path, inbox.path]) {
       try {
         const watcher = watch(path, { recursive: path === inbox.path }, () => { void this.scan(); });
-        watcher.on("error", error => this.onError(`Folder notifications unavailable; rescanning every five seconds. ${error.message}`));
+        watcher.on("error", () => this.onError("Folder watch stopped; rescanning every five seconds."));
         this.watchers.push(watcher);
       } catch { /* Rescans also cover delayed cloud delivery. */ }
     }
@@ -136,10 +140,12 @@ export class PhoneFolder {
   scan(): Promise<void> {
     if (this.stopped) return Promise.resolve();
     if (this.scanning) return this.scanning;
-    this.scanning = this.read().catch(e => this.onError(String(e))).finally(() => { this.scanning = undefined; });
+    this.scanning = this.read().then(clean => { if (clean) this.onClean?.(); })
+      .catch(e => this.onError(errMessage(e))).finally(() => { this.scanning = undefined; });
     return this.scanning;
   }
-  private async read() {
+  private async read(): Promise<boolean> {
+    let hadError = false;
     this.root.check();
     const inbox = await this.directory(join(this.root.path, INBOX_FOLDER));
     for (const device of this.devices.all().filter(d => !d.revoked)) {
@@ -147,7 +153,7 @@ export class PhoneFolder {
       let folder: FolderGuard;
       try { inbox.check(); folder = await this.directory(join(inbox.path, device.id)); } catch (e) {
         if ((e as NodeJS.ErrnoException).code === "ENOENT") continue;
-        this.onError(String(e)); continue;
+        hadError = true; this.onError(errMessage(e)); continue;
       }
       this.root.check(); inbox.check(); folder.check();
       for (const name of await readdir(folder.path)) {
@@ -172,11 +178,16 @@ export class PhoneFolder {
           this.warned.delete(path);
           this.changed();
         } catch (e) {
+          hadError = true;
           const path = join(folder.path, name);
-          if (!this.warned.has(path)) { this.warned.add(path); this.onError(`${name}: ${String(e)}`); }
+          if (!this.warned.has(path)) {
+            this.warned.add(path);
+            this.onError(`Skipped an unreadable item in the iCloud Drive folder: ${errMessage(e)} Check iCloud Drive or choose the folder again.`);
+          }
         }
       }
     }
+    return !hadError;
   }
   async stop() {
     this.stopped = true;

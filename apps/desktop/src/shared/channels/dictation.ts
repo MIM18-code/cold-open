@@ -29,7 +29,7 @@ export const DICTATION = {
 export type SpeechEngineName = "parakeet" | "apple" | "whisper";
 export const SPEECH_ENGINES: { id: SpeechEngineName; label: string }[] = [
   { id: "parakeet", label: "Parakeet (recommended)" },
-  { id: "apple", label: "Apple speech recognition" },
+  { id: "apple", label: "Apple speech recognition (macOS 26 or later)" },
   { id: "whisper", label: "Whisper" },
 ];
 

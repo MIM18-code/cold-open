@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ComponentRef } from "react";
-import { Alert, AccessibilityInfo, AppState, KeyboardAvoidingView, Pressable, ScrollView, TextInput, useWindowDimensions, View } from "react-native";
+import { Alert, AccessibilityInfo, AppState, KeyboardAvoidingView, Linking, Pressable, ScrollView, TextInput, useWindowDimensions, View } from "react-native";
 import { insertCue, replaceSelection, type Cue, type Selection } from "./writing";
 import type { Composition } from "./store";
 import { useSpeech } from "./useSpeech";
@@ -23,7 +23,7 @@ export function Compose({ row, kind, text: initialText, keep, ended, close, send
   const [text, updateText] = useState(initialText), [saveError, setSaveError] = useState("");
   function setText(value: string) {
     updateText(value);
-    try { keep(value); }
+    try { keep(value); setSaveError(""); }
     catch { setSaveError("Your iPhone couldn’t save this edit. Copy the text before leaving."); }
   }
   const textRef = useRef(text), selectionRef = useRef(selection);
@@ -37,7 +37,7 @@ export function Compose({ row, kind, text: initialText, keep, ended, close, send
       setText(next.text); setSelection(next.selection);
     } else setText([prefix.current, spoken].filter(Boolean).join(" "));
   });
-  const { phase } = mic, error = saveError || mic.error;
+  const { phase } = mic;
   const setError = (message: string) => { setSaveError(""); mic.setError(message); };
   function cancel() {
     const discard = () => {
@@ -71,7 +71,7 @@ export function Compose({ row, kind, text: initialText, keep, ended, close, send
     <NavBar title={draft ? "Write" : "Dictate"} leading={<Action label="Cancel" press={cancel} />}
       trailing={<Action label="Send" disabled={ended || !text.trim() || phase !== "idle"} press={chooseDestination} />} />
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 24, gap: 18, flexGrow: 1 }}>
-      {ended && <Label accessibilityRole="alert">This pairing ended. Copy your text, then cancel and pair with the Mac again.</Label>}
+      {ended && <Label accessibilityRole="alert" style={{ color: c.danger }}>This pairing ended. Copy your text, then cancel and pair with the Mac again.</Label>}
       <View style={{ borderLeftWidth: 2, borderColor: c.accent, paddingLeft: 12 }}>
         <Caption>{row.scene ? `${row.scene} · attached passage` : "Attached passage"}</Caption><Label numberOfLines={roomy ? 4 : 2}
           style={{ fontFamily: "CourierPrime_400Regular", marginTop: 6 }}>{row.text || "Empty paragraph"}</Label>
@@ -87,7 +87,11 @@ export function Compose({ row, kind, text: initialText, keep, ended, close, send
           style={{ minHeight: draft ? 240 : 124, flexGrow: draft ? 1 : 0, textAlignVertical: "top", fontSize: 18,
             fontFamily: draft ? "CourierPrime_400Regular" : undefined, color: c.ink }} />
       </View>
-      {error ? <Label accessibilityRole="alert" style={{ color: c.danger }}>{error}</Label> : null}
+      {saveError ? <Label accessibilityRole="alert" style={{ color: c.danger }}>{saveError}</Label> : null}
+      {mic.error ? <View style={{ gap: 8 }}>
+        <Label accessibilityRole="alert" style={{ color: c.danger }}>{mic.error}</Label>
+        {/Allow Microphone/i.test(mic.error) && <Action label="Open Settings" press={() => void Linking.openSettings()} />}
+      </View> : null}
       <View style={{ flex: 1 }} />
       {!draft && <Pressable accessibilityRole="button" accessibilityLabel={voiceOver ? phase === "listening" ? "Finish dictation" : "Start dictation" : "Dictate"}
         accessibilityHint="Hold to record. With VoiceOver, activate to start or stop."
@@ -100,7 +104,7 @@ export function Compose({ row, kind, text: initialText, keep, ended, close, send
             <Symbol name={phase === "listening" ? "waveform" : "mic.fill"} size={34} color="white" />
           </View>
           <Label style={{ fontWeight: "600", color: phase === "listening" ? c.danger : c.ink }}>
-            {phase === "listening" ? "Release to finish" : phase === "finishing" ? "Finishing…"
+            {phase === "listening" ? "Release to finish" : phase === "starting" ? "Starting…" : phase === "finishing" ? "Finishing…"
               : voiceOver ? "Tap to start" : "Hold to talk"}</Label>
         </>}
       </Pressable>}

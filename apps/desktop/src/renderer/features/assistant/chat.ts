@@ -2,6 +2,7 @@
 // it is cleared when another document replaces this one. Kept outside React so it survives the panel closing.
 import { AI_CHANNELS, AI_SETTINGS, type AiMessage, type AiStatus, judgesWholeScript, type ProductionData, supportsTools } from "../../../shared/channels/ai.ts";
 import type { App } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { desktop } from "../../core/platform.ts";
 import { AiClientError, runAi, type AiRun } from "./client.ts";
 import { readStoredCast } from "../table-read/cast-store.ts";
@@ -168,7 +169,7 @@ export class Chat {
     } catch (error) {
       const cancelled = error instanceof AiClientError && error.code === "cancelled";
       const setupRequired = needsAiSetup(error);
-      update({ streaming: false, setupRequired, ...(cancelled ? { note: "Stopped" } : { error: error instanceof Error ? error.message : String(error) }) });
+      update({ streaming: false, setupRequired, ...(cancelled ? { note: "Stopped" } : { error: errorMessage(error) }) });
       if (setupRequired && generation === this.generation) retryWhenAiReady(this, () => {
         if (generation !== this.generation || this.busy) return;
         this.messages = this.messages.filter((m) => m.id !== reply.id && m.id !== reply.id - 1);

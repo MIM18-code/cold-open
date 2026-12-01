@@ -67,7 +67,7 @@ function TitlePageModal({ close }: ModalProps) {
 const feature: Feature = {
   id: "title-page",
   commands: [
-    { id: "title-page.edit", label: "Title Page…", menu: "File", group: "print", run: (a) => a.openModal("title-page.edit") },
+    { id: "title-page.edit", label: "Title Page…", menu: "File", group: "title-page", run: (a) => a.openModal("title-page.edit") },
   ],
   modals: [{ id: "title-page.edit", title: "Title Page", width: 520, component: TitlePageModal }],
 };

@@ -1,6 +1,7 @@
 import { castSuggestions, normalizeSuggestions, scenesOf, type BreakdownSuggestion, type Script } from "@screenplay/engine";
 import { AI_CHANNELS, judgesWholeScript, WHOLE_SCRIPT_NEEDS, type AiStatus, type ProviderId } from "../../../shared/channels/ai.ts";
 import { app } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import type { EditorBridge } from "../../core/editor-bridge.ts";
 import { desktop, messageBox } from "../../core/platform.ts";
 import { AiClientError, runAi, type AiRun } from "../assistant/client.ts";
@@ -98,7 +99,7 @@ export class BreakdownStore {
       this.rows = this.rows.filter(row => !row.checked);
       this.message = `Tagged ${tagged}.${skipped ? ` Skipped ${skipped}: the text moved, is already tagged, or has no name.` : ""}`;
       this.error = ""; this.emit(); this.draw();
-    } catch (error) { this.error = error instanceof Error ? error.message : String(error); this.emit(); }
+    } catch (error) { this.error = errorMessage(error); this.emit(); }
   };
 
   suggest = async (all: boolean) => {
@@ -148,7 +149,7 @@ export class BreakdownStore {
       this.message = this.rows.length ? "Review the names and uncheck elements you don't want to tag." : "No untagged elements found.";
     } catch (error) {
       if (current() && !(error instanceof AiClientError && error.code === "cancelled")) {
-        this.error = error instanceof Error ? error.message : String(error);
+        this.error = errorMessage(error);
         this.setupRequired = needsAiSetup(error);
         if (this.setupRequired) retryWhenAiReady(this, () => { if (current()) void this.suggest(all); });
       }

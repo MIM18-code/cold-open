@@ -120,7 +120,7 @@ function omitSceneAtCaret(target: App): void {
 /** Colors for the picker: White, the first round and the second. */
 const COLOR_CHOICES = Array.from({ length: 17 }, (_, index) => revisionColor(index));
 
-function NewSetForm({ state, readOnly, onCreate }: { state: RevisionState; readOnly: boolean; onCreate: (set: RevisionSet) => void }) {
+function NewSetForm({ state, readOnly, onCreate, onCancel }: { state: RevisionState; readOnly: boolean; onCreate: (set: RevisionSet) => void; onCancel?: () => void }) {
   const suggested = useMemo(() => newRevisionSet(state), [state]);
   const [color, setColor] = useState(COLOR_CHOICES.findIndex((choice) => choice.value === suggested.color && suggested.name.startsWith(choice.name)));
   const [name, setName] = useState(suggested.name);
@@ -157,6 +157,7 @@ function NewSetForm({ state, readOnly, onCreate }: { state: RevisionState; readO
         <input name="mark" value={mark} maxLength={2} onChange={(event) => setMark(event.target.value)} />
       </label>
       <div className="modal-actions" style={{ gridColumn: "1 / -1", marginTop: 0 }}>
+        {onCancel ? <button type="button" className="button" onClick={onCancel}>Cancel</button> : null}
         <button type="submit" className="button primary" disabled={readOnly}>Create revision set</button>
       </div>
     </form>
@@ -167,7 +168,7 @@ function RevisionsModal({ close, props }: ModalProps<{ mode?: "new" | "clear" } 
   const state = useRevisionState();
   // A dialog left open while the writer joins as a read-only guest must stop writing, as the commands do.
   const { readOnly } = useSessionState();
-  const [adding, setAdding] = useState(props?.mode === "new" || !state.sets.length);
+  const [adding, setAdding] = useState(!readOnly && (props?.mode === "new" || !state.sets.length));
   const clear = (setId: string | null) => {
     const count = app.session.edit(() => clearRevisionMarks(app.session.doc, setId));
     app.toast(count ? "Cleared the revision marks. Undo brings them back." : "There were no revision marks to clear.", count ? "success" : "info");
@@ -199,8 +200,9 @@ function RevisionsModal({ close, props }: ModalProps<{ mode?: "new" | "clear" } 
         </ul>
       ) : <p className="revisions-empty">No revision sets yet.</p>}
       {adding
-        ? <NewSetForm state={state} readOnly={readOnly} onCreate={(set) => (addSet(app, set), setAdding(false))} />
-        : <button type="button" className="button" onClick={() => setAdding(true)}>New revision set…</button>}
+        ? <NewSetForm state={state} readOnly={readOnly} onCreate={(set) => (addSet(app, set), setAdding(false))}
+            onCancel={state.sets.length ? () => setAdding(false) : undefined} />
+        : <button type="button" className="button" disabled={readOnly} onClick={() => setAdding(true)}>New revision set…</button>}
       <div className="modal-actions">
         {state.sets.length ? <button type="button" className="button" disabled={readOnly} onClick={() => clear(null)}>Clear all marks</button> : null}
         <button type="button" className="button primary" autoFocus={!adding} onClick={close}>Done</button>
@@ -217,7 +219,7 @@ function RevisionStatus() {
   const set = currentRevisionSet(state);
   if (!state.tracking && !locked) return null;
   return (
-    <button type="button" className="revisions-status" title="Revisions" onClick={() => void app.runCommand("revisions.current")}>
+    <button type="button" className="revisions-status" title="Revisions" onClick={() => app.openModal("revisions.manage")}>
       {state.tracking && set ? <><span className="revisions-swatch" style={{ background: set.color }} />{revisionLabel(set)}</> : null}
       {locked ? <span>{state.tracking ? "· " : ""}Pages locked</span> : null}
     </button>
@@ -284,8 +286,8 @@ const writable = (a: App) => !a.session.readOnly;
 const feature: Feature = {
   id: "revisions",
   commands: [
-    { id: "revisions.moveConflicts", label: "Scene Move Conflicts…", menu: "Production", group: "locking", run: (a) => a.openModal("revisions.moveConflicts") },
-    { id: "revisions.numberConflicts", label: "Scene Number Conflicts…", menu: "Production", group: "locking", run: (a) => a.openModal("revisions.numberConflicts") },
+    { id: "revisions.moveConflicts", label: "Scene Move Conflicts…", menu: "Production", group: "conflicts", run: (a) => a.openModal("revisions.moveConflicts") },
+    { id: "revisions.numberConflicts", label: "Scene Number Conflicts…", menu: "Production", group: "conflicts", run: (a) => a.openModal("revisions.numberConflicts") },
     { id: "revisions.mode", label: "Revision Mode", menu: "Production", group: "revisions", enabled: writable, run: (a) => toggleTracking(a), checked: (a) => state(a).tracking },
     { id: "revisions.current", label: "Current Revision…", menu: "Production", group: "revisions", enabled: writable, run: (a) => a.openModal("revisions.manage") },
     { id: "revisions.newSet", label: "New Revision Set…", menu: "Production", group: "revisions", enabled: writable, run: (a) => a.openModal("revisions.manage", { mode: "new" }) },

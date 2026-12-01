@@ -5,6 +5,7 @@ import * as Y from "yjs";
 
 import { SYNC, type FolderStartResult } from "../../../shared/channels/sync.ts";
 import type { App } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { desktop, isDesktop } from "../../core/platform.ts";
 import type { DocumentSession } from "../../core/session.ts";
 
@@ -106,7 +107,7 @@ export class FolderSyncClient {
     try {
       if (await desktop.invoke<boolean>(SYNC.folderEnabled, session.path)) await this.start(session, generation);
     } catch (error) {
-      if (generation === this.generation) this.set({ error: error instanceof Error ? error.message : String(error) });
+      if (generation === this.generation) this.set({ error: errorMessage(error) });
     }
   }
 
@@ -141,7 +142,7 @@ export class FolderSyncClient {
     const send = (update: Uint8Array) => void desktop.invoke(SYNC.folderAppend, path, subscription, update).catch((error) => {
       // A late failure belongs to its old subscription, not a newly opened script.
       if (this.session !== session || this.subscription !== subscription) return;
-      const message = `Local sync log did not accept an edit: ${error instanceof Error ? error.message : String(error)}. Save this draft and retry folder sync.`;
+      const message = `Local sync log did not accept an edit: ${errorMessage(error)}. Save this draft and retry folder sync.`;
       if (!this.state.error) this.app.toast(message, "error");
       this.set({ error: message });
     });

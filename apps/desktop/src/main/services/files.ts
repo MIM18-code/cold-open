@@ -12,6 +12,13 @@ import { fileWriter } from "../file-writer.ts";
 import { readChosenFile } from "../safe-fs.ts";
 
 const digest = (data: Uint8Array | string): string => createHash("sha256").update(data).digest("hex");
+let offeredRecovery = false;
+
+/** Allow the next window load to offer crash-recovery copies again (used when a crashed renderer reloads). */
+export function resetRecoveryOffer(): void {
+  offeredRecovery = false;
+}
+
 export function register(ctx: ServiceContext): void {
   ctx.handle("clipboard:read-text", async () => { const text = await clipboard.readText(); if (text.length > 500_000) throw new Error("Paste up to 500,000 characters at a time."); return text; });
   registerRecentFiles(ctx, (path) => app.addRecentDocument(path));
@@ -58,9 +65,16 @@ export function register(ctx: ServiceContext): void {
 
   ctx.handle(CHANNELS.writeFile, fileWriter((path) => ctx.isAllowedPath(path)));
 
-  // Crash-recovery copies. Backups found at launch belong to a previous run, so only the first request sees them.
+  // Crash-recovery copies. Backups found at launch belong to a previous run, so only the first request sees them;
+  // File > Recover Unsaved Scripts… uses files:list-all-autosaves so "Keep for later" can be reopened any time.
   const autosaveDir = join(ctx.paths.userData, "autosave");
-  let offeredRecovery = false;
+  const listAutosaves = async (): Promise<string[]> => {
+    try {
+      return (await readdir(autosaveDir)).filter((name) => name.endsWith(".screenplay")).map((name) => join(autosaveDir, name));
+    } catch {
+      return [];
+    }
+  };
   ctx.handle("files:autosave-dir", async () => {
     await mkdir(autosaveDir, { recursive: true });
     return autosaveDir;
@@ -68,12 +82,9 @@ export function register(ctx: ServiceContext): void {
   ctx.handle("files:list-autosaves", async () => {
     if (offeredRecovery) return [];
     offeredRecovery = true;
-    try {
-      return (await readdir(autosaveDir)).filter((name) => name.endsWith(".screenplay")).map((name) => join(autosaveDir, name));
-    } catch {
-      return [];
-    }
+    return listAutosaves();
   });
+  ctx.handle("files:list-all-autosaves", async () => listAutosaves());
   ctx.handle("files:remove-autosave", async (_event, path: string) => {
     if (typeof path === "string" && dirname(resolve(path)) === autosaveDir) await rm(resolve(path), { force: true });
   });

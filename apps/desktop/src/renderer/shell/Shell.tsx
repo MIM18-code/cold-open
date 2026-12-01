@@ -98,7 +98,7 @@ function TitleBar({ leftVisible, toggleScenes }: { leftVisible: boolean; toggleS
         </button>
         <button className="icon-button" aria-label="Settings" title={withShortcut("Settings", "workspace.settings")} onClick={() => app.openModal("workspace.settings")}><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12M5 2v4M11 6v4M6 10v4" fill="none" stroke="currentColor" strokeWidth="1.5" /></svg></button>
         <span className="titlebar-sep" aria-hidden="true" />
-        <button className={`icon-button ${right && !focus ? "on" : ""}`} aria-label="Toggle right sidebar" aria-pressed={!!right && !focus} title={withShortcut("Writing assistants", "workspace.rightSidebar")}
+        <button className={`icon-button ${right && !focus ? "on" : ""}`} aria-label="Toggle right sidebar" aria-pressed={!!right && !focus} title={withShortcut("Right sidebar", "workspace.rightSidebar")}
           onClick={() => { app.setFocusMode(false); app.togglePanel(right ?? panels.find((p) => p.side === "right")?.id ?? ""); }}>
           <SidebarIcon side="right" />
         </button>
@@ -106,6 +106,14 @@ function TitleBar({ leftVisible, toggleScenes }: { leftVisible: boolean; toggleS
     </header>
   );
 }
+
+const PLAN_VIEW_DESCRIPTIONS: Record<string, string> = {
+  cards: "Arrange scenes as index cards",
+  outline: "Edit sections, scenes and synopses as a collapsible list",
+  storyMap: "Place structure points on the page timeline",
+  beats: "Keep a list of unassigned beats and ideas",
+  beatCanvas: "Arrange beat cards on a board and link them to scenes",
+};
 
 function WritingNavigation() {
   const views = useApp((a) => a.views), current = useApp((a) => a.ui.view);
@@ -140,7 +148,7 @@ function WritingNavigation() {
       <button ref={trigger} className={`plan-trigger ${planning ? "on" : ""}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>{planning?.title ?? "Plan"}<svg width="10" height="6" viewBox="0 0 10 6" aria-hidden="true">
         <path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" />
       </svg></button>
-      {open && <div className="planning-menu" role="menu" aria-label="Planning views">{plan.map((v) => <button key={v.id} role="menuitemradio" aria-checked={current === v.id} onClick={() => { setOpen(false); app.setView(v.id); trigger.current?.focus(); }}><strong>{v.title}</strong><small>{v.id === "cards" ? "Arrange scenes as index cards" : v.id === "storyMap" ? "Place structure points on the page timeline" : "See the shape of the story"}</small></button>)}</div>}
+      {open && <div className="planning-menu" role="menu" aria-label="Planning views">{plan.map((v) => <button key={v.id} role="menuitemradio" aria-checked={current === v.id} onClick={() => { setOpen(false); app.setView(v.id); trigger.current?.focus(); }}><strong>{v.title}</strong><small>{PLAN_VIEW_DESCRIPTIONS[v.id] ?? "Plan the script"}</small></button>)}</div>}
     </div>
   </nav>;
 }
@@ -305,7 +313,7 @@ function CommandPalette() {
         {matches.map((item, i) => <li id={`command-${i}`} role="option" aria-selected={i === selected} aria-disabled={!item.available} key={item.command.id}
           className={`${i === selected ? "on" : ""} ${!item.available ? "palette-unavailable" : ""}`}
           onMouseEnter={() => setIndex(i)} onMouseDown={(event) => { event.preventDefault(); choose(item); }}>
-          <span>{item.command.menu ? <span className="palette-menu">{item.command.menu} ›</span> : null}{item.command.label}{!item.available ? " · unavailable" : ""}</span>
+          <span>{item.command.menu ? <span className="palette-menu">{item.command.id === "workspace.settings" && desktop.platform === "darwin" ? "Cold Open" : item.command.menu} ›</span> : null}{item.command.label}{!item.available ? " · unavailable" : ""}</span>
           {item.command.accelerator ? <kbd>{formatAccelerator(item.command.accelerator)}</kbd> : null}
         </li>)}
         {!matches.length && <li className="palette-none" role="presentation">No matching command</li>}

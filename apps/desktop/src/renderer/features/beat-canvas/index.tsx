@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { app, type Feature } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { useDocVersion, useSession, useSessionState } from "../../core/hooks.ts";
 import { records, type ProjectRecord } from "../rewrite/records.ts";
 import { scenesOf } from "@screenplay/engine";
@@ -27,7 +28,7 @@ function BeatCard({ record, index, spatial, zoom }: {
         setError("");
     }
     catch (e) {
-        setError(String(e));
+        setError(errorMessage(e));
     }
     finally {
         setDraft(null);
@@ -59,8 +60,8 @@ function BeatCard({ record, index, spatial, zoom }: {
         return; e.preventDefault(); const step = e.shiftKey ? 10 : 1; apply({ ...position, x: position.x + delta[0]! * step, y: position.y + delta[1]! * step }); }}>Move · {record.title || "Untitled beat"}</button>
     <p>{record.text}</p><label>Lane / storyline <input aria-label={`Lane for ${record.title || "Untitled"}`} maxLength={80} defaultValue={position.lane} ref={lane} disabled={session.readOnly} onInput={() => { if (!typed.current) startedFrom.current = position.lane; typed.current = true; }} onBlur={() => commitLane.current()}/></label>
     <label>Link to scene <select aria-label={`Scene for ${record.title || "Untitled"}`} value={position.sceneId ?? ""} disabled={session.readOnly} onChange={(e) => apply({ ...position, sceneId: e.target.value || undefined })}><option value="">Unassigned idea</option>{scenes.map((s) => <option key={s.sceneId} value={s.sceneId}>{s.number || ""} {s.heading}</option>)}</select></label>
-    {position.sceneId && !linked && <p role="status">Linked scene is missing. Choose another scene explicitly.</p>}
-    {!spatial && <div className="roadmap-grid">{(["x", "y"] as const).map((key) => <label key={key}>{key}<input type="number" aria-label={`${key} position of ${record.title || "Untitled"}`} value={display[key]} disabled={session.readOnly} onChange={(e) => setDraft({ ...display, [key]: Number(e.target.value) })}/></label>)}<button className="button" disabled={session.readOnly || !draft} onClick={() => draft && apply(draft)}>Apply position</button></div>}
+    {position.sceneId && !linked && <p role="status">The linked scene was removed. Pick another scene or choose Unassigned idea.</p>}
+    {!spatial && <div className="roadmap-grid">{([["x", "Horizontal (px)"], ["y", "Vertical (px)"]] as const).map(([key, label]) => <label key={key}>{label}<input type="number" aria-label={`${key} position of ${record.title || "Untitled"}`} value={display[key]} disabled={session.readOnly} onChange={(e) => setDraft({ ...display, [key]: Number(e.target.value) })}/></label>)}<button className="button" disabled={session.readOnly || !draft} onClick={() => draft && apply(draft)}>Apply position</button></div>}
     <div className="rewrite-actions"><button className="button" disabled={session.readOnly} onClick={() => app.openModal("rewrite.edit", { sessionId: session.id, record })}>Edit beat</button>{linked && <button className="button" onClick={() => { app.setView("script"); revealScene(linked.paragraphIds[0]!); }}>Go to linked scene</button>}</div>{error && <p role="alert">{error}</p>}
   </article>;
 }
@@ -70,8 +71,21 @@ function CanvasView() {
     const all = records(session.doc, "beat").sort((a, b) => a.created.localeCompare(b.created)), items = all.filter((r) => `${r.title} ${r.text} ${placement(session.doc.meta.get(CANVAS_PREFIX + r.id)).lane}`.toLowerCase().includes(filter.toLowerCase()));
     return <section className="beat-canvas-view"><div className="beat-canvas-toolbar"><h2>Beat canvas</h2><button className="button primary" disabled={readOnly} onClick={() => void app.runCommand("rewrite.new.beat")}>New beat</button><button className="button" aria-pressed={!spatial} onClick={() => setSpatial(!spatial)}>{spatial ? "Accessible list" : "Spatial canvas"}</button><label>Zoom <select aria-label="Canvas zoom" value={zoom} onChange={(e) => setZoom(Number(e.target.value))}>{[0.5, 0.75, 1, 1.25].map((n) => <option key={n} value={n}>{Math.round(n * 100)}%</option>)}</select></label><input type="search" aria-label="Filter canvas" placeholder="Find a beat or storyline" value={filter} onChange={(e) => setFilter(e.target.value)}/></div>
     <p>Arrange ideas freely or link them to existing scenes. Moving a card never moves screenplay text. Arrow keys on a card’s Move button also work.</p>
-    <div className={spatial ? "beat-canvas-scroll" : "beat-canvas-list"}><div style={spatial ? { width: 3100 * zoom, height: 2100 * zoom, position: "relative" } : undefined}><div style={spatial ? { width: 3100, height: 2100, transform: `scale(${zoom})`, transformOrigin: "top left" } : undefined}>{items.map((record) => <BeatCard key={session.id + record.id} record={record} index={all.indexOf(record)} spatial={spatial} zoom={zoom}/>)}</div></div></div>{!items.length && <p>No matching beats. New beat creates an idea, not a screenplay scene.</p>}
+    <div className={spatial ? "beat-canvas-scroll" : "beat-canvas-list"}><div style={spatial ? { width: 3100 * zoom, height: 2100 * zoom, position: "relative" } : undefined}><div style={spatial ? { width: 3100, height: 2100, transform: `scale(${zoom})`, transformOrigin: "top left" } : undefined}>{items.map((record) => <BeatCard key={session.id + record.id} record={record} index={all.indexOf(record)} spatial={spatial} zoom={zoom}/>)}</div></div></div>{!items.length && <p>{all.length ? "No beats match your filter." : "No beats yet. Choose New beat to add an idea without adding a scene."}</p>}
   </section>;
 }
-const feature: Feature = { id: "beat-canvas", views: [{ id: "beatCanvas", title: "Canvas", order: 45, component: CanvasView }], commands: [{ id: "canvas.open", label: "Beat Canvas", menu: "View", group: "planning", run: (a) => { a.setFocusMode(false); a.setView("beatCanvas"); } }] };
+const feature: Feature = {
+    id: "beat-canvas",
+    views: [{ id: "beatCanvas", title: "Canvas", order: 45, component: CanvasView }],
+    activate(a) {
+        let lastView = a.ui.view;
+        return a.subscribe(() => {
+            const current = a.ui.view;
+            if (current !== lastView) {
+                lastView = current;
+                if (current === "beatCanvas" && a.ui.focusMode) a.setFocusMode(false);
+            }
+        });
+    },
+};
 export default feature;

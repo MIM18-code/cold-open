@@ -44,13 +44,17 @@ function GoToPage({ close }: ModalProps) {
     <p>{pages.length} pages. Locked numbers such as 12A are supported.</p>{error && <p role="alert">{error}</p>}
     <div className="modal-actions"><button type="button" className="button" onClick={close}>Cancel</button><button className="button primary" type="submit">Go to page</button></div></form>;
 }
-function Shortcuts() {
+function Shortcuts({ close }: ModalProps) {
   const [query, setQuery] = useState("");
   const commands = app.commands.filter((c) => c.accelerator && !c.hidden && `${c.label} ${c.menu ?? ""} ${c.accelerator}`.toLowerCase().includes(query.toLowerCase()));
   return <div className="writing-shortcuts"><input className="input" autoFocus aria-label="Search shortcuts" placeholder="Search actions, dialogue, navigation…" value={query} onChange={(e) => setQuery(e.target.value)} />
     <p><kbd>Enter</kbd> advances to the next screenplay element. <kbd>Tab</kbd> and <kbd>Shift Tab</kbd> use the editor’s element flow. Pick an exact element with the shortcuts below.</p>
     <table className="data"><tbody>{commands.map((c) => <tr key={c.id}><td>{c.label}<small>{c.menu}</small></td><td><kbd>{formatAccelerator(c.accelerator!)}</kbd></td></tr>)}</tbody></table>
-    {!commands.length && <p>No matching shortcuts.</p>}</div>;
+    {!commands.length && <p>No matching shortcuts.</p>}
+    <div className="modal-actions">
+      <button type="button" className="button" onClick={() => app.openModal("workspace.settings", { section: "shortcuts" })}>Customize shortcuts…</button>
+      <button type="button" className="button primary" onClick={close}>Close</button>
+    </div></div>;
 }
 function WritingSettings() {
   const [typewriter, setTypewriter] = useSetting("editor.typewriter", false);
@@ -58,11 +62,12 @@ function WritingSettings() {
   return <div><label className="field"><span><input type="checkbox" checked={typewriter} onChange={(e) => setTypewriter(e.target.checked)} /> Keep the writing line near the center (typewriter mode)</span></label>
     {desktop.platform === "darwin" && <label className="field"><span><input type="checkbox" checked={tabs} onChange={(e) => setTabs(e.target.checked)} /> Open additional scripts in native document tabs</span></label>}
     <p>Focus mode hides the sidebars without changing their contents. Escape brings them back. Each document tab keeps its own save state and undo history.</p>
-    <button className="button" onClick={() => app.openModal("writing.shortcuts")}>Keyboard shortcuts…</button></div>;
+    <button className="button" onClick={() => app.openModal("writing.shortcuts")}>View shortcut reference…</button></div>;
 }
 function WritingToolbar() {
   const focused = useApp((a) => !!a.ui.focusMode);
-  return <div className="writing-tools-toolbar"><button className={`button ${focused ? "on" : ""}`} aria-pressed={focused} title={`Focus mode (${formatAccelerator("CmdOrCtrl+Shift+F")})`} onMouseDown={(e) => e.preventDefault()} onClick={() => void app.runCommand("writing.focus")}>{focused ? "Exit Focus" : "Focus"}</button>
+  const focusShortcut = useApp((a) => a.commands.find((c) => c.id === "writing.focus")?.accelerator);
+  return <div className="writing-tools-toolbar"><button className={`button ${focused ? "on" : ""}`} aria-pressed={focused} title={focusShortcut ? `Focus mode (${formatAccelerator(focusShortcut)})` : "Focus mode"} onMouseDown={(e) => e.preventDefault()} onClick={() => void app.runCommand("writing.focus")}>{focused ? "Exit Focus" : "Focus"}</button>
     <button className="icon-button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts" onClick={() => app.openModal("writing.shortcuts")}>?</button></div>;
 }
 const feature: Feature = {

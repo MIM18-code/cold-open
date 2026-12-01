@@ -1,6 +1,7 @@
 import { DICTATION, type FormatTextRequest, type TakeContext, type TakeResult } from "../../../shared/channels/dictation.ts";
 import type { DesktopBridge } from "../../../shared/api.ts";
 import type { EditorBridge } from "../../core/editor-bridge.ts";
+import { errorMessage } from "../../core/errors.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import { applyDraftFormatting, captureDraftTarget, targetIsCurrent, type DraftTarget } from "./target.ts";
 
@@ -60,7 +61,7 @@ export class DraftFormatController {
       }
       if (take.error) throw new Error(take.error);
       if (!take.elements.length) throw new Error("The formatter returned no screenplay elements. Your draft was left untouched.");
-      const warnings = [...new Set([...target.warnings, ...(take.autoApplyErrors ?? ["Review is required because this result has no automatic-apply safety check."]),
+      const warnings = [...new Set([...target.warnings, ...(take.autoApplyErrors ?? ["Review these changes before applying them to the script."]),
         ...take.warnings, ...take.elements.filter((e) => e.uncertainty).map((e) => e.uncertainty),
         ...take.diagnostics.filter((d) => d.severity === "error").map((d) => d.message)])];
       this.set({ phase: "review", target, take, warnings });
@@ -70,7 +71,7 @@ export class DraftFormatController {
       if (generation !== this.generation) return;
       this.activeId = undefined;
       this.set({ phase: "idle" });
-      this.deps.notify(error instanceof Error ? error.message : String(error), true);
+      this.deps.notify(errorMessage(error), true);
     }
   }
   apply(): boolean {
@@ -81,10 +82,10 @@ export class DraftFormatController {
       this.deps.editor()?.setSelection(caret);
       this.deps.editor()?.focus();
       this.set({ phase: "idle" });
-      this.deps.notify(`Formatted ${take.elements.length} screenplay elements. Undo restores the rough draft.`);
+      this.deps.notify(`Formatted ${take.elements.length} screenplay ${take.elements.length === 1 ? "element" : "elements"}. Undo restores the rough draft.`);
       return true;
     } catch (error) {
-      this.deps.notify(error instanceof Error ? error.message : String(error), true);
+      this.deps.notify(errorMessage(error), true);
       return false;
     }
   }

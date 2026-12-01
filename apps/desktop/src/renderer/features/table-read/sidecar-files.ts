@@ -2,6 +2,7 @@
 // sidecar.ts so the matching and validation rules stay testable without the renderer platform.
 import { TABLE_READ } from "../../../shared/channels/table-read.ts";
 import { app } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { desktop, isDesktop, messageBox } from "../../core/platform.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import {
@@ -122,7 +123,7 @@ export async function restoreTableReadForOpen(session: DocumentSession): Promise
   try {
     sidecar = await readTableReadSidecar(path);
   } catch (error) {
-    app.toast(`The table-read file next to this script could not be read: ${error instanceof Error ? error.message : String(error)}`, "error");
+    app.toast(`The table-read file next to this script could not be read: ${errorMessage(error)}`, "error");
     return "skipped";
   }
   if (!sidecar) return "skipped";

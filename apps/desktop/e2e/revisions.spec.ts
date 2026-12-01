@@ -430,13 +430,17 @@ test("a read-only script cannot change Revision Mode, revision sets or locks", a
   await runCommand(page, "revisions.mode");
   await page.waitForTimeout(200);
   await expect(page.locator(".revisions-status")).toHaveCount(0);
-  // With Revision Mode already on, the status button shows it and opens nothing for a guest.
+  // With Revision Mode already on, clicking the status button opens Revisions for read-only inspection with editing disabled.
   await page.evaluate(() => (window as any).__app.session.setReadOnly(false));
   await runCommand(page, "revisions.mode");
   await expect(page.locator(".revisions-status")).toHaveCount(1);
   await page.evaluate(() => (window as any).__app.session.setReadOnly(true));
   await page.locator(".revisions-status").click();
-  expect(await page.evaluate(() => (window as any).__app.ui.modal)).toBeNull();
+  const dialog = page.getByRole("dialog", { name: "Revisions" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "New revision set…" })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "Clear all marks" })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Done" }).click();
   await close(electronApp, page);
 });
 

@@ -3,6 +3,7 @@
 import { plainText } from "@screenplay/engine";
 import { useSyncExternalStore } from "react";
 import { app } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import { plainSpeechError } from "../dictation/messages.ts";
 import { Transcriber } from "../dictation/transcribe.ts";
@@ -98,7 +99,7 @@ export function flushQuickNote(): boolean {
     note.save(state.text);
     return true;
   } catch (error) {
-    set({ message: error instanceof Error ? error.message : String(error) });
+    set({ message: errorMessage(error) });
     return false;
   }
 }
@@ -134,7 +135,7 @@ export async function closeQuickNote(): Promise<void> {
     finished?.finish(heard ? insertSpoken(text, start, end, heard).text : text);
     if (heard) app.toast("Added what you said to the note.", "success");
   } catch (error) {
-    app.toast(error instanceof Error ? error.message : String(error), "error");
+    app.toast(errorMessage(error), "error");
   }
 }
 
@@ -162,7 +163,7 @@ export async function toggleQuickMic(): Promise<void> {
     await recorder.start();
   } catch (error) {
     if (mic === recorder) mic = null;
-    return set({ mic: "idle", message: error instanceof Error ? error.message : String(error) });
+    return set({ mic: "idle", message: errorMessage(error) });
   }
   if (mic !== recorder) return recorder.cancel();
   set({ mic: "recording", message: "" });
@@ -191,7 +192,7 @@ async function stopQuickMic(): Promise<void> {
   } catch (error) {
     if (mic !== recorder) return;
     mic = null;
-    set({ mic: "idle", seconds: 0, message: error instanceof Error ? error.message : String(error) });
+    set({ mic: "idle", seconds: 0, message: errorMessage(error) });
   }
 }
 

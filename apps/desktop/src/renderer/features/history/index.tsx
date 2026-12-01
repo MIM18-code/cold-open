@@ -2,6 +2,7 @@ import { compareScripts, plainText, scenesOf, type Script } from "@screenplay/en
 import { useEffect, useState } from "react";
 import { HISTORY, type HistoryEntry } from "../../../shared/channels/history.ts";
 import { app, type Feature, type ModalProps } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { useSession, useSetting } from "../../core/hooks.ts";
 import { decodeNative, encodeNative } from "../../core/fileformat.ts";
 import { desktop, isDesktop, messageBox } from "../../core/platform.ts";
@@ -29,10 +30,10 @@ function HistoryModal({ close }: ModalProps) {
   const [preview, setPreview] = useState<{ id: string; version: number; script: Script; summary: string; scenes: { id: string; title: string }[] } | null>(null);
   const [scene, setScene] = useState("");
   const refresh = async () => { const key = historyId(session); setEntries(key ? await desktop.invoke<HistoryEntry[]>(HISTORY.list, key) : []); };
-  useEffect(() => { void refresh().catch((e) => setError(String(e))); }, [session]);
+  useEffect(() => { void refresh().catch((e) => setError(errorMessage(e))); }, [session]);
   const perform = (task: () => Promise<void>) => {
     if (busy) return; setBusy(true); setError("");
-    void task().catch((e) => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
+    void task().catch((e) => setError(errorMessage(e))).finally(() => setBusy(false));
   };
   const inspect = async (id: string) => {
     const data = await desktop.invoke<Uint8Array>(HISTORY.read, historyId(session), id);
@@ -80,9 +81,20 @@ function HistoryModal({ close }: ModalProps) {
       setPreview(null); await refresh();
     } finally { restored.doc.ydoc.destroy(); }
   };
+  const previewText = preview
+    ? (scene
+        ? (() => {
+            const found = scenesOf(preview.script.paragraphs).find((s) => s.sceneId === scene);
+            return found ? preview.script.paragraphs.slice(found.start, found.end) : [];
+          })()
+        : preview.script.paragraphs
+      ).map((p) => plainText(p.runs)).join("\n\n")
+    : "";
+  const previewTruncated = previewText.length > 30000;
   return <div className="history-browser">
     <p>History is stored privately on this Mac, separately from the screenplay. Up to 64 versions / 128 MB per document; up to 20 named snapshots are protected from automatic pruning.</p>
     {session.format !== "screenplay" && <p role="status">Save a .screenplay master to retain this document’s history identity across restarts. Exchange files cannot store the identity.</p>}
+    {session.readOnly && <p role="status">This script is read-only, so snapshots cannot be created, restored or removed.</p>}
     <form onSubmit={(e) => { e.preventDefault(); perform(async () => { app.flushPending(); await snapshot(session, label, true); setLabel(""); await refresh(); }); }} className="history-create">
       <input aria-label="Snapshot name" placeholder="Before changing the opening" value={label} maxLength={160} onChange={(e) => setLabel(e.target.value)} />
       <button className="button primary" disabled={busy || session.readOnly || !label.trim()}>Save named snapshot</button>
@@ -98,7 +110,8 @@ function HistoryModal({ close }: ModalProps) {
     {!entries.length && <p>No snapshots yet. Name the current draft above to keep your first version.</p>}
     {preview && <section className="history-preview"><h3>Compared with the current draft</h3><p>{preview.summary}</p>
       <label className="field"><span>Restore scope</span><select aria-label="Snapshot restore scope" value={scene} onChange={(e) => setScene(e.target.value)}><option value="">Whole draft</option>{preview.scenes.map((s) => <option key={s.id} value={s.id}>{s.title}</option>)}</select></label>
-      <pre tabIndex={0}>{(scene ? preview.script.paragraphs.slice(...(() => { const s = scenesOf(preview.script.paragraphs).find((s) => s.sceneId === scene)!; return [s.start, s.end] as const; })()) : preview.script.paragraphs).map((p) => plainText(p.runs)).join("\n\n").slice(0,30000)}</pre>
+      <pre tabIndex={0}>{previewTruncated ? previewText.slice(0, 30000) : previewText}</pre>
+      {previewTruncated && <p role="status">Preview shows the first 30,000 characters. Restore uses the full snapshot.</p>}
       <button className="button primary" disabled={busy || session.readOnly} onClick={() => perform(restore)}>Restore with safety snapshot…</button>
     </section>}
     <div className="modal-actions"><button className="button" onClick={close}>Close</button></div>
@@ -111,7 +124,7 @@ function HistorySettings() {
 const feature: Feature = {
   id: "history", modals: [{ id: "history.browser", title: "Draft history", width: 860, component: HistoryModal }],
   commands: [{ id: "history.open", label: "Draft History / Named Snapshot…", menu: "File", group: "save", accelerator: "CmdOrCtrl+Shift+H", run: (a) => { a.flushPending(); a.openModal("history.browser"); } }],
-  settings: [{ id: "history", title: "History & recovery", order: 18, component: HistorySettings }],
+  settings: [{ id: "history", title: "Draft history", order: 18, component: HistorySettings }],
   activate(a) {
     const versions = new WeakMap<DocumentSession, number>(); let busy = false, lastError = "";
     const timer = setInterval(() => {
@@ -120,7 +133,7 @@ const feature: Feature = {
       if (!automaticSnapshotDue(versions, s)) return;
       busy = true; const version = s.version;
       void snapshot(s, "Automatic snapshot").then(() => { versions.set(s, version); lastError = ""; }, (e) => {
-        const message = `Local history: ${e instanceof Error ? e.message : String(e)}`;
+        const message = `Local history: ${errorMessage(e)}`;
         if (message !== lastError) a.toast(message, "error"); lastError = message;
       }).finally(() => { busy = false; });
     }, 60_000);

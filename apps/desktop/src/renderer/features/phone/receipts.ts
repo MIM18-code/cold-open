@@ -60,7 +60,7 @@ export async function acceptPhoneRecord(
     if (attachment?.scene === "after" && !anchor)
       throw new Error("The destination scene was removed. Choose a scene on the Mac.");
     if (attachment && attachment.scene !== "end" && !anchor)
-      throw new Error("The attached passage changed or was removed. Use Insert at cursor to place this item.");
+      throw new Error("The attached passage changed or was removed. Place this item at the cursor instead.");
     const elements = attachment?.elements;
     putRecord(session.doc, {
       ...record, id, phoneReceipt: itemId,

@@ -7,6 +7,11 @@ import type { ServiceContext } from "../context.ts";
 import { connectProject, stageDraft, readBounded, validateOptions } from "../backlot/client.ts";
 import { reviewForChange, type BacklotPlan, type ImportOptions } from "../../shared/channels/backlot.ts";
 type Connection = Awaited<ReturnType<typeof connectProject>>;
+const CAST_MODE_LABELS: Record<ImportOptions["castMode"], string> = {
+    add: "add script cast and keep existing cast",
+    none: "leave cast assignments unchanged",
+    sync: "synchronize script cast, including removals",
+};
 interface Pending {
     id: string;
     token: string;
@@ -86,7 +91,7 @@ export function register(ctx: ServiceContext): void {
             throw new Error("Resolve ambiguous scene identities and preview again before applying.");
         busy.add(id);
         try {
-            const answer = await dialog.showMessageBox(w, { type: "warning", message: `Apply this captured draft to “${c.title}” in Backlot?`, detail: `${p.result.plan.added?.length ?? 0} new scenes; ${p.result.plan.omit?.length ?? 0} explicitly omitted scenes; ${p.result.addedElements ?? 0} new breakdown elements. Cast mode: ${p.options.castMode}. Backlot validates the reviewed project revision and records an undoable transaction. This does not reorder shoot days or send call sheets. The captured FDX stays at ${p.path}. Later Cold Open edits are not part of this import.`, buttons: ["Cancel", "Apply reviewed import"], defaultId: 0, cancelId: 0 });
+            const answer = await dialog.showMessageBox(w, { type: "warning", message: `Apply this captured draft to “${c.title}” in Backlot?`, detail: `${p.result.plan.added?.length ?? 0} new scenes, ${p.result.plan.omit?.length ?? 0} omitted scenes, and ${p.result.addedElements ?? 0} new breakdown elements. Cast: ${CAST_MODE_LABELS[p.options.castMode]}. Backlot checks the reviewed project revision and lets you reverse this with Undo. This does not reorder shoot days or send call sheets. The captured FDX stays at ${p.path}. Later Cold Open edits are not included.`, buttons: ["Cancel", "Apply reviewed import"], defaultId: 0, cancelId: 0 });
             if (answer.response !== 1)
                 return null;
             if (event.sender.isDestroyed() || connections.get(id) !== c || pending.get(id) !== p)

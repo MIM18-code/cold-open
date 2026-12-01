@@ -368,8 +368,12 @@ async function send(provider: HttpProvider, built: BuiltRequest, fetchFn: FetchL
     response = await fetchFn(built.url, { ...built.init, redirect: "error", signal });
   } catch (error) {
     if (signal.aborted) throw new AiError("cancelled", "Cancelled.");
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new AiError("unreachable", provider === "ollama" ? `Ollama is not running at that address (${reason}).` : `Could not reach ${NAMES[provider]} (${reason}).`);
+    throw new AiError(
+      "unreachable",
+      provider === "ollama"
+        ? "Ollama is not running at that address. Start Ollama or check the address in Settings > AI."
+        : `Could not reach ${NAMES[provider]}. Check your internet connection and try again.`,
+    );
   }
   if (!response.ok) throw await failureOf(response, NAMES[provider]);
   return response;
@@ -408,7 +412,12 @@ export async function streamChat(
     if (signal.aborted) throw new AiError("cancelled", "Cancelled.");
     if (error instanceof AiError) throw error;
     if (error instanceof StreamLimitError) throw new AiError("bad-response", `The answer from ${NAMES[provider]} was stopped: ${error.message}.`);
-    throw new AiError("unreachable", `The connection to ${NAMES[provider]} dropped: ${error instanceof Error ? error.message : String(error)}`);
+    throw new AiError(
+      "unreachable",
+      provider === "ollama"
+        ? "The connection to Ollama dropped. Make sure Ollama is running and try again."
+        : `The connection to ${NAMES[provider]} dropped. Check your internet connection and try again.`,
+    );
   }
   if (signal.aborted) throw new AiError("cancelled", "Cancelled.");
   if (!finished && !text) throw new AiError("bad-response", `${NAMES[provider]} finished without an answer.`);

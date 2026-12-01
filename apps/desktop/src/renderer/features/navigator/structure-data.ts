@@ -4,6 +4,7 @@ import { moveScenes, moveSection, scenesOf, setSceneColor, setSceneSynopsis, set
 import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 
 import { app } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { useEditor, useScript } from "../../core/hooks.ts";
 import { usePagination } from "../print/live.ts";
 import { dropAnchor, structureOf, type Edge, type ItemRef, type Structure } from "./structure-model.ts";
@@ -68,7 +69,7 @@ function edit(change: (doc: ScreenplayDoc) => void): void {
     session.edit(() => change(session.doc));
   } catch (error) {
     app.toast(error instanceof RangeError ? "That scene or section is no longer in the script."
-      : error instanceof Error ? error.message : String(error), "error");
+      : errorMessage(error), "error");
   }
 }
 

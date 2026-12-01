@@ -8,6 +8,7 @@ import {
   type AiModelList, type AiStatus, type AiTier, type AiTestResult, type BacklotInfo, type KeyedProvider, type ProviderId,
 } from "../../../shared/channels/ai.ts";
 import { CHANNELS } from "../../../shared/api.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { useSetting } from "../../core/hooks.ts";
 import { COMPLETE_SETTING, type CompleteMode } from "../autocomplete/complete.ts";
 import { desktop, messageBox } from "../../core/platform.ts";
@@ -41,7 +42,7 @@ function KeyRow({ provider, keySet, encryption, refresh }: { provider: KeyedProv
       setDraft("");
       setError("");
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errorMessage(e));
     }
     refresh();
   };
@@ -84,7 +85,7 @@ export function ChatgptRow({ status, refresh, setup = false, onSignIn }: { statu
       await desktop.invoke(channel, ...args);
       setError("");
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errorMessage(e));
     }
     refresh();
   };
@@ -217,7 +218,7 @@ export function AiSettings() {
 
   const test = async () => {
     setTesting(true);
-    setResult(await desktop.invoke<AiTestResult>(AI_CHANNELS.test, provider).catch((e) => ({ ok: false, message: String(e.message ?? e) })));
+    setResult(await desktop.invoke<AiTestResult>(AI_CHANNELS.test, provider).catch((e) => ({ ok: false, message: errorMessage(e) })));
     setTesting(false);
   };
 

@@ -1,6 +1,7 @@
 import { changeScriptNote, plainText, scriptNotes, type ScriptNoteInfo, type TextPosition } from "@screenplay/engine";
 import { useMemo, useState } from "react";
 import { app, type Feature, type ModalProps } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { useDocVersion, useSession } from "../../core/hooks.ts";
 import { messageBox } from "../../core/platform.ts";
 // The picker takes #rrggbb; Final Draft stores #rrrrggggbbbb, so show each channel's high byte.
@@ -30,14 +31,14 @@ function EditNote({ props, close }: ModalProps<EditProps>) {
         try {
             const session = app.session;
             if (session.id !== props.sessionId || session.version !== props.version)
-                throw new Error("The draft changed. Close this preview and reopen the ScriptNote.");
+                throw new Error("The draft changed. Close this dialog and reopen the script note.");
             session.undo.stopCapturing();
             session.edit(() => changeScriptNote(session.doc, props.note?.key ?? null, { text, author, color }, props.attach));
             session.undo.stopCapturing();
             close();
         }
         catch (e) {
-            setError(String(e));
+            setError(errorMessage(e));
         }
     };
     return <div className="roadmap-dialog"><p>Pinned to a passage in the script. It never prints, and it goes to Final Draft as a script note.</p>
@@ -59,7 +60,7 @@ function NotesPanel() {
     }) => { app.flushPending(); app.openModal("fdxNotes.edit", { sessionId: session.id, version: session.version, note, attach }); };
     const remove = async (note: ScriptNoteInfo) => {
         const rev = session.version;
-        const yes = await messageBox({ type: "question", message: "Remove this ScriptNote?", detail: note.text.slice(0, 200), buttons: ["Keep note", "Remove"], defaultId: 0, cancelId: 0 });
+        const yes = await messageBox({ type: "question", message: "Remove this script note?", detail: note.text.slice(0, 200), buttons: ["Keep note", "Remove"], defaultId: 0, cancelId: 0 });
         if (yes !== 1)
             return;
         try {
@@ -70,21 +71,24 @@ function NotesPanel() {
             session.undo.stopCapturing();
         }
         catch (e) {
-            setError(String(e));
+            setError(errorMessage(e));
         }
     };
+    const filtered = notes.filter((n) => `${n.title} ${n.text} ${n.author}`.toLowerCase().includes(query.toLowerCase()));
     return <section className="roadmap-dialog" aria-label="Script notes"><h2>Script notes</h2><p>Notes pinned to passages in the script. They follow the text as you edit, never print, and go to Final Draft as script notes.</p>
     <input type="search" aria-label="Filter script notes" placeholder="Find note or author" value={query} onChange={(e) => setQuery(e.target.value)}/>
     <button className="button" disabled={session.readOnly} onClick={() => app.runCommand("fdxNotes.new")}>New at selection…</button>
     {error && <p role="alert">{error}</p>}
-    {notes.filter((n) => `${n.title} ${n.text} ${n.author}`.toLowerCase().includes(query.toLowerCase())).map((note) => <article className="project-record" key={note.key}><strong>{note.title || note.author || "Note"}</strong>{note.title && note.author && <small>{note.author}</small>}<small>{note.state === "orphan" ? "Its passage was deleted. Reattach it before sending to Final Draft." : note.state === "unmapped" ? "Couldn't find the passage it was pinned to" : note.scope === "document" ? "Pinned to a passage" : "Pinned to a paragraph"}</small><p style={{ whiteSpace: "pre-wrap" }}>{note.text}</p>
+    {filtered.map((note) => <article className="project-record" key={note.key}><strong>{note.title || note.author || "Note"}</strong>{note.title && note.author && <small>{note.author}</small>}<small>{note.state === "orphan" ? "Its passage was deleted. Reattach it before sending to Final Draft." : note.state === "unmapped" ? "Couldn't find the passage it was pinned to" : note.scope === "document" ? "Pinned to a passage" : "Pinned to a paragraph"}</small><p style={{ whiteSpace: "pre-wrap" }}>{note.text}</p>
       <div className="dialog-actions"><button className="button" disabled={!note.from} onClick={() => { if (!note.from)
             return; app.setView("script"); setTimeout(() => { app.editor?.revealParagraph(note.from!.paragraphId); app.editor?.setSelection(note.from!, note.to); }, 0); }}>Locate</button>
       <button className="button" disabled={session.readOnly || note.state === "orphan"} onClick={() => edit(note)}>Edit…</button>
       <button className="button" disabled={session.readOnly} onClick={() => { const at = selection(); if (!at)
             return setError("Select a passage in the script first."); edit(note, at); }}>Reattach to selection…</button>
       <button className="button" disabled={session.readOnly} onClick={() => void remove(note)}>Remove…</button></div>
-    </article>)}{!notes.length && <p>No script notes yet. Select a passage and choose New at selection. Notes that aren't tied to the text, with replies, are in the Notes panel.</p>}
+    </article>)}{!notes.length
+      ? <p>No script notes yet. Select a passage and choose New at selection. Notes that aren't tied to the text, with replies, are in the Notes panel.</p>
+      : !filtered.length && <p>No script notes match your filter.</p>}
   </section>;
 }
 const feature: Feature = { id: "fdxNotes", panels: [{ id: "fdxNotes", title: "Script Notes", side: "right", order: 6, component: NotesPanel }], modals: [{ id: "fdxNotes.edit", title: "Script note", width: 650, component: EditNote }], commands: [

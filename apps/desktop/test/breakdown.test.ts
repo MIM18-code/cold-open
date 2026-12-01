@@ -35,7 +35,7 @@ test("breakdown parser accepts JSON and fenced JSON and rejects missing or malfo
   assert.deepEqual(parseBreakdown(` \n\x60\x60\x60json\n${json}\n\x60\x60\x60 `), raw);
   assert.deepEqual(parseBreakdown(`\x60\x60\x60\n${json}\n\x60\x60\x60`), raw);
   assert.deepEqual(parseBreakdown('{"elements":[]}'), { elements: [] });
-  for (const bad of ["not json", '{"elements":{}}', "[]", "null", '{"elements":']) assert.throws(() => parseBreakdown(bad), /elements array as JSON/);
+  for (const bad of ["not json", '{"elements":{}}', "[]", "null", '{"elements":']) assert.throws(() => parseBreakdown(bad), /couldn't be read/);
 });
 
 test("checked suggestions use real FDX tags and definitions, and one undo removes the entire batch", () => {

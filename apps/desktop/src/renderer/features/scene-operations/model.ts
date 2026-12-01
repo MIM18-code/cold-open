@@ -1,5 +1,6 @@
 import { captureScriptNotes, isOmitted, moveScene, newId, pageLocks, plainText, sceneNumbersLocked, scenesOf, type Paragraph, type TextPosition } from "@screenplay/engine";
 import type { DocumentSession } from "../../core/session.ts";
+import { SCENE_HEADING_PREFIX } from "../editor/rules.ts";
 import { anchorAt, createRecord, putRecord, records, resolveAnchor } from "../rewrite/records.ts";
 export type SceneOperation = {
     kind: "duplicate";
@@ -24,8 +25,16 @@ export function applySceneOperation(session: DocumentSession, expected: number, 
     const doc = session.doc, ps = doc.paragraphs(), scenes = scenesOf(ps), scene = scenes.find(s => s.sceneId === operation.sceneId);
     if (!scene)
         throw new Error("The source scene was removed.");
-    if (pageLocks(doc)?.length || sceneNumbersLocked(doc) || scene.paragraphIds.some(id => doc.paragraph(id).sceneNumber))
-        throw new Error("This operation needs an unnumbered, unlocked working draft. Reconcile issued production numbers separately.");
+    const pagesLocked = !!pageLocks(doc)?.length;
+    const numbersLocked = sceneNumbersLocked(doc);
+    const hasNumbers = scene.paragraphIds.some(id => doc.paragraph(id).sceneNumber);
+    if (pagesLocked || numbersLocked || hasNumbers) {
+        const steps: string[] = [];
+        if (pagesLocked) steps.push("use Production > Unlock Pages");
+        if (numbersLocked) steps.push("turn off Production > Lock Scene Numbers");
+        if (hasNumbers) steps.push("use Script > Remove Scene Numbers");
+        throw new Error(`This operation requires an unnumbered, unlocked draft. First ${steps.join(", then ")}.`);
+    }
     if (isOmitted(doc.paragraph(scene.headingId)))
         throw new Error("Restore an omitted scene before restructuring it.");
     let result = scene.headingId, change: () => void;
@@ -45,8 +54,11 @@ export function applySceneOperation(session: DocumentSession, expected: number, 
         result = previous.headingId;
     }
     else if (operation.kind === "split") {
-        if (!scene.paragraphIds.includes(operation.at.paragraphId) || operation.at.paragraphId === scene.headingId || !/^(?:INT\.|EXT\.|INT\/EXT\.|I\/E\.)\s+\S/i.test(operation.heading.trim()) || operation.heading.length > 300)
-            throw new Error("Put the caret inside the scene body and supply a scene heading.");
+        if (!scene.paragraphIds.includes(operation.at.paragraphId) || operation.at.paragraphId === scene.headingId)
+            throw new Error("Place the caret inside the scene body before splitting.");
+        const trimmedHeading = operation.heading.trim();
+        if (!SCENE_HEADING_PREFIX.test(trimmedHeading) || operation.heading.length > 300)
+            throw new Error("Start the new heading with INT., EXT., INT./EXT., EXT./INT., I/E, or EST. followed by a location (up to 300 characters).");
         const p = doc.paragraph(operation.at.paragraphId), length = plainText(p.runs).length;
         if (operation.at.offset < 0 || operation.at.offset > length || p.dual)
             throw new Error("Choose a position outside dual dialogue.");

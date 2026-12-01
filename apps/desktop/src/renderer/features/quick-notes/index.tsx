@@ -4,7 +4,8 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { app, type Feature } from "../../core/app.ts";
-import { useApp, useSessionState } from "../../core/hooks.ts";
+import { errorMessage } from "../../core/errors.ts";
+import { useApp, useEditor, useSessionState } from "../../core/hooks.ts";
 import type { ProjectRecord } from "../rewrite/records.ts";
 import { MicIcon } from "../dictation/Panel.tsx";
 import { abandonQuickNote, closeQuickNote, flushQuickNote, setQuickCaret, setQuickText, toggleQuickMic, useQuickNote } from "./box.ts";
@@ -59,12 +60,14 @@ function QuickNoteBox() {
 }
 
 function TrayItem({ record, readOnly, now }: { record: ProjectRecord; readOnly: boolean; now: number }) {
+  const editor = useEditor();
   const [message, setMessage] = useState("");
   const act = (fn: (record: ProjectRecord) => void) => {
-    try { fn(record); setMessage(""); } catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
+    try { fn(record); setMessage(""); } catch (error) { setMessage(errorMessage(error)); }
   };
   const phone = isPhoneNote(record), heading = record.title && record.title !== "Phone note" && record.title !== "Note" ? record.title : "";
   const why = readOnly ? "This script is read-only." : undefined;
+  const pinTitle = readOnly ? "This script is read-only." : !editor ? "Switch to Write view to pin this note to a passage." : undefined;
   return <article className="since-item">
     <header>
       <span className={`since-author ${phone ? "phone" : ""}`}>{phone ? "Phone" : record.author || "Writer"}</span>
@@ -75,7 +78,7 @@ function TrayItem({ record, readOnly, now }: { record: ProjectRecord; readOnly: 
     <p>{record.text}</p>
     <div className="since-actions">
       <button className="button" disabled={readOnly} title={why} onClick={() => act(resolveNote)}>Resolve</button>
-      <button className="button" disabled={readOnly || !app.editor} title={why} onClick={() => act(pinNote)}>Pin to passage</button>
+      <button className="button" disabled={readOnly || !editor} title={pinTitle} onClick={() => act(pinNote)}>Pin to passage</button>
       <button className="button" onClick={() => act(dismissNote)}>Dismiss</button>
     </div>
     {message ? <p className="since-message" role="alert">{message}</p> : null}

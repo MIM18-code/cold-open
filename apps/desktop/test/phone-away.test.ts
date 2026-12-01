@@ -136,10 +136,12 @@ test("folder imports only validated remembered-script items, including while tha
     const payload = signEnvelope({ v: 1, deviceId: f.device.id, scriptId, id: item.id, kind: item.kind, text: item.text,
       paragraphId: item.paragraphId, sourceText: item.sourceText }, f.device.tokenHash);
     const errors: string[] = [];
-    folder = new PhoneFolder(picked, f.devices, f.store, () => {}, e => errors.push(e));
+    let cleans = 0;
+    folder = new PhoneFolder(picked, f.devices, f.store, () => {}, e => errors.push(e), undefined, () => { cleans++; });
     const path = join(devicePath, item.id + ".json");
     await writeFile(path, JSON.stringify(payload));
     await folder.start();
+    assert.ok(cleans >= 1, "clean scan clears stale folder errors");
     assert.equal((await f.store.list(scriptId)).length, 1);
     assert.ok(!(await readdir(devicePath)).includes(item.id + ".json"));
     await f.devices.decide(scriptId, item.id, "ignored", f.device.id); await f.store.remove(scriptId, item.id, f.device.id);
@@ -154,8 +156,13 @@ test("folder imports only validated remembered-script items, including while tha
     const loose = signEnvelope({ v: 1, deviceId: f.device.id, scriptId, id: "loose-note-000001", kind: "note", text: "Lamp on the water.",
       paragraphId: "", sourceText: "" }, f.device.tokenHash);
     assert.equal(validateFolderItem(loose, f.device.id, scriptId, f.devices.verifyTake.bind(f.devices)).paragraphId, "");
+    const beforeError = cleans;
     await writeFile(path, JSON.stringify({ ...payload, scriptId: "b".repeat(64) })); await folder.scan();
-    assert.ok(errors.some(e => e.includes("Invalid phone inbox")));
+    assert.ok(errors.some(e => e.includes("Invalid phone inbox") && !e.includes(item.id + ".json") && !e.includes("Error:")));
+    assert.equal(cleans, beforeError, "failed scan does not clear folder error");
+    await rm(path);
+    await folder.scan();
+    assert.equal(cleans, beforeError + 1, "subsequent clean scan clears folder error");
     await f.devices.revoke(f.device.id);
     await writeFile(path, JSON.stringify(payload)); await folder.scan();
     assert.equal((await f.store.list(scriptId)).length, 0);

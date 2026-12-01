@@ -7,6 +7,7 @@ import { type ReactNode, type KeyboardEvent, useEffect, useState } from "react";
 
 import { CHANNELS, NATIVE_EXTENSION, type OpenedFile } from "../../../shared/api.ts";
 import { app, type Feature } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { useScript, useSession } from "../../core/hooks.ts";
 import type { Decoration, EditorBridge } from "../../core/editor-bridge.ts";
 import { desktop } from "../../core/platform.ts";
@@ -105,10 +106,12 @@ function inlineBody(change: ParagraphChange): ReactNode {
 }
 
 function ChangeRow({ change, mode }: { change: ParagraphChange; mode: "inline" | "side" }) {
-  const reveal = change.revisedId && app.editor
+  const reveal = change.revisedId
     ? () => {
-        app.editor!.revealParagraph(change.revisedId!, { select: true });
+        const id = change.revisedId!;
         app.closeModal();
+        if (app.ui.view !== "script") app.setView("script");
+        requestAnimationFrame(() => app.editor?.revealParagraph(id, { select: true }));
       }
     : undefined;
   const props = { className: `compare-row ${mode === "side" ? "side" : ""} ${reveal ? "click" : ""}`,
@@ -187,7 +190,7 @@ function CompareModal() {
       setOpen(defaultOpen(next.comparison));
       if (highlighted()) setHighlights(true, next.comparison);
     } catch (reason) {
-      setError(`Couldn't read that file: ${reason instanceof Error ? reason.message : String(reason)}`);
+      setError(`Couldn't read that file: ${errorMessage(reason)}`);
     } finally {
       setBusy(false);
     }

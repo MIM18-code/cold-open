@@ -5,6 +5,7 @@ import { useState } from "react";
 import { CHANNELS, type OpenedFile } from "../../../shared/api.ts";
 import { TABLE_READ, type ShareableReference } from "../../../shared/channels/table-read.ts";
 import { app, type ModalProps } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { useSession } from "../../core/hooks.ts";
 import { desktop } from "../../core/platform.ts";
 import type { DocumentSession } from "../../core/session.ts";
@@ -18,8 +19,6 @@ import {
   readTableReadSidecar, sidecarMode, tableReadScriptFormat, writeTableReadSidecar,
 } from "./sidecar-files.ts";
 import { applySidecar, buildSidecar, duplicateDestination, hasTableReadData, reviewedMatch, type ApplyResult, type RestoreProps } from "./sidecar.ts";
-
-const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 function isWave(bytes: Uint8Array): boolean {
   return bytes.length > 12 && new TextDecoder().decode(bytes.subarray(0, 4)) === "RIFF"
@@ -71,7 +70,7 @@ export function RestoreReview({ props, close }: ModalProps<RestoreProps | Bundle
       app.toast(`Attached ${attached}.${detached}`, "success");
       close();
     } catch (failure) {
-      setError(message(failure));
+      setError(errorMessage(failure));
     } finally {
       setBusy(false);
     }
@@ -94,10 +93,15 @@ export function RestoreReview({ props, close }: ModalProps<RestoreProps | Bundle
         </select>
         <small>{pair.reason}</small>
       </label>)}</div>}
-    {props.sidecar.pronunciations.length > 0 && <p className="reader-note">
-      {props.sidecar.pronunciations.length} pronunciation rule{props.sidecar.pronunciations.length === 1 ? "" : "s"} and
-      {" "}{props.sidecar.notes.length} listening note{props.sidecar.notes.length === 1 ? "" : "s"} will be kept with
-      the script.
+    {(props.sidecar.pronunciations.length > 0 || props.sidecar.notes.length > 0) && <p className="reader-note">
+      {[
+        props.sidecar.pronunciations.length > 0
+          ? `${props.sidecar.pronunciations.length} pronunciation rule${props.sidecar.pronunciations.length === 1 ? "" : "s"}`
+          : "",
+        props.sidecar.notes.length > 0
+          ? `${props.sidecar.notes.length} listening note${props.sidecar.notes.length === 1 ? "" : "s"}`
+          : "",
+      ].filter(Boolean).join(" and ")} will be kept with the script.
     </p>}
     {bundle && bundle.references.length > 0 && <p className="reader-note">
       {bundle.references.length} shared reference voice{bundle.references.length === 1 ? "" : "s"} will be added to
@@ -121,7 +125,7 @@ export function ReaderPersistence({ session, writable }: { session: DocumentSess
 
   const run = async (task: () => Promise<void>) => {
     setBusy(true); setError("");
-    try { await task(); } catch (failure) { setError(message(failure)); } finally { setBusy(false); }
+    try { await task(); } catch (failure) { setError(errorMessage(failure)); } finally { setBusy(false); }
   };
 
   const saveSidecar = () => run(async () => {

@@ -1,6 +1,7 @@
 import { plainText, type Paragraph } from "@screenplay/engine";
 import { useEffect, useState } from "react";
 import { app, type Feature, type ModalProps } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { useDocVersion, useSession, useSessionState } from "../../core/hooks.ts";
 import { messageBox } from "../../core/platform.ts";
 import { selectedParagraphs } from "../editor/clipboard.ts";
@@ -42,7 +43,7 @@ function EditRecord({ props, close }: ModalProps<EditProps>) {
       app.session.edit(() => putRecord(app.session.doc,{...props.record,title,text},props.isNew ? undefined : props.record.revision));
       app.session.undo.stopCapturing(); close();
       if (props.record.kind !== "beat") { app.setFocusMode(false); app.togglePanel("rewrite",true); }
-    } catch(e) { setError(e instanceof Error ? e.message : String(e)); }
+    } catch(e) { setError(errorMessage(e)); }
   };
   return <form onSubmit={(e)=>{e.preventDefault();save();}}>
     <label className="field"><span>Name</span><input autoFocus aria-label="Project item name" value={title} maxLength={160} onChange={(e)=>setTitle(e.target.value)}/></label>
@@ -56,7 +57,7 @@ function EditRecord({ props, close }: ModalProps<EditProps>) {
 export function ProjectItem({ record }: { record:ProjectRecord }) {
   const session = useSession(), [error,setError] = useState("");
   const target = resolveAnchor(session.doc,record.anchor);
-  const run = (fn:()=>void) => { try { if (app.session!==session) throw new Error("The open document changed."); fn(); } catch(e){setError(String(e));} };
+  const run = (fn:()=>void) => { try { if (app.session!==session) throw new Error("The open document changed."); fn(); } catch(e){setError(errorMessage(e));} };
   const update = (next:ProjectRecord) => { session.undo.stopCapturing();session.edit(()=>putRecord(session.doc,next,record.revision));session.undo.stopCapturing(); };
   const swap = async () => {
     if (!record.anchor || !session.doc.has(record.anchor.paragraphId)) throw new Error("The source paragraph was deleted. Reattach this alternative before using it.");
@@ -74,7 +75,7 @@ export function ProjectItem({ record }: { record:ProjectRecord }) {
   };
   return <article className={`rewrite-item ${record.resolved ? "resolved" : ""}`}>
     <h3>{record.title || (record.kind === "note" ? "Note" : record.kind === "cut" ? "Saved passage" : "Untitled")}</h3>
-    <small>{record.author ? `${record.author} · ` : ""}{new Date(record.created).toLocaleString()}{record.resolved ? " · Resolved" : ""}{record.anchor && !target ? " · Orphaned anchor" : ""}</small>
+    <small>{record.author ? `${record.author} · ` : ""}{new Date(record.created).toLocaleString()}{record.resolved ? " · Resolved" : ""}{record.anchor && !target ? " · Original text not found" : ""}</small>
     <p>{record.text}</p>{record.paragraphs && <pre className="rewrite-excerpt">{record.paragraphs.map((p)=>plainText(p.runs)).join("\n\n")}</pre>}
     <div className="rewrite-actions">
       {record.anchor && <button className="button" disabled={!target} onClick={()=>reveal(record)}>Go to text</button>}
@@ -82,12 +83,12 @@ export function ProjectItem({ record }: { record:ProjectRecord }) {
       {record.kind === "note" && <><button className="button" disabled={session.readOnly} onClick={()=>run(()=>update({...record,resolved:!record.resolved}))}>{record.resolved ? "Reopen" : "Resolve"}</button>
         <button className="button" disabled={session.readOnly} onClick={()=>app.openModal("rewrite.edit",{sessionId:session.id,isNew:true,record:createRecord("note",`Reply: ${record.title || "Note"}`,"",{parentId:record.id,anchor:record.anchor,author:app.setting("collab.name","Writer")})})}>Reply</button></>}
       {record.anchor && <button className="button" disabled={session.readOnly || !app.editor} onClick={()=>run(()=>{ const id=app.editor?.currentParagraphId();if(!id)throw new Error("Place the caret first.");update({...record,anchor:anchorAt(session.doc,{paragraphId:id,offset:0})}); })}>Attach at caret</button>}
-      {record.kind === "alternative" && <button className="button" disabled={session.readOnly || !target} onClick={()=>void swap().catch((e)=>setError(String(e)))}>Swap into draft…</button>}
+      {record.kind === "alternative" && <button className="button" disabled={session.readOnly || !target} onClick={()=>void swap().catch((e)=>setError(errorMessage(e)))}>Swap into draft…</button>}
       {record.kind === "cut" && <button className="button" disabled={session.readOnly || !app.editor} onClick={()=>run(()=>{ if(!record.paragraphs?.length || !app.editor) return;app.editor.insertParagraphs(record.paragraphs.map((p)=>({type:p.type,runs:p.runs})));app.toast("Inserted a copy. The saved cut is still kept.","success"); })}>Insert copy at caret</button>}
       <button className="button" disabled={session.readOnly} onClick={()=>void (async()=>{
         const answer=await messageBox({type:"warning",message:"Remove this project item?",detail:"The screenplay text will not be changed. Undo can restore the item.",buttons:["Keep","Remove"],defaultId:0,cancelId:0});
         if(answer===1)run(()=>{session.undo.stopCapturing();session.edit(()=>{ const current=session.doc.meta.get(RECORD_PREFIX+record.id) as ProjectRecord|undefined;if(current?.revision!==record.revision)throw new Error("This item changed; review it again.");session.doc.meta.delete(RECORD_PREFIX+record.id);});session.undo.stopCapturing();});
-      })().catch((e)=>setError(String(e)))}>Remove…</button>
+      })().catch((e)=>setError(errorMessage(e)))}>Remove…</button>
     </div>{error && <p role="alert">{error}</p>}
     {record.kind === "note" && records(session.doc,"note").filter((r)=>r.parentId===record.id).map((reply)=><div className="rewrite-reply" key={reply.id}><strong>{reply.author||"Writer"}</strong><p>{reply.text}</p></div>)}
   </article>;

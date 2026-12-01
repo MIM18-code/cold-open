@@ -3,7 +3,7 @@
 // so tests can supply fake transports and account state.
 import { createHash } from "node:crypto";
 import {
-  AI_SETTINGS, type ChatgptStatus, DEFAULT_OLLAMA_ENDPOINT, PROVIDERS, type AiEvent, type AiModelList, type AiRequest, type AiStarted, type AiStatus, type AiTestResult,
+  AI_SETTINGS, type ChatgptStatus, DEFAULT_OLLAMA_ENDPOINT, PROVIDER_LABELS, PROVIDERS, type AiEvent, type AiModelList, type AiRequest, type AiStarted, type AiStatus, type AiTestResult,
   type AiTier, type KeyedProvider, type ProviderId, type ProductionData,
 } from "../../shared/channels/ai.ts";
 import { readBacklot } from "./backlot.ts";
@@ -161,7 +161,7 @@ export class AiRunner {
     if (chosen) return chosen;
     if (provider !== "ollama") return this.automatic(provider, tier, signal);
     const picked = pickOllamaModel(await this.installedOllama(signal));
-    if (!picked) throw new AiError("not-configured", "Ollama has no models installed. Run `ollama pull qwen3.5:4b`, or choose another provider in Settings.");
+    if (!picked) throw new AiError("not-configured", "Ollama has no models installed. Choose Tools > Set up AI… to download one, or choose another provider.");
     return picked;
   }
 
@@ -173,7 +173,7 @@ export class AiRunner {
   private keyFor(provider: ProviderId): string | undefined {
     if (!isKeyedProvider(provider)) return undefined;
     const key = this.deps.keys.get(provider);
-    if (!key) throw new AiError("not-configured", `No API key is set for ${provider}. Add one in Settings, under AI.`);
+    if (!key) throw new AiError("not-configured", `No API key is set for ${PROVIDER_LABELS[provider]}. Add one in Settings > AI.`);
     return key;
   }
 
@@ -355,7 +355,7 @@ export class AiRunner {
       this.ollamaModels = undefined;
       if (provider === "ollama") {
         const chosen = this.chosenModel("ollama");
-        if (!models.length) return { ok: false, message: "Ollama is running but has no models. Run `ollama pull qwen3.5:4b`." };
+        if (!models.length) return { ok: false, message: "Ollama is running, but no writing model is installed. Choose Set up AI… above to download one." };
         if (chosen && !models.includes(chosen)) return { ok: false, message: `Ollama is running, but ${chosen} is not installed.` };
         const used = chosen ?? pickOllamaModel(models.map((name) => ({ name }))) ?? models[0]!;
         return { ok: true, message: `Connected. ${models.length} model${models.length === 1 ? "" : "s"} installed.`, model: used };

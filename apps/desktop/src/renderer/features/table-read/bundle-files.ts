@@ -2,6 +2,7 @@
 // format's validation stays testable without the renderer platform.
 import { TABLE_READ } from "../../../shared/channels/table-read.ts";
 import { app } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { desktop, isDesktop, messageBox } from "../../core/platform.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import {
@@ -20,7 +21,7 @@ export async function completeBundleImport(
     try {
       voiceRemap = await desktop.invoke<Record<string, string>>(TABLE_READ.importReferences, bundle.references);
     } catch (error) {
-      warning = `The reference voices were not installed: ${error instanceof Error ? error.message : String(error)}`;
+      warning = `The reference voices were not installed: ${errorMessage(error)}`;
     }
   }
   const result = applySidecar(session, bundle.project, match, confirmed, voiceRemap);

@@ -106,7 +106,7 @@ finally {
 test("canvas supports keyboard movement and list editing without moving screenplay scenes", async () => { const r = await launch(); try {
     await draft(r.page);
     const before = await script(r.page);
-    await runCommand(r.page, "canvas.open");
+    await runCommand(r.page, "view.beatCanvas");
     await r.electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(900, 700));
     await expect.poll(() => r.page.evaluate(() => innerWidth)).toBe(900);
     await r.page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
@@ -116,7 +116,7 @@ test("canvas supports keyboard movement and list editing without moving screenpl
     await r.page.getByLabel("Project item name").fill("Opening image");
     await r.page.getByLabel("Project item text").fill("An empty road.");
     await r.page.getByRole("button", { name: "Keep beat", exact: true }).click();
-    await runCommand(r.page, "canvas.open");
+    await runCommand(r.page, "view.beatCanvas");
     const handle = r.page.getByRole("button", { name: "Move beat Opening image", exact: true });
     await handle.focus();
     await r.page.keyboard.press("Shift+ArrowRight");
@@ -132,11 +132,11 @@ finally {
 } });
 test("Save writes a beat's lane while it is still being typed", async () => { const r = await launch(); try {
     await draft(r.page);
-    await runCommand(r.page, "canvas.open");
+    await runCommand(r.page, "view.beatCanvas");
     await r.page.getByRole("button", { name: "New beat", exact: true }).click();
     await r.page.getByLabel("Project item name").fill("Opening image");
     await r.page.getByRole("button", { name: "Keep beat", exact: true }).click();
-    await runCommand(r.page, "canvas.open");
+    await runCommand(r.page, "view.beatCanvas");
     await r.page.getByLabel("Lane for Opening image").fill("B story");
     const path = join(r.userData, "lane.screenplay");
     await r.electronApp.evaluate(({ dialog }, path) => { dialog.showSaveDialog = (async () => ({ canceled: false, filePath: path })) as any; }, path);
@@ -169,7 +169,7 @@ test("scene duplicate preview creates a distinct scene and one Undo restores the
     const before = await script(r.page);
     await runCommand(r.page, "scenes.operations");
     await r.page.getByLabel("Scene operation", { exact: true }).selectOption("duplicate");
-    await r.page.getByRole("button", { name: "Apply reviewed scene operation" }).click();
+    await r.page.getByRole("button", { name: "Duplicate scene" }).click();
     await expect.poll(async () => (await script(r.page)).paragraphs.filter((p: any) => p.type === "sceneHeading").length).toBe(3);
     await r.page.evaluate(() => (window as any).__app.session.undo.undo());
     expect(await script(r.page)).toEqual(before);
@@ -214,7 +214,7 @@ test("cross-project search reads only selected files and searches saved content"
     await r.page.getByRole("button", { name: "Choose script files…" }).click();
     await r.page.getByRole("textbox", { name: "Search across scripts" }).fill("brass key");
     await r.page.getByRole("button", { name: "Search saved scripts" }).click();
-    await expect(r.page.getByText("1 matching paragraphs", { exact: true })).toBeVisible();
+    await expect(r.page.getByText("1 matching paragraph", { exact: true })).toBeVisible();
     await expect(r.page.getByText("A unique brass key.", { exact: true })).toBeVisible();
     // A searched file is readable, not writable, and asking for a window on it does not change that unless the
     // writer confirms the main process's own dialog.
@@ -258,7 +258,7 @@ test("native autosave updates an existing master but an external write pauses it
     writeFileSync(path, "EXTERNAL FILE CHANGE");
     await r.page.evaluate(() => { const s = (window as any).__app.session; s.edit(() => s.doc.insertText("d", 0, "Really ")); });
     await r.page.getByRole("button", { name: "Retry native autosave" }).click();
-    await expect(r.page.getByRole("dialog").getByRole("alert")).toContainText("FILE_CHANGED:");
+    await expect(r.page.getByRole("dialog").getByRole("alert")).toContainText("This file changed outside Cold Open, so autosave paused.");
     expect(readFileSync(path, "utf8")).toBe("EXTERNAL FILE CHANGE");
     expect(await r.page.evaluate(() => (window as any).__app.session.dirty)).toBe(true);
     // The other app's change is undone and the writer saves by hand: autosave is no longer paused.

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AI_CHANNELS, AI_SETTINGS, DEFAULT_OLLAMA_ENDPOINT, sameOllamaModel, type AiStatus, type LocalAiSetup } from "../../../shared/channels/ai.ts";
 import type { ModelProgress } from "../../../main/models/ollama.ts";
 import { app, type ModalProps } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { desktop } from "../../core/platform.ts";
 import { ChatgptRow } from "./Settings.tsx";
 import { aiSetupReady } from "./setup.ts";
@@ -84,7 +85,7 @@ export function AiSetup({ close }: ModalProps) {
     try { await desktop.invoke("models:pull", { fromAiSetup: true, setupOnMac }); }
     catch (e) {
       // Pausing rejects the pull too; its progress event carries the paused state.
-      if (mounted.current && !pausing.current) setError(setupOnMac && e instanceof Error ? e.message : "The model download stopped. Check your internet connection and free space, then try again.");
+      if (mounted.current && !pausing.current) setError(setupOnMac && e instanceof Error ? errorMessage(e) : "The model download stopped. Check your internet connection and free space, then try again.");
     } finally { pulling.current = false; pausing.current = false; if (mounted.current) { setBusy(false); await refresh(); } }
   };
   const pausing = useRef(false);
@@ -119,9 +120,9 @@ export function AiSetup({ close }: ModalProps) {
           }}>Pause</button><p className="ai-settings-hint">{canPause ? "You can pause setup. Completed model files are kept." : "This download started in another window. Pause it there."} Closing this sheet keeps the download running.</p></>}
         {step === "ready" && (localChosen ? <p>AI on this Mac is ready.</p>
           : <><p>AI on this Mac is ready to use.</p><button className="button" onClick={local_}>Use AI on this Mac</button></>)}
-        {step === "chatgpt-ready" && <p>ChatGPT is selected. You can use AI now.</p>}
       </div>
     </section>
+    <p className="ai-settings-hint">Have an API key? <button className="button" onClick={() => app.openModal("workspace.settings", { section: "ai" })}>Add it in Settings &gt; AI</button></p>
     {error && <p className="ai-settings-error" role="alert">{error}</p>}
     <div className="ai-setup-actions"><button className="button" onClick={close}>{busy ? "Close setup" : "Not now"}</button>
       {((step === "ready" && localChosen) || step === "chatgpt-ready") && <button className="button primary" onClick={close}>Done</button>}</div>

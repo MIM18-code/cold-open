@@ -65,7 +65,7 @@ function Review({ close }: ModalProps) {
   useEffect(() => () => { if (draftFormatter.snapshot().phase === "review") draftFormatter.cancel(); }, []);
   if (!state.take || !state.target) return <p>Your original draft has not been changed.</p>;
   return <div className="draft-format-review">
-    <p>The selection will be replaced in the main script as one undoable edit. Nothing else will be changed.</p>
+    <p>This passage will be replaced in the main script as one undoable edit. Nothing else will be changed.</p>
     {!!state.warnings?.length && <div className="draft-format-warnings" role="status"><strong>Check these before applying</strong><ul>{state.warnings.map((w) => <li key={w}>{w}</li>)}</ul></div>}
     <div className="draft-format-columns">
       <section><h3>Original draft</h3><pre>{state.target.text}</pre></section>

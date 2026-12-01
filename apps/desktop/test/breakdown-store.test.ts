@@ -118,7 +118,7 @@ test("cast appears without AI, malformed JSON retries once, a second parse failu
     f.answers.push("bad", "still bad");
     await f.store.suggest(false);
     assert.equal(f.requests.length, 4);
-    assert.match(f.store.error, /elements array as JSON/);
+    assert.match(f.store.error, /couldn't be read/);
     assert.equal(f.store.busy, false);
     assert.equal(engine.tagDefinitions(f.session.script()).length, 0);
   } finally { f.close(); }

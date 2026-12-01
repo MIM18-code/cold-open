@@ -5,6 +5,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { CHANNELS, NATIVE_EXTENSION, type OpenedFile } from "../../../shared/api.ts";
 import { app, type App, type Feature, type ModalProps } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { useSessionState } from "../../core/hooks.ts";
 import { baseName, fdxText, fountainText, readSession } from "./formats.ts";
 import { nativeOnlyFeatures } from "./preflight.ts";
@@ -34,7 +35,7 @@ export function sessionFromFile(file: OpenedFile): DocumentSession {
 async function restoredSessionFromFile(file: OpenedFile): Promise<DocumentSession> {
   const session = sessionFromFile(file);
   try { await restoreProductionBaseline(session); }
-  catch (error) { app.toast(`Could not restore the production baseline: ${String(error)}`, "error"); }
+  catch (error) { app.toast(`Could not restore the production baseline: ${errorMessage(error)}`, "error"); }
   return session;
 }
 
@@ -65,13 +66,13 @@ function nextDocumentChannel(): string {
 /** A sidecar is a convenience; a damaged one must never stop a script from opening. */
 async function restoreAfterOpen(session: DocumentSession): Promise<void> {
   try { await restoreTableReadForOpen(session); }
-  catch (error) { app.toast(error instanceof Error ? error.message : String(error), "error"); }
+  catch (error) { app.toast(errorMessage(error), "error"); }
 }
 
 /** Keep the deliberate table-read choice out of the save itself; a failure here never invalidates the save. */
 async function writeTableReadAfterSave(session: DocumentSession, target: App): Promise<void> {
   try { await writeTableReadSidecar(session); }
-  catch (error) { target.toast(`Saved the script, but not the table read: ${error instanceof Error ? error.message : String(error)}`, "error"); }
+  catch (error) { target.toast(`Saved the script, but not the table read: ${errorMessage(error)}`, "error"); }
 }
 
 async function openFile(file: OpenedFile): Promise<void> {
@@ -91,7 +92,7 @@ async function openFile(file: OpenedFile): Promise<void> {
   await restoreAfterOpen(app.session);
 }
 
-async function openPath(path: string): Promise<void> {
+export async function openPath(path: string): Promise<void> {
   if (app.session.path === path) return;
   app.flushPending();
   if (!app.session.pristine) {
@@ -177,7 +178,7 @@ async function saveTo(session: DocumentSession, path: string, format: SourceForm
   session.fileHash = hash;
   session.markSaved(path, format, baseName(path.split("/").pop() ?? path), version);
   try { await persistProductionBaseline(session, productionBaseline, savedHeadings); }
-  catch (error) { app.toast(`Saved the script, but not the production baseline: ${String(error)}`, "error"); }
+  catch (error) { app.toast(`Saved the script, but not the production baseline: ${errorMessage(error)}`, "error"); }
   await desktop.invoke(CHANNELS.addRecent, path);
   if (!session.dirty) void clearBackup(session);
   return true;
@@ -363,7 +364,7 @@ async function runBackup(session: DocumentSession): Promise<void> {
     await write;
     result = { state: "saved", at: Date.now() };
   } catch (error) {
-    result = { state: "error", reason: error instanceof Error ? error.message : String(error) };
+    result = { state: "error", reason: errorMessage(error) };
   }
   // clearBackup took this write over; the copy is being removed, so its outcome no longer matters.
   if (backupWrites.get(session.id) !== write) return;
@@ -431,14 +432,14 @@ function RecentModal({ close }: ModalProps) {
   useEffect(() => {
     let active = true;
     void desktop.invoke<string[]>(CHANNELS.recentFiles).then((files) => { if (active) setPaths(files); },
-      (failure) => { if (active) setError(String(failure)); });
+      (failure) => { if (active) setError(errorMessage(failure)); });
     return () => { active = false; };
   }, []);
   return <div>
     {error && <p role="alert">{error}</p>}
     {paths === null ? <p className="empty-note">Loading recent scripts…</p> : paths.length === 0 ? <p className="empty-note">No recent files.</p> :
       <div className="file-choice-list">{paths.map((path) => (
-        <button type="button" key={path} className="list-row file-choice" onClick={() => { close(); void openPath(path).catch((e) => app.toast(String(e), "error")); }}>
+        <button type="button" key={path} className="list-row file-choice" onClick={() => { close(); void openPath(path).catch((e) => app.toast(errorMessage(e), "error")); }}>
           <strong>{path.split("/").pop()}</strong><small>{path}</small>
         </button>
       ))}</div>}
@@ -462,7 +463,7 @@ function RecoverModal({ close, props }: ModalProps<{ files: string[] }>) {
         doc.ydoc.destroy();
         return [path, { name: header.title || "Unnamed draft", savedAt: header.savedAt || "", preview }] as const;
       } catch (failure) {
-        return [path, { name: "Recovery copy", savedAt: "", preview: "Preview unavailable; the file is retained.", error: String(failure) }] as const;
+        return [path, { name: "Recovery copy", savedAt: "", preview: "Preview unavailable; the file is retained.", error: errorMessage(failure) }] as const;
       }
     })).then((items) => { if (active) setDetails(Object.fromEntries(items)); });
     return () => { active = false; };
@@ -475,7 +476,7 @@ function RecoverModal({ close, props }: ModalProps<{ files: string[] }>) {
       const rest = left.filter((p) => p !== path);
       setLeft(rest);
       if (!rest.length) close();
-    } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
+    } catch (failure) { setError(errorMessage(failure)); }
     finally { setBusy(false); }
   };
   const discard = async () => {
@@ -490,7 +491,7 @@ function RecoverModal({ close, props }: ModalProps<{ files: string[] }>) {
     try {
       for (const path of left) await desktop.invoke("files:remove-autosave", path);
       setLeft([]); close();
-    } catch (failure) { setError(String(failure)); }
+    } catch (failure) { setError(errorMessage(failure)); }
     finally { setBusy(false); }
   };
   return <div>
@@ -521,11 +522,11 @@ const feature: Feature = {
       if (isDesktop) await desktop.invoke(CHANNELS.newWindow);
       else if (await confirmDiscard("starting a new script")) a.setSession(DocumentSession.untitled());
     } },
-    { id: "file.open", label: "Open…", menu: "File", group: "new", accelerator: "CmdOrCtrl+O", run: async () => {
+    { id: "file.open", label: "Open…", menu: "File", group: "open", accelerator: "CmdOrCtrl+O", run: async () => {
       const [file] = await desktop.invoke<OpenedFile[]>(CHANNELS.openDialog, { title: "Open", filters: OPEN_FILTERS });
       if (file) await openFile(file);
     } },
-    { id: "file.recent", label: "Open Recent…", menu: "File", group: "new", run: (a) => a.openModal("file.recent") },
+    { id: "file.recent", label: "Open Recent…", menu: "File", group: "open", run: (a) => a.openModal("file.recent") },
     { id: "file.save", label: "Save", menu: "File", group: "save", accelerator: "CmdOrCtrl+S", run: (a) => save(a) },
     { id: "file.saveAs", label: "Save As…", menu: "File", group: "save", accelerator: "CmdOrCtrl+Shift+S", run: (a) => saveAs(a) },
     { id: "file.revert", label: "Revert to Saved", menu: "File", group: "save",
@@ -542,10 +543,21 @@ const feature: Feature = {
         a.setSession(session);
         await restoreAfterOpen(session);
       } },
-    { id: "file.exportFdx", label: "Export Final Draft (.fdx)…", menu: "File", group: "export", run: () => exportAs("fdx") },
-    { id: "file.exportSex", label: "Export Movie Magic Scheduling (.sex)…", menu: "File", group: "export", run: () => exportSex() },
-    { id: "file.exportFountain", label: "Export Fountain…", menu: "File", group: "export", run: () => exportAs("fountain") },
-    { id: "file.reveal", label: "Show in Finder", menu: "File", group: "export", enabled: (a) => !!a.session.path && isDesktop,
+    { id: "file.recover", label: "Recover Unsaved Scripts…", menu: "File", group: "save", enabled: () => isDesktop,
+      run: async (a) => {
+        const files = await desktop.invoke<string[]>("files:list-all-autosaves");
+        const own = new Set([`${a.session.id}.${NATIVE_EXTENSION}`, ...(a.session.recoveredFrom ? [a.session.recoveredFrom.split("/").pop() ?? ""] : [])]);
+        const other = files.filter((path) => !own.has(path.split("/").pop() ?? ""));
+        if (!other.length) {
+          a.toast("No unsaved recovery copies were found.", "info");
+          return;
+        }
+        a.openModal("file.recover", { files: other });
+      } },
+    { id: "file.exportFdx", label: "Export Final Draft (.fdx)…", menu: "File", group: "export-primary", run: () => exportAs("fdx") },
+    { id: "file.exportFountain", label: "Export Fountain…", menu: "File", group: "export-primary", run: () => exportAs("fountain") },
+    { id: "file.exportSex", label: "Export Movie Magic Scheduling (.sex)…", menu: "File", group: "export-primary", run: () => exportSex() },
+    { id: "file.reveal", label: "Show in Finder", menu: "File", group: "reveal", enabled: (a) => !!a.session.path && isDesktop,
       run: (a) => desktop.invoke(CHANNELS.revealInFinder, a.session.path) },
   ],
   status: [{ id: "file.recovery", order: 5, component: RecoveryStatus }],
@@ -569,7 +581,7 @@ const feature: Feature = {
     });
     syncTitle();
 
-    desktop.on(CHANNELS.openPath, (path) => void openPath(path as string).catch((error) => a.toast(String(error.message ?? error), "error")));
+    desktop.on(CHANNELS.openPath, (path) => void openPath(path as string).catch((error) => a.toast(errorMessage(error), "error")));
     desktop.on(CHANNELS.closeRequested, async () => {
       // The main process ignores further close requests until it hears back, so every path must answer.
       // The writer can still type, undo or redo after answering the sheet, while Save and the backup cleanup run.
@@ -588,7 +600,7 @@ const feature: Feature = {
         try {
           allowed = await confirmDiscard("closing", () => watch(a.session));
         } catch (error) {
-          a.toast(`Couldn't save: ${error instanceof Error ? error.message : String(error)}`, "error");
+          a.toast(`Couldn't save: ${errorMessage(error)}`, "error");
         }
         if (!allowed) { await desktop.invoke("shell:close-cancelled"); return; }
         // Reload disk version, chosen during Save, replaces the session on purpose; its replacement is what closes.
@@ -611,17 +623,19 @@ const feature: Feature = {
     const initial = params.get("open");
     const recovering = params.get("recover");
     const template = params.get("template");
-    if (initial) void openPath(initial).catch((error) => a.toast(`Couldn't open ${initial.split("/").pop()}: ${error.message ?? error}`, "error"));
-    if (recovering) void recoverPath(recovering).catch((error) => a.toast(`Couldn't recover the script: ${error.message ?? error}`, "error"));
+    const opening = initial
+      ? openPath(initial).catch((error) => a.toast(`Couldn't open ${initial.split("/").pop()}: ${errorMessage(error)}`, "error"))
+      : Promise.resolve();
+    if (recovering) void recoverPath(recovering).catch((error) => a.toast(`Couldn't recover the script: ${errorMessage(error)}`, "error"));
     // A new window opened from New from Template starts on that template's layout and act structure.
     if (!initial && !recovering && isTemplateId(template)) a.setSession(DocumentSession.untitled(template));
     // Tell the main process this window now receives open-file messages (it queues them until then).
     void desktop.invoke("shell:renderer-ready").catch(() => undefined);
 
     setInterval(() => void runBackup(a.session), BACKUP_INTERVAL);
-    // Only the first window offers recovery, so two windows don't both claim the same backups.
-    if (isDesktop && !initial && !recovering) {
-      void desktop.invoke<string[]>("files:list-autosaves").then((files) => {
+    // Only the first window at launch (or after a crash reload) gets the one-shot recovery list.
+    if (isDesktop && !recovering) {
+      void opening.then(() => desktop.invoke<string[]>("files:list-autosaves")).then((files) => {
         if (files.length) a.openModal("file.recover", { files });
       });
     }

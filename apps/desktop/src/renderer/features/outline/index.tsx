@@ -4,6 +4,7 @@ import { addSection, formatEighths, removeSection, sectionEndAnchor, type Outlin
 import { useEffect, useMemo, useState } from "react";
 
 import { app, type Feature } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { useSessionState } from "../../core/hooks.ts";
 import { reorderClass, useReorderItem, useReorderMonitor } from "../navigator/reorder.ts";
 import { ColorButton, EditableText, FdxNotice, ReadOnlyNotice, SynopsisField } from "../navigator/shared.tsx";
@@ -62,7 +63,7 @@ function tryEdit<T>(change: () => T): T | undefined {
   try {
     return app.session.edit(change);
   } catch (error) {
-    app.toast(error instanceof Error ? error.message : String(error), "error");
+    app.toast(errorMessage(error), "error");
     return undefined;
   }
 }

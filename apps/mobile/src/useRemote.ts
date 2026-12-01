@@ -77,7 +77,7 @@ export function useRemote() {
           for (const [id, state] of await syncReceipts(pair, signal, items, sha256)) {
             if (state === "conflict") {
               conflicts.add(id);
-              mark(id, "pending", "Receipt conflict: the Mac decision does not match this take. It is still pending.");
+              mark(id, "pending", "The Mac’s record of this item differs, so it stays pending. Send it again if it’s missing on the Mac.");
             } else if (items.some(t => t.id === id && t.outcome !== state)) mark(id, state);
           }
         }
@@ -158,7 +158,7 @@ export function useRemote() {
     if (destination === "after") {
       const index = rows.findIndex(r => r.id === people.cursor);
       const scene = rows.slice(0, index + 1).findLast(r => r.type === "sceneHeading");
-      if (!scene) throw new Error("The Mac’s current scene is unavailable. Reconnect or choose At the end.");
+      if (!scene) throw new Error("The Mac’s current scene is unavailable. Reconnect or choose “At the end of the script”.");
       row = scene;
     }
     if (destination) kind = destination === "after" ? "scene-after" : "scene-end";

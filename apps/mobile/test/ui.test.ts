@@ -34,7 +34,7 @@ const result = await build({ stdin: { contents: `export { Pair } from "./src/Pai
       export const AppState = { currentState: "active", addEventListener(name, fn) { appState.push(fn); return { remove() {
         appState.splice(appState.indexOf(fn), 1); } }; } };
       export const PanResponder = { create(config) { return { panHandlers: {}, config }; } };
-      export const Linking = { openURL(url) { opened.push(url); } };
+      export const Linking = { openURL(url) { opened.push(url); }, openSettings() { opened.push("settings"); } };
       export const Keyboard = { addListener(name, fn) { keyboard[name] = fn; return { remove() {} }; } };
       export const Alert = { alert() { throw Error("Unexpected alert"); } };
       export const PlatformColor = name => name;
@@ -219,6 +219,16 @@ test("the note screen keeps every keystroke, saves without a passage, saves on l
   for (const fn of ui.speech.listeners.ended) fn({ error: "Failed to initialize recognizer" });
   tree = render(ui.Capture, props);
   assert.ok(tree.some(n => n.props.accessibilityRole === "alert" && /^Dictation stopped\. Check that Dictation is on/.test(n.props.children)));
+  // Settings can't fix a recognizer failure, so only permission errors offer the button.
+  assert.equal(button(tree, "Open Settings"), undefined);
+  button(tree, "Dictate a note").props.onPress();
+  await new Promise(r => setTimeout(r, 0));
+  for (const fn of ui.speech.listeners.ended) fn({ error: "Speech recognition not authorized" });
+  tree = render(ui.Capture, props);
+  const beforeSettings = ui.opened.length;
+  button(tree, "Open Settings").props.onPress();
+  assert.equal(ui.opened.at(-1), "settings");
+  assert.equal(ui.opened.length, beforeSettings + 1);
 
   const pan = tree.find(n => n.type === "KeyboardAvoidingView")!;
   assert.ok(pan);
@@ -233,7 +243,7 @@ test("an attached passage shows on the note screen and Detach makes the note loo
   const props = { initial: { row, text: "Two cups" }, script: null, waiting: 0, keep() {},
     save(_: string, r: unknown) { saved.push(r); return false; }, reader() {}, readerLabel: "Pair" };
   let tree = render(ui.Capture, props);
-  assert.ok(tree.some(n => n.type === "Text" && n.props.children === "No Mac paired yet. Notes wait on this iPhone."));
+  assert.ok(tree.some(n => n.type === "Text" && n.props.children === "No Mac paired yet. Tap Pair to connect, or keep taking notes here."));
   assert.ok(tree.some(n => n.type === "Text" && n.props.children === "Scene 1 · attached passage"));
   button(tree, "Detach").props.onPress();
   tree = render(ui.Capture, props);

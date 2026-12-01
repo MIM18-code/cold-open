@@ -166,7 +166,7 @@ test("a signed-in ChatGPT never replaces the local model without a click", async
     await page.waitForTimeout(2500);
     expect(await page.evaluate(() => (window as any).__app.setting("ai.provider", "ollama"))).toBe("ollama");
     await sheet.getByRole("button", { name: "Use ChatGPT", exact: true }).click();
-    await expect(sheet).toContainText("ChatGPT is selected.");
+    await expect(sheet).toContainText("ChatGPT is ready.");
     await expect.poll(() => page.evaluate(() => (window as any).__app.setting("ai.provider", "ollama"))).toBe("chatgpt");
   } finally { await close(electronApp, page); }
 });
@@ -433,7 +433,7 @@ test("the assistant answers from the script and Backlot data, streams, applies s
   await page.evaluate(() => (window as any).__app.setSetting("ai.provider", "anthropic"));
   await page.getByLabel("Ask about the script").fill("Hello?");
   await page.getByRole("button", { name: "Ask", exact: true }).click();
-  await expect(page.locator(".assistant-error").last()).toContainText("No API key is set for anthropic");
+  await expect(page.locator(".assistant-error").last()).toContainText("No API key is set for Anthropic (Claude)");
   expect(errors).toEqual([]);
   await closeApp(electronApp, page);
   await mock.close();

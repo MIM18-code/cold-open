@@ -1,5 +1,6 @@
 import { isOmitted, pageLocks, plainText, sceneNumbersLocked } from "@screenplay/engine";
 import { DICTATION, type FormatTextRequest, type TakeResult } from "../../../shared/channels/dictation.ts";
+import { errorMessage } from "../../core/errors.ts";
 import type { DraftFormatDeps } from "./controller.ts";
 import { nextFormatRequestId } from "./controller.ts";
 import { applyDraftFormatting, captureDraftTarget, hasSelection, MAX_DRAFT_CHARS, targetIsCurrent, type DraftTarget } from "./target.ts";
@@ -56,7 +57,7 @@ export class IncomingFormatter {
       this.setPending(this.pending + 1);
       if (wasIdle) void this.drain(this.generation);
     } catch (error) {
-      this.deps.notify(error instanceof Error ? error.message : String(error), true);
+      this.deps.notify(errorMessage(error), true);
     } finally {
       session.undo.stopCapturing();
     }
@@ -88,7 +89,7 @@ export class IncomingFormatter {
         applyDraftFormatting(job.session, job.target, take.elements);
       } catch (error) {
         if (generation !== this.generation) return;
-        this.deps.notify(`Incoming text kept. ${error instanceof Error ? error.message : String(error)}`, true);
+        this.deps.notify(`Incoming text kept. ${errorMessage(error)}`, true);
       } finally {
         if (generation === this.generation) {
           this.activeId = undefined;

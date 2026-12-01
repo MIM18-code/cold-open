@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { CHANNELS } from "../../../shared/api.ts";
 import { PRINT_CHANNELS, type PrintRequest, type PrintResult } from "../../../shared/channels/print.ts";
 import { app, type App, type Feature, type ModalProps } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { useApp, useEditor, useScript, useSetting } from "../../core/hooks.ts";
 import { desktop, isDesktop, messageBox } from "../../core/platform.ts";
 import { resolveSceneNumbersForDelivery } from "../revisions/settle.ts";
@@ -120,7 +121,7 @@ function PreviewModal({ close }: ModalProps) {
     try {
       await task();
     } catch (error) {
-      app.toast(error instanceof Error ? error.message : String(error), "error");
+      app.toast(errorMessage(error), "error");
     } finally {
       setBusy(false);
     }
@@ -137,14 +138,14 @@ function PreviewModal({ close }: ModalProps) {
           <input type="checkbox" checked={revisedOnly} onChange={(event) => setRevisedOnly(event.target.checked)} />
           <span>Revised pages only</span>
         </label>
-        <button className="button" disabled={busy} onClick={() => void run(async () => { if (await exportPdf(app, revisedOnly)) close(); })}>Save PDF…</button>
-        <button className="button primary" autoFocus disabled={busy} onClick={() => void run(() => sendToPrinter(app, drawings, page, script))}>Print…</button>
+        <button className="button" disabled={busy || !drawings.length} onClick={() => void run(async () => { if (await exportPdf(app, revisedOnly)) close(); })}>Save PDF…</button>
+        <button className="button primary" autoFocus disabled={busy || !drawings.length} onClick={() => void run(() => sendToPrinter(app, drawings, page, script))}>Print…</button>
       </div>
       <div className="print-pages">
-        {drawings.map((drawing) => (
+        {drawings.length ? drawings.map((drawing) => (
           <div key={drawing.key} className={`print-page ${drawing.key === "title" ? "print-title" : ""}`} data-page={drawing.key}
             style={{ aspectRatio: `${page.width} / ${page.height}` }} dangerouslySetInnerHTML={{ __html: pageSvg(drawing, page) }} />
-        ))}
+        )) : <p className="empty-note">No pages have revision marks. Uncheck Revised pages only to print the full draft.</p>}
       </div>
     </div>
   );
@@ -251,7 +252,7 @@ function PageStatus() {
 const feature: Feature = {
   id: "print",
   commands: [
-    { id: "print.exportPdf", label: "Export PDF…", menu: "File", group: "export", accelerator: "CmdOrCtrl+Shift+E", run: (a) => exportPdf(a) },
+    { id: "print.exportPdf", label: "Export PDF…", menu: "File", group: "export-pdf", accelerator: "CmdOrCtrl+Shift+E", run: (a) => exportPdf(a) },
     { id: "print.print", label: "Print…", menu: "File", group: "print", accelerator: "CmdOrCtrl+P",
       run: (a) => (a.flushPending(), a.openModal("print.preview")) },
   ],

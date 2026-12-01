@@ -1,6 +1,7 @@
 // The renderer's side of "ai:start": stream, cancel, and route setup failures to the shared sheet.
 import { CHANNELS } from "../../../shared/api.ts";
 import { AI_CHANNELS, CHATGPT_USAGE_URL, PLAN_LIMIT_MESSAGE, type AiErrorCode, type AiEvent, type AiRequest, type AiStarted, type AiStartResult, type AiStatus, type AiTurn } from "../../../shared/channels/ai.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { desktop, messageBox } from "../../core/platform.ts";
 import { offerAiSetup } from "./setup.ts";
 import { AI_SETUP_MESSAGE } from "./setup-state.ts";
@@ -98,8 +99,8 @@ export function runAiTurn(request: Omit<AiRequest, "id">, onDelta?: (text: strin
     if (cancelled) void desktop.invoke(AI_CHANNELS.cancel, id).catch(() => undefined);
   }, (error) => {
     off();
-    planLimit(undefined, error instanceof Error ? error.message : String(error));
-    rejectDone(error instanceof AiClientError ? error : new AiClientError(cancelled ? "cancelled" : "failed", error instanceof Error ? error.message : String(error)));
+    planLimit(undefined, errorMessage(error));
+    rejectDone(error instanceof AiClientError ? error : new AiClientError(cancelled ? "cancelled" : "failed", errorMessage(error)));
   });
   return {
     id, started, done,

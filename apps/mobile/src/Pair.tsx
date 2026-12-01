@@ -56,7 +56,10 @@ export function Pair({ scan, initialError, back }: { scan(raw: string): Promise<
         </>}
       </View>
       </>}
-      {error ? <Label accessibilityRole="alert" style={{ color: c.danger }}>{error}</Label> : null}
+      {error ? <View style={{ gap: 8 }}>
+        <Label accessibilityRole="alert" style={{ color: c.danger }}>{error}</Label>
+        {/Allow Camera/i.test(error) && <Action label="Open Settings" press={() => void Linking.openSettings()} />}
+      </View> : null}
       {manual && <View onLayout={e => { inputY.current = e.nativeEvent.layout.y; }}><TextInput accessibilityLabel="Private pairing code" value={raw} onChangeText={value => { setRaw(value); setError(""); }}
         autoFocus autoCapitalize="none" autoCorrect={false} autoComplete="off" textContentType="none"
         keyboardType="default" dataDetectorTypes="none" returnKeyType="join" submitBehavior="blurAndSubmit"

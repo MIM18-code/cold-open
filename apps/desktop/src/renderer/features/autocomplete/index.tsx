@@ -4,6 +4,7 @@
 import { plainText, type Paragraph } from "@screenplay/engine";
 import { AI_CHANNELS, type AiStatus, type ProviderId } from "../../../shared/channels/ai.ts";
 import { app, type Feature } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import type { EditorBridge } from "../../core/editor-bridge.ts";
 import { inOtherTextField } from "../../core/keyboard.ts";
 import { desktop, messageBox } from "../../core/platform.ts";
@@ -57,7 +58,10 @@ async function complete(auto: boolean): Promise<void> {
   const editor = app.editor, session = app.session;
   if (!editor || session.readOnly || mode() === "off") return;
   const selection = editor.getSelection();
-  if (!selection || selection.anchor.paragraphId !== selection.head.paragraphId || selection.anchor.offset !== selection.head.offset) return;
+  if (!selection || selection.anchor.paragraphId !== selection.head.paragraphId || selection.anchor.offset !== selection.head.offset) {
+    if (!auto) app.toast("Place the caret where the sentence should continue.");
+    return;
+  }
   const paragraphs = session.script().paragraphs;
   const index = paragraphs.findIndex((p) => p.id === selection.head.paragraphId);
   const paragraph = paragraphs[index];
@@ -95,7 +99,7 @@ async function complete(auto: boolean): Promise<void> {
   } catch (error) {
     if (!current()) return;
     editor.setGhostText(null);
-    if (!auto && !(error instanceof AiClientError && error.code === "cancelled")) app.toast(error instanceof Error ? error.message : String(error), "error");
+    if (!auto && !(error instanceof AiClientError && error.code === "cancelled")) app.toast(errorMessage(error), "error");
   } finally {
     if (mine === token) run = undefined;
   }

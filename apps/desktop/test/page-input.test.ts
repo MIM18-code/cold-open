@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { fileWriter } from "../src/main/file-writer.ts";
-import { isWebUrl, menuCommands } from "../src/main/page-input.ts";
+import { isWebUrl, menuCommands, orderMenuSections } from "../src/main/page-input.ts";
+import { scriptFromFile } from "../src/renderer/features/compare/load.ts";
 
 test("only an http or https address with a host opens in the browser", () => {
   for (const url of ["https://example.com", "http://example.com/a?b", "HTTPS://example.com"]) assert.equal(isWebUrl(url), true, url);
@@ -49,4 +50,46 @@ test("a write that waited in the queue checks its destination again before it wr
     await write(null, path, "four");
     assert.equal(readFileSync(path, "utf8"), "four");
   } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test("orderMenuSections orders groups by menu layout and keeps order inside each group", () => {
+  const fileSections = orderMenuSections("File", [
+    { id: "backlot.handoff", label: "Review Draft in Backlot…", menu: "File", group: "export" },
+    { id: "collab.share", label: "Share for Co-writing…", menu: "File", group: "collab" },
+    { id: "template.new", label: "New from Template…", menu: "File", group: "template" },
+    { id: "file.new", label: "New", menu: "File", group: "new" },
+    { id: "file.open", label: "Open…", menu: "File", group: "open" },
+    { id: "file.save", label: "Save", menu: "File", group: "save" },
+    { id: "file.exportFdx", label: "Export Final Draft (.fdx)…", menu: "File", group: "export-primary" },
+    { id: "print.exportPdf", label: "Export PDF…", menu: "File", group: "export-pdf" },
+    { id: "writing.newTab", label: "New Document Tab", menu: "File", group: "files" },
+    { id: "file.reveal", label: "Show in Finder", menu: "File", group: "reveal" },
+  ]);
+  assert.deepEqual(fileSections.map((s) => s.map((c) => c.id)), [
+    ["file.new", "writing.newTab", "template.new", "file.open"],
+    ["file.save"],
+    ["print.exportPdf", "file.exportFdx", "backlot.handoff"],
+    ["collab.share"],
+    ["file.reveal"],
+  ]);
+
+  const prodSections = orderMenuSections("Production", [
+    { id: "revisions.moveConflicts", label: "Scene Move Conflicts…", menu: "Production", group: "conflicts" },
+    { id: "revisions.lockPages", label: "Lock Pages", menu: "Production", group: "locking" },
+    { id: "revisions.mode", label: "Revision Mode", menu: "Production", group: "revisions" },
+    { id: "custom.extra", label: "Extra", menu: "Production", group: "custom" },
+  ]);
+  assert.deepEqual(prodSections.map((s) => s.map((c) => c.id)), [
+    ["revisions.mode"],
+    ["revisions.lockPages"],
+    ["revisions.moveConflicts"],
+    ["custom.extra"],
+  ]);
+});
+
+test("Compare Drafts refuses a damaged .screenplay file instead of reading it as Fountain", () => {
+  assert.throws(
+    () => scriptFromFile({ path: "/tmp/damaged.screenplay", name: "damaged.screenplay", data: new Uint8Array([0, 1, 2, 3]) }),
+    /not a screenplay file/i,
+  );
 });

@@ -1,27 +1,32 @@
 import { useEffect, useState } from "react";
 import { app, type Feature } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { useApp, useDocVersion, useSession, useSetting } from "../../core/hooks.ts";
 import { validateBindings, WRITERDUET_ELEMENTS, type BindingMap } from "../../core/shortcuts.ts";
 import { formatAccelerator } from "../../shell/Shell.tsx";
 import { CHANNELS, type OpenedFile } from "../../../shared/api.ts";
-import { desktop, messageBox } from "../../core/platform.ts";
+import { desktop } from "../../core/platform.ts";
 import "./preferences.css";
 
 const EMPTY_BINDINGS: BindingMap = {};
 function ShortcutsSettings(){
   const [bindings,setBindings]=useSetting<BindingMap>("keyboard.bindings",EMPTY_BINDINGS),[query,setQuery]=useState(""),[selected,setSelected]=useState("editor.element.action"),[value,setValue]=useState(""),[error,setError]=useState("");
   const commands=useApp((a)=>a.commands),raw=app.features.flatMap((f)=>f.commands??[]);
-  useEffect(()=>{setValue(commands.find((c)=>c.id===selected)?.accelerator??"");},[selected,bindings]);
-  const apply=async(next:BindingMap)=>{try{validateBindings(raw,next);await setBindings(next);app.refreshMenu();setError("");}catch(e){setError(String(e));}};
+  const filtered=commands.filter((c)=>!c.hidden&&`${c.label} ${c.menu??""}`.toLowerCase().includes(query.toLowerCase()));
+  const activeSelected=filtered.some((c)=>c.id===selected)?selected:(filtered[0]?.id??"");
+  const currentAccelerator=commands.find((c)=>c.id===activeSelected)?.accelerator??"";
+  useEffect(()=>{if(activeSelected!==selected)setSelected(activeSelected);},[activeSelected,selected]);
+  useEffect(()=>{setValue(currentAccelerator);},[activeSelected,currentAccelerator]);
+  const apply=async(next:BindingMap)=>{try{validateBindings(raw,next);await setBindings(next);app.refreshMenu();setError("");}catch(e){setError(errorMessage(e));}};
   return <div className="shortcut-settings"><p>Menus and the editor use the same bindings. Bare letter/Option-letter shortcuts are not accepted, preserving text and accent entry.</p>
     <div className="preference-actions"><button className="button" onClick={()=>void apply({})}>Default / Final Draft elements</button><button className="button" onClick={()=>void apply({...bindings,...WRITERDUET_ELEMENTS})}>WriterDuet-style elements</button></div>
     <input aria-label="Filter remappable shortcuts" type="search" placeholder="Find a command" value={query} onChange={(e)=>setQuery(e.target.value)}/>
-    <select size={8} aria-label="Command to remap" value={selected} onChange={(e)=>setSelected(e.target.value)}>{commands.filter((c)=>!c.hidden&&`${c.label} ${c.menu??""}`.toLowerCase().includes(query.toLowerCase())).map((c)=><option key={c.id} value={c.id}>{c.label} {c.accelerator?`(${formatAccelerator(c.accelerator)})`:""}</option>)}</select>
+    <select size={8} aria-label="Command to remap" value={activeSelected} onChange={(e)=>setSelected(e.target.value)}>{filtered.map((c)=><option key={c.id} value={c.id}>{c.label} {c.accelerator?`(${formatAccelerator(c.accelerator)})`:""}</option>)}</select>
     <label className="field"><span>Binding, for example CmdOrCtrl+Shift+E</span><input aria-label="Shortcut binding" value={value} maxLength={80} onChange={(e)=>setValue(e.target.value)}/></label>
-    <div className="preference-actions"><button className="button primary" onClick={()=>void apply({...bindings,[selected]:value.trim()||null})}>Apply binding</button><button className="button" onClick={()=>void apply({...bindings,[selected]:null})}>Clear binding</button><button className="button" onClick={()=>{const next={...bindings};delete next[selected];void apply(next);}}>Restore this default</button></div>
+    <div className="preference-actions"><button className="button primary" disabled={!activeSelected} onClick={()=>void apply({...bindings,[activeSelected]:value.trim()||null})}>Apply binding</button><button className="button" disabled={!activeSelected} onClick={()=>void apply({...bindings,[activeSelected]:null})}>Clear binding</button><button className="button" disabled={!activeSelected} onClick={()=>{const next={...bindings};delete next[activeSelected];void apply(next);}}>Restore this default</button></div>
     {error&&<p role="alert">{error}</p>}
-    <div className="preference-actions"><button className="button" onClick={()=>void(async()=>{const path=await desktop.invoke<string|null>(CHANNELS.saveDialog,{title:"Export keyboard shortcuts",defaultPath:"screenplay-shortcuts.json",filters:[{name:"JSON",extensions:["json"]}]});if(path)await desktop.invoke(CHANNELS.writeFile,path,JSON.stringify({version:1,bindings},null,2));})().catch((e)=>setError(String(e)))}>Export map…</button>
-      <button className="button" onClick={()=>void(async()=>{const [file]=await desktop.invoke<OpenedFile[]>(CHANNELS.openDialog,{title:"Import keyboard shortcuts",filters:[{name:"JSON",extensions:["json"]}]});if(!file)return;if(file.data.length>100000)throw new Error("This shortcut map is too large.");const data=JSON.parse(new TextDecoder().decode(file.data));if(data.version!==1||!data.bindings||typeof data.bindings!=="object"||Array.isArray(data.bindings))throw new Error("Invalid shortcut map.");await apply(data.bindings);})().catch((e)=>setError(String(e)))}>Import map…</button></div>
+    <div className="preference-actions"><button className="button" onClick={()=>void(async()=>{const path=await desktop.invoke<string|null>(CHANNELS.saveDialog,{title:"Export keyboard shortcuts",defaultPath:"screenplay-shortcuts.json",filters:[{name:"JSON",extensions:["json"]}]});if(path)await desktop.invoke(CHANNELS.writeFile,path,JSON.stringify({version:1,bindings},null,2));})().catch((e)=>setError(errorMessage(e)))}>Export map…</button>
+      <button className="button" onClick={()=>void(async()=>{const [file]=await desktop.invoke<OpenedFile[]>(CHANNELS.openDialog,{title:"Import keyboard shortcuts",filters:[{name:"JSON",extensions:["json"]}]});if(!file)return;if(file.data.length>100000)throw new Error("This shortcut map is too large.");let data:unknown;try{data=JSON.parse(new TextDecoder().decode(file.data));}catch{throw new Error("That file is not a valid Cold Open shortcut map (.json).");}if(!data||typeof data!=="object"||(data as {version?:unknown}).version!==1||!(data as {bindings?:unknown}).bindings||typeof (data as {bindings?:unknown}).bindings!=="object"||Array.isArray((data as {bindings?:unknown}).bindings))throw new Error("That file is not a valid Cold Open shortcut map (.json).");await apply((data as {bindings:BindingMap}).bindings);})().catch((e)=>setError(errorMessage(e)))}>Import map…</button></div>
   </div>;
 }
 const fields=["names","locations","transitions","times","extensions","excluded"] as const;
@@ -41,7 +46,7 @@ function SmartTypeSettings(){
   const unsaved=fields.some((f)=>text[f]!==saved(base)[f]);
   return <div className="smarttype-settings"><p>One entry per line. These supplement script-derived suggestions. Excluded entries suppress unwanted suggestions without changing screenplay text; use Rename Character to correct the script itself.</p>
     {fields.map((field)=><label className="field" key={field}><span>{({names:"Character names",locations:"Locations",transitions:"Transitions",times:"Times of day",extensions:"Cue extensions",excluded:"Excluded suggestions"})[field]}</span><textarea aria-label={`SmartType ${field}`} rows={3} maxLength={20000} value={text[field]} onChange={(e)=>setText({...text,[field]:e.target.value})}/></label>)}
-    <button className="button primary" disabled={session.readOnly} onClick={()=>{try{if(app.session!==session||session.doc.meta.get("editor.smartType.v1")!==base)throw new Error("These lists changed elsewhere. Reopen Settings before applying.");const next=normalizeSmartLists(Object.fromEntries(fields.map((f)=>[f,text[f].split(/\r?\n/)])));session.undo.stopCapturing();session.edit(()=>session.doc.meta.set("editor.smartType.v1",next));session.undo.stopCapturing();setBase(next);smartTypeDraft=null;setTextState(saved(next));setError("");app.toast("SmartType lists saved to the native draft.","success");}catch(e){setError(String(e));}}}>Save project lists</button>{unsaved&&<span className="smarttype-unsaved" role="status"> Unsaved changes</span>}{error&&<p role="alert">{error}</p>}
+    <button className="button primary" disabled={session.readOnly} onClick={()=>{try{if(app.session!==session||session.doc.meta.get("editor.smartType.v1")!==base)throw new Error("These lists changed elsewhere. Reopen Settings before applying.");const next=normalizeSmartLists(Object.fromEntries(fields.map((f)=>[f,text[f].split(/\r?\n/)])));session.undo.stopCapturing();session.edit(()=>session.doc.meta.set("editor.smartType.v1",next));session.undo.stopCapturing();setBase(next);smartTypeDraft=null;setTextState(saved(next));setError("");app.toast(session.format==="screenplay"?"SmartType lists saved to this draft.":"SmartType lists updated for this session. Save as .screenplay to keep them after closing.","success");}catch(e){setError(errorMessage(e));}}}>Save project lists</button>{unsaved&&<span className="smarttype-unsaved" role="status"> Unsaved changes</span>}{error&&<p role="alert">{error}</p>}
     {session.format!=="screenplay"&&<p role="status">Use a .screenplay master to keep these lists across restarts.</p>}
   </div>;
 }

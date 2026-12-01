@@ -245,8 +245,8 @@ test("a path from Settings is used as given, even when it is wrong", () => {
 });
 
 test("failures say what to do", () => {
-  assert.match(explainError(new Error("Speech helper could not start: spawn /x ENOENT"), config), /swift build -c release/);
-  assert.match(explainError(new Error("Parakeet Core ML weights are not downloaded. Run `speech-helper download --engine parakeet` once."), config), /download --engine parakeet/);
+  assert.match(explainError(new Error("Speech helper could not start: spawn /x ENOENT"), config), /Settings > Dictation, or reinstall Cold Open/);
+  assert.match(explainError(new Error("Parakeet Core ML weights are not downloaded. Run `speech-helper download --engine parakeet` once."), config), /Settings > Dictation and choose Prepare engine/);
   assert.match(explainError(new Error("Local model server returned HTTP 404. No cloud fallback was used. model 'qwen3.5:4b' not found"), config), /Set up the local formatting model/);
   assert.match(explainError(new Error("Could not use the local model server: fetch failed"), config), /Set up the local formatting model/);
   assert.match(explainError(new Error("Could not use the local model server: The operation was aborted due to timeout"), config), /did not answer in time/);

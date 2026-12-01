@@ -318,7 +318,7 @@ export class ChatgptOAuth {
       }).toString();
       await untilAborted(this.deps.openBrowser(url.toString()), signal);
       const params = await listener.callback;
-      if (params.has("error")) throw new AiError("unauthorized", "ChatGPT sign-in was declined. You can continue with local casting.");
+      if (params.has("error")) throw new AiError("unauthorized", "ChatGPT sign-in was declined. Try again, or choose AI on this Mac or an API key in Settings > AI.");
       const clientId = params.get("client_id") ?? existing?.clientId;
       if (!clientId || clientId === DYNAMIC_CLIENT || (existing && existing.clientId !== clientId)) {
         throw new AiError("unauthorized", "ChatGPT registration did not match. Sign in again.");
