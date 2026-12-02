@@ -223,6 +223,7 @@ export class LocalFormatter implements Formatter {
         }
       }
     }
-    throw new ProviderError("The local model failed schema/source validation twice. Your transcript is saved. " + lastError.slice(0, 1000));
+    // lastError went to the model in the retry above; the writer gets the outcome in plain words.
+    throw new ProviderError("The local model's draft didn't match what you said, so Cold Open didn't use it.");
   }
 }

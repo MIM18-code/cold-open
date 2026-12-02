@@ -725,3 +725,37 @@ test("wrong-shaped values in the shared document do not blank the editor or stop
     await close(electronApp, page);
   }
 });
+
+test("keys pressed while a launch file opens stay out of it and don't send it to another window", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "screenplay-file-"));
+  const script = join(dir, "Lantern.fountain");
+  writeFileSync(script, "INT. LANTERN ROOM - NIGHT\n\nA lantern flickers beside the door.\n");
+  const userData = mkdtempSync(join(tmpdir(), "screenplay-e2e-"));
+  const electronApp = await electron.launch({
+    args: [join(import.meta.dirname, ".."), `--user-data-dir=${userData}`, script],
+    env: { ...process.env, SCREENPLAY_E2E: "1" },
+  });
+  // Hold the file read until the test has typed, as a cold disk or a long script would. ipcMain keeps handlers in
+  // an internal map. The page is reloaded once the hold is in place, so the launch read always goes through it.
+  await electronApp.evaluate(({ ipcMain }) => {
+    const handlers = (ipcMain as any)._invokeHandlers as Map<string, (...args: unknown[]) => unknown>;
+    const read = handlers.get("files:read")!;
+    const g = globalThis as any;
+    g.heldReads = 0;
+    g.released = new Promise<void>((done) => { g.releaseRead = done; });
+    handlers.set("files:read", async (...args: unknown[]) => { g.heldReads++; await g.released; return read(...args); });
+  });
+  const page = await electronApp.firstWindow();
+  await page.reload();
+  await expect.poll(() => electronApp.evaluate(() => (globalThis as any).heldReads)).toBeGreaterThan(0);
+  await page.locator(".editor-pm").click();
+  await page.keyboard.insertText("stray keys");
+  await expect.soft(page.locator(".editor-banner", { hasText: "Opening Lantern.fountain…" })).toBeVisible();
+  await electronApp.evaluate(() => (globalThis as any).releaseRead());
+  await expect(page.locator(".editor-pm")).toContainText("A lantern flickers beside the door.");
+  await expect(page.locator(".titlebar-name")).toHaveText("Lantern");
+  expect((await page.locator(".editor-pm").innerText()).toLowerCase()).not.toContain("stray keys");
+  expect(await page.evaluate(() => (window as any).__app.session.dirty)).toBe(false);
+  expect(electronApp.windows()).toHaveLength(1);
+  await close(electronApp, page);
+});

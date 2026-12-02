@@ -5,7 +5,7 @@ import { MARKS, resolveLayout, plainText, storedFdx, type ElementType, type Mark
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
 
 import { app } from "../../core/app.ts";
-import type { DocumentSession } from "../../core/session.ts";
+import { fileName, type DocumentSession } from "../../core/session.ts";
 import type { Selection } from "../../core/editor-bridge.ts";
 import { useApp, useDocVersion, useEditor, useSession, useSessionState, useSetting } from "../../core/hooks.ts";
 import { PageRoomContext } from "../../shell/PageRoomContext.ts";
@@ -120,7 +120,7 @@ export function ScriptView() {
     return () => { off(); cancelAnimationFrame(frame); };
   }, [controller, typewriter]);
 
-  const { readOnly } = useSessionState();
+  const { readOnly, opening } = useSessionState();
   const style = {
     // Fixed zoom is an explicit readability choice; fit mode alone follows sidebar/window width.
     "--editor-zoom": String(zoomMode === "fit" ? fit : zoom),
@@ -133,7 +133,8 @@ export function ScriptView() {
     <div className="editor-view" style={style}>
       <style>{css}</style>
       <FindBar />
-      {readOnly ? <div className="editor-banner" role="status">Read-only. You can follow this script but not change it.</div> : null}
+      {opening ? <div className="editor-banner" role="status">Opening {fileName(opening)}…</div>
+        : readOnly ? <div className="editor-banner" role="status">Read-only. You can follow this script but not change it.</div> : null}
       <FirstRunHint />
       <div ref={scroller} className={`editor-scroll ${typewriter ? "editor-typewriter" : ""}`} onMouseDown={(event) => {
         // Clicks on the desk around the paper put the caret back in the script.

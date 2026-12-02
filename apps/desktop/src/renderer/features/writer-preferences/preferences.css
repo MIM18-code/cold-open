@@ -3,7 +3,10 @@
 .preference-actions { display: flex; flex-wrap: wrap; gap: 7px; }
 .smarttype-settings textarea { font-family: var(--mono-font); }
 :root[data-density="comfortable"] .button, :root[data-density="comfortable"] .icon-button, :root[data-density="comfortable"] .panel-tab { min-height: 36px; padding-top: 7px; padding-bottom: 7px; }
-:root[data-density="comfortable"] .shell-workspace { grid-template-rows: 54px 54px minmax(0,1fr) 32px; }
+:root[data-density="comfortable"] { --titlebar-height: 54px; --statusbar-height: 32px; }
+/* Comfortable spacing with macOS document tabs: the title bar sits below the 34px tab row (shell/styles.css). */
+:root[data-density="comfortable"][data-native-tab-bar] { --titlebar-height: 88px; }
+:root[data-density="comfortable"] .shell-workspace { grid-template-rows: var(--titlebar-height) minmax(54px, auto) minmax(0, 1fr) var(--statusbar-height); }
 :root[data-ui-size="large"] .titlebar, :root[data-ui-size="large"] .writingbar, :root[data-ui-size="large"] .sidepanel, :root[data-ui-size="large"] .modal, :root[data-ui-size="large"] .workspace-settings { font-size: 16px; }
 :root[data-ui-size="large"] .titlebar-name, :root[data-ui-size="large"] .navigator-heading, :root[data-ui-size="large"] .button, :root[data-ui-size="large"] .field > span, :root[data-ui-size="large"] .panel-tab { font-size: 15px; }
 :root[data-high-contrast="true"] { --ink-3: var(--ink); --line-strong: var(--ink-2); --line: var(--ink-2); }

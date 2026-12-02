@@ -148,3 +148,30 @@ test("Fit width protects readability and restores the scene sidebar without chan
     await close(electronApp, page);
   }
 });
+
+test("the smallest window keeps every writing tool on screen", async () => {
+  const { electronApp, page } = await launch();
+  try {
+    await page.waitForSelector(".writingbar");
+    const minimum = await electronApp.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0]!;
+      const [width, height] = window.getMinimumSize();
+      window.setContentSize(width!, height!);
+      return width!;
+    });
+    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeLessThanOrEqual(minimum);
+    const offscreen = () => page.evaluate(() => {
+      const bar = document.querySelector(".writingbar")!.getBoundingClientRect();
+      return Array.from(document.querySelectorAll(".writingbar button, .writingbar select"))
+        .filter((control) => { const box = control.getBoundingClientRect(); return box.width > 0 && (box.right > bar.right + 0.5 || box.left < bar.left - 0.5 || box.bottom > bar.bottom + 0.5); })
+        .map((control) => control.getAttribute("aria-label") ?? control.textContent?.trim());
+    });
+    expect(await offscreen()).toEqual([]);
+    // Comfortable control spacing has taller controls and its own rows.
+    await page.evaluate(() => (window as any).__app.setSetting("appearance.density", "comfortable"));
+    await expect(page.locator("html")).toHaveAttribute("data-density", "comfortable");
+    expect(await offscreen()).toEqual([]);
+  } finally {
+    await close(electronApp, page);
+  }
+});

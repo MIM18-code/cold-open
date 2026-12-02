@@ -78,17 +78,18 @@ export function useScript(delay = 250): Script {
   return script;
 }
 
-/** Session path, name, format, dirty flag and read-only flag. */
-export function useSessionState(): { path: string | null; name: string; format: SourceFormat; dirty: boolean; readOnly: boolean } {
+/** Session path, name, format, dirty flag, read-only flag and the file a new window is still opening. */
+export function useSessionState(): { path: string | null; name: string; format: SourceFormat; dirty: boolean; readOnly: boolean; opening: string | null } {
   const session = useSession();
-  // A new function each render would make all five stores resubscribe on every render.
+  // A new function each render would make every store resubscribe on every render.
   const subscribe = useCallback((onChange: () => void) => session.onState(onChange), [session]);
   const path = useSyncExternalStore(subscribe, () => session.path);
   const name = useSyncExternalStore(subscribe, () => session.name);
   const format = useSyncExternalStore(subscribe, () => session.format);
   const dirty = useSyncExternalStore(subscribe, () => session.dirty);
   const readOnly = useSyncExternalStore(subscribe, () => session.readOnly);
-  return { path, name, format, dirty, readOnly };
+  const opening = useSyncExternalStore(subscribe, () => session.opening);
+  return { path, name, format, dirty, readOnly, opening };
 }
 
 export function useSetting<T>(key: string, fallback: T): [T, (value: T) => void] {

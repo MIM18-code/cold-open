@@ -8,7 +8,7 @@ import { test } from "node:test";
 
 import { HELPER_RELATIVE, readConfig, resolveHelperPath } from "../src/main/dictation/config.ts";
 import { explainError } from "../src/main/dictation/errors.ts";
-import { DictationPipeline, modelContext } from "../src/main/dictation/pipeline.ts";
+import { DictationPipeline, modelContext, plainDiagnostic } from "../src/main/dictation/pipeline.ts";
 import { EMPTY_CONTEXT, type ProgressStage, type TakeContext } from "../src/shared/channels/dictation.ts";
 import { encodeWav } from "../src/renderer/features/dictation/wav.ts";
 
@@ -272,4 +272,15 @@ test("text-format cancellation propagates to the formatter and rejects the respo
   }) });
   await assert.rejects(pipeline.processText({ takeId: 100, text: SPOKEN, context: EMPTY_CONTEXT }, config, () => {}, controller.signal));
   assert.equal(signalSeen, controller.signal);
+});
+
+test("source checks reach the writer in plain words, keeping the line number", () => {
+  assert.equal(plainDiagnostic("Element 2: source_quote must be an exact substring of current_transcript."),
+    "Line 2 isn't in what you said. Check it against the transcript.");
+  assert.equal(plainDiagnostic("Omission 1: source_quote is not in current_transcript."),
+    "Removed-words note 1 quotes words that aren't in what you said.");
+  assert.equal(plainDiagnostic("Character cue has no dialogue."), "Character cue has no dialogue.");
+  // A model can echo the repair prompt into its own warnings.
+  assert.equal(plainDiagnostic("Fixed: Element 1: source_quote must be an exact substring of current_transcript."),
+    "Fixed: Line 1 isn't in what you said. Check it against the transcript.");
 });

@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEven
 import { app, type Command } from "../core/app.ts";
 import { useApp, useSessionState, useSetting } from "../core/hooks.ts";
 import { desktop } from "../core/platform.ts";
+import { fileName } from "../core/session.ts";
 import { CHANNELS } from "../../shared/api.ts";
 
 // macOS draws its native tab bar over the top of the page while a window shows document tabs; styles.css makes room.
@@ -74,7 +75,7 @@ export function Shell() {
 }
 
 function TitleBar({ leftVisible, toggleScenes }: { leftVisible: boolean; toggleScenes: () => void }) {
-  const { name, dirty, readOnly, path } = useSessionState();
+  const { name, dirty, readOnly, path, opening } = useSessionState();
   const panels = useApp((a) => a.panels);
   const right = useApp((a) => a.ui.rightPanel);
   const focus = useApp((a) => !!a.ui.focusMode);
@@ -86,7 +87,7 @@ function TitleBar({ leftVisible, toggleScenes }: { leftVisible: boolean; toggleS
           <SidebarIcon side="left" />
         </button>
         <span className="titlebar-name" title={name}>{name}{dirty ? <span className="titlebar-dot" title="Unsaved changes">•</span> : null}</span>
-        {readOnly ? <span className="titlebar-state">Read-only</span> : <button className="save-state" title={dirty || !path ? `${withShortcut("Save the current draft", "file.save")}. Recovery backups are separate from saving.` : "Saved to disk"} onClick={() => void app.runCommand("file.save")}>{dirty ? "Unsaved" : path ? "Saved" : "Not saved"}</button>}
+        {readOnly ? <span className="titlebar-state">{opening ? "Opening…" : "Read-only"}</span> : <button className="save-state" title={dirty || !path ? `${withShortcut("Save the current draft", "file.save")}. Recovery backups are separate from saving.` : "Saved to disk"} onClick={() => void app.runCommand("file.save")}>{dirty ? "Unsaved" : path ? "Saved" : "Not saved"}</button>}
       </div>
       <WritingNavigation />
       <div className="titlebar-right">
@@ -274,6 +275,7 @@ function ModalHost() {
 }
 
 function unavailableReason(command: Command): string {
+  if (app.session.opening) return `${fileName(app.session.opening)} is still opening.`;
   if (app.session.readOnly) return "This script is read-only.";
   if (!app.editor || app.ui.view !== "script") return "Open the Write view first.";
   if (command.id === "draftFormat.run") return "Close any active text field or wait for formatting to finish.";

@@ -139,14 +139,14 @@ export class DictationPipeline {
         }
         const { proposal, diagnostics } = await formatTake(this.deps.formatter(config), rest, modelContext(request.context),
           { cast: request.context.characters, introduced: request.context.introduced, signal });
-        result.autoApplyErrors = [...new Set(shortcutErrors(proposal, rest))];
+        result.autoApplyErrors = [...new Set(shortcutErrors(proposal, rest).map(plainDiagnostic))];
         result.elements = proposal.elements.map((element): ProposedElement => ({
           type: toEngineType(element.type),
           text: element.type === "parenthetical" ? parentheticalText(element.text) : element.text,
           uncertainty: element.uncertainty,
         }));
-        result.warnings = proposal.warnings;
-        result.diagnostics = diagnostics.map((d) => ({ code: d.code, severity: d.severity, message: d.message, elementIndex: d.element_index }));
+        result.warnings = proposal.warnings.map(plainDiagnostic);
+        result.diagnostics = diagnostics.map((d) => ({ code: d.code, severity: d.severity, message: plainDiagnostic(d.message), elementIndex: d.element_index }));
       } catch (error) {
         Object.assign(result, diagnoseTake(error, config));
       }
@@ -155,4 +155,13 @@ export class DictationPipeline {
     progress("done");
     return result;
   }
+}
+
+/** The source checks speak to the model in its own field names; a writer sees what they mean, wherever they show. */
+export function plainDiagnostic(message: string): string {
+  return message
+    .replace(/Element (\d+): source_quote must be an exact substring of current_transcript\./g,
+      "Line $1 isn't in what you said. Check it against the transcript.")
+    .replace(/Omission (\d+): source_quote is not in current_transcript\./g,
+      "Removed-words note $1 quotes words that aren't in what you said.");
 }

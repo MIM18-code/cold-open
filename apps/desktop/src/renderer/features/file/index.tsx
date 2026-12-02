@@ -75,15 +75,18 @@ async function writeTableReadAfterSave(session: DocumentSession, target: App): P
   catch (error) { target.toast(`Saved the script, but not the table read: ${errorMessage(error)}`, "error"); }
 }
 
+// A draft is free for a file when it's untouched and isn't waiting for another file this window was made for.
+const takesFile = (session: DocumentSession, path: string) => session.pristine && (session.opening === null || session.opening === path);
+
 async function openFile(file: OpenedFile): Promise<void> {
   app.flushPending();
-  if (!app.session.pristine) {
+  if (!takesFile(app.session, file.path)) {
     await desktop.invoke(nextDocumentChannel(), file.path);
     return;
   }
   const waitingIn = app.session;
   const opened = await restoredSessionFromFile(file);
-  if (app.session !== waitingIn || !app.session.pristine) {
+  if (app.session !== waitingIn || !takesFile(app.session, file.path)) {
     await desktop.invoke(nextDocumentChannel(), file.path);
     return;
   }
@@ -100,7 +103,7 @@ export function openFailed(path: string, error: unknown): string {
 export async function openPath(path: string): Promise<void> {
   if (app.session.path === path) return;
   app.flushPending();
-  if (!app.session.pristine) {
+  if (!takesFile(app.session, path)) {
     await desktop.invoke(nextDocumentChannel(), path);
     return;
   }
@@ -108,7 +111,7 @@ export async function openPath(path: string): Promise<void> {
   const file = await desktop.invoke<OpenedFile>(CHANNELS.readFile, path);
   const opened = await restoredSessionFromFile(file);
   // The writer may have started typing, or another open may have landed, while the file was read.
-  if (app.session !== waitingIn || !app.session.pristine) {
+  if (app.session !== waitingIn || !takesFile(app.session, path)) {
     if (app.session.path !== path) await desktop.invoke(nextDocumentChannel(), path);
     return;
   }
@@ -417,7 +420,7 @@ async function recoverPath(path: string): Promise<void> {
   }
   const waitingIn = app.session;
   const session = await restoredSessionFromFile(file);
-  if (app.session !== waitingIn || !app.session.pristine) {
+  if (app.session !== waitingIn || !takesFile(app.session, path)) {
     await desktop.invoke(CHANNELS.newWindow, path, "recover");
     return;
   }
@@ -628,8 +631,12 @@ const feature: Feature = {
     const initial = params.get("open");
     const recovering = params.get("recover");
     const template = params.get("template");
+    // This window was made for `initial`. App's constructor locked its empty draft until the file is in
+    // (DocumentSession.setOpening); unlock it if the open fails.
+    const placeholder = initial ? a.session : null;
+    if (initial) placeholder!.setOpening(initial);
     const opening = initial
-      ? openPath(initial).catch((error) => a.toast(openFailed(initial, error), "error"))
+      ? openPath(initial).catch((error) => a.toast(openFailed(initial, error), "error")).finally(() => placeholder!.setOpening(null))
       : Promise.resolve();
     if (recovering) void recoverPath(recovering).catch((error) => a.toast(`Couldn't recover the script: ${errorMessage(error)}`, "error"));
     // A new window opened from New from Template starts on that template's layout and act structure.

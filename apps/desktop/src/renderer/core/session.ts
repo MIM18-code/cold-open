@@ -19,10 +19,13 @@ export function validHistoryId(value: unknown): string | null {
   return typeof value === "string" && /^[a-zA-Z0-9_-]{12,80}$/.test(value) ? value : null;
 }
 
+/** The last part of a path, for messages. */
+export const fileName = (path: string): string => path.split("/").pop() || path;
+
 /** Thrown by DocumentSession.edit while the document is read-only (a read-only co-writing invite). */
 export class ReadOnlyError extends Error {
-  constructor() {
-    super("This script is read-only.");
+  constructor(message = "This script is read-only.") {
+    super(message);
     this.name = "ReadOnlyError";
   }
 }
@@ -45,6 +48,8 @@ export class DocumentSession {
    * still apply. Change it with setReadOnly so onState listeners hear about it.
    */
   readOnly = false;
+  /** The path of the file this window is opening, while it is read and parsed. Edits wait for it (see setOpening). */
+  opening: string | null = null;
   /** Bumped on every document change; cheap to compare in React. */
   version = 0;
   /** The crash-recovery copy this document was restored from; removed once the document is saved or discarded. */
@@ -127,7 +132,7 @@ export class DocumentSession {
 
   /** Run document changes as one undoable local edit. Throws ReadOnlyError while the document is read-only. */
   edit<T>(change: () => T): T {
-    if (this.readOnly) throw new ReadOnlyError();
+    if (this.readOnly) throw new ReadOnlyError(this.opening ? `${fileName(this.opening)} is still opening.` : undefined);
     // Text with no line break gets one before the edit, in a transaction of its own: undo leaves it, listeners hear
     // of it apart from the edit, and the body offsets the edit works with are taken after it (see mend in doc.ts).
     this.doc.mend();
@@ -166,6 +171,16 @@ export class DocumentSession {
     this.readOnly = readOnly;
     // A read-only follower takes the writers' repairs instead of making its own.
     this.doc.setRepairs(!readOnly);
+    this.emitState();
+  }
+
+  /**
+   * A window opened for a file takes no edits until the file is in. A key pressed meanwhile, even one meant for
+   * another app as the window comes forward, would make this empty draft look in use and send the file elsewhere.
+   */
+  setOpening(path: string | null): void {
+    this.opening = path;
+    this.setReadOnly(path !== null);
     this.emitState();
   }
 

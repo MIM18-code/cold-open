@@ -126,6 +126,9 @@ export class App {
 
   constructor() {
     this.session = DocumentSession.untitled();
+    // A window made to open a file starts locked, before the editor can take focus (features/file opens it).
+    const launch = typeof location === "undefined" ? null : new URLSearchParams(location.search).get("open");
+    if (launch) this.session.setOpening(launch);
   }
 
   register(feature: Feature): void {
