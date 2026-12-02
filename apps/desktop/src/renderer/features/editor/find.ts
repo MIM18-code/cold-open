@@ -4,8 +4,9 @@ import { plainText, scenesOf } from "@screenplay/engine";
 import * as Y from "yjs";
 import { scopedMatches, type SearchScope, type SearchContext } from "./search-scope.ts";
 
+import { formatAccelerator } from "../../../shared/accelerator.ts";
 import { app } from "../../core/app.ts";
-import { formatAccelerator } from "../../shell/Shell.tsx";
+import { desktop } from "../../core/platform.ts";
 import { findMatches, typedText, type Match } from "./rules.ts";
 
 const SOURCE = "find";
@@ -72,8 +73,10 @@ class Find {
     let query = this.state.query;
     if (selection && selection.anchor.paragraphId === selection.head.paragraphId && selection.anchor.offset !== selection.head.offset) {
       const doc = app.session.doc;
-      const text = plainText(doc.paragraphs()[doc.indexOf(selection.anchor.paragraphId)]!.runs);
-      query = text.slice(Math.min(selection.anchor.offset, selection.head.offset), Math.max(selection.anchor.offset, selection.head.offset));
+      if (doc.has(selection.anchor.paragraphId)) {
+        const text = plainText(doc.paragraphs()[doc.indexOf(selection.anchor.paragraphId)]!.runs);
+        query = text.slice(Math.min(selection.anchor.offset, selection.head.offset), Math.max(selection.anchor.offset, selection.head.offset));
+      }
     }
     this.set({ open: true, replacing: replacing || this.state.replacing, query, scope, hasSelectionScope, focusRequest: this.state.focusRequest + 1 });
     this.follow();
@@ -209,7 +212,8 @@ class Find {
     session.undo.stopCapturing();
     this.refresh();
     const undo = app.commands.find((c) => c.id === "editor.undo")?.accelerator ?? "CmdOrCtrl+Z";
-    app.toast(`Replaced ${matches.length} match${matches.length === 1 ? "" : "es"}. ${formatAccelerator(undo)} undoes it.`, "success");
+    const mac = desktop.platform === "darwin" || (desktop.platform === "browser" && typeof navigator !== "undefined" && navigator.platform.startsWith("Mac"));
+    app.toast(`Replaced ${matches.length} match${matches.length === 1 ? "" : "es"}. ${formatAccelerator(undo, mac)} undoes it.`, "success");
     return matches.length;
   }
 }

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { close, confirmNextPrompt, launch, runCommand } from "./helpers.ts";
 import { decodePairing } from "../../mobile/src/pairing.ts";
 import { nodeLinkCrypto } from "@screenplay/relay/sealed-node";
-import { deliver, deviceStatus, folderItem, syncReceipts, type Take } from "../../mobile/src/outbox.ts";
+import { deliver, deviceStatus, folderItem, forgetOnMac, syncReceipts, type Take } from "../../mobile/src/outbox.ts";
 import { connect, type Row } from "../../mobile/src/live.ts";
 
 test("pair the iPhone reader, follow typing and review an anchored suggestion", async () => {
@@ -184,4 +184,147 @@ test("remember an iPhone on a saved script and revoke it from the Phone panel", 
     await expect.poll(() => status).toBe("Refused");
     await expect(page.getByRole("button", { name: "Revoke Maya’s iPhone" })).toHaveCount(0);
   } finally { leave?.(); await close(electronApp, page); }
+});
+
+test("Disconnect on a remembered iPhone removes it from the Mac's list, which says how each iPhone connects", async () => {
+  const { page, electronApp, userData } = await launch();
+  let leave: (() => void) | undefined;
+  try {
+    const path = join(userData, "Forgotten.screenplay");
+    await electronApp.evaluate(async ({ dialog }, path) => {
+      dialog.showSaveDialog = (async () => ({ canceled: false, filePath: path })) as typeof dialog.showSaveDialog;
+      dialog.showMessageBox = (async () => ({ response: 1, checkboxChecked: false })) as typeof dialog.showMessageBox;
+    }, path);
+    await runCommand(page, "file.save");
+    await expect.poll(() => page.evaluate(() => (window as any).__app.session.path)).toBe(path);
+    await runCommand(page, "phone.open");
+    const addresses = await page.evaluate(async () => (await (window as any).desktop.invoke("phone:status")).addresses);
+    const lan = addresses.find((a: { tailscale?: boolean }) => !a.tailscale);
+    test.skip(!lan, "This test requires a private LAN interface.");
+    await page.getByLabel("Phone network address").selectOption(lan.address);
+    await page.getByLabel("Remember this iPhone", { exact: true }).check();
+    await page.getByRole("button", { name: "Start phone pairing…" }).click();
+    await expect(page.locator("figure svg")).toHaveCount(1);
+    const pair = decodePairing(await page.evaluate(async () => (await (window as any).desktop.invoke("phone:status")).pairing), nodeLinkCrypto);
+    const signal = new AbortController().signal;
+    await deviceStatus(pair, signal, "Maya’s iPhone");
+    await page.getByRole("button", { name: "Refresh connection" }).click();
+    const row = page.getByRole("article").filter({ hasText: "Maya’s iPhone" });
+    await expect(row.getByText("Home Wi-Fi", { exact: true })).toBeVisible();
+    let status = "";
+    leave = connect(pair, () => {}, () => {}, value => { status = value; });
+    await expect.poll(() => status).toBe("Live");
+    expect(await forgetOnMac(pair, signal)).toBe(true);
+    await expect(page.getByRole("button", { name: "Revoke Maya’s iPhone" })).toHaveCount(0);
+    await expect.poll(() => status).toBe("Refused");
+    // A one-off pairing isn't listed on the Mac, so the phone doesn't ask.
+    expect(await forgetOnMac({ ...pair, remembered: false }, signal)).toBe(false);
+  } finally { leave?.(); await close(electronApp, page); }
+});
+
+test("Check again keeps keyboard focus when the folded Use from anywhere checklist opens", async () => {
+  const { page, electronApp } = await launch();
+  try {
+    await electronApp.evaluate(({ ipcMain }) => {
+      let installed = false;
+      ipcMain.removeHandler("phone:status");
+      ipcMain.handle("phone:status", (_event, _documentId, recheck) => {
+        if (recheck) installed = true;
+        return {
+          active: false,
+          url: "",
+          urlEncrypted: false,
+          pairing: "",
+          code: "",
+          expiresAt: null,
+          clients: 0,
+          addresses: [{ address: "192.168.1.20", name: "Local Wi-Fi" }],
+          inbox: [],
+          oldInboxes: 0,
+          tailscale: { installed, running: false, magicDns: false, https: false },
+          remembered: [],
+          port: 4456,
+          folderChosen: false,
+          folderError: "",
+          connectionError: "",
+          liveRemembered: false,
+          keepAwake: false,
+          awake: false,
+        };
+      });
+    });
+    await runCommand(page, "phone.open");
+    const fold = page.locator("details.phone-setup-fold");
+    await expect(fold).toBeVisible();
+    await expect(fold).not.toHaveAttribute("open", "");
+    await fold.locator("summary").click();
+    await expect(fold).toHaveAttribute("open", "");
+    const button = fold.getByRole("button", { name: "Check again" });
+    await button.focus();
+    await expect(button).toBeFocused();
+    await page.keyboard.press("Enter");
+    // Tailscale became installed on recheck, so the folded <details> opens into <section>.
+    await expect(page.locator("section.phone-setup")).toBeVisible();
+    await expect(fold).toHaveCount(0);
+    await expect(page.locator("section.phone-setup").getByRole("button", { name: "Check again" })).toBeFocused();
+  } finally { await close(electronApp, page); }
+});
+
+test("Use from anywhere stays folded in the Phone panel when Tailscale is not installed and unfolds on click or away pairing", async () => {
+  const { page, electronApp } = await launch();
+  try {
+    await electronApp.evaluate(({ BrowserWindow, ipcMain }) => {
+      let awayPairing = false;
+      ipcMain.removeHandler("phone:status");
+      ipcMain.handle("phone:status", () => ({
+        active: awayPairing,
+        url: awayPairing ? "https://mac.tail123.ts.net:4456" : "",
+        urlEncrypted: awayPairing,
+        pairing: awayPairing ? "coldopen://pair/test-away-code" : "",
+        code: awayPairing ? "123456" : "",
+        expiresAt: null,
+        clients: 0,
+        addresses: [{ address: "192.168.1.20", name: "Local Wi-Fi" }],
+        inbox: [],
+        oldInboxes: 0,
+        tailscale: { installed: false, running: false, magicDns: false, https: false },
+        remembered: [],
+        port: 4456,
+        folderChosen: false,
+        folderError: "",
+        connectionError: "",
+        liveRemembered: false,
+        keepAwake: false,
+        awake: false,
+      }));
+      ipcMain.removeHandler("phone:test-away-pairing");
+      ipcMain.handle("phone:test-away-pairing", (_event, on: boolean) => {
+        awayPairing = on;
+        for (const win of BrowserWindow.getAllWindows()) win.webContents.send("phone:sharing-changed");
+      });
+    });
+    await runCommand(page, "phone.open");
+    const fold = page.locator("details.phone-setup-fold");
+    await expect(fold).toBeVisible();
+    await expect(fold).not.toHaveAttribute("open", "");
+    await expect(fold.locator("summary")).toContainText("Use from anywhere");
+    await expect(fold.locator("summary")).toContainText("Not needed at home.");
+    await expect(fold.getByText("Install Tailscale on this Mac")).toBeHidden();
+    await expect(page.locator("section.phone-setup")).toHaveCount(0);
+
+    // Transition directly from a closed checklist to an encrypted away pairing code without clicking the summary first.
+    await page.evaluate(() => (window as any).desktop.invoke("phone:test-away-pairing", true));
+    await expect(page.locator("section.phone-setup")).toBeVisible();
+    await expect(fold).toHaveCount(0);
+    await expect(page.locator("section.phone-setup").getByText("Install Tailscale on this Mac")).toBeVisible();
+
+    // Ending the away pairing returns to a closed fold, which can then be expanded manually.
+    await page.evaluate(() => (window as any).desktop.invoke("phone:test-away-pairing", false));
+    await expect(fold).toBeVisible();
+    await expect(fold).not.toHaveAttribute("open", "");
+    await expect(fold.getByText("Install Tailscale on this Mac")).toBeHidden();
+    await fold.locator("summary").click();
+    await expect(fold).toHaveAttribute("open", "");
+    await expect(fold.getByText("Install Tailscale on this Mac")).toBeVisible();
+  } finally { await close(electronApp, page); }
 });

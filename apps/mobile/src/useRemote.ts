@@ -7,7 +7,7 @@ import { decodePairing, PAIR_AGAIN, type Pairing } from "./pairing";
 import { linkCrypto } from "./link-crypto";
 import { folderProduction } from "./production.ts";
 import { readScript, connect, type Presence, type Row } from "./live";
-import { sendPending, deviceStatus, permanentFailure, pairingRefused, validateTakeSize, DeliveryError, syncReceipts, type Take } from "./outbox";
+import { sendPending, deviceStatus, forgetOnMac, permanentFailure, pairingRefused, validateTakeSize, DeliveryError, syncReceipts, type Take } from "./outbox";
 import { phoneFolder, saveToFolder } from "./folder";
 import { errorText } from "./errors";
 import { cacheProduction, cachedProduction, cacheRows, cachedRows, claimUnpairedNotes, endedPairing, listTakes, mark, rememberEnd,
@@ -194,7 +194,12 @@ export function useRemote() {
     setTakes(listTakes());
     return items.length;
   }
-  async function forget() { await Keychain.deleteItemAsync(key); setPair(null); }
+  async function forget() {
+    const old = pair;
+    await Keychain.deleteItemAsync(key); setPair(null);
+    // The Mac drops its entry for this iPhone too, if it can be reached; the phone doesn't wait for it.
+    if (old) void forgetOnMac(old, new AbortController().signal);
+  }
   // How many takes the next Send to Mac or AirDrop again shares.
   const nextBatch = pair ? takesBatch(pair, takes, resendFrom(pair)).length : 0;
   return { pair, rows, people, status, takes, ready, error, scan, submit, note, forget, sendToMac, nextBatch };

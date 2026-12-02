@@ -16,7 +16,7 @@ import {
 import { completeBundleImport, importBundle } from "./bundle-files.ts";
 import { readStoredCast } from "./cast-store.ts";
 import {
-  readTableReadSidecar, sidecarMode, tableReadScriptFormat, writeTableReadSidecar,
+  readTableReadSidecar, sidecarAttached, sidecarMode, tableReadScriptFormat, writeTableReadSidecar,
 } from "./sidecar-files.ts";
 import { applySidecar, buildSidecar, duplicateDestination, hasTableReadData, reviewedMatch, type ApplyResult, type RestoreProps } from "./sidecar.ts";
 
@@ -59,6 +59,8 @@ export function RestoreReview({ props, close }: ModalProps<RestoreProps | Bundle
         result = applySidecar(current, props.sidecar, match);
       }
       if (!result.applied) throw new Error(result.reason ?? "Nothing was attached.");
+      // Only a file attached in full may be rewritten by saves: one with characters left unattached still holds them.
+      if (!bundle && match.pairs.every((pair) => pair.currentId)) sidecarAttached(current);
       const attached = [
         `${result.characters} character${result.characters === 1 ? "" : "s"}`,
         result.pronunciations ? `${result.pronunciations} pronunciation rule${result.pronunciations === 1 ? "" : "s"}` : "",

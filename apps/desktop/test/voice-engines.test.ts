@@ -164,21 +164,20 @@ class FakeWorker extends VoiceWorker {
     return { audio: wav().toString("base64") };
   }
 }
-async function installedRuntime(idleMs = 1000) {
+async function installedRuntime(t: test.TestContext, idleMs = 1000) {
   const root = await fixture(), worker = new FakeWorker(); let network = 0;
   const packs = [pack(), pack("kokoro", "kokoro"), pack("qwen-base-06b", "qwen"), pack("qwen-design", "qwen-design")];
   const models = new VoiceModelManager(join(root, "models"), packs, async () => { network++; return new Response(bytes); });
   for (const p of packs) await models.install(p.id, true, signal());
   const baseline = network;
+  // Keep ReaderRuntime's idle release on the test's clock so heavy machine load cannot release a warm model mid-test.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const runtime = new ReaderRuntime({ root, worker, models, idleMs, platform: "test", memoryBytes: 8 * 1024 ** 3 });
   return { root, worker, runtime, network: () => network - baseline };
 }
 
 test("installed synthesis and engine reloads stay offline, warm once, release on idle/pressure, and switch models", async (t) => {
-  const f = await installedRuntime(30);
-  // The idle release runs on the test's clock: on a busy Mac the file reads between two requests can take longer
-  // than the idle time, which released the model early and made the second request load it again.
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = await installedRuntime(t, 30);
   try {
     await f.runtime.prepare("phonon", true);
     await f.runtime.synthesize({ ...request, id: "one" });
@@ -197,8 +196,8 @@ test("installed synthesis and engine reloads stay offline, warm once, release on
   } finally { f.runtime.dispose(); await rm(f.root, { recursive: true, force: true }); }
 });
 
-test("typing/dictation hints defer only prefetch and validate input", async () => {
-  const f = await installedRuntime();
+test("typing/dictation hints defer only prefetch and validate input", async (t) => {
+  const f = await installedRuntime(t);
   try {
     await f.runtime.prepare("phonon", true);
     assert.throws(() => f.runtime.activity({ typing: "yes", dictating: false }));
@@ -212,8 +211,8 @@ test("typing/dictation hints defer only prefetch and validate input", async () =
   } finally { f.runtime.dispose(); await rm(f.root, { recursive: true, force: true }); }
 });
 
-test("designed voices persist exact references and Base reuses them for every line", async () => {
-  const f = await installedRuntime();
+test("designed voices persist exact references and Base reuses them for every line", async (t) => {
+  const f = await installedRuntime(t);
   try {
     const v = await f.runtime.designVoice({ label: "Test voice", description: "Warm adult alto", transcript: "Exact reference words.",
       tags: ["feminine", "adult", "American English", "warm"], provenance: "Synthetic test fixture" });
@@ -359,8 +358,8 @@ test("catalogue discovery enumerates installed packs without warming any engine"
   } finally { runtime.dispose(); await rm(root, { recursive: true, force: true }); }
 });
 
-test("unsupported acting controls and VoiceDesign line playback fail before generation", async () => {
-  const f = await installedRuntime();
+test("unsupported acting controls and VoiceDesign line playback fail before generation", async (t) => {
+  const f = await installedRuntime(t);
   try {
     await f.runtime.prepare("phonon", true);
     await assert.rejects(f.runtime.synthesize({ ...request, id: "acting", direction: "whisper" }), /does not support/);
@@ -428,8 +427,8 @@ test("concurrent verifications of a pack with a missing notice all succeed", asy
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("preview, regenerate, discard and keep preserve immutable references and provenance", async () => {
-  const f = await installedRuntime();
+test("preview, regenerate, discard and keep preserve immutable references and provenance", async (t) => {
+  const f = await installedRuntime(t);
   const input = { label: "MAYA", description: "Gravelly adult alto", transcript: "Exact reference words.", tags: [], provenance: "VoiceDesign reference voice. Private; do not share." };
   try {
     const first = await f.runtime.designVoice(input, true);
@@ -453,8 +452,8 @@ test("preview, regenerate, discard and keep preserve immutable references and pr
   } finally { f.runtime.dispose(); await rm(f.root, { recursive: true, force: true }); }
 });
 
-test("low memory needs consent and consent permits a later model load", async () => {
-  const f = await installedRuntime();
+test("low memory needs consent and consent permits a later model load", async (t) => {
+  const f = await installedRuntime(t);
   try {
     f.runtime.models.pack("phonon").memoryGB = 16;
     assert.throws(() => f.runtime.checkRequirements("phonon"), /16 GB/);
@@ -465,8 +464,8 @@ test("low memory needs consent and consent permits a later model load", async ()
   } finally { f.runtime.dispose(); await rm(f.root, { recursive: true, force: true }); }
 });
 
-test("removing the last Qwen Base pack clears playback readiness", async () => {
-  const f = await installedRuntime();
+test("removing the last Qwen Base pack clears playback readiness", async (t) => {
+  const f = await installedRuntime(t);
   try {
     await f.runtime.prepare("qwen", true);
     assert((await f.runtime.status()).engines.find((e) => e.id === "qwen")!.ready);
@@ -475,8 +474,8 @@ test("removing the last Qwen Base pack clears playback readiness", async () => {
   } finally { f.runtime.dispose(); await rm(f.root, { recursive: true, force: true }); }
 });
 
-test("loading from the UI never repairs an absent or corrupt pack through an unconfirmed download", async () => {
-  const f = await installedRuntime();
+test("loading from the UI never repairs an absent or corrupt pack through an unconfirmed download", async (t) => {
+  const f = await installedRuntime(t);
   try {
     const directory = await f.runtime.models.verifiedDirectory("phonon");
     await writeFile(join(directory, "nested/weights.bin"), Buffer.alloc(bytes.length));
@@ -488,8 +487,8 @@ test("loading from the UI never repairs an absent or corrupt pack through an unc
   } finally { f.runtime.dispose(); await rm(f.root, { recursive: true, force: true }); }
 });
 
-test("Base variant changes invalidate readiness and require a fresh model load", async () => {
-  const f = await installedRuntime();
+test("Base variant changes invalidate readiness and require a fresh model load", async (t) => {
+  const f = await installedRuntime(t);
   try {
     await f.runtime.status(); await f.runtime.prepare("qwen", true);
     await f.runtime.models.remove("qwen-base-06b");
@@ -517,8 +516,8 @@ test("remove holds the install lock until deletion completes and releases it aft
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("memory consent belongs to the exact Qwen variant shown in the warning", async () => {
-  const f = await installedRuntime();
+test("memory consent belongs to the exact Qwen variant shown in the warning", async (t) => {
+  const f = await installedRuntime(t);
   try {
     const small = f.runtime.models.pack("qwen-base-06b"); small.memoryGB = 16;
     const large = { ...pack("qwen-base-17b", "qwen"), memoryGB: 24 };
@@ -535,8 +534,8 @@ test("memory consent belongs to the exact Qwen variant shown in the warning", as
 });
 
 const designInput = { label: "MAYA", description: "Gravelly adult alto", transcript: "Exact words.", tags: [], provenance: "Private; do not share." };
-test("cancelling during binding never deletes a reference already visible to another window", async () => {
-  const f = await installedRuntime();
+test("cancelling during binding never deletes a reference already visible to another window", async (t) => {
+  const f = await installedRuntime(t);
   const save = f.runtime.references.save.bind(f.runtime.references);
   const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
   f.runtime.references.save = async (reference, audio) => {
@@ -557,8 +556,8 @@ test("cancelling during binding never deletes a reference already visible to ano
   } finally { finish.resolve(); await f.runtime.dispose(); await rm(f.root, { recursive: true, force: true }); }
 });
 
-test("discard cleans up a saved design until binding is acknowledged", async () => {
-  const f = await installedRuntime();
+test("discard cleans up a saved design until binding is acknowledged", async (t) => {
+  const f = await installedRuntime(t);
   try {
     const preview = await f.runtime.designVoice(designInput, true);
     await f.runtime.keepDesign(preview.id);
@@ -582,8 +581,8 @@ test("reference saves refuse cancellation before committing files", async () => 
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("pack invalidation clears warm readiness before the next status refresh", async () => {
-  const f = await installedRuntime();
+test("pack invalidation clears warm readiness before the next status refresh", async (t) => {
+  const f = await installedRuntime(t);
   const other = new ReaderRuntime({ root: f.root, models: f.runtime.models, worker: new FakeWorker(), platform: "test" });
   try {
     for (const runtime of [f.runtime, other]) await runtime.prepare("phonon", true);
@@ -596,8 +595,8 @@ test("pack invalidation clears warm readiness before the next status refresh", a
   } finally { f.runtime.dispose(); other.dispose(); await rm(f.root, { recursive: true, force: true }); }
 });
 
-test("provisional designs stay outside every window's reference bank and catalogue until bound", async () => {
-  const f = await installedRuntime();
+test("provisional designs stay outside every window's reference bank and catalogue until bound", async (t) => {
+  const f = await installedRuntime(t);
   const other = new ReaderRuntime({ root: f.root, models: f.runtime.models, references: f.runtime.references,
     worker: new FakeWorker(), platform: "test" });
   try {

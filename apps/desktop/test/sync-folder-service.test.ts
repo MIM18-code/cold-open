@@ -2,7 +2,7 @@
 // "Save changes?" prompt must leave folder sync running, a real quit must wait for every write, and a stale startup
 // must not end a newer one.
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { lstatSync, mkdirSync, realpathSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -35,17 +35,23 @@ function fakeContext() {
   } as unknown as ServiceContext;
   const destroyed: (() => void)[] = [];
   const errors: string[] = [];
-  const sender = {
-    id: 1,
-    isDestroyed: () => false,
-    send: (channel: string, _path: string, message?: unknown) => {
-      if (channel === SYNC.folderError) errors.push(String(message));
-    },
-    once: (_event: string, listener: () => void) => void destroyed.push(listener),
+  const makeSender = (id: number) => {
+    const received: { channel: string; path: string; payload: unknown }[] = [];
+    const sender = {
+      id,
+      isDestroyed: () => false,
+      send: (channel: string, path: string, message?: unknown) => {
+        received.push({ channel, path, payload: message });
+        if (channel === SYNC.folderError) errors.push(String(message));
+      },
+      once: (_event: string, listener: () => void) => void destroyed.push(listener),
+    };
+    return { sender, received, call: (channel: string, ...args: unknown[]) => handlers.get(channel)!({ sender } as never, ...args) };
   };
-  const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!({ sender } as never, ...args);
+  const first = makeSender(1);
+  const call = first.call;
   windows.push(() => destroyed.forEach((listener) => listener()));
-  return { ctx, call, errors, quit: () => Promise.all(quitTasks.map((task) => task())), destroyWindow: () => destroyed.forEach((listener) => listener()) };
+  return { ctx, call, makeSender, errors, quit: () => Promise.all(quitTasks.map((task) => task())), destroyWindow: () => destroyed.forEach((listener) => listener()) };
 }
 
 function readLog(ctx: ServiceContext, docPath: string): string {
@@ -265,4 +271,152 @@ test("a sync folder replaced by a link reports one error and does not spin a ret
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(errors.length, 1);
   await call(SYNC.folderStop, path, subscription);
+});
+
+test("two spellings of the same file share one FolderSync instance and forward updates to each window's own path", async (t) => {
+  const { ctx, makeSender } = fakeContext();
+  registerFolderSync(ctx);
+  const realDir = join(temp, "canonical-dir");
+  mkdirSync(realDir, { recursive: true });
+  const linkDir = join(temp, "alias-dir");
+  symlinkSync(realDir, linkDir);
+
+  const canonicalPath = join(realDir, "Same.screenplay");
+  const aliasPath = join(linkDir, ".", "sub", "..", "Same.screenplay");
+
+  let starts = 0;
+  const realStart = FolderSync.prototype.start;
+  t.mock.method(FolderSync.prototype, "start", function (this: FolderSync, state: Uint8Array) {
+    starts++;
+    return realStart.call(this, state);
+  });
+
+  const w1 = makeSender(1);
+  const w2 = makeSender(2);
+  await w1.call(SYNC.folderSet, aliasPath, true);
+  assert.equal(await w2.call(SYNC.folderEnabled, canonicalPath), true);
+
+  const script = typing("Start.");
+  const r1 = await w1.call(SYNC.folderStart, aliasPath, script.state) as { subscription: string };
+  const r2 = await w2.call(SYNC.folderStart, canonicalPath, script.state) as { subscription: string };
+  assert.equal(starts, 1, "both windows must share one FolderSync instance");
+
+  const edit = script.type(6, " Hello.");
+  await w1.call(SYNC.folderAppend, aliasPath, r1.subscription, edit);
+  const delivered = w2.received.filter((m) => m.channel === SYNC.folderUpdates);
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0]!.path, canonicalPath);
+
+  await w1.call(SYNC.folderStop, aliasPath, r1.subscription);
+  await w2.call(SYNC.folderStop, canonicalPath, r2.subscription);
+});
+
+test("filename case aliases on a case-insensitive disk share one FolderSync instance", async (t) => {
+  const caseDir = join(temp, "case-alias");
+  mkdirSync(caseDir, { recursive: true });
+  const upperPath = join(caseDir, "Draft.screenplay");
+  const lowerPath = join(caseDir, "draft.screenplay");
+  writeFileSync(upperPath, "placeholder");
+  try {
+    lstatSync(lowerPath);
+  } catch {
+    t.skip("this disk is case-sensitive");
+    return;
+  }
+
+  const { ctx, makeSender } = fakeContext();
+  registerFolderSync(ctx);
+  let starts = 0;
+  const realStart = FolderSync.prototype.start;
+  t.mock.method(FolderSync.prototype, "start", function (this: FolderSync, state: Uint8Array) {
+    starts++;
+    return realStart.call(this, state);
+  });
+
+  const w1 = makeSender(1);
+  const w2 = makeSender(2);
+  await w1.call(SYNC.folderSet, upperPath, true);
+  assert.equal(await w2.call(SYNC.folderEnabled, lowerPath), true);
+
+  const script = typing("Start.");
+  const r1 = await w1.call(SYNC.folderStart, upperPath, script.state) as { subscription: string };
+  const r2 = await w2.call(SYNC.folderStart, lowerPath, script.state) as { subscription: string };
+  assert.equal(starts, 1, "case aliases must share one FolderSync instance");
+
+  const edit = script.type(6, " Case.");
+  await w1.call(SYNC.folderAppend, upperPath, r1.subscription, edit);
+  const delivered = w2.received.filter((m) => m.channel === SYNC.folderUpdates);
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0]!.path, lowerPath);
+
+  await w1.call(SYNC.folderStop, upperPath, r1.subscription);
+  await w2.call(SYNC.folderStop, lowerPath, r2.subscription);
+});
+
+test("a project folder moved while its script is open gets its own FolderSync at the new place", async (t) => {
+  const before = join(temp, "moved-before");
+  const after = join(temp, "moved-after");
+  mkdirSync(before, { recursive: true });
+  const oldPath = join(before, "Draft.screenplay");
+  writeFileSync(oldPath, "placeholder");
+  const { ctx, makeSender } = fakeContext();
+  registerFolderSync(ctx);
+  const folders: string[] = [];
+  const realStart = FolderSync.prototype.start;
+  t.mock.method(FolderSync.prototype, "start", function (this: FolderSync, state: Uint8Array) {
+    folders.push(this.folder);
+    return realStart.call(this, state);
+  });
+  const w1 = makeSender(1);
+  const w2 = makeSender(2);
+  const script = typing("Start.");
+  const r1 = await w1.call(SYNC.folderStart, oldPath, script.state) as { subscription: string };
+  renameSync(before, after);
+  const newPath = join(after, "Draft.screenplay");
+  const r2 = await w2.call(SYNC.folderStart, newPath, script.state) as { subscription: string; folder: string };
+  assert.equal(folders.length, 2, "a moved folder must not reuse the FolderSync still writing to the old path");
+  assert.ok(r2.folder.startsWith(realpathSync(after)), `the new start syncs at the new place, not ${r2.folder}`);
+  await Promise.resolve(w1.call(SYNC.folderStop, oldPath, r1.subscription)).catch(() => undefined);
+  await w2.call(SYNC.folderStop, newPath, r2.subscription);
+});
+
+test("a case-only rename while folder sync is open still shares one FolderSync instance", async (t) => {
+  const caseDir = join(temp, "case-rename-live");
+  mkdirSync(caseDir, { recursive: true });
+  const upperPath = join(caseDir, "Draft.screenplay");
+  const lowerPath = join(caseDir, "draft.screenplay");
+  writeFileSync(upperPath, "placeholder");
+  try {
+    lstatSync(lowerPath);
+  } catch {
+    t.skip("this disk is case-sensitive");
+    return;
+  }
+
+  const { ctx, makeSender } = fakeContext();
+  registerFolderSync(ctx);
+  let starts = 0;
+  const realStart = FolderSync.prototype.start;
+  t.mock.method(FolderSync.prototype, "start", function (this: FolderSync, state: Uint8Array) {
+    starts++;
+    return realStart.call(this, state);
+  });
+
+  const w1 = makeSender(1);
+  const w2 = makeSender(2);
+  const script = typing("Start.");
+  const r1 = await w1.call(SYNC.folderStart, upperPath, script.state) as { subscription: string };
+  // Rename the script in place (case-only) while window 1 keeps folder sync open.
+  renameSync(upperPath, lowerPath);
+  const r2 = await w2.call(SYNC.folderStart, lowerPath, script.state) as { subscription: string };
+  assert.equal(starts, 1, "renaming only in case while open must reuse the running FolderSync");
+
+  const edit = script.type(6, " Renamed.");
+  await w1.call(SYNC.folderAppend, upperPath, r1.subscription, edit);
+  const delivered = w2.received.filter((m) => m.channel === SYNC.folderUpdates);
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0]!.path, lowerPath);
+
+  await w1.call(SYNC.folderStop, upperPath, r1.subscription);
+  await w2.call(SYNC.folderStop, lowerPath, r2.subscription);
 });

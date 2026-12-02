@@ -97,7 +97,7 @@ async function harness(t: TestContext) {
     setCallbackState: (value: string) => { callbackState = value; },
     setCallbackClient: (value: string) => { callbackClient = value; },
     breakPkce: () => { breakPkce = true; }, fixPkce: () => { breakPkce = false; }, badSignature: () => { badSignature = true; },
-    skipCallback: () => { skipBrowserCallback = true; }, advance: (ms: number) => { now += ms; },
+    skipCallback: () => { skipBrowserCallback = true; }, advance: (ms: number) => { now += ms; }, clock: () => now,
   };
 }
 
@@ -675,6 +675,118 @@ test("a registration whose code exchange failed is reused by the next sign-in, n
   assert.equal(retry.searchParams.has("agent_name_hint"), false);
   assert.equal(h.account.status().signedIn, true);
   assert.equal(h.account.status().profiles?.length ?? 1, 1, "no second registration");
+});
+
+test("signing out one account isn't marked unconfirmed by another account's lost renewal", async (t) => {
+  const h = await harness(t);
+  let failRefresh: ((error: Error) => void) | undefined;
+  const flaky: FetchLike = async (url, init) => {
+    if (new URLSearchParams(String(init?.body ?? "")).get("grant_type") === "refresh_token" && !failRefresh) {
+      await new Promise<void>((_resolve, reject) => { failRefresh = reject; });
+    }
+    return h.transport(url, init);
+  };
+  const account = new ChatgptOAuth({ store: h.store, fetch: flaky, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen });
+  await account.signIn();
+  const first = account.status().activeProfile!;
+  await account.signIn({ newProfile: true });
+  // The second account renews; the network drops before it answers.
+  account.expireAccess();
+  const renewing = account.accessToken(new AbortController().signal).catch(() => undefined);
+  for (let tries = 0; !failRefresh && tries < 200; tries++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.ok(failRefresh, "the second account's renewal is on the wire");
+  account.select(first);
+  const out = account.signOut();
+  failRefresh!(new TypeError("fetch failed"));
+  await renewing; await out;
+  assert.equal(h.store.read().profiles.find((p) => p.id === first)!.tokens, undefined);
+  assert.doesNotMatch(account.status().note ?? "", /Remote revocation was not confirmed/, "the first account's revocation went through");
+});
+
+test("a renewal whose answer never arrived (or came from a 5xx) makes a later sign-out warn; a refusal does not", async (t) => {
+  const h = await harness(t);
+  let drop = true;
+  const flaky: FetchLike = async (url, init) => {
+    if (drop && new URLSearchParams(String(init?.body ?? "")).get("grant_type") === "refresh_token") throw new TypeError("fetch failed");
+    return h.transport(url, init);
+  };
+  const account = new ChatgptOAuth({ store: h.store, fetch: flaky, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen });
+  await account.signIn();
+  account.expireAccess();
+  await assert.rejects(account.accessToken(new AbortController().signal));
+  // Settled well before sign-out, so nothing is in flight when it runs.
+  await account.signOut();
+  assert.match(account.status().note ?? "", /Remote revocation was not confirmed/);
+  drop = false;
+  await account.signIn();
+  h.setRefreshStatus(503);
+  account.expireAccess();
+  await assert.rejects(account.accessToken(new AbortController().signal));
+  await account.signOut();
+  assert.match(account.status().note ?? "", /Remote revocation was not confirmed/, "a gateway error may follow a rotation");
+  await account.signIn();
+  h.setRefreshStatus(400);
+  account.expireAccess();
+  await assert.rejects(account.accessToken(new AbortController().signal));
+  await account.signOut();
+  assert.doesNotMatch(account.status().note ?? "", /Remote revocation was not confirmed/, "a refusal rotated nothing");
+});
+
+test("a renewal cut off by signing in again marks the account the sign-in saved", async (t) => {
+  const h = await harness(t);
+  let hold = false, release: (() => void) | undefined;
+  const slow: FetchLike = async (url, init) => {
+    if (hold && new URLSearchParams(String(init?.body ?? "")).get("grant_type") === "refresh_token") {
+      await new Promise<void>((resolve) => { release = resolve; });
+      throw new TypeError("fetch failed");
+    }
+    return h.transport(url, init);
+  };
+  const account = new ChatgptOAuth({ store: h.store, fetch: slow, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen });
+  await account.signIn();
+  hold = true;
+  account.expireAccess();
+  const renewing = account.accessToken(new AbortController().signal).catch(() => undefined);
+  for (let tries = 0; !release && tries < 200; tries++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.ok(release, "the renewal is on the wire");
+  hold = false;
+  await account.signIn();
+  release!(); await renewing;
+  assert.equal(h.store.read().profiles.find((p) => p.id === account.status().activeProfile)!.strandedToken, true);
+  await account.signOut();
+  assert.match(account.status().note ?? "", /Remote revocation was not confirmed/);
+});
+
+test("a renewal that rotated the token and then lost the plan permission makes sign-out warn", async (t) => {
+  const h = await harness(t); await h.account.signIn();
+  // OpenAI rotates the refresh token but the new grant lacks the scope the app needs, so the session ends and the
+  // rotated token is dropped here while OpenAI still holds it.
+  h.setScope("openid profile email offline_access");
+  h.advance(3_550_000);
+  await assert.rejects(h.account.accessToken(new AbortController().signal), /plan permission changed/);
+  // Sign out isn't offered without tokens, so the warning shows now, and after a restart.
+  assert.match(h.account.status().note ?? "", /could not revoke/);
+  const restarted = new ChatgptOAuth({ store: h.store, fetch: h.transport, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen, now: h.clock });
+  assert.match(restarted.status().note ?? "", /could not revoke/);
+  await h.account.signOut();
+  assert.match(h.account.status().note ?? "", /Remote revocation was not confirmed/);
+});
+
+test("a dropped rotated token is remembered across a restart and a new sign-in, and sign-out then clears it", async (t) => {
+  const h = await harness(t); await h.account.signIn();
+  h.setScope("openid profile email offline_access");
+  h.advance(3_550_000);
+  await assert.rejects(h.account.accessToken(new AbortController().signal), /plan permission changed/);
+  // A restart: a new account object reading the same saved state, then signing in again with the plan restored.
+  h.setScope(scopes);
+  const restarted = new ChatgptOAuth({ store: h.store, fetch: h.transport, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen, now: h.clock });
+  await restarted.signIn();
+  await restarted.signOut();
+  assert.match(restarted.status().note ?? "", /Remote revocation was not confirmed/);
+  // Once sign-out has reported it, the next sign-in and sign-out are clean.
+  await restarted.signIn();
+  await restarted.signOut();
+  assert.doesNotMatch(restarted.status().note ?? "", /Remote revocation was not confirmed/);
 });
 
 test("sign-out stops inference at once even while a renewal is still settling", async (t) => {

@@ -11,7 +11,7 @@ import { SETTING_KEYS } from "../src/shared/channels/dictation.ts";
 import { chosenHelperProblem, UNSIGNED_CHOICE, UNSIGNED_HELPER } from "../src/main/dictation/config.ts";
 import { helperMissingMessage } from "../src/main/dictation/errors.ts";
 import { DictationRuntime } from "../src/main/dictation/runtime.ts";
-import { pickRuntime, trustedOllama } from "../src/main/models/local-runtime.ts";
+import { MIN_OLLAMA, VERSION, installRuntime, olderThan, pickRuntime, trustedOllama } from "../src/main/models/local-runtime.ts";
 import {
   appStoreRequirement, cachedTrust, configurePackagedApp, developerIdRequirement, type Exec, OLLAMA_SIGNER, OWN_SIGNER, ownTeam,
   parseTeam, type Signer, TAILSCALE_SIGNER, teamRequirement, trustedProgram,
@@ -25,6 +25,14 @@ afterEach(() => configurePackagedApp(null));
 function program(folder: string, name: string, marker?: string): string {
   const path = join(folder, name);
   writeFileSync(path, `#!/bin/sh\n${marker ? `touch "${marker}"\n` : ""}echo '{"engines":[]}'\n`);
+  chmodSync(path, 0o755);
+  return path;
+}
+
+/** A fake Ollama that reports `version` the way a real one does when no server answers on the probe's port. */
+function ollama(folder: string, version: string | null = VERSION, marker?: string): string {
+  const path = join(folder, "ollama");
+  writeFileSync(path, `#!/bin/sh\n${marker ? `touch "${marker}"\n` : ""}echo "Warning: could not connect to a running Ollama instance" >&2\n${version ? `echo "Warning: client version is ${version}" >&2\n` : ""}`);
   chmodSync(path, 0o755);
   return path;
 }
@@ -193,8 +201,8 @@ test("a sealed build refuses a granted speech helper that is missing, so a file 
 test("Ollama candidates without Ollama's signature are skipped, and so is a binary beside an unsigned runner", async (t) => {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), "trusted-ollama-")));
   for (const name of ["own", "app", "brew"]) mkdirSync(join(folder, name));
-  const own = program(join(folder, "own"), "ollama"), app = program(join(folder, "app"), "ollama");
-  const brew = program(join(folder, "brew"), "ollama");
+  const own = ollama(join(folder, "own")), app = ollama(join(folder, "app"));
+  const brew = ollama(join(folder, "brew"));
   const runner = program(join(folder, "app"), "llama-server");
   const signed = { [app]: meets(OLLAMA_SIGNER), [runner]: meets(OLLAMA_SIGNER) };
   seal(signed);
@@ -209,4 +217,65 @@ test("Ollama candidates without Ollama's signature are skipped, and so is a bina
   assert.equal(await pickRuntime([app]), undefined, "llama-server beside it is not Ollama's");
   configurePackagedApp(null);
   assert.equal(await pickRuntime([join(folder, "missing"), own, app]), own, "unsealed builds keep the first one found");
+});
+
+test("a signed Ollama older than the floor is passed over, and a current one is used", async (t) => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "trusted-ollama-version-")));
+  const say = (name: string, version: string | null) => { mkdirSync(join(folder, name)); return ollama(join(folder, name), version); };
+  const old = say("old", "0.12.3"), current = say("current", "0.40.13"), silent = say("silent", null);
+  // An old binary while a newer server runs: it reports the server first and itself as the client.
+  mkdirSync(join(folder, "behind"));
+  const behind = join(folder, "behind", "ollama");
+  writeFileSync(behind, `#!/bin/sh\necho "ollama version is 0.32.13"\necho "Warning: client version is 0.6.4" >&2\n`);
+  chmodSync(behind, 0o755);
+  seal({ [old]: meets(OLLAMA_SIGNER), [current]: meets(OLLAMA_SIGNER), [behind]: meets(OLLAMA_SIGNER), [silent]: meets(OLLAMA_SIGNER) });
+  const said: string[] = [];
+  t.mock.method(console, "error", (line: string) => void said.push(line));
+  assert.equal(await pickRuntime([old, current]), current);
+  assert.deepEqual(said, [`Local AI: skipped ${old}, Ollama 0.12.3, which is older than ${MIN_OLLAMA}.`]);
+  assert.equal(await pickRuntime([old]), undefined);
+  said.length = 0;
+  assert.equal(await pickRuntime([behind, current]), current, "the binary's own (client) version counts, not the server's");
+  assert.deepEqual(said, [`Local AI: skipped ${behind}, Ollama 0.6.4, which is older than ${MIN_OLLAMA}.`]);
+  said.length = 0;
+  assert.equal(await pickRuntime([silent, current]), current, "a binary that won't say its version is not started");
+  assert.deepEqual(said, [`Local AI: skipped ${silent}, which didn't say its version.`]);
+  // A file rewritten while its version was being read doesn't pass on the answer the old file gave.
+  mkdirSync(join(folder, "swapped"));
+  const swapped = join(folder, "swapped", "ollama");
+  writeFileSync(swapped, `#!/bin/sh\necho "Warning: client version is 0.40.13" >&2\necho "# rewritten" >> "$0"\n`);
+  chmodSync(swapped, 0o755);
+  seal({ [old]: meets(OLLAMA_SIGNER), [current]: meets(OLLAMA_SIGNER), [swapped]: meets(OLLAMA_SIGNER) });
+  said.length = 0;
+  assert.equal(await pickRuntime([swapped, current]), current);
+  assert.deepEqual(said, [`Local AI: skipped ${swapped}, which didn't say its version.`]);
+  assert.equal(olderThan("0.17.0", "0.17.1"), true);
+  assert.equal(olderThan("0.17.1", "0.17.1"), false);
+  assert.equal(olderThan("1.0.0", "0.17.1"), false);
+  assert.equal(olderThan("0.9.10", "0.17.1"), true);
+  configurePackagedApp(null);
+});
+
+test("an older Ollama sitting in the app's own download folder is replaced, not started", { skip: process.platform !== "darwin" }, async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "managed-ollama-")));
+  const folder = join(root, `ollama-${VERSION}`);
+  mkdirSync(folder);
+  const binary = join(folder, "ollama");
+  ollama(folder, "0.6.4");
+  // Stop before any download: what matters is that the old binary isn't handed back.
+  const stop = new AbortController(); stop.abort();
+  await assert.rejects(installRuntime(root, stop.signal));
+  assert.equal(existsSync(binary), false, "the old binary was removed");
+  // The current release in that folder is kept as it is.
+  mkdirSync(folder, { recursive: true });
+  ollama(folder);
+  assert.equal(await installRuntime(root, new AbortController().signal), binary);
+  // In a sealed build, a file there without Ollama's signature is removed without ever being run.
+  const ran = join(root, "ran");
+  ollama(folder, VERSION, ran);
+  seal({});
+  await assert.rejects(installRuntime(root, stop.signal));
+  assert.equal(existsSync(ran), false, "the unsigned file was never run");
+  assert.equal(existsSync(binary), false, "and it was removed");
+  configurePackagedApp(null);
 });

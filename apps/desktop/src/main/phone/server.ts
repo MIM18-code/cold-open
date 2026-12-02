@@ -51,6 +51,8 @@ export class PhoneServer {
     private tokenHash?: string;
     private reportDevice?: (name?: string) => Promise<void>;
     private readDecisions?: () => Record<string, unknown>;
+    /** A remembered iPhone's own request to be forgotten (Disconnect on the phone). */
+    private forgetDevice?: () => Promise<void>;
     private origin = "";
     /** Home Wi-Fi: every request and relay message is sealed under keys from the pairing secret, which is never sent. */
     private link?: PhoneLink;
@@ -125,7 +127,9 @@ export class PhoneServer {
         return { url, publisher, pairing, address, encrypted: !!tls, expiresAt };
     }
     attach(host: PhoneHost, device: RememberedPhone, token: string | undefined,
-        report: (name?: string) => Promise<void>, decisions: () => Record<string, unknown>, guard = new ReplayGuard(nodeLinkCrypto)) {
+        report: (name?: string) => Promise<void>, decisions: () => Record<string, unknown>, guard = new ReplayGuard(nodeLinkCrypto),
+        forget?: () => Promise<void>) {
+        this.forgetDevice = forget;
         this.shared = host;
         this.deviceId = device.id;
         this.scriptId = device.scriptId;
@@ -267,6 +271,13 @@ export class PhoneServer {
         if (browser && (path === "/api/device" || path === "/api/receipts" || body?.paragraphId !== undefined))
             return reply(404, { error: "Not found." });
         if (path === "/api/device") {
+            // The paired app names its device. A remembered Tailscale pairing's Safari link shares the bearer but not
+            // the device ID, so it can't forget the iPhone.
+            if (method === "POST" && body?.forget === true && body.deviceId === this.deviceId && this.forgetDevice) {
+                try { await this.forgetDevice(); }
+                catch { return reply(503, { error: "The Mac could not forget this iPhone. Revoke it in the Mac's Phone panel." }); }
+                return reply(200, { forgotten: true });
+            }
             if (method === "POST") {
                 if (typeof body?.name !== "string" || !body.name.trim() || body.name.length > 100)
                     return reply(400, { error: "Invalid iPhone name." });

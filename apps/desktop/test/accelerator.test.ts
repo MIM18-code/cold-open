@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { matchesKey, type KeyPress } from "../src/shared/accelerator.ts";
+import { formatAccelerator, matchesKey, type KeyPress } from "../src/shared/accelerator.ts";
 
 const press = (key: string, code: string, mods: Partial<KeyPress> = {}): KeyPress =>
   ({ key, code, meta: false, control: false, alt: false, shift: false, ...mods });
@@ -54,4 +54,14 @@ test("native and renderer accelerator matching leave IME composition keys alone"
     assert.equal(matchesKey(press("Process", "Digit2", mods), "CmdOrCtrl+2", mac), false);
     assert.equal(matchesKey(press("2", "Digit2", mods), "CmdOrCtrl+2", mac), true);
   }
+});
+
+test("formatAccelerator formats standard shortcuts and the plus key on Mac and other platforms", () => {
+  assert.equal(formatAccelerator("CmdOrCtrl+K", true), "⌘K");
+  assert.equal(formatAccelerator("CmdOrCtrl+Shift+M", true), "⌘⇧M");
+  assert.equal(formatAccelerator("CmdOrCtrl++", true), "⌘+");
+  assert.equal(formatAccelerator("CmdOrCtrl+Shift++", true), "⌘⇧+");
+  assert.equal(formatAccelerator("CmdOrCtrl+K", false), "Ctrl+K");
+  assert.equal(formatAccelerator("CmdOrCtrl++", false), "Ctrl++");
+  assert.equal(formatAccelerator("Option+F", false), "Alt+F");
 });

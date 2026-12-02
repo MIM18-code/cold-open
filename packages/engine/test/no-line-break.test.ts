@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as Y from "yjs";
 
-import { ScreenplayDoc, changeScriptNote, omitScene, plainText, scriptNotes, unomitScene, type ElementType, type Paragraph } from "../src/index.ts";
+import { ScreenplayDoc, applyTextEdits, changeScriptNote, omitScene, plainText, planRename, scriptNotes, unomitScene, type ElementType, type Paragraph } from "../src/index.ts";
 
 const LOCAL = "local";
 
@@ -511,11 +511,6 @@ function raze(doc: ScreenplayDoc, pick: (n: number) => number): void {
 }
 
 const valid = (doc: ScreenplayDoc, message: string) => assert.deepEqual(doc.validate(), [], message);
-// With three writers the ID repair can leave an ID on two paragraphs until the next update arrives: three line breaks
-// with one ID at one place, each repaired by a different writer, are more than its passes always settle at once. It
-// does the same with three copies of a paragraph in a script that always had line breaks. No paragraph may be without
-// an ID at any time, and all must agree on a valid script in the end.
-const identified = (doc: ScreenplayDoc, message: string) => assert.ok(doc.paragraphs().every((paragraph) => paragraph.id), message);
 
 test("two writers editing from text with no line break, updates late and out of order: valid at every step, nothing lost, both agree", () => {
   race(2, 150, build, valid);
@@ -525,10 +520,214 @@ test("two writers who keep deleting every paragraph while the other types: valid
   race(2, 150, raze, valid);
 });
 
-test("three writers editing from text with no line break: every paragraph has an ID at every step, nothing lost, all agree", () => {
-  race(3, 150, build, identified);
+test("three writers editing from text with no line break: valid at every step, nothing lost, all agree", () => {
+  race(3, 150, build, valid);
 });
 
-test("three writers who keep deleting every paragraph while the others type: every paragraph has an ID at every step, all agree", () => {
-  race(3, 150, raze, identified);
+test("three writers who keep deleting every paragraph while the others type: valid at every step, all agree", () => {
+  race(3, 150, raze, valid);
 });
+
+test("three writers' concurrent first edits with undo and repair settle every pass without leaving a repeated ID", () => {
+  // Reproduces G18: when pass 0 of repairDuplicates() only deletes a cancelling format marker (clock and body length
+  // unchanged), beforeObserverCalls has not run yet inside afterTransaction. Without invalidating the cache between
+  // passes, pass 1 read stale entries, left two paragraphs sharing y22-3, inflated the repair report fourfold, and
+  // the next edit to the second paragraph threw RangeError("Offset is outside the paragraph.").
+  const y0 = new Y.Doc();
+  y0.clientID = 1;
+  const a = ScreenplayDoc.fromScript({ titlePage: [], paragraphs: [{ id: "p", type: "action", runs: [{ text: "Hello" }] }] }, y0);
+  const docs = [a, ScreenplayDoc.fromUpdate(a.encodeState()), ScreenplayDoc.fromUpdate(a.encodeState())];
+  const [p0, p1, p2] = docs as [ScreenplayDoc, ScreenplayDoc, ScreenplayDoc];
+  [33, 11, 22].forEach((client, i) => { docs[i]!.ydoc.clientID = client; });
+  p0.deleteParagraph("p");
+  p1.insertText("p", 5, " world");
+  exchange(p0, p1, p2);
+  const id = p0.paragraphs()[0]!.id;
+  const undo0 = new Y.UndoManager([p0.body, p0.meta], { trackedOrigins: new Set([LOCAL]), captureTimeout: 0 });
+  const undo1 = new Y.UndoManager([p1.body, p1.meta], { trackedOrigins: new Set([LOCAL]), captureTimeout: 0 });
+  const sync = (from: ScreenplayDoc, to: ScreenplayDoc) => to.applyUpdate(Y.encodeStateAsUpdate(from.ydoc, Y.encodeStateVector(to.ydoc)), "remote");
+
+  p0.ydoc.transact(() => p0.setType(id, "sceneHeading"), LOCAL);
+  p1.ydoc.transact(() => p1.insertText(id, 6, "a"), LOCAL);
+  p2.ydoc.transact(() => p2.insertText(id, 4, "a"), LOCAL);
+  p0.ydoc.transact(() => p0.insertText(id, 6, "a"), LOCAL);
+  p0.ydoc.transact(() => p0.insertText(id, 4, "a"), LOCAL);
+  sync(p2, p1);
+  undo1.undo();
+  sync(p0, p2);
+  undo0.redo();
+  sync(p1, p0);
+  undo0.redo();
+  undo1.redo();
+  p1.ydoc.transact(() => p1.deleteText(id, 8, 2), LOCAL);
+  const dupId = p0.paragraphs()[0]!.id;
+  p0.ydoc.transact(() => p0.insertText(dupId, 0, "a"), LOCAL);
+
+  const reports: { copies: string[]; missing: number; validInside: string[] }[] = [];
+  p1.onRepair((report) => reports.push({ copies: [...report.copies], missing: report.missing, validInside: p1.validate() }));
+  sync(p0, p1);
+
+  assert.deepEqual(p1.validate(), []);
+  assert.equal(reports.length, 1);
+  assert.deepEqual(reports[0], { copies: ["y11-18"], missing: 1, validInside: [] });
+  // Editing the second paragraph must succeed immediately without RangeError.
+  const second = p1.paragraphs()[1]!;
+  p1.insertText(second.id, plainText(second.runs).length, "!");
+  assert.deepEqual(p1.validate(), []);
+  exchange(p0, p1, p2);
+  for (const doc of docs) {
+    assert.deepEqual(doc.validate(), []);
+    assert.deepEqual(doc.toScript(), p0.toScript());
+    consistent(doc);
+  }
+});
+
+test("seeded fuzz: three writers' first edits, undo, scene headings and mixed delivery stay valid without throwing", () => {
+  const types = ["sceneHeading", "dialogue"] as const;
+  const runSeed = (seed: number, delivery: "pairwise" | "fifo" | "inbox") => {
+    const next = random(seed);
+    const pick = (n: number) => Math.floor(next() * n);
+    const y0 = new Y.Doc();
+    y0.clientID = 1;
+    const base = ScreenplayDoc.fromScript({ titlePage: [], paragraphs: [{ id: "p", type: "action", runs: [{ text: "Hello" }] }] }, y0);
+    const docs = [base, ScreenplayDoc.fromUpdate(base.encodeState()), ScreenplayDoc.fromUpdate(base.encodeState())];
+    const clients = ORDERS[seed % ORDERS.length]!.map((c) => c * 11);
+    docs.forEach((doc, i) => { doc.ydoc.clientID = clients[i]!; });
+    docs[0]!.deleteParagraph("p");
+    docs[1]!.insertText("p", 5, " world");
+    exchange(...docs);
+    const queues: Uint8Array[][][] = [0, 1, 2].map(() => [0, 1, 2].map(() => []));
+    if (delivery !== "pairwise") {
+      docs.forEach((doc, i) => {
+        doc.ydoc.on("update", (u: Uint8Array, origin: unknown) => {
+          if (origin !== "remote") for (let j = 0; j < 3; j++) if (j !== i) queues[i]![j]!.push(u);
+        });
+      });
+    }
+    for (const doc of docs) doc.onRepair(() => assert.deepEqual(doc.validate(), [], `seed ${seed} (${delivery}) invalid inside onRepair`));
+    const undos = docs.map((d) => new Y.UndoManager([d.body, d.meta], { trackedOrigins: new Set([LOCAL]), captureTimeout: 0 }));
+
+    for (let step = 0; step < 30; step++) {
+      const pi = step < 3 ? step : pick(3);
+      const doc = docs[pi]!;
+      const ps = doc.paragraphs();
+      const k = pick(10);
+      if (k === 8) undos[pi]!.undo();
+      else if (k === 9) undos[pi]!.redo();
+      else if (!ps.length) doc.ydoc.transact(() => doc.insertParagraph(0, { type: "action", runs: [{ text: "n" }] }), LOCAL);
+      else {
+        const p = ps[pick(ps.length)]!;
+        const len = plainText(p.runs).length;
+        doc.ydoc.transact(() => {
+          if (k < 3) doc.insertText(p.id, pick(len + 1), "a");
+          else if (k === 3) doc.splitParagraph(p.id, pick(len + 1));
+          else if (k === 4) doc.deleteParagraph(p.id);
+          else if (k === 5) doc.mergeWithPrevious(p.id);
+          else if (k === 6) doc.setType(p.id, types[pick(types.length)]!);
+          else doc.deleteText(p.id, pick(len + 1), 1 + pick(3));
+        }, LOCAL);
+      }
+      assert.deepEqual(doc.validate(), [], `seed ${seed} (${delivery}) step ${step} p${pi}`);
+      if (step >= 2 && pick(3) === 0) {
+        if (delivery === "pairwise") {
+          const fi = pick(3), ti = pick(3);
+          if (fi !== ti) {
+            docs[ti]!.applyUpdate(Y.encodeStateAsUpdate(docs[fi]!.ydoc, Y.encodeStateVector(docs[ti]!.ydoc)), "remote");
+            assert.deepEqual(docs[ti]!.validate(), [], `seed ${seed} step ${step} sync ${fi}->${ti}`);
+          }
+        } else {
+          const nonEmpty: [number, number][] = [];
+          for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) if (queues[i]![j]!.length) nonEmpty.push([i, j]);
+          if (nonEmpty.length) {
+            const [fi, ti] = nonEmpty[pick(nonEmpty.length)]!;
+            const q = queues[fi]![ti]!;
+            const u = delivery === "fifo" ? q.shift()! : q.splice(pick(q.length), 1)[0]!;
+            docs[ti]!.applyUpdate(u, "remote");
+            assert.deepEqual(docs[ti]!.validate(), [], `seed ${seed} (${delivery}) step ${step} ${fi}->${ti}`);
+          }
+        }
+      }
+    }
+    exchange(...docs);
+    for (const doc of docs) {
+      assert.deepEqual(doc.validate(), [], `seed ${seed} (${delivery}) final`);
+      assert.deepEqual(doc.toScript(), docs[0]!.toScript(), `seed ${seed} (${delivery}) converge`);
+      consistent(doc, `seed ${seed} (${delivery})`);
+    }
+  };
+  // Regression seeds (6211, 429367 = 424242+5125, 434993 = 424242+10751) plus seeded coverage across all 3 delivery modes.
+  for (const seed of [6211, 429367, 434993]) runSeed(seed, "pairwise");
+  for (let seed = 1; seed <= 120; seed++) runSeed(seed, (["pairwise", "fifo", "inbox"] as const)[seed % 3]!);
+});
+
+// G20: deleting an empty mended duplicate in repairDuplicates() converges in Yjs, but is unsafe under live and
+// out-of-order delivery: (1) deleting a line break before its creator's follow-up setType/setField arrives drops that
+// type or field (even when restricted to plain general paragraphs, since session.edit() sends mend() first); (2) when
+// that creator makes two field changes (e.g. alignment or depth) or another peer repairs sceneId before hearing the
+// delete, Yjs's cleanupYTextFormatting removes the closing null format marker and leaks the old attribute onto every
+// subsequent paragraph; (3) deleting an empty mended line break below an inserted paragraph moves the creator's later
+// offset-0 typing into the paragraph above; (4) a slow third peer that only saw the initial mend() can delete a line
+// break that two other peers already renamed and promoted to a heading.
+test("G20 reproduction: two writers mending text with no line break concurrently leave no empty paragraph above the text", { todo: "G20: deleting empty mended duplicates moves text and leaks attributes on live/late sync; repair stays non-deleting" }, () => {
+  const [a, b] = broken([1, 2]) as [ScreenplayDoc, ScreenplayDoc];
+  const id = a.paragraphs()[0]!.id;
+  a.insertText(id, 6, "A");
+  b.insertText(id, 6, "B");
+  exchange(a, b);
+  assert.deepEqual(b.toScript(), a.toScript());
+  assert.deepEqual(a.validate(), []);
+  // Currently fails: repairDuplicates renames the first mended line break instead of removing it, leaving ["", " worldAB"].
+  assert.equal(a.paragraphs().length, 1);
+  assert.equal(a.paragraphs()[0]!.id, id);
+  assert.equal(plainText(a.paragraphs()[0]!.runs), " worldAB");
+});
+
+test("Rename Character bulk edit works on a paragraph that has no line break yet", () => {
+  const a = ScreenplayDoc.fromScript({ titlePage: [], paragraphs: [{ id: "p", type: "action", runs: [{ text: "Start." }] }] });
+  const b = ScreenplayDoc.fromUpdate(a.encodeState());
+  a.deleteParagraph("p");
+  b.insertText("p", 6, "Alice waves to ALICE.");
+  exchange(a, b);
+  assert.equal(a.body.toString(), "Alice waves to ALICE.");
+  const id = a.paragraphs()[0]!.id;
+  // An unknown paragraph ID still throws without adding a line break.
+  assert.throws(() => applyTextEdits(a, [{ paragraphId: "missing", from: 0, to: 1, text: "X", kind: "mention" }]), RangeError);
+  assert.equal(a.body.toString(), "Alice waves to ALICE.");
+  const plan = planRename(a.toScript(), "ALICE", "MARA");
+  assert.equal(plan.mentions, 2);
+  applyTextEdits(a, plan.edits);
+  assert.deepEqual(texts(a), ["Mara waves to MARA."]);
+  assert.equal(a.paragraphs()[0]!.id, id);
+  assert.equal(a.body.toString(), "\nMara waves to MARA.");
+  assert.deepEqual(a.validate(), []);
+  consistent(a);
+  exchange(a, b);
+  assert.deepEqual(b.toScript(), a.toScript());
+});
+
+for (const clients of [[1, 2], [2, 1]]) {
+  test(`concurrent Rename Character on a no-line-break paragraph never splits the sentence (client IDs ${clients})`, () => {
+    const a = ScreenplayDoc.fromScript({ titlePage: [], paragraphs: [{ id: "p", type: "action", runs: [{ text: "Start." }] }] });
+    const b = ScreenplayDoc.fromUpdate(a.encodeState());
+    a.ydoc.clientID = clients[0]!;
+    b.ydoc.clientID = clients[1]!;
+    a.deleteParagraph("p");
+    b.insertText("p", 6, "Alice waves.");
+    exchange(a, b);
+    assert.equal(a.body.toString(), "Alice waves.");
+    const id = a.paragraphs()[0]!.id;
+
+    // Peer A renames "Alice" -> "Mara" while Peer B concurrently appends " Again."
+    const plan = planRename(a.toScript(), "ALICE", "MARA");
+    applyTextEdits(a, plan.edits);
+    b.insertText(id, 12, " Again.");
+    exchange(a, b);
+
+    assert.deepEqual(b.toScript(), a.toScript());
+    assert.deepEqual(a.validate(), []);
+    assert.deepEqual(texts(a), ["", "Mara waves. Again."]);
+    assert.equal(a.paragraphs()[1]!.id, id);
+    consistent(a);
+    consistent(b);
+  });
+}

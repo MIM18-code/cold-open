@@ -122,7 +122,7 @@ export function register(ctx: ServiceContext): void {
     const done = exportRead({ ...request, path: destination }, abort.signal, (speech) => runtime.synthesize(speech), (completed, total) => {
       const window = ctx.windowOf(event.sender);
       if (window) ctx.send(window, "table-read:export-progress", { id: request.id, completed, total });
-    });
+    }, (path) => ctx.isAllowedPath(path));
     exports.set(event.sender.id, { abort, done });
     try { return await done; }
     finally { if (exports.get(event.sender.id)?.abort === abort) exports.delete(event.sender.id); destinations.delete(destination); }

@@ -1,7 +1,7 @@
 // The optional Mac runtime comes from Ollama's release assets. Verify the pinned archive before extracting it.
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -13,7 +13,7 @@ import { OllamaModels } from "./ollama.ts";
 import { fileSHA256 } from "./voice-manager.ts";
 
 const exec = promisify(execFile);
-const VERSION = "0.40.13";
+export const VERSION = "0.40.13";
 const ARCHIVE = `https://github.com/ollama/ollama/releases/download/v${VERSION}/ollama-darwin.tgz`;
 const SHA256 = "bae29252232b9e1358cf5801a7d65a07442af18fb5467cb68c7fc3711f59c511";
 
@@ -21,7 +21,13 @@ export async function installRuntime(root: string, signal: AbortSignal): Promise
   if (process.platform !== "darwin") throw new Error("Automatic local AI setup needs macOS.");
   const destination = join(root, `ollama-${VERSION}`);
   const binary = join(destination, "ollama");
-  if (existsSync(binary)) return binary;
+  if (existsSync(binary)) {
+    // This folder holds the release this app downloads and nothing else. What's there runs only if it is Ollama's
+    // and that release (the signature is checked before anything runs it); anything else is replaced.
+    const checked = await checkedOllama(binary);
+    if (checked?.version === VERSION) return checked.binary;
+    await rm(destination, { recursive: true, force: true });
+  }
   await mkdir(root, { recursive: true, mode: 0o700 });
   const stage = await mkdtemp(join(root, ".install-"));
   try {
@@ -38,7 +44,9 @@ export async function installRuntime(root: string, signal: AbortSignal): Promise
     return binary;
   } catch (error) {
     signal.throwIfAborted();
-    if (existsSync(binary)) return binary; // Another app instance finished the same verified release.
+    // Another app instance may have finished the same release; whatever is there now passes the same checks first.
+    const checked = existsSync(binary) ? await checkedOllama(binary) : null;
+    if (checked?.version === VERSION) return checked.binary;
     throw new Error("Could not install local AI. Check your internet connection and free space, then try again.", { cause: error });
   } finally { await rm(stage, { recursive: true, force: true }); }
 }
@@ -61,11 +69,71 @@ export async function trustedOllama(candidate: string): Promise<string | null> {
   return binary;
 }
 
+/**
+ * The oldest Ollama this app starts. A signature says a build is Ollama's, not that it is current: 0.17.1 fixed
+ * CVE-2026-7482, a critical out-of-bounds read in the model loader. Raise this when a newer Ollama fixes something
+ * as serious; newer releases always pass, so updates never stop working.
+ */
+export const MIN_OLLAMA = "0.17.1";
+
+/** Whether version `a` (major.minor.patch) is older than `b`. */
+export function olderThan(a: string, b: string): boolean {
+  const x = a.split(".").map(Number), y = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) < (y[i] ?? 0);
+  return false;
+}
+
+/**
+ * The version an Ollama that already passed the signature check reports, or null when it doesn't say. Only ever call
+ * it on such a binary. Pointed at port 0, which nothing can listen on, so no server can put its own text in the
+ * answer: the binary reports only itself, on one line that must match exactly.
+ */
+export async function ollamaVersion(binary: string): Promise<string | null> {
+  try {
+    const { stdout, stderr } = await exec(binary, ["--version"], { timeout: 5000, env: { ...ollamaEnvironment(process.env), OLLAMA_HOST: "127.0.0.1:0" } });
+    return /^Warning: client version is (\d+\.\d+\.\d+)$/m.exec(`${stdout}\n${stderr}`)?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Which file a path holds right now: rewriting it or renaming another file over it changes the answer. */
+async function fileIdentity(path: string): Promise<string | null> {
+  try {
+    const { dev, ino, size, mtimeNs, ctimeNs } = await stat(path, { bigint: true });
+    return `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A signed Ollama and the version it reports, or null when it isn't signed. The resolved file is probed (not the
+ * candidate path, which a symlink could point elsewhere by then), then its signature is checked again and it must
+ * still be the file that was probed, so a binary swapped in during the probe doesn't pass on the old one's answer.
+ * A file that changed reports no version. The remaining window, from here to `serve`, is S8's.
+ */
+async function checkedOllama(candidate: string): Promise<{ binary: string; version: string | null } | null> {
+  const binary = await trustedOllama(candidate);
+  if (!binary) return null;
+  const before = await fileIdentity(binary);
+  const version = await ollamaVersion(binary);
+  const same = !!before && (await trustedOllama(binary)) === binary && (await fileIdentity(binary)) === before;
+  return { binary, version: same ? version : null };
+}
+
 /** The first installed candidate that may run. */
 export async function pickRuntime(candidates: string[]): Promise<string | undefined> {
   for (const candidate of candidates.filter(existsSync)) {
-    const binary = await trustedOllama(candidate);
-    if (binary) return binary;
+    const checked = await checkedOllama(candidate);
+    if (checked) {
+      // A signed Ollama older than MIN_OLLAMA, or one that won't say its version, is passed over, so an old signed
+      // release placed where the app looks isn't started; the app's own current download is used instead.
+      const { binary, version } = checked;
+      if (version && !olderThan(version, MIN_OLLAMA)) return binary;
+      console.error(`Local AI: skipped ${candidate}, ${version ? `Ollama ${version}, which is older than ${MIN_OLLAMA}` : "which didn't say its version"}.`);
+      continue;
+    }
     // A signed release turned this one down. Said once per start: it tells a writer reading Console why their own
     // Ollama was not used, and it is how the release check knows the planted program was looked at and refused.
     console.error(`Local AI: skipped ${candidate}, which is not signed by Ollama.`);

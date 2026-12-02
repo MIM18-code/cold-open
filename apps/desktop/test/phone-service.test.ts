@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { EventEmitter } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { openTakesFile, register } from "../src/main/services/phone.ts";
@@ -170,6 +171,83 @@ test("revoking the last remembered iPhone clears a stale connection error", asyn
     const after = await call("phone:status", key) as any;
     assert.equal(after.remembered.length, 0);
     assert.equal(after.connectionError, "");
+  } finally {
+    await Promise.all(quitting.map(fn => fn()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+async function freeLoopbackPort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+  const address = server.address();
+  assert(address && typeof address !== "string");
+  await new Promise<void>(resolve => server.close(() => resolve()));
+  return address.port;
+}
+
+test("restoreHosts keeps the first iPhone's error when a later iPhone resumes or also fails", async () => {
+  const root = await mkdtemp(join(tmpdir(), "phone-restore-order-"));
+  const path = join(root, "Draft.screenplay"), key = phonePathKey(path);
+  const devices = new PhoneDevices(join(root, "phone-devices.json"));
+  // First iPhone fails because Tailscale is offline; second fails on an unavailable address; third succeeds on loopback.
+  await devices.create(key, "100.64.0.10", "mac.tail123.ts.net");
+  await devices.create(key, "192.0.2.1");
+  await devices.create(key, "127.0.0.1");
+  const settings = new Settings(join(root, "settings.json"));
+  settings.set("phone.port", await freeLoopbackPort());
+  const handlers = new Map<string, Handler>(), quitting: (() => unknown)[] = [];
+  const ctx = {
+    handle: (channel: string, handler: Handler) => handlers.set(channel, handler),
+    paths: { userData: root }, settings,
+    broadcast() {}, send() {}, isAllowedPath: (candidate: string) => candidate === path,
+    onQuit: (callback: () => unknown) => quitting.push(callback), windowOf: () => ({ isDestroyed: () => false }),
+  } as unknown as ServiceContext;
+  const sender = Object.assign(new EventEmitter(), { id: 1, isDestroyed: () => false });
+  const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!({ sender } as never, ...args);
+  register(ctx, { clipboard: {}, dialog: {} } as never, async () => null,
+    async () => ({ installed: true, running: false, magicDns: false, https: false }));
+  try {
+    await call("phone:path-key", path);
+    // phone:resume waits for the initial restoreHosts() pass to finish before attaching listeners.
+    const resumed = await call("phone:resume", key, { title: "Draft", revision: "r1", cues: [] }) as { publishers: unknown[] };
+    assert.equal(resumed.publishers.length, 1, "the loopback iPhone still resumed");
+    const status = await call("phone:status", key) as { connectionError: string; liveRemembered: boolean };
+    assert.equal(status.liveRemembered, true);
+    assert.match(status.connectionError, /Reconnect this Mac to its paired Tailscale network/);
+  } finally {
+    await Promise.all(quitting.map(fn => fn()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("restoreHosts keeps the first iPhone's error when every remembered iPhone fails", async () => {
+  const root = await mkdtemp(join(tmpdir(), "phone-restore-all-fail-"));
+  const path = join(root, "Draft.screenplay"), key = phonePathKey(path);
+  const devices = new PhoneDevices(join(root, "phone-devices.json"));
+  // First iPhone fails because Tailscale is offline; second fails on an unavailable address; none succeeds.
+  await devices.create(key, "100.64.0.10", "mac.tail123.ts.net");
+  await devices.create(key, "192.0.2.1");
+  const settings = new Settings(join(root, "settings.json"));
+  settings.set("phone.port", await freeLoopbackPort());
+  const handlers = new Map<string, Handler>(), quitting: (() => unknown)[] = [];
+  const ctx = {
+    handle: (channel: string, handler: Handler) => handlers.set(channel, handler),
+    paths: { userData: root }, settings,
+    broadcast() {}, send() {}, isAllowedPath: (candidate: string) => candidate === path,
+    onQuit: (callback: () => unknown) => quitting.push(callback), windowOf: () => ({ isDestroyed: () => false }),
+  } as unknown as ServiceContext;
+  const sender = Object.assign(new EventEmitter(), { id: 1, isDestroyed: () => false });
+  const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!({ sender } as never, ...args);
+  register(ctx, { clipboard: {}, dialog: {} } as never, async () => null,
+    async () => ({ installed: true, running: false, magicDns: false, https: false }));
+  try {
+    await call("phone:path-key", path);
+    const resumed = await call("phone:resume", key, { title: "Draft", revision: "r1", cues: [] }) as { publishers: unknown[] };
+    assert.equal(resumed.publishers.length, 0);
+    const status = await call("phone:status", key) as { connectionError: string; liveRemembered: boolean };
+    assert.equal(status.liveRemembered, false);
+    assert.match(status.connectionError, /Reconnect this Mac to its paired Tailscale network/);
   } finally {
     await Promise.all(quitting.map(fn => fn()));
     await rm(root, { recursive: true, force: true });

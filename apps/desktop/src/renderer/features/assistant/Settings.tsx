@@ -1,7 +1,7 @@
 // The AI section of Settings: provider, model, keys, the local endpoint, a connection test, the proofreading
 // checks, and the Backlot project the assistant reads.
 import { FINDING_KINDS, FINDING_KIND_LABELS } from "@screenplay/engine";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   AI_CHANNELS, AI_SETTINGS, CHATGPT_USAGE_URL, DEFAULT_MODELS, DEFAULT_OLLAMA_ENDPOINT, KEYED_PROVIDERS, PROVIDERS, PROVIDER_LABELS,
@@ -33,7 +33,7 @@ function TextSetting({ label, name, placeholder, list, hint }: { label: string; 
   );
 }
 
-function KeyRow({ provider, keySet, encryption, refresh }: { provider: KeyedProvider; keySet: boolean; encryption: boolean; refresh: () => void }) {
+function KeyRow({ provider, keySet, encryption, onKeyChange, refresh }: { provider: KeyedProvider; keySet: boolean; encryption: boolean; onKeyChange: () => void; refresh: () => void }) {
   const [draft, setDraft] = useState("");
   const [error, setError] = useState("");
   const save = async () => {
@@ -41,10 +41,11 @@ function KeyRow({ provider, keySet, encryption, refresh }: { provider: KeyedProv
       await desktop.invoke(AI_CHANNELS.setKey, provider, draft);
       setDraft("");
       setError("");
+      onKeyChange();
     } catch (e) {
       setError(errorMessage(e));
+      refresh();
     }
-    refresh();
   };
   return (
     <div className="field">
@@ -53,7 +54,7 @@ function KeyRow({ provider, keySet, encryption, refresh }: { provider: KeyedProv
         <input type="password" autoComplete="off" value={draft} placeholder={keySet ? "Paste a new key to replace it" : "Paste your key"} aria-label={`${PROVIDER_LABELS[provider]} API key`}
           onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === "Enter" && draft && void save()} />
         <button className="button" disabled={!draft} onClick={() => void save()}>Save</button>
-        <button className="button" disabled={!keySet} onClick={async () => (await desktop.invoke(AI_CHANNELS.clearKey, provider), refresh())}>Clear</button>
+        <button className="button" disabled={!keySet} onClick={async () => (await desktop.invoke(AI_CHANNELS.clearKey, provider), onKeyChange())}>Clear</button>
       </div>
       <small className="ai-settings-hint">
         {encryption ? "Stored encrypted on this Mac. The key is never shown again and never leaves this computer except to reach the provider." : "This Mac can't encrypt keys, so none can be saved."}
@@ -193,28 +194,39 @@ export function AiSettings() {
   const [chatgptModel, setChatgptModel] = useSetting<string>(AI_SETTINGS.model("chatgpt"), "");
   const [suggested, setSuggested] = useState<string | undefined>();
   const [automatic, setAutomatic] = useState<Record<AiTier, string> | undefined>();
+  const [keyRevision, setKeyRevision] = useState(0);
+  const modelsGen = useRef(0);
   const [result, setResult] = useState<AiTestResult | null>(null);
   const [testing, setTesting] = useState(false);
 
   const refresh = useCallback(() => void desktop.invoke<AiStatus>(AI_CHANNELS.status).then(setStatus, () => undefined), []);
+  const onKeyChange = useCallback(() => {
+    modelsGen.current++;
+    setAutomatic(undefined);
+    setKeyRevision((n) => n + 1);
+    refresh();
+  }, [refresh]);
   useEffect(refresh, [refresh, provider, endpoint]);
-  const keySet = status?.providers.find((p) => p.provider === provider)?.keySet ?? false;
+  useEffect(() => desktop.on(AI_CHANNELS.statusChanged, onKeyChange), [onKeyChange]);
+  const providerStatus = status?.providers.find((p) => p.provider === provider);
+  const keySet = providerStatus?.keySet ?? false;
   useEffect(() => {
     setResult(null);
     setModels([]);
     setEntries([]);
     setAutomatic(undefined);
     let current = true;
+    const gen = ++modelsGen.current;
     const needsKey = (KEYED_PROVIDERS as readonly string[]).includes(provider);
     if ((needsKey && !keySet) || (provider === "chatgpt" && (!status?.chatgpt.planUsageGranted || status.chatgpt.paused))) return;
     void desktop.invoke<AiModelList>(AI_CHANNELS.models, provider).then((r) => {
-      if (current) { setModels(r.models); setSuggested(r.suggested); setEntries(r.entries ?? []); setAutomatic(r.automatic); }
+      if (current && gen === modelsGen.current) { setModels(r.models); setSuggested(r.suggested); setEntries(r.entries ?? []); setAutomatic(r.automatic); }
     }, () => undefined);
     return () => { current = false; };
-  }, [provider, endpoint, keySet, status?.chatgpt.signedIn, status?.chatgpt.planUsageGranted, status?.chatgpt.activeProfile, status?.chatgpt.paused]);
+  }, [provider, endpoint, keySet, keyRevision, status?.chatgpt.signedIn, status?.chatgpt.planUsageGranted, status?.chatgpt.activeProfile, status?.chatgpt.paused]);
 
-  // What a blank Model field uses: the main process's pick from the key's list, else the built-in names.
-  const auto = (KEYED_PROVIDERS as readonly string[]).includes(provider) ? automatic ?? DEFAULT_MODELS[provider as KeyedProvider] : undefined;
+  // What a blank Model field uses: the fresh list pick, else the runner's cached pick, else the built-in names.
+  const auto = (KEYED_PROVIDERS as readonly string[]).includes(provider) ? automatic ?? providerStatus?.automatic ?? DEFAULT_MODELS[provider as KeyedProvider] : undefined;
 
   const test = async () => {
     setTesting(true);
@@ -241,7 +253,7 @@ export function AiSettings() {
         <TextSetting label="Model" name={AI_SETTINGS.model(provider)} list="ai-models" placeholder={suggested ? `Automatic: ${suggested}` : "Automatic: an installed model"} />
       </details> : null}
       {(KEYED_PROVIDERS as readonly string[]).includes(provider) && status
-        ? <KeyRow provider={provider as KeyedProvider} keySet={keySet} encryption={status.encryption} refresh={refresh} /> : null}
+        ? <KeyRow provider={provider as KeyedProvider} keySet={keySet} encryption={status.encryption} onKeyChange={onKeyChange} refresh={refresh} /> : null}
       {provider === "chatgpt" && status ? <ChatgptRow status={status.chatgpt} refresh={refresh} /> : null}
 
       <datalist id="ai-models">{models.map((m) => <option key={m} value={m} />)}</datalist>

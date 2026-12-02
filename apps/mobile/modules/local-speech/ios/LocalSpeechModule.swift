@@ -8,6 +8,16 @@ public final class LocalSpeechModule: Module {
   private var task: SFSpeechRecognitionTask?
   private var generation = 0
   private var sessionActive = false
+  /// The start whose audio-session activation is the live one. Read and written only on `audio`, so a start that
+  /// was superseded can release the session it activated without releasing a newer take's.
+  private var activeFor: Int?
+  /// The newest generation, readable from the audio queue: `generation` belongs to the main thread.
+  private let latestLock = NSLock()
+  private var latestValue = 0
+  private var latest: Int {
+    get { latestLock.lock(); defer { latestLock.unlock() }; return latestValue }
+    set { latestLock.lock(); latestValue = newValue; latestLock.unlock() }
+  }
   private var interruption: NSObjectProtocol?
 
   public func definition() -> ModuleDefinition {
@@ -26,9 +36,20 @@ public final class LocalSpeechModule: Module {
       // setCategory and setActive can block for seconds while CoreAudio starts. On the main thread that
       // deadlocked the first dictation ("Initialize: RPC timeout"), so the session is activated off it.
       // Stop any earlier take first: its deactivation is queued ahead of this activation on the same queue.
-      await MainActor.run { self.reset() }
-      try await self.activateSession()
+      let id = await MainActor.run { () -> Int in self.reset(); return self.generation }
+      try await self.activateSession(for: id)
       try await MainActor.run {
+        // Cancelled, timed out or replaced while the session was activating: don't turn the microphone on for a
+        // take nobody is waiting for, and release the session this start activated unless a newer take has
+        // activated it since (the queue is serial, so the check and the release can't interleave with that).
+        guard id == self.generation else {
+          self.audio.async {
+            guard self.activeFor == id else { return }
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            self.activeFor = nil
+          }
+          throw NSError(domain: "Inklot", code: 3, userInfo: [NSLocalizedDescriptionKey: "Dictation was cancelled before it started."])
+        }
         self.sessionActive = true
         do { try self.start() } catch { self.reset(); throw error }
       }
@@ -89,13 +110,20 @@ public final class LocalSpeechModule: Module {
 
   private let audio = DispatchQueue(label: "com.mindinmotion.inklot.speech-session")
 
-  private func activateSession() async throws {
+  private func activateSession(for id: Int) async throws {
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
       audio.async {
+        // A start that was cancelled or replaced before its turn on this queue doesn't activate the session at all,
+        // so it can't take over (and later release) the session a newer take is using.
+        guard id == self.latest else {
+          continuation.resume(throwing: NSError(domain: "Inklot", code: 3, userInfo: [NSLocalizedDescriptionKey: "Dictation was cancelled before it started."]))
+          return
+        }
         do {
           let session = AVAudioSession.sharedInstance()
           try session.setCategory(.record, mode: .measurement)
           try session.setActive(true)
+          self.activeFor = id
           continuation.resume()
         } catch { continuation.resume(throwing: error) }
       }
@@ -112,6 +140,7 @@ public final class LocalSpeechModule: Module {
 
   private func reset() {
     generation += 1
+    latest = generation
     if let interruption {
       NotificationCenter.default.removeObserver(interruption)
       self.interruption = nil
@@ -120,7 +149,10 @@ public final class LocalSpeechModule: Module {
     task?.cancel()
     if sessionActive {
       sessionActive = false
-      audio.async { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+      audio.async {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        self.activeFor = nil
+      }
     }
     task = nil
     request = nil

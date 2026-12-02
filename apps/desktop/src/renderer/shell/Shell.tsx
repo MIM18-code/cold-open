@@ -5,6 +5,7 @@ import { useApp, useSessionState, useSetting } from "../core/hooks.ts";
 import { desktop } from "../core/platform.ts";
 import { fileName } from "../core/session.ts";
 import { CHANNELS } from "../../shared/api.ts";
+import { formatAccelerator as formatAcceleratorForPlatform } from "../../shared/accelerator.ts";
 
 // macOS draws its native tab bar over the top of the page while a window shows document tabs; styles.css makes room.
 desktop.on(CHANNELS.nativeTabBar, (visible) => document.documentElement.toggleAttribute("data-native-tab-bar", visible === true));
@@ -331,8 +332,7 @@ function CommandPalette() {
 
 export function formatAccelerator(accelerator: string): string {
   const mac = desktop.platform === "darwin" || (desktop.platform === "browser" && typeof navigator !== "undefined" && navigator.platform.startsWith("Mac"));
-  return mac ? accelerator.replace(/CmdOrCtrl|CommandOrControl|Command|Cmd/g, "⌘").replace(/Shift/g, "⇧").replace(/Alt|Option/g, "⌥").replace(/Ctrl|Control/g, "⌃").replace(/\+/g, "")
-    : accelerator.replace(/CmdOrCtrl|CommandOrControl|Command|Cmd/g, "Ctrl").replace(/Option/g, "Alt");
+  return formatAcceleratorForPlatform(accelerator, mac);
 }
 function Toasts() {
   const toasts = useApp((a) => a.ui.toasts);

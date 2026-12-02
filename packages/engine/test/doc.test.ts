@@ -546,3 +546,70 @@ test("moving the first scene, or a scene above it, keeps text before its line br
   assert.deepEqual(texts(doc), ["INT. B - DAY", "Two.", "BIG INT. A - DAY", "One."]);
   assert.deepEqual(doc.validate(), []);
 });
+
+test("a non-string embed in the body does not desync offsets and is stripped on repair", () => {
+  const base = ScreenplayDoc.fromScript({
+    titlePage: [],
+    paragraphs: [
+      { id: "p1", type: "action", runs: [{ text: "Hello" }] },
+      { id: "p2", type: "action", runs: [{ text: "World" }] },
+    ],
+  });
+  // Craft a peer update that inserts an embed inside the first paragraph.
+  const peer = new Y.Doc();
+  Y.applyUpdate(peer, base.encodeState());
+  peer.getText("body").insertEmbed(3, { image: "x" });
+  const hostile = Y.encodeStateAsUpdate(peer);
+
+  // A read-only copy does not mutate the body, and its offsets still line up with Y.Text.
+  const follower = new ScreenplayDoc(new Y.Doc(), { repair: false });
+  follower.applyUpdate(hostile);
+  assert.equal(follower.body.toDelta().some((op: { insert?: unknown }) => typeof op.insert !== "string"), true);
+  assert.equal(follower.bodyIndex({ paragraphId: "p2", offset: 0 }), 8);
+  assert.deepEqual(follower.range("p2"), { start: 8, end: 13 });
+  // Inside p1 ("\nHe" + embed + "llo"): rendered text is "Hello", so caret after "Hel" (offset 3) sits at body index 5 (after the first 'l').
+  assert.equal(follower.bodyIndex({ paragraphId: "p1", offset: 0 }), 1);
+  assert.equal(follower.bodyIndex({ paragraphId: "p1", offset: 2 }), 4);
+  assert.equal(follower.bodyIndex({ paragraphId: "p1", offset: 3 }), 5);
+  assert.equal(follower.bodyIndex({ paragraphId: "p1", offset: 5 }), 7);
+  for (let offset = 0; offset <= 5; offset++) {
+    assert.deepEqual(follower.positionAt(follower.bodyIndex({ paragraphId: "p1", offset })), { paragraphId: "p1", offset });
+  }
+  // An embed in the lead (before the first line break) also maps offsets accurately on a read-only copy.
+  const leadPeer = new Y.Doc();
+  Y.applyUpdate(leadPeer, base.encodeState());
+  leadPeer.getText("body").insert(0, "ab");
+  leadPeer.getText("body").insertEmbed(1, { image: "lead" });
+  const leadFollower = new ScreenplayDoc(new Y.Doc(), { repair: false });
+  leadFollower.applyUpdate(Y.encodeStateAsUpdate(leadPeer));
+  // Body: "a" (0), embed (1), "b" (2), "\n" (3), "Hello" (4..8). Rendered p1 is "abHello".
+  assert.equal(leadFollower.bodyIndex({ paragraphId: "p1", offset: 1 }), 2);
+  assert.equal(leadFollower.bodyIndex({ paragraphId: "p1", offset: 2 }), 4);
+  assert.equal(leadFollower.bodyIndex({ paragraphId: "p1", offset: 4 }), 6);
+  for (let offset = 0; offset <= 7; offset++) {
+    assert.deepEqual(leadFollower.positionAt(leadFollower.bodyIndex({ paragraphId: "p1", offset })), { paragraphId: "p1", offset });
+  }
+
+  // A writable copy strips the embed on arrival, so edits to either paragraph land where asked.
+  const doc = new ScreenplayDoc();
+  const reports: unknown[] = [];
+  doc.onRepair((report) => reports.push(report));
+  doc.applyUpdate(hostile);
+  assert.deepEqual(reports, []);
+  assert.equal(doc.body.toDelta().some((op: { insert?: unknown }) => typeof op.insert !== "string"), false);
+  doc.insertText("p2", 0, "X");
+  doc.insertText("p1", 5, "!");
+  assert.deepEqual(doc.paragraphs().map((p) => plainText(p.runs)), ["Hello!", "XWorld"]);
+  // Rereading from the encoded state agrees with the cache.
+  const reread = new ScreenplayDoc(new Y.Doc(), { repair: false });
+  reread.applyUpdate(doc.encodeState());
+  assert.deepEqual(reread.paragraphs().map((p) => plainText(p.runs)), ["Hello!", "XWorld"]);
+
+  // A pre-populated Y.Doc with an embed is also stripped before local edits.
+  const pre = new ScreenplayDoc(peer);
+  pre.insertText("p2", 0, "Y");
+  assert.deepEqual(pre.paragraphs().map((p) => plainText(p.runs)), ["Hello", "YWorld"]);
+  const preReread = new ScreenplayDoc(new Y.Doc(), { repair: false });
+  preReread.applyUpdate(pre.encodeState());
+  assert.deepEqual(preReread.paragraphs().map((p) => plainText(p.runs)), ["Hello", "YWorld"]);
+});

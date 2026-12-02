@@ -557,6 +557,9 @@ type DeltaOp = { insert?: unknown; attributes?: Record<string, unknown> };
  * session.edit() so it is one undo step.
  */
 export function applyTextEdits(doc: ScreenplayDoc, edits: readonly TextEdit[]): void {
+  if (!edits.length) return;
+  for (const edit of edits) if (!doc.has(edit.paragraphId)) throw new RangeError(`No paragraph with ID ${edit.paragraphId}.`);
+  doc.mend();
   const ops = doc.body.toDelta() as DeltaOp[];
   const starts = new Map<string, number>();
   let offset = 0, lead = -1, leadId: unknown;
@@ -601,8 +604,16 @@ export function applyTextEdits(doc: ScreenplayDoc, edits: readonly TextEdit[]): 
       opIndex++;
     }
     if (edit.from > cursor) delta.push({ retain: edit.from - cursor });
-    if (edit.text) delta.push({ insert: edit.text, attributes: { ...ops[opIndex]?.attributes } });
-    delta.push({ delete: edit.to - edit.from });
+    const length = edit.to - edit.from;
+    // Delete the first replaced character before inserting so the replacement anchors after it in Yjs; a co-writer's
+    // concurrent mend() line break before the paragraph then stays ahead of the replacement instead of splitting text.
+    if (edit.text) {
+      if (length > 0) delta.push({ delete: 1 });
+      delta.push({ insert: edit.text, attributes: { ...ops[opIndex]?.attributes } });
+      if (length > 1) delta.push({ delete: length - 1 });
+    } else if (length > 0) {
+      delta.push({ delete: length });
+    }
     cursor = edit.to;
   }
   if (delta.length) doc.body.applyDelta(delta);

@@ -5,7 +5,7 @@ import { collab } from "../collab/index.tsx";
 import { buildTakeContext } from "../dictation/context.ts";
 import { DICTATION, type TakeResult, type ProposedElement } from "../../../shared/channels/dictation.ts";
 import { publishToPhone } from "./publisher.ts";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { app, type Feature } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { desktop, messageBox } from "../../core/platform.ts";
@@ -151,6 +151,9 @@ function PhonePanel() {
     const [remember, setRemember] = useState(false);
     const [port, setPort] = useState("4456");
     const [safari, setSafari] = useState(false);
+    const checkAgainRef = useRef<HTMLButtonElement>(null);
+    const wasChecklistOpen = useRef<boolean | null>(null);
+    const refocusCheckAgain = useRef(false);
     const refresh = async (recheck = false) => {
         try {
             if (!documentId) return;
@@ -312,9 +315,19 @@ function PhonePanel() {
     const steps = status && setupChecklist({ tailscale: status.tailscale, remembered: status.remembered,
       showing: !status.active ? undefined : status.expiresAt ? "one-off" : "remembered",
       folderChosen: status.folderChosen });
+    const setupOpen = !!(status && steps && checklistOpen(steps, status.active && !!status.pairing && status.urlEncrypted));
+    // Opening the folded checklist swaps <details> for <section>, which unmounts Check again; preserve keyboard focus across it.
+    if (wasChecklistOpen.current === false && setupOpen && checkAgainRef.current && document.activeElement === checkAgainRef.current) {
+      refocusCheckAgain.current = true;
+    }
+    useLayoutEffect(() => {
+      if (refocusCheckAgain.current && setupOpen) checkAgainRef.current?.focus();
+      refocusCheckAgain.current = false;
+      wasChecklistOpen.current = status && steps ? setupOpen : null;
+    }, [setupOpen, !!status]);
     const setupBody = steps && <>
       <div className="phone-setup-head"><h3>Use from anywhere</h3>
-        <button className="button" disabled={busy} onClick={() => void refresh(true)}>Check again</button></div>
+        <button ref={checkAgainRef} className="button" disabled={busy} onClick={() => void refresh(true)}>Check again</button></div>
       <p className="phone-note">Skip this if you only use the iPhone at home. Away from home, the iPhone reaches this Mac through Tailscale,
         a separate app that privately links your own devices over the internet.</p>
       <ol className="setup-steps">
@@ -337,7 +350,7 @@ function PhonePanel() {
     <div className="panel-header"><h2>Phone companion</h2></div>
     <p className="phone-lede">Read the script on your iPhone, and write, dictate or leave notes. Notes go straight into Notes. Writing and dictation arrive here for you to accept or ignore.</p>
     {error?.section === "top" && <p role="alert">{error.message}</p>}
-    {status && steps && (checklistOpen(steps, status.active && !!status.pairing && status.urlEncrypted) ? <section className="phone-setup" aria-label="Use from anywhere">
+    {status && steps && (setupOpen ? <section className="phone-setup" aria-label="Use from anywhere">
       {setupBody}
     </section> : <details className="phone-setup phone-setup-fold" aria-label="Use from anywhere">
       <summary><strong>Use from anywhere</strong> <span>To use the iPhone away from home. Not needed at home.</span></summary>
@@ -412,8 +425,8 @@ function PhonePanel() {
     <h3>Remembered iPhones</h3>
     {status && !rememberedDevices.length && <p className="empty-note">No remembered iPhones for this script.</p>}
     {rememberedDevices.map(device => <article key={device.id}>
-      <strong>{device.name}</strong>
-      <p>Paired {new Date(device.created).toLocaleDateString()}. {device.pairAgain
+      <strong>{device.name}</strong> <small>{device.tailscale ? "Tailscale" : "Home Wi-Fi"}</small>
+      <p>Paired {new Date(device.created).toLocaleString()}. {device.pairAgain
         ? "Paired with an earlier version, so it no longer connects. Pair this iPhone again, then revoke this entry."
         : device.lastSeen ? `Last seen ${new Date(device.lastSeen).toLocaleString()}.` : "Waiting for the iPhone."}</p>
       <button className="button" disabled={busy} onClick={() => void revoke(device)}>Revoke {device.name}</button>

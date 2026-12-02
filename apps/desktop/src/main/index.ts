@@ -2,13 +2,13 @@
 // window registers, and the services in src/main/services.
 import "./page-debugger.ts"; // First on purpose (entry.ts imports it first too): it quits a packaged app started with a page debugger switch.
 import "./trusted-program-setup.ts"; // Before the services: a signed app runs only signed programs outside its bundle.
+import { serveRenderer } from "./app-protocol.ts"; // Registers app:// before the app is ready.
 import {
   app, BrowserWindow, dialog, Menu, nativeTheme, shell, screen,
   type MenuItemConstructorOptions, type WebContents, type WebFrameMain,
 } from "electron";
 import { existsSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 
 import { parseInvite } from "@screenplay/relay/protocol";
 import { SYNC, type JoinHandoff } from "../shared/channels/sync.ts";
@@ -25,6 +25,7 @@ import { resetRecoveryOffer } from "./services/files.ts";
 import { openTakesFile } from "./services/phone.ts";
 import { isTakesFileName } from "./phone/takes.ts";
 import { isWebUrl, menuCommands, openFailedMessage, orderMenuSections, pickErrorRecipient } from "./page-input.ts";
+import { APP_PAGE, isAppPage } from "./renderer-url.ts";
 import { realLocation } from "./safe-fs.ts";
 import { legacyUserDataPath } from "./user-data.ts";
 import { windowBackground } from "./window-theme.ts";
@@ -41,7 +42,7 @@ const e2e = !!process.env.SCREENPLAY_E2E;
 // The dev server's address, for `npm run dev` only. A packaged app ignores it, or any program that launches the signed
 // app could load its own page with the service bridge and the microphone grant.
 const devUrl = app.isPackaged ? undefined : process.env.SCREENPLAY_DEV_URL;
-const rendererIndex = join(import.meta.dirname, "../renderer/index.html");
+const rendererRoot = join(import.meta.dirname, "../renderer");
 const commands = new Map<number, MenuCommand[]>();
 const closable = new Set<number>();
 // A close request is out to these windows; another close (a second Cmd+Q) must not ask again.
@@ -92,7 +93,7 @@ function isTrusted(sender: WebContents, frame: WebFrameMain | null): boolean {
     return false;
   }
   if (devUrl) return url.origin === new URL(devUrl).origin;
-  return url.protocol === "file:" && url.pathname === pathToFileURL(rendererIndex).pathname;
+  return isAppPage(url.href);
 }
 
 const ctx = createContext(isTrusted);
@@ -188,7 +189,7 @@ function createWindow(path?: string, mode: WindowMode = "open", tabParent?: Brow
   };
   const withQuery = Object.keys(query).length > 0;
   if (devUrl) void window.loadURL(devUrl + (withQuery ? `?${new URLSearchParams(query)}` : ""));
-  else void window.loadFile(rendererIndex, withQuery ? { query } : {});
+  else void window.loadURL(APP_PAGE + (withQuery ? `?${new URLSearchParams(query)}` : ""));
   // End-to-end tests run hidden so they don't take over the screen.
   window.once("ready-to-show", () => {
     // Attaching hidden NSWindows may make them visible. Tests verify the adapter separately.
@@ -571,6 +572,8 @@ app.on("second-instance", (_event, argv, workingDirectory) => {
 });
 
 app.whenReady().then(() => {
+  // Before any window loads the page.
+  if (!devUrl) serveRenderer(rendererRoot);
   registerSystemAccent(ctx);
   if (e2e) app.dock?.hide();
   // A packaged app takes its icon from the bundle; running from source would otherwise show Electron's.

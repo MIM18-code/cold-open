@@ -290,3 +290,28 @@ test("closing a dialog leaves focus to the dialog, which returns it to the contr
     Object.assign(app, { editor });
   }
 });
+
+test("find.show ignores a stale selection whose paragraph is no longer in the document", async () => {
+  Object.assign(globalThis, { window: { desktop: { invoke: async () => undefined, on: () => () => {}, platform: "darwin" } } });
+  const { app } = await import("../src/renderer/core/app.ts");
+  const { find } = await import("../src/renderer/features/editor/find.ts");
+  const editor = app.editor;
+  const decorations: unknown[] = [];
+  Object.assign(app, {
+    editor: {
+      getSelection: () => ({ anchor: { paragraphId: "gone-paragraph", offset: 0 }, head: { paragraphId: "gone-paragraph", offset: 4 } }),
+      currentParagraphId: () => "gone-paragraph",
+      setDecorations: (_source: string, list: unknown[]) => void decorations.push(list),
+      focus: () => {},
+    },
+  });
+  try {
+    find.update({ query: "keep" });
+    assert.doesNotThrow(() => find.show(false));
+    assert.equal(find.state.open, true);
+    assert.equal(find.state.query, "keep");
+    find.close();
+  } finally {
+    Object.assign(app, { editor });
+  }
+});

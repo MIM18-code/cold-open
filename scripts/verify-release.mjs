@@ -4,7 +4,7 @@
 import { verifyParakeet } from "../apps/desktop/scripts/parakeet-resources.mjs";
 import { fuseProblems, sha256 } from "../apps/desktop/scripts/fuses.mjs";
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, writeFileSync, mkdtempSync, rmSync, realpathSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, readdirSync, writeFileSync, mkdtempSync, rmSync, realpathSync } from 'node:fs';
 import { join, resolve, relative } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -79,8 +79,11 @@ async function checkApp(bundle, version) {
   assert.equal(spawnSync('lipo', ['-archs', addon], { encoding: 'utf8' }).stdout?.trim(), 'arm64', 'window_tabs.node must be arm64');
   // Signed with the app before anything here runs it.
   assert.equal(spawnSync('codesign', ['--verify', '--strict', addon]).status, 0, 'window_tabs.node must carry a valid signature');
+  // Load a copy: a loaded add-on stays open, and the original may be on the DMG, which must unmount afterwards.
+  const copy = join(mkdtempSync(join(tmpdir(), 'coldopen-addon-')), 'window_tabs.node');
+  cpSync(addon, copy);
   const loaded = { exports: {} };
-  process.dlopen(loaded, addon);
+  process.dlopen(loaded, copy);
   assert.equal(typeof loaded.exports.tabState, 'function', 'window_tabs.node must load and export tabState');
   await verifyParakeet(join(resources, 'parakeet-tdt-0.6b-v3'));
   const unpacked = mkdtempSync(join(tmpdir(), 'coldopen-asar-'));

@@ -132,9 +132,17 @@ try {
   assert.equal(await page.evaluate(() => window.__app.session.doc.paragraph("rough").type), "dialogue");
   assert.equal(await page.evaluate(() => window.__app.session.doc.paragraph("scene2").type), "sceneHeading"); check("element shortcut excludes unselected paragraph at end boundary");
   await load();
-  await page.keyboard.press("Meta+f"); await page.getByRole("textbox", { name: "Find", exact: true }).fill("Mara");
+  await page.keyboard.press("Meta+f");
+  const findBox = page.getByRole("textbox", { name: "Find", exact: true });
+  await findBox.fill("Mara");
+  // The shortcut must reach Find, not the script. If something has taken focus from Find, say what (T1), rather
+  // than fail later on the paragraph's type.
+  const focused = () => page.evaluate(() => document.activeElement?.outerHTML.slice(0, 200) ?? "nothing");
+  await expect(findBox).toBeFocused().catch(async (error) => { throw new Error(`Find lost focus before Meta+3; focused: ${await focused()}`, { cause: error }); });
   await page.keyboard.press("Meta+3");
-  assert.equal(await page.evaluate(() => window.__app.session.doc.paragraph("rough").type), "action");
+  const typeAfter = await page.evaluate(() => window.__app.session.doc.paragraph("rough").type);
+  if (typeAfter !== "action") console.error(`Meta+3 retyped the paragraph; focused after: ${await focused()}`);
+  assert.equal(typeAfter, "action");
   await page.keyboard.press("Escape"); check("element shortcuts do not change the script while typing in Find");
   // Find run from the palette keeps its field focused; the palette's focus restore on close must not pull focus
   // back to the script after Find has taken it.
@@ -162,7 +170,7 @@ try {
   const shortcuts = page.getByRole("dialog", { name: "Keyboard shortcuts", exact: true }); await shortcuts.waitFor();
   await page.getByRole("textbox", { name: "Search shortcuts" }).fill("dialogue");
   assert.ok(await shortcuts.locator("tr").filter({ hasText: "Dialogue" }).count());
-  await shortcuts.getByRole("button", { name: "Close" }).focus(); await page.keyboard.press("Shift+Tab");
+  await shortcuts.getByRole("button", { name: "Close" }).last().focus(); await page.keyboard.press("Shift+Tab");
   assert.equal(await page.evaluate(() => !!document.activeElement.closest('[role="dialog"]')), true);
   await page.keyboard.press("Escape"); check("searchable shortcut reference traps keyboard focus");
   await page.getByRole("button", { name: /^Commands/ }).click();

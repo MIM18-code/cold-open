@@ -9,6 +9,28 @@ import { digest, type PhoneDevices, type RememberedPhone } from "./devices.ts";
 import { serveLink, type PhoneLink } from "./link.ts";
 import { phonePage } from "./web.ts";
 
+/**
+ * A parked route reads one small request body (a forget). Anything larger, slower than 3 seconds or not JSON reads
+ * as no body, so a slow sender can't hold the shared listener.
+ */
+async function readJson(req: IncomingMessage): Promise<unknown> {
+  if (Number(req.headers["content-length"] ?? 0) > 1000) return undefined;
+  const read = (async () => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const part of req) {
+      const chunk = Buffer.from(part);
+      size += chunk.length;
+      if (size > 1000) return undefined;
+      chunks.push(chunk);
+    }
+    try { return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown; } catch { return undefined; }
+  })();
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<undefined>(resolve => { timer = setTimeout(() => { req.destroy(); resolve(undefined); }, 3000); });
+  try { return await Promise.race([read, late]); } finally { clearTimeout(timer); }
+}
+
 export type PhoneRoute = (req: IncomingMessage, res: ServerResponse) => Promise<void>;
 /**
  * One stable port serves every remembered iPhone on an interface, each with its own credentials and read-only room.
@@ -77,8 +99,15 @@ export class PhoneHost {
    * is revoked, a refusal. On home Wi-Fi the refusal is sealed like any answer, so the iPhone can tell the Mac's
    * word from anyone else's on the network.
    */
-  park(device: RememberedPhone, devices: Pick<PhoneDevices, "seen" | "decisions">, guard = new ReplayGuard(nodeLinkCrypto)) {
-    const idle = async (method: string, path: string) => {
+  park(device: RememberedPhone, devices: Pick<PhoneDevices, "seen" | "decisions">, guard = new ReplayGuard(nodeLinkCrypto),
+    forget?: () => Promise<void>) {
+    const idle = async (method: string, path: string, body?: unknown) => {
+      // Disconnect on the iPhone: forgotten here even while its script is closed.
+      const asked = body as { forget?: unknown; deviceId?: unknown } | undefined;
+      if (method === "POST" && path === "/api/device" && asked?.forget === true && asked.deviceId === device.id && forget) {
+        await forget();
+        return { status: 200, body: { forgotten: true } };
+      }
       await devices.seen(device.id);
       const receipts = method === "GET" && path === "/api/receipts", status = method === "GET" && path === "/api/device";
       return { status: receipts || status ? 200 : 503, body: receipts ? devices.decisions(device.id) : status ? { open: false }
@@ -88,10 +117,10 @@ export class PhoneHost {
       const keys = linkKeys(nodeLinkCrypto, fromBase64url(device.root));
       this.links.set(keys.id, { keys, guard, handle: async request => device.revoked
         ? { status: 403, body: { error: "This Mac revoked the pairing" } }
-        : idle(request.m, request.p).catch(() => ({ status: 503, body: { error: "The Mac could not save pairing activity. Retry shortly." } })) });
+        : idle(request.m, request.p, request.b).catch(() => ({ status: 503, body: { error: "The Mac could not save pairing activity. Retry shortly." } })) });
     } else if (!device.revoked) {
       this.routes.set(device.tokenHash, async (req, res) => {
-        const reply = await idle(req.method ?? "", req.url ?? "");
+        const reply = await idle(req.method ?? "", req.url ?? "", req.method === "POST" && req.url === "/api/device" ? await readJson(req) : undefined);
         res.writeHead(reply.status, { "content-type": "application/json", "cache-control": "no-store" });
         res.end(JSON.stringify(reply.body));
       });

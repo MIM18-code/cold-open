@@ -90,7 +90,7 @@ test("runner returns validated tool calls and preserves tool result history thro
   await runner.start("w", request({ id: "r2", tools, messages: [{ role: "user", content: "Read scene" },
     { role: "assistant", content: "", toolCalls: event.toolCalls },
     { role: "tool", name: "read_scene", toolCallId: event.toolCalls![0]!.id, content: "Scene text" }] }), second.emit);
-  assert.deepEqual(await second.finished, { id: "r2", type: "done", text: "Answer." });
+  assert.deepEqual(await second.finished, { id: "r2", type: "done", text: "Answer.", model: "m" });
 });
 
 test("runner emits tool-parse errors for malformed calls without exposing partial batches", async () => {
@@ -129,7 +129,7 @@ test("Ollama: picks the best installed model, streams events and finishes", asyn
   const sink = collect();
   const started = await runner.start("w1", request(), sink.emit);
   assert.deepEqual([started.provider, started.model], ["ollama", "qwen3.5:4b"]);
-  assert.deepEqual(await sink.finished, { id: "r1", type: "done", text: "Scene 2." });
+  assert.deepEqual(await sink.finished, { id: "r1", type: "done", text: "Scene 2.", model: "qwen3.5:4b" });
   assert.deepEqual(sink.events.filter((e) => e.type === "delta").map((e) => (e as { text: string }).text), ["Scene ", "2."]);
   const chat = calls.find((c) => c.url.endsWith("/api/chat"))!;
   assert.equal(chat.body.model, "qwen3.5:4b");
@@ -404,7 +404,7 @@ test("a newer pick the provider refuses is retried once with the built-in, and n
   const { models, ask, runner } = keyed("openai", listing("gpt-6.3-sol"), refuse);
   const first = await ask();
   assert.equal(first.started.model, "gpt-6.3-sol", "start reports the pick; the retry happens after");
-  assert.deepEqual(first.end, { id: first.end.id, type: "done", text: "ok" });
+  assert.deepEqual(first.end, { id: first.end.id, type: "done", text: "ok", model: "gpt-6.2-sol" });
   assert.deepEqual(models, ["gpt-6.3-sol", "gpt-6.2-sol"]);
   const second = await ask();
   assert.equal(second.started.model, "gpt-6.2-sol");
@@ -450,4 +450,80 @@ test("a key, limit or mid-stream failure on the newer pick is not retried", asyn
     assert.equal((end as { code: string }).code, code);
     assert.deepEqual(models, ["gpt-6.3-sol"], code);
   }
+});
+
+test("done event names the fallback model that answered, and status carries the cached automatic pick", async () => {
+  const { runner, ask } = keyed(
+    "openai",
+    listing("gpt-6.3-sol", "gpt-6.1-luna"),
+    (model) => model === "gpt-6.3-sol"
+      ? new Response(JSON.stringify({ error: { message: "Unsupported parameter." } }), { status: 400 })
+      : new Response(OPENAI_OK),
+  );
+  const first = await ask({ tier: "smart" });
+  assert.equal(first.started.model, "gpt-6.3-sol");
+  assert.equal(first.end.type, "done");
+  assert.equal((first.end as { model?: string }).model, "gpt-6.2-sol");
+  // Status reflects the cached list and the refusal so Settings matches what requests use even when ai:models fails.
+  const status = await runner.status();
+  assert.deepEqual(status.providers.find((p) => p.provider === "openai")?.automatic, { fast: "gpt-6.1-luna", smart: "gpt-6.2-sol" });
+  // Replacing the key clears the old key's cached pick immediately.
+  runner.setKey("openai", "other-account-key");
+  const afterReplace = await runner.status();
+  assert.equal(afterReplace.providers.find((p) => p.provider === "openai")?.automatic, undefined);
+});
+
+test("replacing an API key while the model list loads keeps the starting key and its picked model together", async () => {
+  let releaseList!: () => void;
+  const listReady = new Promise<void>((resolve) => { releaseList = resolve; });
+  let listStarted!: () => void;
+  const enteredList = new Promise<void>((resolve) => { listStarted = resolve; });
+  const chatCalls: { auth: string | null; model: string }[] = [];
+  const { runner } = runnerWith({ "ai.provider": "openai" }, async (_url, init) => {
+    const auth = new Headers(init.headers).get("authorization");
+    if (init.method === "GET") {
+      listStarted();
+      await listReady;
+      return new Response(JSON.stringify({ data: [{ id: auth === "Bearer key-old" ? "gpt-6.4-sol" : "gpt-6.2-sol" }] }));
+    }
+    chatCalls.push({ auth, model: JSON.parse(String(init.body)).model });
+    return new Response(OPENAI_OK);
+  });
+  runner.setKey("openai", "key-old");
+  const sink = collect();
+  const pending = runner.start("w", request({ id: "r-swap", tier: "smart" }), sink.emit);
+  await enteredList;
+  runner.setKey("openai", "key-new");
+  releaseList();
+  const started = await pending;
+  await sink.finished;
+  assert.equal(started.model, "gpt-6.4-sol");
+  assert.deepEqual(chatCalls, [{ auth: "Bearer key-old", model: "gpt-6.4-sol" }]);
+  // The stale list from the old key must not poison the new key's status.
+  assert.equal((await runner.status()).providers.find((p) => p.provider === "openai")?.automatic, undefined);
+});
+
+test("runner notifies status listeners when a newer automatic pick is refused or a key changes", async () => {
+  let notifications = 0;
+  const keys = new KeyStore(join(folder(), "keys.json"), cipher);
+  const runner = new AiRunner({
+    setting: (key) => ({ "ai.provider": "openai" } as Record<string, unknown>)[key] as never,
+    keys,
+    fetch: async (_url, init) => {
+      if (init.method === "GET") return listing("gpt-6.3-sol")();
+      const model = JSON.parse(String(init.body)).model;
+      return model === "gpt-6.3-sol"
+        ? new Response(JSON.stringify({ error: { message: "Unsupported parameter." } }), { status: 400 })
+        : new Response(OPENAI_OK);
+    },
+    onStatusChange: () => { notifications++; },
+  });
+  runner.setKey("openai", "test-key");
+  assert.equal(notifications, 1);
+  const sink = collect();
+  await runner.start("w", request({ id: "r-notify", tier: "smart" }), sink.emit);
+  await sink.finished;
+  assert.equal(notifications, 2);
+  runner.clearKey("openai");
+  assert.equal(notifications, 3);
 });

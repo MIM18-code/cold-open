@@ -139,6 +139,19 @@ test("a body whose cancel never settles still lets the stall reach the caller", 
   assert.match(outcome, /sent nothing/);
 });
 
+test("a local model that goes quiet is reported as a stopped answer, not a lost connection that opens AI setup", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const body = new ReadableStream<Uint8Array>({ start: (controller) => controller.enqueue(new TextEncoder().encode(JSON.stringify({ message: { content: "Hel" } }) + "\n")) });
+  const answer = streamChat("ollama", request, { ollamaEndpoint: "http://x" }, async () => new Response(body), noSignal, () => {});
+  const outcome = answer.then(() => null, (error: AiError) => error);
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(3 * 60_000);
+  const error = await outcome;
+  assert.ok(error instanceof AiError);
+  assert.equal(error.code, "bad-response");
+  assert.match(error.message, /The answer from Ollama was stopped: it sent nothing for 3 minutes/);
+});
+
 test("streamChat joins Ollama lines and reports each piece", async () => {
   const seen: string[] = [];
   const text = await streamChat("ollama", request, { ollamaEndpoint: "http://x" }, async (url, init) => {

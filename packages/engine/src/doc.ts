@@ -208,6 +208,8 @@ interface Entry {
   open?: boolean;
   /** Its line break was added by mend() for the text that had this ID, and has not lost that ID to another such line break (see the top of this file). */
   mended?: string;
+  /** Body offsets of any non-string embeds inside this paragraph (including entry 0's lead), kept sorted for read-only offset mapping. */
+  embeds?: number[];
 }
 
 /** The type a paragraph that lost it gets back when no other copy of it has one, or undefined to stay General. */
@@ -223,6 +225,8 @@ interface Cache {
   ids: Map<string, number>;
   /** Some paragraph ID appears more than once or is missing, a scene ID repeats or a type was lost: the repair has work. */
   repeats: boolean;
+  /** The body holds a non-string embed that must be stripped before edits. */
+  embeds: boolean;
   clock: number;
   length: number;
   paragraphs?: Paragraph[];
@@ -283,7 +287,7 @@ function touchesIds(transaction: Y.Transaction, body: Y.Text): boolean {
     for (let i = Y.findIndexSS(structs, from); i < structs.length; i++) {
       const item = structs[i];
       if (!(item instanceof Y.Item) || item.parent !== body) continue;
-      if (item.content instanceof Y.ContentFormat ? ID_KEYS.has(item.content.key) : item.content instanceof Y.ContentString && item.content.str.includes("\n")) return true;
+      if (item.content instanceof Y.ContentFormat ? ID_KEYS.has(item.content.key) : item.content instanceof Y.ContentString ? item.content.str.includes("\n") : item.countable) return true;
     }
   }
   let removed = false;
@@ -311,6 +315,8 @@ export class ScreenplayDoc {
   constructor(ydoc: Y.Doc = new Y.Doc(), options: DocOptions = {}) {
     this.ydoc = ydoc;
     this.repairs = options.repair !== false;
+    // Register the shared text before the first applyUpdate so transaction.changed tracks this Y.Text instance.
+    void this.body;
     // Before observers run, so a view reading paragraphs() in its observer never sees the old list.
     ydoc.on("beforeObserverCalls", (transaction: Y.Transaction) => {
       const changed = transaction.changed as Map<unknown, unknown>;
@@ -397,7 +403,7 @@ export class ScreenplayDoc {
     const cached = this.fresh();
     if (cached) return cached.entries;
     const previous = this.cache?.entries;
-    const entries = this.readEntries();
+    const { entries, embeds } = this.readEntries();
     if (previous) {
       const old = new Map(previous.map((entry) => [entry.paragraph.id, entry.paragraph]));
       for (const entry of entries) {
@@ -419,7 +425,7 @@ export class ScreenplayDoc {
         scenes.add(sceneId);
       }
     });
-    this.cache = { entries, ids, repeats, clock: this.clock(), length: this.body.length };
+    this.cache = { entries, ids, repeats, embeds, clock: this.clock(), length: this.body.length };
     return entries;
   }
 
@@ -431,20 +437,32 @@ export class ScreenplayDoc {
    * break at all reads as one paragraph that is all lead, as if its line break were at the end of the text (see the
    * top of this file).
    */
-  private readEntries(): Entry[] {
+  private readEntries(): { entries: Entry[]; embeds: boolean } {
     const entries: Entry[] = [];
     const orphan: Run[] = [];
+    const orphanEmbeds: number[] = [];
     let current: (Entry & { runs: Run[] }) | undefined;
     let offset = 0;
+    let embeds = false;
     const add = (run: Run) => (current ? current.runs : orphan).push(run);
     const finish = () => {
       if (!current) return;
       current.end = offset;
       current.paragraph.runs = normalizeRuns(current.runs);
-      entries.push({ paragraph: current.paragraph, start: current.start, end: current.end, ...(current.untyped ? { untyped: true } : {}), ...(current.mended !== undefined ? { mended: current.mended } : {}) });
+      entries.push({
+        paragraph: current.paragraph, start: current.start, end: current.end,
+        ...(current.untyped ? { untyped: true } : {}),
+        ...(current.mended !== undefined ? { mended: current.mended } : {}),
+        ...(current.embeds?.length ? { embeds: current.embeds } : {}),
+      });
     };
     for (const op of this.body.toDelta() as { insert?: unknown; attributes?: Attributes }[]) {
-      if (typeof op.insert !== "string") continue;
+      if (typeof op.insert !== "string") {
+        embeds = true;
+        (current ? (current.embeds ??= []) : orphanEmbeds).push(offset);
+        offset += 1;
+        continue;
+      }
       // Only true, as textInserts writes it: anything else would let a co-writer merge two paragraphs. reports.ts and
       // structural-move-conflicts.ts read it the same way, so all three agree where paragraphs start.
       if (op.attributes?.soft === true) {
@@ -456,7 +474,10 @@ export class ScreenplayDoc {
         if (k > 0) {
           finish();
           current = newEntry(op.attributes ?? {}, offset);
-          if (!entries.length) current.runs.push(...orphan);
+          if (!entries.length) {
+            current.runs.push(...orphan);
+            if (orphanEmbeds.length) current.embeds = [...orphanEmbeds];
+          }
           offset += 1;
         }
         if (part) add(toRun(part, op.attributes));
@@ -464,14 +485,36 @@ export class ScreenplayDoc {
       });
     }
     finish();
-    if (!entries.length && orphan.length) entries.push({ paragraph: { id: this.firstCharacterId(), type: "general", runs: normalizeRuns(orphan) }, start: offset, end: offset + 1, open: true });
-    return entries;
+    if (!entries.length && orphan.length) {
+      entries.push({
+        paragraph: { id: this.firstCharacterId(), type: "general", runs: normalizeRuns(orphan) },
+        start: offset, end: offset + 1, open: true,
+        ...(orphanEmbeds.length ? { embeds: orphanEmbeds } : {}),
+      });
+    }
+    return { entries, embeds };
   }
 
   /** The ID of text with no line break, made from its first character: the same on every peer (see the top of this file). */
   private firstCharacterId(): string {
-    for (let item = this.body._start; item; item = item.right) if (!item.deleted && item.countable) return idFromItem(item.id.client, item.id.clock);
+    for (let item = this.body._start; item; item = item.right) if (!item.deleted && item.countable && item.content instanceof Y.ContentString) return idFromItem(item.id.client, item.id.clock);
     return "";
+  }
+
+  /** Remove non-string embeds from the body: this app never writes them, and they would shift character offsets. */
+  private stripEmbeds(): boolean {
+    const ranges: [number, number][] = [];
+    let index = 0;
+    for (let item = this.body._start; item; item = item.right) {
+      if (item.deleted || !item.countable) continue;
+      if (!(item.content instanceof Y.ContentString)) ranges.push([index, item.length]);
+      index += item.length;
+    }
+    if (!ranges.length) return false;
+    this.ydoc.transact(() => {
+      for (const [at, length] of ranges.reverse()) this.body.delete(at, length);
+    }, REPAIR_ORIGIN);
+    return true;
   }
 
   /**
@@ -483,7 +526,11 @@ export class ScreenplayDoc {
    * would each add a line break.
    */
   mend(): boolean {
-    const first = this.entries()[0];
+    let first = this.entries()[0];
+    if (this.cache!.embeds) {
+      this.stripEmbeds();
+      first = this.entries()[0];
+    }
     if (!first?.open) return false;
     const { id, type } = first.paragraph;
     this.ydoc.transact(() => this.body.applyDelta([{ insert: "\n", attributes: { id, type, mend: id } }]), REPAIR_ORIGIN);
@@ -591,7 +638,7 @@ export class ScreenplayDoc {
 
   /** Length of a paragraph's text as drawn: for the first paragraph, with its lead. */
   private textLength(entry: Entry, index: number): number {
-    return entry.end - entry.start - 1 + (index === 0 ? entry.start : 0);
+    return entry.end - entry.start - 1 + (index === 0 ? entry.start : 0) - (entry.embeds?.length ?? 0);
   }
 
   /**
@@ -599,8 +646,22 @@ export class ScreenplayDoc {
    * paragraph, offsets inside its lead are body offsets as they are, and the rest skip the line break after it.
    */
   private bodyAt(entry: Entry, index: number, offset: number): number {
-    const lead = index === 0 ? entry.start : 0;
-    return offset < lead ? offset : entry.start + 1 + offset - lead;
+    const embeds = entry.embeds;
+    if (!embeds?.length) {
+      const lead = index === 0 ? entry.start : 0;
+      return offset < lead ? offset : entry.start + 1 + offset - lead;
+    }
+    let leadEmbeds = 0;
+    if (index === 0) for (const at of embeds) if (at < entry.start) leadEmbeds++;
+    const leadText = (index === 0 ? entry.start : 0) - leadEmbeds;
+    if (offset < leadText) {
+      let pos = offset;
+      for (const at of embeds) if (at < entry.start && at <= pos) pos++;
+      return pos;
+    }
+    let pos = entry.start + 1 + (offset - leadText);
+    for (const at of embeds) if (at > entry.start && at <= pos) pos++;
+    return pos;
   }
 
   /** The body ranges a text range covers: two in the first paragraph when it spans the line break after the lead. */
@@ -623,7 +684,10 @@ export class ScreenplayDoc {
     let taken = 0;
     for (const op of this.body.toDelta() as { insert?: unknown; attributes?: Attributes }[]) {
       if (taken >= lead) break;
-      if (typeof op.insert !== "string") continue;
+      if (typeof op.insert !== "string") {
+        taken += 1;
+        continue;
+      }
       // Soft line breaks in the lead are text, and stay soft.
       const part = op.insert.slice(0, lead - taken);
       runs.push({ insert: part, attributes: { ...(op.attributes ?? {}) } });
@@ -655,7 +719,10 @@ export class ScreenplayDoc {
     }
     const entry = entries[low]!;
     // The first paragraph's lead counts from the start of the body.
-    const offset = low > 0 ? index - entry.start - 1 : index <= entry.start ? index : index - 1;
+    let offset = low > 0 ? index - entry.start - 1 : index <= entry.start ? index : index - 1;
+    if (entry.embeds) {
+      for (const at of entry.embeds) if (at < index) offset--;
+    }
     return { paragraphId: entry.paragraph.id, offset: Math.max(0, Math.min(offset, this.textLength(entry, low))) };
   }
 
@@ -935,17 +1002,27 @@ export class ScreenplayDoc {
   repairDuplicates(): number {
     const report: RepairReport = { copies: [], headings: [], missing: 0 };
     let changed = 0;
+    this.entries();
+    if (this.cache!.embeds) this.stripEmbeds();
     // An ID made from a line break can already be on another paragraph, carried there by a move of an earlier
     // repaired copy; that paragraph gives it up on the next pass (keeperOf). Made IDs never repeat otherwise.
-    for (let pass = 0; pass < 4; pass++) {
+    // A format() that only removes format markers moves neither clock nor length, and beforeObserverCalls for a
+    // transaction opened inside afterTransaction waits until afterTransaction finishes, so mark the cache stale
+    // after each pass.
+    const limit = Math.max(4, this.entries().length + 2);
+    for (let pass = 0; pass < limit; pass++) {
       const entries = this.entries();
       if (!this.cache!.repeats) break;
       const changes = this.idChanges(entries, report);
       if (!changes.length) break;
-      this.ydoc.transact(() => {
+      let mutated = false;
+      this.ydoc.transact((transaction) => {
         for (const { start, attributes } of changes) this.body.format(start, 1, attributes);
+        mutated = (transaction.changed as Map<unknown, unknown>).has(this.body);
       }, REPAIR_ORIGIN);
+      if (this.cache) this.cache.clock = -1;
       changed += changes.length;
+      if (!mutated) break;
     }
     if (changed) for (const listener of this.repairListeners) listener(report);
     return changed;

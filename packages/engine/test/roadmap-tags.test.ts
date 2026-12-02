@@ -127,3 +127,26 @@ test("tags in note, synopsis and section paragraphs are ignored by tagReport, pr
     assert.deepEqual(sexScenes(sexFromScript(script))[0]!.elements.map((el) => el.name), ["Red door"]);
     doc.ydoc.destroy();
 });
+
+test("an inline note inside a tagged phrase keeps it as one tag row", () => {
+    const doc = ScreenplayDoc.fromScript({
+        titlePage: [],
+        paragraphs: [
+            { id: "h1", type: "sceneHeading", sceneId: "s1", runs: [{ text: "INT. LAB - DAY" }] },
+            { id: "a1", type: "action", runs: [{ text: "A red door." }] },
+        ],
+    });
+    applyTag(doc, { paragraphId: "a1", offset: 2 }, { paragraphId: "a1", offset: 10 }, "Props", "Red door");
+    // Insert an inline note right in the middle of "red door".
+    doc.insertFormatted("a1", 6, "paint peeling", { note: true });
+    const script = doc.toScript();
+    const pages = paginate(script);
+    const rows = tagReport(script, pages);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.label, "Red door");
+    assert.equal(rows[0]!.text, "red door");
+    // Compare with an FDX round trip: both produce one tag row.
+    const fromFdx = parseFdx(writeFdx(script));
+    assert.equal(tagReport(fromFdx, paginate(fromFdx)).length, 1);
+    doc.ydoc.destroy();
+});

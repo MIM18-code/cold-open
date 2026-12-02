@@ -69,10 +69,20 @@ export async function chooseTableReadStorage(session: DocumentSession): Promise<
  * Write the sidecar after a save. Only a deliberate sidecar choice writes automatically; `force` is the panel's
  * explicit action. Read-only sessions, native files and scripts without table-read data never write.
  */
+/**
+ * Scripts whose table-read file wasn't attached in full when they opened (it didn't match, couldn't be read, or the
+ * writer didn't accept all of a partial match): an automatic save never writes over that file. Attaching it, or replacing it with
+ * Update in Listen, lifts this.
+ */
+const refusedAtOpen = new WeakMap<DocumentSession, string>();
+/** The table-read file beside this script was attached after review, so saves may keep it current again. */
+export function sidecarAttached(session: DocumentSession): void { refusedAtOpen.delete(session); }
+
 export async function writeTableReadSidecar(session: DocumentSession, options: { force?: boolean } = {}): Promise<boolean> {
   const path = session.path, format = tableReadScriptFormat(session);
   if (!isDesktop || !path || !format || session.readOnly) return false;
-  if (!options.force && sidecarMode(path) !== "sidecar") return false;
+  // The guard is for the file beside the script as it opened; a copy saved elsewhere has its own.
+  if (!options.force && (sidecarMode(path) !== "sidecar" || refusedAtOpen.get(session) === path)) return false;
   const existing = await readTableReadSidecar(path).catch(() => null);
   // A sidecar that already exists is updated even when the writer has just removed the last cast row: leaving the
   // old file in place would restore data the writer deleted. Without either data or a file there is nothing to do.
@@ -82,7 +92,7 @@ export async function writeTableReadSidecar(session: DocumentSession, options: {
     created: existing?.created,
   });
   await desktop.invoke(TABLE_READ.writeSidecar, path, JSON.stringify(sidecar, null, 2));
-  if (options.force) setSidecarMode(path, "sidecar");
+  if (options.force) { setSidecarMode(path, "sidecar"); refusedAtOpen.delete(session); }
   return true;
 }
 
@@ -123,9 +133,19 @@ export async function restoreTableReadForOpen(session: DocumentSession): Promise
   try {
     sidecar = await readTableReadSidecar(path);
   } catch (error) {
+    // Unreadable is still someone's file: saves must not replace bytes Cold Open couldn't read.
+    refusedAtOpen.set(session, path);
     app.toast(`The table-read file next to this script could not be read: ${errorMessage(error)}`, "error");
     return "skipped";
   }
   if (!sidecar) return "skipped";
-  return restoreTableRead(session, sidecar, "sidecar");
+  const result = await restoreTableRead(session, sidecar, "sidecar");
+  // A table-read file that matches this script exactly and was attached is the writer's choice to keep one, even
+  // when this profile has no record of it: stored choices live in the page's own storage, which doesn't survive a
+  // change of the page's origin (file:// to app://cold-open/ in beta 27) or a new profile. A file that doesn't match
+  // is never taken as the choice, so a save can't overwrite another draft's table read.
+  if (result === "exact" && !sidecarMode(path)) setSidecarMode(path, "sidecar");
+  // A file that didn't match belongs to another draft, whatever was chosen for this path before.
+  if (result === "mismatch" || result === "partial") refusedAtOpen.set(session, path);
+  return result;
 }

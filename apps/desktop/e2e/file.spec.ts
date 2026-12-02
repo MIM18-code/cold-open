@@ -269,7 +269,7 @@ for (const [choice, button] of [["Save", 0], ["Don't Save", 1]] as const) {
   });
 }
 
-for (const edit of ["typing", "Undo"] as const) {
+for (const edit of ["typing", "Undo", "turning on Revision Mode"] as const) {
   test(`${edit} after Save is answered but before the window closes keeps the window open`, async () => {
     test.setTimeout(120_000);
     const { electronApp, page } = await launch();
@@ -301,18 +301,25 @@ for (const edit of ["typing", "Undo"] as const) {
         await page.evaluate(() => (window as any).__app.editor.focus());
         await page.keyboard.press("Meta+ArrowDown");
         await page.keyboard.type(" Late");
-      } else {
+      } else if (edit === "Undo") {
         // Undo's transactions come from the undo manager, not this window's edit origin.
         await page.evaluate(() => (window as any).__app.session.undo.undo());
+      } else {
+        // A production setting saves with the script under its own origin, which is neither typing nor Undo.
+        await page.evaluate(() => (window as any).__app.runCommand("revisions.mode"));
       }
       await electronApp.evaluate(() => (globalThis as any).releaseBackup());
       await new Promise((done) => setTimeout(done, 1000));
       expect(await windows()).toBe(1);
       expect(await page.evaluate(() => (window as any).__app.session.dirty)).toBe(true);
-      // The next close asks again, and Don't Save closes it.
-      await electronApp.evaluate(() => { (globalThis as any).e2eMessageBox = () => 1; });
+      // Even once the change is saved (autosave can do it without the writer), the next close asks again, and
+      // Don't Save closes it.
+      await page.evaluate(() => (window as any).__app.runCommand("file.save"));
+      expect(await page.evaluate(() => (window as any).__app.session.dirty)).toBe(false);
+      await electronApp.evaluate(() => { const g = globalThis as any; g.asked = 0; g.e2eMessageBox = () => (g.asked++, 1); });
       await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
       await expect.poll(windows).toBe(0);
+      expect(await electronApp.evaluate(() => (globalThis as any).asked)).toBe(1);
     } finally {
       await electronApp.evaluate(() => (globalThis as any).releaseBackup?.());
       await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.destroy()));
@@ -321,7 +328,64 @@ for (const edit of ["typing", "Undo"] as const) {
   });
 }
 
-test("typing while an earlier save holds the queue, after Save is answered, keeps the window open", async () => {
+test("typing while the close's own Save writes keeps the window open, and the next close asks even after autosave", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "screenplay-file-"));
+  const native = join(dir, "Kitchen.screenplay");
+  const { electronApp, page } = await launch();
+  const windows = () => electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length);
+  try {
+    await page.evaluate(write);
+    await electronApp.evaluate(({ dialog }, path) => { dialog.showSaveDialog = (async () => ({ canceled: false, filePath: path })) as any; }, native);
+    await page.evaluate(() => (window as any).__app.runCommand("file.saveAs"));
+    await expect.poll(() => existsSync(native)).toBe(true);
+    await page.evaluate(() => {
+      const s = (window as any).__app.session;
+      s.edit(() => s.doc.insertText(s.doc.toScript().paragraphs[1].id, 0, "Later, "));
+    });
+    // Hold the close's own Save after it has taken the script's contents.
+    await electronApp.evaluate(({ ipcMain }, path) => {
+      const g = globalThis as any;
+      const handlers = (ipcMain as any)._invokeHandlers as Map<string, (...args: unknown[]) => unknown>;
+      const original = handlers.get("files:write")!;
+      g.held = false;
+      handlers.set("files:write", async (event: unknown, ...args: unknown[]) => {
+        if (args[0] !== path || g.held) return original(event, ...args);
+        g.held = true;
+        await new Promise<void>((done) => { g.releaseSave = done; });
+        return original(event, ...args);
+      });
+      g.e2eMessageBox = () => 0;
+    }, native);
+    await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
+    await expect.poll(() => electronApp.evaluate(() => (globalThis as any).held)).toBe(true);
+    await page.evaluate(() => (window as any).__app.editor.focus());
+    await page.keyboard.press("Meta+ArrowDown");
+    await page.keyboard.type(" Late");
+    await electronApp.evaluate(() => (globalThis as any).releaseSave());
+    await page.waitForTimeout(1000);
+    // The typing missed the write, so the script is still unsaved and the window stays.
+    expect(await windows()).toBe(1);
+    expect(await page.evaluate(() => (window as any).__app.session.dirty)).toBe(true);
+    // Autosave (a plain Save here) saves that typing; the writer still saw the window stay open, so the next close asks.
+    await page.evaluate(() => (window as any).__app.runCommand("file.save"));
+    await expect.poll(() => page.evaluate(() => (window as any).__app.session.dirty)).toBe(false);
+    await electronApp.evaluate(() => {
+      const g = globalThis as any;
+      g.asked = 0;
+      g.e2eMessageBox = () => (g.asked++, 1);
+    });
+    await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
+    await expect.poll(windows).toBe(0);
+    expect(await electronApp.evaluate(() => (globalThis as any).asked)).toBe(1);
+  } finally {
+    await electronApp.evaluate(() => (globalThis as any).releaseSave?.()).catch(() => undefined);
+    await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.destroy())).catch(() => undefined);
+    await electronApp.close();
+  }
+});
+
+for (const next of ["succeeds", "fails"] as const) {
+test(`typing while an earlier save holds the queue, after Save is answered, keeps the window open and the next close asks (its Save ${next})`, async () => {
   const dir = mkdtempSync(join(tmpdir(), "screenplay-file-"));
   const native = join(dir, "Kitchen.screenplay");
   const { electronApp, page } = await launch();
@@ -342,6 +406,7 @@ test("typing while an earlier save holds the queue, after Save is answered, keep
       const original = handlers.get("files:write")!;
       g.held = false;
       handlers.set("files:write", async (event: unknown, ...args: unknown[]) => {
+        if (args[0] === path && g.failWrites) throw new Error("EROFS: read-only file system");
         if (args[0] !== path || g.held) return original(event, ...args);
         g.held = true;
         await new Promise<void>((done) => { g.releaseSave = done; });
@@ -359,15 +424,39 @@ test("typing while an earlier save holds the queue, after Save is answered, keep
     await electronApp.evaluate(() => (globalThis as any).releaseSave());
     await page.waitForTimeout(1000);
     expect(await windows()).toBe(1);
-    await electronApp.evaluate(() => { (globalThis as any).e2eMessageBox = () => 0; });
+    // The late typing went into that save, so nothing is unsaved, but the writer saw the window stay open: the
+    // next close asks again rather than closing on its own.
+    expect(await page.evaluate(() => (window as any).__app.session.dirty)).toBe(false);
+    await electronApp.evaluate(() => {
+      const g = globalThis as any;
+      g.asked = 0;
+      g.e2eMessageBox = (options: { detail?: string }) => (g.asked++, g.detail = options?.detail, 0);
+    });
+    if (next === "fails") {
+      // The writer answers Save and the write fails: the window stays, and the close after that still asks.
+      await electronApp.evaluate(() => { (globalThis as any).failWrites = true; });
+      await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
+      await expect(page.locator(".toast.toast-error")).toHaveCount(1);
+      expect(await windows()).toBe(1);
+      expect(await electronApp.evaluate(() => (globalThis as any).asked)).toBe(1);
+      await electronApp.evaluate(() => {
+        const g = globalThis as any;
+        g.failWrites = false;
+        g.e2eMessageBox = (options: { detail?: string }) => (g.asked++, g.detail = options?.detail, 1);
+      });
+    }
     await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
     await expect.poll(windows).toBe(0);
+    expect(await electronApp.evaluate(() => (globalThis as any).asked)).toBe(next === "fails" ? 2 : 1);
+    // Nothing is unsaved, so the sheet doesn't say changes will be lost.
+    expect(await electronApp.evaluate(() => (globalThis as any).detail)).toBe("You typed while it was closing. That edit is saved.");
   } finally {
     await electronApp.evaluate(() => (globalThis as any).releaseSave?.());
     await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.destroy()));
     await electronApp.close();
   }
 });
+}
 
 test("a composition confirmed just before closing is saved by the close's Save", async () => {
   const dir = mkdtempSync(join(tmpdir(), "screenplay-file-"));
@@ -586,6 +675,161 @@ for (const flow of ["Revert to Saved", "Reload disk version"] as const) {
       await electronApp.close();
     }
   });
+}
+
+test("a Revert still reading the file when the window starts closing leaves the draft the close saves", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "screenplay-conflict-"));
+  const original = join(dir, "Shared.fountain");
+  writeFileSync(original, "INT. ROOM - DAY\n\nOriginal text.\n");
+  const { electronApp, page } = await launch([original]);
+  const windows = () => electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length);
+  try {
+    await expect(page.locator(".titlebar-name")).toHaveText("Shared");
+    await page.evaluate(() => {
+      const s = (window as any).__app.session;
+      s.edit(() => s.doc.insertText(s.doc.paragraphs().find((p: any) => p.type === "action").id, 0, "Writer's change. "));
+    });
+    // Hold Revert's read of the script, answer Revert at once, and hold the close's "Save changes?" sheet.
+    await electronApp.evaluate(({ ipcMain }, path) => {
+      const g = globalThis as any;
+      const handlers = (ipcMain as any)._invokeHandlers as Map<string, (...args: unknown[]) => unknown>;
+      const read = handlers.get("files:read")!;
+      g.readStarted = false; g.askUp = false;
+      handlers.set("files:read", async (event: unknown, ...args: unknown[]) => {
+        if (args[0] !== path || g.readStarted) return read(event, ...args);
+        g.readStarted = true;
+        await new Promise<void>((done) => { g.releaseRead = done; });
+        return read(event, ...args);
+      });
+      handlers.set("shell:message-box", async (_event: unknown, options: { message: string; buttons?: string[]; cancelId?: number }) => {
+        if (options.buttons?.[0] === "Revert") return { response: 0, checkboxChecked: false };
+        if (!options.message.startsWith("Save changes")) return { response: options.cancelId ?? 0, checkboxChecked: false };
+        g.askUp = true;
+        await new Promise<void>((done) => { g.answerAsk = done; });
+        return { response: 0, checkboxChecked: false };
+      });
+    }, original);
+    await page.evaluate(() => void (window as any).__app.runCommand("file.revert"));
+    await expect.poll(() => electronApp.evaluate(() => (globalThis as any).readStarted)).toBe(true);
+    await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
+    await expect.poll(() => electronApp.evaluate(() => (globalThis as any).askUp)).toBe(true);
+    // The read finishes while the writer is deciding, then the writer chooses Save.
+    await electronApp.evaluate(() => (globalThis as any).releaseRead());
+    await page.waitForTimeout(500);
+    await electronApp.evaluate(() => (globalThis as any).answerAsk());
+    await expect.poll(windows).toBe(0);
+    expect(readFileSync(original, "utf8")).toContain("Writer's change. Original text.");
+  } finally {
+    await electronApp.evaluate(() => { const g = globalThis as any; g.releaseRead?.(); g.answerAsk?.(); });
+    await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.destroy()));
+    await electronApp.close();
+  }
+});
+
+test("Save As while Reload disk version reads the old file keeps the draft at its new path", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "screenplay-conflict-"));
+  const original = join(dir, "Original.fountain"), moved = join(dir, "New.screenplay");
+  writeFileSync(original, "INT. ROOM - DAY\n\nOriginal text.\n");
+  const { electronApp, page } = await launch([original]);
+  try {
+    await expect(page.locator(".titlebar-name")).toHaveText("Original");
+    await page.evaluate(() => {
+      const s = (window as any).__app.session;
+      s.edit(() => s.doc.insertText(s.doc.paragraphs().find((p: any) => p.type === "action").id, 0, "Writer's change. "));
+      // As if this script had been saved natively before, so Save As writes nothing new into the document.
+      s.historyId = crypto.randomUUID();
+    });
+    writeFileSync(original, "EXT. ROAD - NIGHT\n\nExternal revision.\n");
+    // Save, choose Reload disk version and confirm it; hold the reload's read of the old file.
+    await electronApp.evaluate(({ dialog, ipcMain }, [path, target]) => {
+      const g = globalThis as any;
+      const handlers = (ipcMain as any)._invokeHandlers as Map<string, (...args: unknown[]) => unknown>;
+      const read = handlers.get("files:read")!;
+      g.readStarted = false;
+      handlers.set("files:read", async (event: unknown, ...args: unknown[]) => {
+        if (args[0] !== path || g.readStarted) return read(event, ...args);
+        g.readStarted = true;
+        await new Promise<void>((done) => { g.releaseRead = done; });
+        return read(event, ...args);
+      });
+      g.e2eMessageBox = (options: { buttons?: string[] }) =>
+        options.buttons?.[0] === "Save a copy…" || options.buttons?.[0] === "Keep my draft" ? 1 : 0;
+      dialog.showSaveDialog = (async () => ({ canceled: false, filePath: target })) as any;
+    }, [original, moved]);
+    await page.evaluate(() => void (window as any).__app.runCommand("file.save"));
+    await expect.poll(() => electronApp.evaluate(() => (globalThis as any).readStarted)).toBe(true);
+    // While the old file is read, the writer saves the draft somewhere else.
+    await page.evaluate(() => (window as any).__app.runCommand("file.saveAs"));
+    await expect.poll(() => existsSync(moved)).toBe(true);
+    await electronApp.evaluate(() => (globalThis as any).releaseRead());
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => (window as any).__app.session.path)).toBe(moved);
+    const text = await page.evaluate(() => (window as any).__app.session.script().paragraphs.map((p: any) => p.runs.map((r: any) => r.text).join("")).join("\n"));
+    expect(text).toContain("Writer's change.");
+    expect(text).not.toContain("External revision.");
+  } finally {
+    await electronApp.evaluate(() => (globalThis as any).releaseRead?.());
+    await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.destroy()));
+    await electronApp.close();
+  }
+});
+
+for (const change of ["typing", "turning on Revision Mode"] as const) {
+test(`${change} while Reload disk version reads the file during a close keeps the draft and the window`, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "screenplay-conflict-"));
+  const original = join(dir, "Shared.fountain");
+  writeFileSync(original, "INT. ROOM - DAY\n\nOriginal text.\n");
+  const { electronApp, page } = await launch([original]);
+  const windows = () => electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length);
+  try {
+    await expect(page.locator(".titlebar-name")).toHaveText("Shared");
+    await page.evaluate(() => {
+      const s = (window as any).__app.session;
+      s.edit(() => s.doc.insertText(s.doc.paragraphs().find((p: any) => p.type === "action").id, 0, "Writer's change. "));
+    });
+    writeFileSync(original, "EXT. ROAD - NIGHT\n\nExternal revision.\n");
+    // Close, answer Save, then Reload disk version in the conflict sheet and confirm it; hold the reload's read.
+    await electronApp.evaluate(({ ipcMain }, path) => {
+      const g = globalThis as any;
+      const handlers = (ipcMain as any)._invokeHandlers as Map<string, (...args: unknown[]) => unknown>;
+      const read = handlers.get("files:read")!;
+      g.readStarted = false;
+      handlers.set("files:read", async (event: unknown, ...args: unknown[]) => {
+        if (args[0] !== path || g.readStarted) return read(event, ...args);
+        g.readStarted = true;
+        await new Promise<void>((done) => { g.releaseRead = done; });
+        return read(event, ...args);
+      });
+      g.e2eMessageBox = (options: { buttons?: string[] }) =>
+        options.buttons?.[0] === "Save a copy…" || options.buttons?.[0] === "Keep my draft" ? 1 : 0;
+    }, original);
+    await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
+    await expect.poll(() => electronApp.evaluate(() => (globalThis as any).readStarted)).toBe(true);
+    if (change === "typing") {
+      await page.evaluate(() => (window as any).__app.editor.focus());
+      await page.keyboard.press("Meta+ArrowDown");
+      await page.keyboard.type(" Late");
+    } else {
+      // A production setting: it saves with the script, but is not typing and Undo leaves it alone.
+      await page.evaluate(() => (window as any).__app.runCommand("revisions.mode"));
+    }
+    await electronApp.evaluate(() => (globalThis as any).releaseRead());
+    await new Promise((done) => setTimeout(done, 1000));
+    expect(await windows()).toBe(1);
+    const text = await page.evaluate(() => (window as any).__app.session.script().paragraphs.map((p: any) => p.runs.map((r: any) => r.text).join("")).join("\n"));
+    expect(text).toContain("Writer's change.");
+    if (change === "typing") expect(text).toContain("Late");
+    else await expect(page.locator(".revisions-status")).toContainText("Rev.");
+    // Without typing, the same answers reload the disk version, and that is what closes.
+    await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
+    await expect.poll(windows).toBe(0);
+    expect(readFileSync(original, "utf8")).toContain("External revision.");
+  } finally {
+    await electronApp.evaluate(() => (globalThis as any).releaseRead?.());
+    await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.destroy()));
+    await electronApp.close();
+  }
+});
 }
 
 test("a read-only script closes at once, with or without a co-writer's unsaved changes", async () => {

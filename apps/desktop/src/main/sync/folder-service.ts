@@ -5,6 +5,8 @@
 // that ID can append or stop.
 import { randomId } from "@screenplay/relay/protocol";
 import type { WebContents } from "electron";
+import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import * as Y from "yjs";
 
 import { DEVICE_ID_SETTING, FOLDER_SYNC_SETTING, SYNC, type FolderStartResult } from "../../shared/channels/sync.ts";
@@ -19,10 +21,12 @@ const FINAL_RETRY_DELAY = 200;
 
 interface Entry {
   path: string;
+  /** On-disk identity (dev:ino) of the real sync directory, so case-only renames while open still match this entry. */
+  folderId: string | null;
   sync: FolderSync;
   started: Promise<Uint8Array[]>;
-  /** Subscription ID → the window that holds it. */
-  subscribers: Map<string, WebContents>;
+  /** Subscription ID → the window that holds it and the path string that window knows it by. */
+  subscribers: Map<string, { contents: WebContents; path: string }>;
   pending: Uint8Array[];
   /**
    * The records of an append that failed, kept as they were so the retry sends the same ones: FolderSync skips any
@@ -39,7 +43,7 @@ export function registerFolderSync(ctx: ServiceContext): void {
   const watched = new WeakSet<WebContents>();
   // Documents whose last subscriber left and whose sync is still writing its final changes, by path. Quitting waits
   // for them, and so does starting the same document again (two writers must never share one log file).
-  const stopping = new Map<string, Promise<void>>();
+  const stopping = new Map<string, { done: Promise<void>; folderId: string | null }>();
 
   const deviceId = (): string => {
     let id = ctx.settings.get<string>(DEVICE_ID_SETTING);
@@ -47,13 +51,72 @@ export function registerFolderSync(ctx: ServiceContext): void {
     return id;
   };
   const choices = (): Record<string, boolean> => ctx.settings.get<Record<string, boolean>>(FOLDER_SYNC_SETTING) ?? {};
+  const canonical = (path: string): string => {
+    const full = resolve(path);
+    let folder: string;
+    try {
+      folder = realpathSync.native(dirname(full));
+    } catch {
+      return full;
+    }
+    const base = basename(full);
+    const located = join(folder, base);
+    try {
+      const info = lstatSync(located);
+      // Resolve on-disk filename casing (e.g. Draft.screenplay vs draft.screenplay on APFS) without following a
+      // symlinked script file, because syncFolderFor() places the sidecar folder next to the link itself.
+      if (!info.isSymbolicLink()) return realpathSync.native(located);
+      const match = readdirSync(folder).find((name) => {
+        if (name.toLowerCase() !== base.toLowerCase()) return false;
+        try { const entry = lstatSync(join(folder, name)); return entry.dev === info.dev && entry.ino === info.ino; }
+        catch { return false; }
+      });
+      return match ? join(folder, match) : located;
+    } catch {
+      const syncDir = syncFolderFor(located);
+      try {
+        if (!lstatSync(syncDir).isSymbolicLink()) {
+          const realSync = realpathSync.native(syncDir);
+          const suffix = ".screenplay-sync";
+          if (realSync.endsWith(suffix)) return join(dirname(realSync), `${basename(realSync, suffix)}${extname(located).toLowerCase()}`);
+        }
+      } catch {
+        // Neither file nor sync folder exists yet.
+      }
+      return located;
+    }
+  };
+  const syncFolderId = (docPath: string): string | null => {
+    try {
+      const info = lstatSync(syncFolderFor(docPath));
+      return info.isDirectory() && !info.isSymbolicLink() ? `${info.dev}:${info.ino}` : null;
+    } catch {
+      return null;
+    }
+  };
   const checkPath = (path: unknown): string => {
     if (typeof path !== "string" || !ctx.isAllowedPath(path)) throw new Error("That document was not opened through the app.");
-    return path;
+    return canonical(path);
   };
-  const windowsOf = (entry: Entry) => new Set([...entry.subscribers.values()].filter((contents) => !contents.isDestroyed()));
-  const sendAll = (entry: Entry, channel: string, ...args: unknown[]) => {
-    for (const contents of windowsOf(entry)) contents.send(channel, entry.path, ...args);
+  const sendSubscribers = (entry: Entry, channel: string, exclude: WebContents | null, ...args: unknown[]) => {
+    const sent = new Map<WebContents, Set<string>>();
+    for (const { contents, path } of entry.subscribers.values()) {
+      if (contents === exclude || contents.isDestroyed()) continue;
+      let paths = sent.get(contents);
+      if (!paths) sent.set(contents, (paths = new Set()));
+      if (paths.has(path)) continue;
+      paths.add(path);
+      contents.send(channel, path, ...args);
+    }
+  };
+  const sendAll = (entry: Entry, channel: string, ...args: unknown[]) => sendSubscribers(entry, channel, null, ...args);
+  const findEntry = (path: unknown, subscription: string): Entry | undefined => {
+    if (typeof path === "string") {
+      const direct = entries.get(canonical(path)) ?? entries.get(resolve(path));
+      if (direct?.subscribers.has(subscription)) return direct;
+    }
+    for (const entry of entries.values()) if (entry.subscribers.has(subscription)) return entry;
+    return undefined;
   };
 
   /** Write the batched changes, and wait for writes already queued (a timer's flush still under way). */
@@ -124,32 +187,57 @@ export function registerFolderSync(ctx: ServiceContext): void {
       await finalFlush(entry).catch(() => undefined);
       await entry.sync.stop();
     })();
-    stopping.set(entry.path, done);
-    void done.finally(() => stopping.get(entry.path) === done && stopping.delete(entry.path));
+    const record = { done, folderId: entry.folderId ?? syncFolderId(entry.path) };
+    stopping.set(entry.path, record);
+    void done.finally(() => stopping.get(entry.path) === record && stopping.delete(entry.path));
     return done;
+  };
+  const waitForStop = async (key: string): Promise<void> => {
+    for (;;) {
+      const folderId = syncFolderId(key);
+      const pending = stopping.get(key) ?? (folderId ? [...stopping.values()].find((s) => s.folderId === folderId) : undefined);
+      if (!pending) return;
+      await pending.done;
+    }
+  };
+  const entryFor = (key: string): Entry | undefined => {
+    const direct = entries.get(key);
+    if (direct) return direct;
+    const folderId = syncFolderId(key);
+    if (!folderId) return undefined;
+    // Same folder on disk, reached by a spelling that differs only in case: reuse it. A folder moved somewhere else
+    // also keeps its inode, but the running FolderSync still writes to the old path, so that is a new start.
+    const folder = syncFolderFor(key).toLowerCase();
+    for (const entry of entries.values()) {
+      const existing = entry.folderId ?? (entry.folderId = syncFolderId(entry.path));
+      if (existing === folderId && entry.sync.folder.toLowerCase() === folder) return entry;
+    }
+    return undefined;
   };
 
   const unsubscribe = (path: string, matches: (id: string, contents: WebContents) => boolean): Promise<void> => {
     const entry = entries.get(path);
     if (!entry) return Promise.resolve();
-    for (const [id, contents] of [...entry.subscribers]) if (matches(id, contents)) entry.subscribers.delete(id);
+    for (const [id, sub] of [...entry.subscribers]) if (matches(id, sub.contents)) entry.subscribers.delete(id);
     return entry.subscribers.size ? Promise.resolve() : finish(entry);
   };
 
   ctx.handle(SYNC.folderEnabled, (_event, path: string) => {
     if (typeof path !== "string" || !ctx.isAllowedPath(path)) return false;
-    const choice = choices()[path];
+    const key = canonical(path);
+    const all = choices();
+    const choice = all[key] ?? all[path];
     // Only a real folder turns sync on by itself: a link in its place (put there through a shared folder) does not.
-    return choice ?? hasSyncFolder(path);
+    return choice ?? hasSyncFolder(key);
   });
 
   ctx.handle(SYNC.folderSet, (_event, path: string, on: boolean) => {
-    checkPath(path);
-    ctx.settings.set(FOLDER_SYNC_SETTING, { ...choices(), [path]: !!on });
+    const key = checkPath(path);
+    ctx.settings.set(FOLDER_SYNC_SETTING, { ...choices(), [key]: !!on });
   });
 
   ctx.handle(SYNC.folderStart, async (event, path: string, state: Uint8Array): Promise<FolderStartResult> => {
-    checkPath(path);
+    const key = checkPath(path);
     if (!(state instanceof Uint8Array)) throw new Error("Folder sync needs the document's state.");
     const contents = event.sender;
     if (!watched.has(contents)) {
@@ -159,46 +247,50 @@ export function registerFolderSync(ctx: ServiceContext): void {
       });
     }
     const subscription = randomId();
-    await stopping.get(path);
+    await waitForStop(key);
     if (contents.isDestroyed()) throw new Error("The window closed.");
-    let entry = entries.get(path);
+    let entry = entryFor(key);
     if (entry) {
-      entry.subscribers.set(subscription, contents);
+      entry.subscribers.set(subscription, { contents, path });
       await entry.started;
       return { folder: entry.sync.folder, deviceId: entry.sync.deviceId, subscription, updates: await entry.sync.snapshot() };
     }
     const sync: FolderSync = new FolderSync({
-      folder: syncFolderFor(path),
+      folder: syncFolderFor(key),
       deviceId: deviceId(),
       onUpdates: (updates) => created && sendAll(created, SYNC.folderUpdates, updates),
       onError: (error) => created && sendAll(created, SYNC.folderError, error instanceof Error ? error.message : String(error)),
     });
-    const created: Entry = { path, sync, started: sync.start(state), subscribers: new Map([[subscription, contents]]), pending: [], retry: [], timer: undefined, flushing: Promise.resolve() };
-    entries.set(path, created);
+    const created: Entry = { path: key, folderId: syncFolderId(key), sync, started: sync.start(state), subscribers: new Map([[subscription, { contents, path }]]), pending: [], retry: [], timer: undefined, flushing: Promise.resolve() };
+    entries.set(key, created);
     try {
-      return { folder: sync.folder, deviceId: sync.deviceId, subscription, updates: await created.started };
+      const updates = await created.started;
+      created.folderId ??= syncFolderId(key);
+      return { folder: sync.folder, deviceId: sync.deviceId, subscription, updates };
     } catch (error) {
-      if (entries.get(path) === created) entries.delete(path);
+      if (entries.get(key) === created) entries.delete(key);
       await sync.stop();
       throw error;
     }
   });
 
   ctx.handle(SYNC.folderAppend, (event, path: string, subscription: string, update: Uint8Array) => {
-    const entry = entries.get(path);
-    if (!entry || entry.subscribers.get(subscription) !== event.sender || !(update instanceof Uint8Array)) return;
+    const entry = findEntry(path, subscription);
+    if (!entry || entry.subscribers.get(subscription)?.contents !== event.sender || !(update instanceof Uint8Array)) return;
     entry.pending.push(update);
     // FolderSync reports append failures through onError; flush reports skipped changes directly.
     entry.timer ??= setTimeout(() => void flush(entry).catch(() => undefined), FLUSH_DELAY);
-    for (const contents of windowsOf(entry)) if (contents !== event.sender) contents.send(SYNC.folderUpdates, path, [update]);
+    sendSubscribers(entry, SYNC.folderUpdates, event.sender, [update]);
   });
 
-  ctx.handle(SYNC.folderStop, (event, path: string, subscription: string) =>
-    unsubscribe(path, (id, contents) => id === subscription && contents === event.sender));
+  ctx.handle(SYNC.folderStop, (event, path: string, subscription: string) => {
+    const entry = findEntry(path, subscription);
+    return entry ? unsubscribe(entry.path, (id, contents) => id === subscription && contents === event.sender) : Promise.resolve();
+  });
 
   // Only flush: the writer may still cancel the quit at a "Save changes?" prompt, and sync must keep working then.
   // Closing windows stops each document's sync as usual; quitting waits for those still writing their last changes.
   ctx.onQuit(async () => {
-    await Promise.all([...[...entries.values()].map((entry) => finalFlush(entry).catch(() => undefined)), ...stopping.values()]);
+    await Promise.all([...[...entries.values()].map((entry) => finalFlush(entry).catch(() => undefined)), ...[...stopping.values()].map((s) => s.done)]);
   });
 }

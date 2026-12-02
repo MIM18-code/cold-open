@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
-import { open, rename, rm } from "node:fs/promises";
+import { lstat, open, rename, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import { realLocation } from "../safe-fs.ts";
 import { validWave } from "./runtime.ts";
 import type { SynthesisRequest } from "../../shared/channels/table-read.ts";
 
@@ -27,13 +28,23 @@ export function monoPcm24k(bytes: Uint8Array): Buffer {
 export function waveHeader(dataBytes:number):Buffer {
   const h=Buffer.alloc(44);h.write("RIFF",0);h.writeUInt32LE(dataBytes+36,4);h.write("WAVE",8);h.write("fmt ",12);h.writeUInt32LE(16,16);h.writeUInt16LE(1,20);h.writeUInt16LE(1,22);h.writeUInt32LE(RATE,24);h.writeUInt32LE(RATE*2,28);h.writeUInt16LE(2,32);h.writeUInt16LE(16,34);h.write("data",36);h.writeUInt32LE(dataBytes,40);return h;
 }
-export async function exportRead(request:ReadExportRequest,signal:AbortSignal,synthesize:(request:SynthesisRequest)=>Promise<{audio:Uint8Array}>,progress:(done:number,total:number)=>void):Promise<ReadExportManifest> {
+export async function exportRead(
+  request:ReadExportRequest,
+  signal:AbortSignal,
+  synthesize:(request:SynthesisRequest)=>Promise<{audio:Uint8Array}>,
+  progress:(done:number,total:number)=>void,
+  isAllowedPath?:(path:string)=>boolean,
+):Promise<ReadExportManifest> {
   const temp=`${request.path}.reading-${randomUUID()}.tmp`;
   const file=await open(temp,constants.O_CREAT|constants.O_EXCL|constants.O_RDWR|(constants.O_NOFOLLOW??0),0o600);
-  let position=44,completed=false,lastScene:string|undefined;
+  const startLocation=realLocation(temp);
+  let position=44,completed=false,tempReplaced=false,lastScene:string|undefined;
+  let startDev=0,startIno=0;
   const chapters:ReadExportManifest["chapters"]=[];
   const write=async(data:Buffer,at:number)=>{for(let offset=0;offset<data.length;){signal.throwIfAborted();const result=await file.write(data,offset,data.length-offset,at+offset);if(!result.bytesWritten)throw new Error("The audio destination stopped accepting data.");offset+=result.bytesWritten;}};
   try{
+    const startInfo=await file.stat();
+    startDev=startInfo.dev;startIno=startInfo.ino;
     await write(waveHeader(0),0);
     for(let i=0;i<request.cues.length;i++){
       signal.throwIfAborted();const cue=request.cues[i]!;
@@ -43,7 +54,23 @@ export async function exportRead(request:ReadExportRequest,signal:AbortSignal,sy
       if(position+pcm.length+gap.length>MAX_BYTES)throw new Error("The read exceeds the 512 MB export limit. Export smaller scene ranges.");
       await write(pcm,position);position+=pcm.length;await write(gap,position);position+=gap.length;progress(i+1,request.cues.length);
     }
-    signal.throwIfAborted();await write(waveHeader(position-44),0);await file.sync();await file.close();signal.throwIfAborted();await rename(temp,request.path);completed=true;
+    signal.throwIfAborted();await write(waveHeader(position-44),0);await file.sync();signal.throwIfAborted();
+    // Synthesis can take minutes; re-check both the destination permission and the temp file identity while the handle is still open.
+    if(isAllowedPath&&!isAllowedPath(request.path))throw new Error("The audio destination is no longer allowed. Choose it again with the Save dialog.");
+    const currentTemp=await lstat(temp).catch(()=>null);
+    if(!currentTemp||currentTemp.isSymbolicLink()||!currentTemp.isFile()||currentTemp.nlink!==1||currentTemp.dev!==startDev||currentTemp.ino!==startIno||currentTemp.size!==position){
+      tempReplaced=true;
+      throw new Error("The temporary audio file was changed during export.");
+    }
+    await file.close();
+    signal.throwIfAborted();
+    await rename(temp,request.path);completed=true;
     return{version:1,title:request.title,engine:request.engine,voices:[...new Set(request.cues.map((c)=>c.voice))],generatedAt:new Date().toISOString(),passages:request.cues.length,seconds:(position-44)/(RATE*2),sampleRate:RATE,chapters};
-  }finally{await file.close().catch(()=>undefined);if(!completed)await rm(temp,{force:true}).catch(()=>undefined);}
+  }finally{
+    await file.close().catch(()=>undefined);
+    if(!completed&&!tempReplaced&&(startLocation===null||realLocation(temp)===startLocation)){
+      const now=await lstat(temp).catch(()=>null);
+      if(now&&!now.isSymbolicLink()&&now.dev===startDev&&now.ino===startIno)await rm(temp,{force:true}).catch(()=>undefined);
+    }
+  }
 }

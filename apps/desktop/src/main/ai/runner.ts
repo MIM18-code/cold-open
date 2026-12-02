@@ -21,6 +21,7 @@ export interface RunnerDeps {
   keys: KeyStore;
   fetch: FetchLike;
   chatgpt?: DirectProvider;
+  onStatusChange?: () => void;
 }
 
 /**
@@ -126,7 +127,11 @@ export class AiRunner {
     const timer = setTimeout(() => timeout.abort(), LIST_TIMEOUT_MS);
     const entry: ModelListCache = { key, until: 0, ids: [] };
     entry.pending = listModels(provider, { ollamaEndpoint: "", apiKey }, this.deps.fetch, timeout.signal).then(
-      (models) => this.remember(provider, key, models.map((m) => m.id)),
+      (models) => {
+        const ids = models.map((m) => m.id);
+        if (this.lists.get(provider) === entry) this.remember(provider, key, ids);
+        return ids;
+      },
       () => {
         entry.until = Date.now() + LIST_RETRY_MS;
         entry.pending = undefined;
@@ -141,15 +146,20 @@ export class AiRunner {
     return newestModel(provider, tier, ids.filter((id) => !this.refused.has(`${provider}\0${id}`)));
   }
 
+  private cachedAutomatic(provider: KeyedProvider): Record<AiTier, string> | undefined {
+    const cached = this.lists.get(provider);
+    if (!cached || Date.now() >= cached.until || !cached.ids.length) return undefined;
+    return { fast: this.pick(provider, "fast", cached.ids), smart: this.pick(provider, "smart", cached.ids) };
+  }
+
   /** The newest model in the tier's line that the key lists, else the built-in. Without a key, the built-in. */
-  private async automatic(provider: KeyedProvider, tier: AiTier, signal: AbortSignal): Promise<string> {
-    const apiKey = this.deps.keys.get(provider);
+  private async automatic(provider: KeyedProvider, tier: AiTier, signal: AbortSignal, apiKey = this.deps.keys.get(provider)): Promise<string> {
     if (!apiKey) return DEFAULT_MODELS[provider][tier];
     return this.pick(provider, tier, await this.listed(provider, apiKey, signal));
   }
 
   /** The model a request will use: the one chosen in Settings, else the automatic pick for the tier. */
-  async model(provider: ProviderId, tier: AiTier, signal: AbortSignal): Promise<string> {
+  async model(provider: ProviderId, tier: AiTier, signal: AbortSignal, apiKey?: string): Promise<string> {
     const chosen = this.chosenModel(provider);
     if (provider === "chatgpt") {
       const models = await this.direct().models(signal);
@@ -159,7 +169,7 @@ export class AiRunner {
       return model;
     }
     if (chosen) return chosen;
-    if (provider !== "ollama") return this.automatic(provider, tier, signal);
+    if (provider !== "ollama") return this.automatic(provider, tier, signal, apiKey ?? this.deps.keys.get(provider));
     const picked = pickOllamaModel(await this.installedOllama(signal));
     if (!picked) throw new AiError("not-configured", "Ollama has no models installed. Choose Tools > Set up AI… to download one, or choose another provider.");
     return picked;
@@ -197,9 +207,10 @@ export class AiRunner {
     this.active.set(key, controller);
     try {
       const tier = request.tier === "smart" ? "smart" : "fast";
-      const builtin = isKeyedProvider(provider) && !this.chosenModel(provider) ? DEFAULT_MODELS[provider][tier] : undefined;
-      const model = await this.model(provider, tier, controller.signal);
+      // Read the key once so a key replaced while the model list loads cannot pair one key's pick with the other key.
       const apiKey = this.keyFor(provider);
+      const builtin = isKeyedProvider(provider) && !this.chosenModel(provider) ? DEFAULT_MODELS[provider][tier] : undefined;
+      const model = await this.model(provider, tier, controller.signal, apiKey);
       let system = request.system;
       if (request.backlot) system += await this.backlotSection();
       if (controller.signal.aborted) throw new AiError("cancelled", "Cancelled.");
@@ -246,13 +257,16 @@ export class AiRunner {
     // A newer automatic pick can reject a parameter older models accept. Before any text reaches the writer, send
     // once more with the built-in model. If that works the pick was the problem, so stop picking it; if it fails
     // too, the request was.
+    let answeredModel = chat.model;
     const orFallback = async <T>(send: (model: string) => Promise<T>): Promise<T> => {
       try {
         return await send(chat.model);
       } catch (error) {
         if (!fallback || sent || controller.signal.aborted || !refusedRequest(error)) throw error;
         const answer = await send(fallback);
+        answeredModel = fallback;
         this.refused.add(`${provider}\0${chat.model}`);
+        this.deps.onStatusChange?.();
         return answer;
       }
     };
@@ -264,13 +278,13 @@ export class AiRunner {
           ? await direct.turn!(chat, controller.signal)
           : await orFallback((model) => toolChat(provider as HttpProvider, { ...chat, model }, config, this.deps.fetch, controller.signal));
         if (controller.signal.aborted) throw new AiError("cancelled", "Cancelled.");
-        emit({ id, type: "done", ...turn });
+        emit({ id, type: "done", ...turn, model: answeredModel });
         return;
       }
       const text = provider === "chatgpt"
         ? await this.direct().stream(chat, controller.signal)
         : await orFallback((model) => streamChat(provider as HttpProvider, { ...chat, model }, config, this.deps.fetch, controller.signal, onDelta));
-      emit({ id, type: "done", text });
+      emit({ id, type: "done", text, model: answeredModel });
     } catch (error) {
       const failure = error instanceof AiError ? error : new AiError("failed", error instanceof Error ? error.message : String(error));
       emit({ id, type: "error", message: failure.message, code: failure.code });
@@ -319,7 +333,8 @@ export class AiRunner {
       if (provider === "chatgpt") return { provider, ready: chatgpt.signedIn && !!chatgpt.planUsageGranted && !chatgpt.paused, note: chatgpt.note };
       if (provider === "ollama") return { provider, ready: local ? local.running && local.model : true };
       const keySet = this.deps.keys.has(provider);
-      return { provider, ready: keySet, keySet, ...(keySet ? {} : { note: "Add an API key." }) };
+      const automatic = keySet ? this.cachedAutomatic(provider) : undefined;
+      return { provider, ready: keySet, keySet, ...(automatic ? { automatic } : {}), ...(keySet ? {} : { note: "Add an API key." }) };
     });
     return { encryption: this.deps.keys.encryption, providers, chatgpt, active: { provider: selected, model: this.chosenModel(selected) ?? "", contextChars: CONTEXT_CHARS[selected] } };
   }
@@ -336,7 +351,8 @@ export class AiRunner {
       const listed = await listModels(provider, { ollamaEndpoint: this.endpoint(), ...(apiKey ? { apiKey } : {}) }, this.deps.fetch, controller.signal);
       const names = listed.map((m) => m.id);
       if (isKeyedProvider(provider) && apiKey) {
-        this.remember(provider, digest(apiKey), names);
+        const current = this.deps.keys.get(provider);
+        if (current && digest(current) === digest(apiKey)) this.remember(provider, digest(apiKey), names);
         return { models: names, automatic: { fast: this.pick(provider, "fast", names), smart: this.pick(provider, "smart", names) } };
       }
       return { models: names, ...(provider === "ollama" ? { suggested: pickOllamaModel(listed.map((m) => ({ name: m.id, ...(m.size ? { size: m.size } : {}) }))) ?? undefined } : {}) };
@@ -369,11 +385,15 @@ export class AiRunner {
   setKey(provider: string, key: string): void {
     if (!isKeyedProvider(provider)) throw new Error("That provider does not use a key.");
     this.deps.keys.set(provider, key);
+    this.lists.delete(provider);
+    this.deps.onStatusChange?.();
   }
 
   clearKey(provider: string): void {
     if (!isKeyedProvider(provider)) throw new Error("That provider does not use a key.");
     this.deps.keys.clear(provider);
+    this.lists.delete(provider);
+    this.deps.onStatusChange?.();
   }
 }
 

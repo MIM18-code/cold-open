@@ -33,6 +33,13 @@ interface Profile {
   email?: string;
   tokens?: Tokens;
   paused?: boolean;
+  /**
+   * OpenAI may hold a refresh token this app doesn't: a renewal rotated it and the app then discarded it (a plan or
+   * identity change ended the session), or a renewal was sent and its answer never arrived. Nothing here can revoke
+   * that token, so the next sign-out can't confirm. Saved, so a restart doesn't forget it; a new sign-in keeps it,
+   * since the stranded token is still live. Cleared by sign-out, which reports it.
+   */
+  strandedToken?: boolean;
 }
 interface SavedState {
   hostId: string;
@@ -44,6 +51,8 @@ interface SavedState {
    */
   retry?: string;
 }
+
+const STRANDED_NOTE = "ChatGPT may still hold a sign-in token Cold Open could not revoke. Disconnect Cold Open in ChatGPT Settings, then Continue with ChatGPT to connect again.";
 
 /** This file is separate from renderer-readable settings and document data. */
 export class ChatgptStore {
@@ -220,6 +229,7 @@ export class ChatgptOAuth {
         profiles: saved.profiles.map((p, index) => ({ id: p.id, label: `Connection ${index + 1}${p.email ? ` (${p.email})` : ""}` })),
         note: this.note ?? (profile?.paused ? "ChatGPT plan requests are paused. Check usage, then resume in Settings > AI."
           : signedIn && !planUsageGranted ? "ChatGPT plan usage is not enabled. Enable it to send requests."
+          : !signedIn && profile?.strandedToken ? STRANDED_NOTE
           : !signedIn ? "Continue with ChatGPT to connect an eligible plan." : undefined),
       };
     } catch (error) {
@@ -370,6 +380,8 @@ export class ChatgptOAuth {
   }
 
   /** The account a request was sent for, by id, or the active one. A response can arrive after a switch. */
+  /** Marked on the saved account with this id: a sign-in may have replaced the object a renewal started with. */
+  private strand(id: string): void { const profile = this.profile(id); if (profile) { profile.strandedToken = true; this.save(); } }
   private profile(id?: string): Profile | undefined { return id ? this.saved().profiles.find((p) => p.id === id) : this.active(); }
 
   pause(profileId?: string): void { const profile = this.profile(profileId); if (profile) { profile.paused = true; this.save(); } }
@@ -409,7 +421,7 @@ export class ChatgptOAuth {
   invalidate(profile = this.active()): void {
     if (profile) { delete profile.tokens; this.save(); }
     if (profile && profile !== this.active()) return;
-    this.note = "ChatGPT credentials expired or were revoked. Continue with ChatGPT to sign in again.";
+    this.note = profile?.strandedToken ? STRANDED_NOTE : "ChatGPT credentials expired or were revoked. Continue with ChatGPT to sign in again.";
     this.endRequests();
   }
 
@@ -445,15 +457,19 @@ export class ChatgptOAuth {
   }
 
   private async refresh(profile: Profile, signal: AbortSignal): Promise<string> {
+    let sent = false, answered = false, rotated = false;
     try {
       const previous = profile.tokens!;
       const metadata = await this.metadata(signal);
+      sent = true;
       const response = await request(this.deps.fetch, metadata.token_endpoint, {
         method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ grant_type: "refresh_token", client_id: profile.clientId,
           refresh_token: previous.refresh!, resource: RESOURCE }).toString(),
       }, signal);
       if (!response.ok) {
+        // The token endpoint's own refusal rotates nothing. A 5xx may come from a gateway after OpenAI already rotated.
+        answered = response.status < 500;
         const data = await boundedJson(response, signal);
         signal.throwIfAborted();
         const code = diagnosticCode(data.error);
@@ -476,7 +492,10 @@ export class ChatgptOAuth {
       const pending = typeof data.id_token === "string";
       profile.tokens = pending ? { ...tokens, unverified: true } : tokens;
       this.save();
+      rotated = true;
       if (!tokens.access || !tokens.scopes.includes(DIRECT_SCOPE)) {
+        // Recorded before invalidating, which ends this renewal's signal.
+        this.strand(profile.id);
         this.invalidate(profile);
         throw new AiError("unauthorized", "ChatGPT plan permission changed. Sign in again.");
       }
@@ -493,7 +512,12 @@ export class ChatgptOAuth {
       }
       return tokens.access;
     } catch (error) {
-      if (!signal.aborted && error instanceof AiError && error.code === "unauthorized") this.invalidate(profile);
+      // Sent, but no refusal and no saved answer: OpenAI may have rotated the refresh token, and the new one is lost.
+      if (sent && !answered && !rotated) this.strand(profile.id);
+      if (!signal.aborted && error instanceof AiError && error.code === "unauthorized") {
+        if (rotated) this.strand(profile.id);
+        this.invalidate(profile);
+      }
       throw connectionError(signal, error);
     }
   }
@@ -523,13 +547,15 @@ export class ChatgptOAuth {
     // before requests are ended, so sign-out revokes the newest token rather than one OpenAI already replaced.
     // A renewal that failed without an answer may still have rotated the token server-side; its replacement can't be
     // revoked from here, so revocation is reported as unconfirmed whatever happens to the old token.
-    let renewalLost = false;
-    await Promise.all([...this.refreshing.values()].map((promise) => promise.catch((error) => {
-      if (!(error instanceof AiError && error.code === "unauthorized")) renewalLost = true;
+    // Every account's renewal is waited for (ending requests could cut one off after its token rotated), but only a
+    // lost renewal of the account being signed out makes its revocation unconfirmed.
+    const lost = new Set<string>();
+    await Promise.all([...this.refreshing.entries()].map(([id, promise]) => promise.catch((error) => {
+      if (!(error instanceof AiError && error.code === "unauthorized")) lost.add(id);
     })));
     this.endRequests();
     const profile = this.active(), tokens = profile?.tokens;
-    let confirmed = !renewalLost;
+    let confirmed = !(profile && (lost.has(profile.id) || profile.strandedToken));
     try {
       const grants = tokens ? [
         { token: tokens.refresh, hint: "refresh_token" },
@@ -558,7 +584,7 @@ export class ChatgptOAuth {
     } catch { confirmed = false; }
     finally {
       this.note = confirmed ? undefined : "Signed out on this Mac. Remote revocation was not confirmed; disconnect Cold Open in ChatGPT Settings.";
-      if (profile) { delete profile.tokens; profile.paused = false; this.renewedAfter401.delete(profile.id); this.save(); }
+      if (profile) { delete profile.tokens; profile.paused = false; this.renewedAfter401.delete(profile.id); delete profile.strandedToken; this.save(); }
     }
   }
 

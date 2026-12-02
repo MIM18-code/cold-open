@@ -70,9 +70,10 @@ test("a start that answers after the give-up timer and a second press does not s
   assert.equal(render().phase, "idle");
   void render().start();
   await flush();
-  assert.equal(hook.recognizer.starts.length, 2);
+  assert.equal(hook.recognizer.starts.length, 1, "the second take waits for the first start to answer");
   hook.recognizer.starts[0]();
   await flush();
+  assert.equal(hook.recognizer.starts.length, 2);
   assert.equal(render().phase, "starting", "the first start's answer belongs to a take that was given up");
   hook.recognizer.starts[1]();
   await flush();
@@ -149,13 +150,93 @@ test("a start that answers after its screen closed does not stop the recognizer 
   render(1);
   void render(1).start();
   await flush();
-  assert.equal(hook.recognizer.starts.length, 2);
+  assert.equal(hook.recognizer.starts.length, 1, "the new screen's take waits for the old start to answer");
   const before = hook.recognizer.calls.length;
   hook.recognizer.starts[0]();
   await flush();
-  assert.deepEqual(hook.recognizer.calls.slice(before), [], "the closed screen leaves the new take alone");
+  assert.deepEqual(hook.recognizer.calls.slice(before), ["start"], "the closed screen leaves the new take alone");
   hook.recognizer.starts[1]();
   await flush();
   assert.equal(render(1).phase, "listening");
   hook.unmount(1);
+});
+
+test("a tapped start the recognizer never answers goes back to Dictate instead of staying on Starting", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  fresh();
+  // The Capture screen's button is a tap and is off while starting, so nothing but the hook can end this.
+  void render().toggle();
+  await flush();
+  assert.equal(render().phase, "starting");
+  t.mock.timers.tick(15000);
+  assert.equal(render().phase, "idle");
+  assert.ok(hook.recognizer.calls.includes("cancel"));
+  assert.match(render().error, /didn’t start/);
+  // The abandoned start answering late is stopped and changes nothing on screen.
+  const before = hook.recognizer.calls.length;
+  hook.recognizer.starts[0]();
+  await flush();
+  assert.equal(render().phase, "idle");
+  assert.deepEqual(hook.recognizer.calls.slice(before), ["finish"]);
+  hook.unmount();
+});
+
+test("a timed-out start that later fails as cancelled keeps the plain message", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  fresh();
+  void render().toggle();
+  await flush();
+  t.mock.timers.tick(15000);
+  assert.match(render().error, /didn’t start/);
+  // The native start, superseded while the audio session activated, now refuses instead of starting late.
+  hook.recognizer.startFails[0](new Error("Dictation was cancelled before it started."));
+  await flush();
+  assert.equal(render().phase, "idle");
+  assert.match(render().error, /didn’t start/);
+  hook.unmount();
+});
+
+test("a retry after a timed-out start starts the recognizer though the old start never answers", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  fresh();
+  void render().toggle();
+  await flush();
+  t.mock.timers.tick(15000);
+  assert.equal(render().phase, "idle");
+  // The old start is still pending and may never answer; the limit gave it up, so the retry doesn't wait for it.
+  void render().toggle();
+  await flush();
+  assert.equal(hook.recognizer.starts.length, 2, "the retry starts the recognizer");
+  hook.recognizer.starts[1]();
+  await flush();
+  assert.equal(render().phase, "listening");
+  // The old start answering at last leaves the new take alone.
+  const before = hook.recognizer.calls.length;
+  hook.recognizer.starts[0]();
+  await flush();
+  assert.deepEqual(hook.recognizer.calls.slice(before), []);
+  assert.equal(render().phase, "listening");
+  hook.unmount();
+});
+
+test("a take pressed while a given-up start is still within its limit waits for that start to answer", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  fresh();
+  void render().start();
+  await flush();
+  // Released while starting: Finishing gives up after 5 seconds, before the 15-second start limit.
+  render().finish();
+  t.mock.timers.tick(5000);
+  assert.equal(render().phase, "idle");
+  void render().start();
+  await flush();
+  assert.equal(hook.recognizer.starts.length, 1, "the new take does not start alongside the pending one");
+  const before = hook.recognizer.calls.length;
+  hook.recognizer.starts[0]();
+  await flush();
+  assert.deepEqual(hook.recognizer.calls.slice(before), ["start"], "the new take starts once the old start answered");
+  hook.recognizer.starts[1]();
+  await flush();
+  assert.equal(render().phase, "listening");
+  hook.unmount();
 });

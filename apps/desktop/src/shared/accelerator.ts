@@ -41,3 +41,17 @@ export function matchesKey(press: KeyPress, accelerator: string, mac: boolean): 
   const physical = press.code.replace(/^(Key|Digit|Numpad)/, "").toLowerCase();
   return physical === key || CODE_NAMES[physical] === key;
 }
+
+const MAC_MODS: Record<string, string> = {
+  CmdOrCtrl: "⌘", CommandOrControl: "⌘", Command: "⌘", Cmd: "⌘", Shift: "⇧", Alt: "⌥", Option: "⌥", Ctrl: "⌃", Control: "⌃",
+};
+
+/** Format an Electron accelerator string for display ("CmdOrCtrl+Shift+M" -> "⌘⇧M" on Mac, "Ctrl+Shift+M" elsewhere). */
+export function formatAccelerator(accelerator: string, mac: boolean): string {
+  const parts = accelerator.split("+");
+  let key = parts.pop()!;
+  // "CmdOrCtrl++" names the plus key: the split leaves an empty string before it.
+  if (key === "" && parts.at(-1) === "") { parts.pop(); key = "+"; }
+  if (!mac) return [...parts.map((part) => part.replace(/^(CmdOrCtrl|CommandOrControl|Command|Cmd)$/, "Ctrl").replace(/^Option$/, "Alt")), key].join("+");
+  return parts.map((part) => MAC_MODS[part] ?? part).join("") + key;
+}

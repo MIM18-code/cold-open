@@ -244,11 +244,21 @@ export async function save(target: App = app): Promise<boolean> {
         buttons: ["Keep my draft", "Reload disk version"], defaultId: 0, cancelId: 0,
       });
       if (yes !== 1 || target.session !== session) return false;
-      const file = await desktop.invoke<OpenedFile>(CHANNELS.readFile, session.path!);
+      // The draft can still change while the disk file is read: typing, Undo, a production setting such as Revision
+      // Mode, a co-writer. Reloading then would drop that change unasked, so any change at all keeps the draft. So
+      // does a Save As meanwhile: the draft now belongs to another file, and the one being read is no longer its own.
+      const { version, path, format } = session;
+      const file = await desktop.invoke<OpenedFile>(CHANNELS.readFile, path!);
       // The writer may have moved to another script while the file was read, or its baseline restored.
       if (target.session !== session) return false;
       const reloaded = await restoredSessionFromFile(file);
-      if (target.session !== session) return false;
+      target.flushPending();
+      if (target.session !== session || session.version !== version || session.path !== path || session.format !== format) {
+        reloaded.destroy();
+        reloaded.doc.ydoc.destroy();
+        if (target.session === session) target.toast("Kept your draft, because it changed while the disk version was being read.", "info");
+        return false;
+      }
       target.setSession(reloaded);
       return true;
     }
@@ -315,6 +325,10 @@ async function exportSex(): Promise<void> {
   app.toast(`Exported ${path.split("/").pop()}`, "success");
 }
 
+/** Close requests this window has started, and whether one is being handled now. */
+let closesStarted = 0, closing = false;
+/** Scripts whose last close was kept open by an edit made after the writer answered; the next close asks even if that edit was saved. */
+const askOnNextClose = new WeakSet<DocumentSession>();
 /**
  * Ask to save unsaved changes. Resolves true when it is fine to discard the document. `answered` runs as soon as
  * the writer has answered (or there was nothing to ask), before any save starts.
@@ -323,18 +337,27 @@ export async function confirmDiscard(action = "closing", answered?: () => void):
   // A pending draft makes the document dirty, so closing asks instead of dropping it.
   app.flushPending();
   const session = app.session;
-  if (!session.dirty) { answered?.(); return true; }
+  if (!session.dirty && !askOnNextClose.has(session)) { answered?.(); return true; }
   const choice = await messageBox({
     type: "warning",
     message: `Save changes to "${session.name}" before ${action}?`,
-    detail: "Your changes are lost if you don't save them.",
+    // Asked again after a late edit kept the last close open (E25): that edit may already be saved.
+    detail: session.dirty ? "Your changes are lost if you don't save them." : "You typed while it was closing. That edit is saved.",
     buttons: ["Save", "Don't Save", "Cancel"],
     defaultId: 0,
     cancelId: 2,
   });
   answered?.();
   if (choice === 2) return false;
-  if (choice === 0) return (await save()) && !app.session.dirty;
+  if (choice === 0) {
+    // A Save that fails, is cancelled, or leaves the script dirty (typing while it wrote) keeps the window open, so
+    // the next close still asks, even if autosave saves that typing first.
+    const saved = (await save()) && !app.session.dirty;
+    if (saved) askOnNextClose.delete(session);
+    else askOnNextClose.add(session);
+    return saved;
+  }
+  askOnNextClose.delete(session);
   return true;
 }
 
@@ -554,14 +577,16 @@ const feature: Feature = {
     { id: "file.revert", label: "Revert to Saved", menu: "File", group: "save",
       enabled: (a) => !!a.session.path && a.session.dirty,
       run: async (a) => {
-        const waitingIn = a.session, path = waitingIn.path!;
+        const waitingIn = a.session, path = waitingIn.path!, closes = closesStarted;
+        // The writer may have moved to another script while the file was read, or its baseline restored. A close
+        // that started meanwhile asked about this draft, and its answer (Save, say) is the one that stands.
+        const stale = () => a.session !== waitingIn || closing || closesStarted !== closes;
         const choice = await messageBox({ message: `Revert "${waitingIn.name}" to the saved version?`, detail: "Your unsaved changes will be lost.", buttons: ["Revert", "Cancel"], cancelId: 1 });
-        if (choice !== 0 || a.session !== waitingIn) return;
+        if (choice !== 0 || stale()) return;
         const file = await desktop.invoke<OpenedFile>(CHANNELS.readFile, path);
-        // The writer may have moved to another script while the file was read, or its baseline restored.
-        if (a.session !== waitingIn) return;
+        if (stale()) return;
         const session = await restoredSessionFromFile(file);
-        if (a.session !== waitingIn) return;
+        if (stale()) return;
         a.setSession(session);
         await restoreAfterOpen(session);
       } },
@@ -620,6 +645,7 @@ const feature: Feature = {
         watched = session;
         session.doc.ydoc.on("update", onUpdate);
       };
+      closesStarted++; closing = true;
       try {
         let allowed = false;
         try {
@@ -631,11 +657,22 @@ const feature: Feature = {
         // Reload disk version, chosen during Save, replaces the session on purpose; its replacement is what closes.
         const approved = a.session;
         if (watched !== approved) { edited = false; watch(approved); }
+        // Any change from here on (a production setting such as Revision Mode, too) would go with the window.
+        const settled = approved.version;
         await clearBackup(approved).catch(() => undefined);
         a.flushPending();
         // An Open that landed during the cleanup put another script in this window.
-        if (edited || a.session !== approved) { await desktop.invoke("shell:close-cancelled"); return; }
-      } finally { (watched as DocumentSession | null)?.doc.ydoc.off("update", onUpdate); }
+        const changed = edited || approved.version !== settled;
+        if (changed || a.session !== approved) {
+          // The writer saw the window stay open; ask on the next close even if autosave saves the change first.
+          if (changed) askOnNextClose.add(approved);
+          await desktop.invoke("shell:close-cancelled");
+          return;
+        }
+      } finally {
+        closing = false;
+        (watched as DocumentSession | null)?.doc.ydoc.off("update", onUpdate);
+      }
       await desktop.invoke(CHANNELS.closeAllowed);
     });
     if (!isDesktop) {

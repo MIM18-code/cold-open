@@ -50,8 +50,9 @@ export function printedTagPlacements(paragraph: Paragraph): { number: string; te
     const placements: { number: string; text: string }[] = [];
     let last: { number: string; text: string } | undefined;
     for (const run of paragraph.runs) {
+        if (run.note || !run.text) continue;
         const number = run.fdx?.TagNumber;
-        if (!number || run.note || !run.text) {
+        if (!number) {
             last = undefined;
             continue;
         }

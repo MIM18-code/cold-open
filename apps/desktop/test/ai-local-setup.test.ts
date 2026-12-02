@@ -17,7 +17,7 @@ function fakeOllama(t: TestContext) {
   const folder = join(userData, "local-ai", "ollama-0.40.13");
   mkdirSync(folder, { recursive: true });
   const pidFile = join(userData, "pid");
-  writeFileSync(join(folder, "ollama"), `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep 30\n`);
+  writeFileSync(join(folder, "ollama"), `#!/bin/sh\nif [ "$1" = --version ]; then echo "Warning: client version is 0.40.13" >&2; exit 0; fi\necho $$ > "${pidFile}"\nexec sleep 30\n`);
   chmodSync(join(folder, "ollama"), 0o755);
   const runtime = new LocalRuntime(userData);
   t.after(() => runtime.stop());

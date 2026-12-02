@@ -224,3 +224,28 @@ test("an unready cloud provider keeps its own message; only the local model open
   await assert.rejects(local.done, (e: any) => e.setupRequired);
   assert.equal(starts, 1, "the local model is checked before any text is sent");
 });
+
+test("after a fallback from a newer model, both tool and streamed chat notes name the model that answered", async (t) => {
+  for (const wholeScript of [true, false]) {
+    const h = harness();
+    t.after(h.dispose);
+    const settings = { "ai.assistant.wholeScript": wholeScript } as Record<string, unknown>;
+    (h as any).chat.app.setting = (key: string, fallback: unknown) => (key in settings ? settings[key] : fallback);
+    handle = (channel, ...args) => {
+      if (channel === AI_CHANNELS.status) return { active: { provider: "openai", contextChars: 300_000 }, providers: [{ provider: "openai", ready: true, keySet: true }] };
+      if (channel === AI_CHANNELS.start) {
+        const req = args[0] as AiRequest;
+        if (wholeScript && req.messages.length === 1) {
+          queueMicrotask(() => emit({ id: req.id, type: "done", text: "", model: "gpt-6.2-sol", toolCalls: [{ id: "t1", name: "list_scenes", arguments: {} }] }));
+          return { id: req.id, provider: "openai", model: "gpt-6.3-sol" };
+        }
+        queueMicrotask(() => emit({ id: req.id, type: "done", text: "Answered.", model: "gpt-6.2-sol" }));
+        return { id: req.id, provider: "openai", model: "gpt-6.3-sol" };
+      }
+    };
+    await h.chat.send("Who is in scene 1?");
+    const note = h.chat.messages.at(-1)?.note ?? "";
+    assert.match(note, /^gpt-6\.2-sol · /, `wholeScript=${wholeScript}: got "${note}"`);
+    assert.doesNotMatch(note, /gpt-6\.3-sol/, `wholeScript=${wholeScript}: got "${note}"`);
+  }
+});

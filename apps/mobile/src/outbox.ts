@@ -64,6 +64,15 @@ export async function sendPending(pair: Pairing, items: Take[], signal: AbortSig
     }
   }
 }
+/**
+ * Ask the Mac to forget this remembered iPhone, for Disconnect. Best effort: a Mac that is out of reach, or an older
+ * one that doesn't know the request, leaves its entry for the writer to revoke there.
+ */
+export async function forgetOnMac(pair: Pairing, signal: AbortSignal): Promise<boolean> {
+  if (!pair.remembered || !pair.deviceId) return false;
+  try { return (await request(pair, "/api/device", signal, undefined, undefined, undefined, { forget: true, deviceId: pair.deviceId }))?.forgotten === true; }
+  catch { return false; }
+}
 export async function deviceStatus(pair: Pairing, signal: AbortSignal, name?: string) {
   if (!pair.remembered) return { open: true };
   return request(pair, "/api/device", signal, undefined, name);
@@ -85,12 +94,12 @@ function linkClient(pair: Pairing): LinkClient {
   }));
   return client;
 }
-async function request(pair: Pairing, path: string, signal: AbortSignal, item?: Take, name?: string, hash?: Sha256) {
+async function request(pair: Pairing, path: string, signal: AbortSignal, item?: Take, name?: string, hash?: Sha256, other?: object) {
   if (Date.now() >= pair.expiresAt) throw new DeliveryError(410, "Pairing expired");
   // A pairing from before Wi-Fi links were encrypted never puts its token on the network again.
   if (pair.legacy) throw new DeliveryError(426, PAIR_AGAIN);
   const body = item ? { ...inboxBody(item), ...(item.kind.startsWith("scene-") ? { v: 2, sig: await signTake(pair.token, pair.deviceId ?? "", pair.scriptId ?? "", item, hash) } : {}) }
-    : name ? { name } : undefined;
+    : name ? { name } : other;
   if (pair.link) {
     // Wi-Fi: the request and the answer are sealed. The token is a key here and is never sent.
     const reply = await linkClient(pair).call(body ? "POST" : "GET", path, body, signal).catch(e => {

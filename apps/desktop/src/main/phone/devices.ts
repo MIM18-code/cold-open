@@ -119,10 +119,13 @@ export class PhoneDevices {
       }
     });
   }
-  revoke(id: string) {
+  /** Whether this call revoked the iPhone: false when it was already revoked or isn't on file. */
+  revoke(id: string): Promise<boolean> {
     return this.serial(async () => {
       const device = this.state.devices.find(d => d.id === id);
-      if (device) { device.revoked = true; this.pruneRevoked(); await this.save(); }
+      if (!device || device.revoked) return false;
+      device.revoked = true; this.pruneRevoked(); await this.save();
+      return true;
     });
   }
   /**

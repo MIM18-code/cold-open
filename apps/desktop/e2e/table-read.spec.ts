@@ -470,11 +470,80 @@ test("an FDX keeps the table read beside the script and restores it on reopen", 
     await runCommand(second.page, "tableRead.open");
     await expect(second.page.getByLabel("Voice for MAYA", { exact: true })).toHaveValue("fixture");
     await expect(second.page.getByRole("dialog")).toHaveCount(0);
+    // This profile has no record of the choice (a new page origin or profile), but the file beside the script matched
+    // exactly when the script opened, so it counts as the choice: a save updates it without asking again.
+    await second.electronApp.evaluate(() => {
+      const g = globalThis as any, scripted = g.e2eMessageBox;
+      g.asked = 0;
+      g.e2eMessageBox = (options: any) => (/Where should the table read live/.test(options.message) && g.asked++, scripted(options));
+    });
+    const before = readFileSync(sidecar, "utf8");
+    await second.page.evaluate(() => (window as any).__app.session.edit(() => (window as any).__app.session.doc.insertText("d", 0, "Yes. ")));
+    await runCommand(second.page, "file.save");
+    await expect.poll(() => readFileSync(fdx, "utf8").includes("Yes. The door was open.")).toBe(true);
+    // The file was rewritten for the edited script, not just left in place.
+    await expect.poll(() => readFileSync(sidecar, "utf8") !== before).toBe(true);
+    expect(JSON.parse(readFileSync(sidecar, "utf8")).cast.characters.find((row: any) => row.name === "MAYA").voices.system).toBe("fixture");
+    expect(await second.electronApp.evaluate(() => (globalThis as any).asked)).toBe(0);
+    expect(await second.page.evaluate(() => localStorage.getItem(`tableRead.sidecar.mode:${(window as any).__app.session.path}`))).toBe("sidecar");
     await second.page.evaluate(() => (window as any).__app.session.setReadOnly(true));
-    await expect(second.page.getByRole("button", { name: "Save table-read file next to this script", exact: true })).toBeDisabled();
+    await expect(second.page.getByRole("button", { name: "Update table-read file", exact: true })).toBeDisabled();
     await expect(second.page.getByRole("button", { name: "Import bundle…", exact: true })).toBeDisabled();
   } finally {
     await close(second.electronApp, second.page);
+  }
+
+  // A different draft beside the same table-read file: it doesn't match, so it isn't taken as the choice, and a save
+  // leaves it exactly as it was, even in a profile that chose to keep a table-read file for this path before.
+  writeFileSync(fdx, writeFdx({ titlePage: [], paragraphs: [
+    { id: "s2", type: "sceneHeading" as const, sceneId: "s2", runs: [{ text: "EXT. HARBOR - DAY" }] },
+    { id: "o", type: "character" as const, runs: [{ text: "OTTO" }] },
+    { id: "od", type: "dialogue" as const, runs: [{ text: "Tide's out." }] },
+  ] }));
+  const kept = readFileSync(sidecar, "utf8");
+  for (const chosenBefore of [false, true]) {
+  const third = await launch([fdx]);
+  try {
+    await stubVoices(third.electronApp);
+    await third.page.waitForSelector(".editor-pm");
+    if (chosenBefore) await third.page.evaluate(() => localStorage.setItem(`tableRead.sidecar.mode:${(window as any).__app.session.path}`, "sidecar"));
+    const word = chosenBefore ? "Again. " : "Well. ";
+    const expected = (chosenBefore ? "Again. Well. " : "Well. ") + "Tide's out.";
+    await third.page.evaluate((text) => (window as any).__app.session.edit(() => (window as any).__app.session.doc.insertText("od", 0, text)), word);
+    await runCommand(third.page, "file.save");
+    await expect.poll(() => readFileSync(fdx, "utf8").includes(expected)).toBe(true);
+    // A table-read write would follow the script's; give it time to happen if it were going to.
+    await third.page.waitForTimeout(1000);
+    expect(readFileSync(sidecar, "utf8")).toBe(kept);
+    if (!chosenBefore) expect(await third.page.evaluate(() => localStorage.getItem(`tableRead.sidecar.mode:${(window as any).__app.session.path}`))).toBeNull();
+    if (chosenBefore) {
+      // "Save a copy…" keeps this open script and moves it to a new FDX path: the guard is for the original file,
+      // so a cast file chosen for the copy is written there.
+      const copy = join(dir, "Harbor copy.fdx");
+      await runCommand(third.page, "tableRead.open");
+      await third.page.getByLabel("Voice for OTTO", { exact: true }).selectOption("fixture");
+      await third.electronApp.evaluate(({ dialog }, path) => {
+        dialog.showSaveDialog = (async () => ({ canceled: false, filePath: path })) as any;
+        const g = globalThis as any, scripted = g.e2eMessageBox;
+        g.e2eMessageBox = (options: any) => /changed outside this window/.test(options.message) ? 0 : scripted(options);
+      }, copy);
+      // Someone else changes the original, so Save offers a copy.
+      writeFileSync(fdx, readFileSync(fdx, "utf8").replace("Tide's out.", "Tide's way out."));
+      await runCommand(third.page, "file.save");
+      await expect.poll(() => existsSync(copy)).toBe(true);
+      await expect.poll(() => third.page.evaluate(() => (window as any).__app.session.path)).toBe(copy);
+      await third.page.evaluate((path) => {
+        localStorage.setItem(`tableRead.sidecar.mode:${path}`, "sidecar");
+        const session = (window as any).__app.session;
+        session.edit(() => session.doc.insertText("od", 0, "Copy. "));
+      }, copy);
+      await runCommand(third.page, "file.save");
+      await expect.poll(() => existsSync(copy + ".coldopen-read.json")).toBe(true);
+      expect(readFileSync(sidecar, "utf8")).toBe(kept);
+    }
+  } finally {
+    await close(third.electronApp, third.page);
+  }
   }
 });
 

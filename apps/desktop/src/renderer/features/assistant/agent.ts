@@ -11,6 +11,7 @@ const stepLimit = (proposals: Suggestion[]): AgentAnswer => ({ text: "Stopped af
 
 export interface AgentAnswer {
   text: string;
+  model?: string;
   proposals: Suggestion[];
   note?: string;
   /** What the answer rests on, counted by the app rather than claimed by the model: "Used 2 character lookups; read 1 of 77 scenes". */
@@ -89,16 +90,20 @@ export async function runAgent(options: AgentOptions): Promise<AgentAnswer> {
       used.search_script ? plural(used.search_script, "search", "searches") : "", used.production_data ? "production data" : ""].filter(Boolean);
     return lookups.length ? `Used ${lookups.join(", ")}; ${scenes}` : scenes[0]!.toUpperCase() + scenes.slice(1);
   };
-  const finish = (answer: AgentAnswer): AgentAnswer => ({ ...answer, coverage: coverage() });
+  let answeredModel: string | undefined;
+  const finish = (answer: AgentAnswer): AgentAnswer => ({ ...answer, ...(answeredModel ? { model: answeredModel } : {}), coverage: coverage() });
   const request = async (body: Omit<AiRequest, "id">, delta?: (text: string) => void): Promise<AiTurn> => {
     check(signal);
     const active = run(body, delta);
     const cancel = () => active.cancel();
     signal.addEventListener("abort", cancel, { once: true });
     try {
-      options.onStarted?.(await cancellable(active.started, signal));
+      const started = await cancellable(active.started, signal);
+      answeredModel = started.model;
+      options.onStarted?.(started);
       const turn = await cancellable(active.done, signal);
       check(signal);
+      if (turn.model) answeredModel = turn.model;
       return turn;
     } finally { signal.removeEventListener("abort", cancel); }
   };
@@ -117,7 +122,7 @@ export async function runAgent(options: AgentOptions): Promise<AgentAnswer> {
       if (step === MAX_AGENT_STEPS - 1) return finish(stepLimit(proposals));
       options.onStep?.("Using the trimmed script");
       const answer = await request(options.fallback, options.onDelta);
-      return { text: answer.text, proposals, note: FALLBACK_NOTE };
+      return { text: answer.text, proposals, note: FALLBACK_NOTE, ...(answeredModel ? { model: answeredModel } : {}) };
     }
     if (!turn.toolCalls?.length) {
       const reminder = step >= MAX_AGENT_STEPS - 2 || limited ? undefined

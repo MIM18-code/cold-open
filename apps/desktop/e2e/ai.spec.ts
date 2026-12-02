@@ -639,3 +639,99 @@ test("an answer's table keeps names whole at the panel's default width", async (
   await closeApp(electronApp, page);
   await mock.close();
 });
+
+test("Settings AI Automatic label uses the runner's cached pick on list failure and refreshes when replacing an API key", async () => {
+  const { electronApp, page } = await launch();
+  try {
+    await electronApp.evaluate(({ ipcMain }) => {
+      let currentKey = "key-account-a";
+      let failModels = true;
+      ipcMain.removeHandler("ai:status");
+      ipcMain.handle("ai:status", () => ({
+        encryption: true,
+        providers: [
+          { provider: "ollama", ready: false },
+          { provider: "anthropic", ready: false, keySet: false, note: "Add an API key." },
+          { provider: "google", ready: false, keySet: false, note: "Add an API key." },
+          {
+            provider: "openai",
+            ready: !!currentKey,
+            keySet: !!currentKey,
+            ...(currentKey === "key-account-a" ? { automatic: { fast: "gpt-6.1-luna", smart: "gpt-6.4-sol" } } : {}),
+          },
+          { provider: "chatgpt", ready: false },
+        ],
+        chatgpt: { available: false, signedIn: false, pending: false },
+        active: { provider: "openai", model: "", contextChars: 300_000 },
+      }));
+      ipcMain.removeHandler("ai:models");
+      ipcMain.handle("ai:models", () => {
+        if (failModels) throw new Error("offline");
+        return {
+          models: ["gpt-6.5-sol", "gpt-6.2-luna"],
+          automatic: { fast: "gpt-6.2-luna", smart: "gpt-6.5-sol" },
+        };
+      });
+      ipcMain.removeHandler("ai:set-key");
+      ipcMain.handle("ai:set-key", (_event, _provider, key: string) => {
+        currentKey = key;
+        failModels = false;
+      });
+    });
+    await page.evaluate(() => (window as any).__app.setSetting("ai.provider", "openai"));
+    await page.evaluate(() => (window as any).__app.openModal("workspace.settings"));
+    await page.locator(".workspace-settings nav .list-row", { hasText: "AI" }).click();
+    // Even though ai:models failed, Settings shows the runner's cached pick from ai:status.
+    await expect(page.locator(".ai-settings")).toContainText("Blank means automatic: gpt-6.1-luna for proofreading, gpt-6.4-sol for questions.");
+    // Replacing the API key re-fetches ai:models and updates the Automatic label without reopening Settings.
+    await page.getByLabel("OpenAI (API key) API key").fill("key-account-b");
+    await page.locator(".ai-settings").getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.locator(".ai-settings")).toContainText("Blank means automatic: gpt-6.2-luna for proofreading, gpt-6.5-sol for questions.");
+    // When another window falls back from gpt-6.5-sol to the built-in model (even if ai:models fails), open Settings updates immediately.
+    await electronApp.evaluate(({ BrowserWindow, ipcMain }) => {
+      ipcMain.removeHandler("ai:status");
+      ipcMain.handle("ai:status", () => ({
+        encryption: true,
+        providers: [
+          { provider: "ollama", ready: false },
+          { provider: "anthropic", ready: false, keySet: false, note: "Add an API key." },
+          { provider: "google", ready: false, keySet: false, note: "Add an API key." },
+          { provider: "openai", ready: true, keySet: true, automatic: { fast: "gpt-6.2-luna", smart: "gpt-6.2-sol" } },
+          { provider: "chatgpt", ready: false },
+        ],
+        chatgpt: { available: false, signedIn: false, pending: false },
+        active: { provider: "openai", model: "", contextChars: 300_000 },
+      }));
+      ipcMain.removeHandler("ai:models");
+      ipcMain.handle("ai:models", () => { throw new Error("offline"); });
+      for (const win of BrowserWindow.getAllWindows()) win.webContents.send("ai:status-changed");
+    });
+    await expect(page.locator(".ai-settings")).toContainText("Blank means automatic: gpt-6.2-luna for proofreading, gpt-6.2-sol for questions.");
+    // When another window replaces the API key, open Settings refetches ai:models so both datalist suggestions and the Automatic label update.
+    await electronApp.evaluate(({ BrowserWindow, ipcMain }) => {
+      ipcMain.removeHandler("ai:status");
+      ipcMain.handle("ai:status", () => ({
+        encryption: true,
+        providers: [
+          { provider: "ollama", ready: false },
+          { provider: "anthropic", ready: false, keySet: false, note: "Add an API key." },
+          { provider: "google", ready: false, keySet: false, note: "Add an API key." },
+          { provider: "openai", ready: true, keySet: true },
+          { provider: "chatgpt", ready: false },
+        ],
+        chatgpt: { available: false, signedIn: false, pending: false },
+        active: { provider: "openai", model: "", contextChars: 300_000 },
+      }));
+      ipcMain.removeHandler("ai:models");
+      ipcMain.handle("ai:models", () => ({
+        models: ["gpt-6.6-sol", "gpt-6.3-luna"],
+        automatic: { fast: "gpt-6.3-luna", smart: "gpt-6.6-sol" },
+      }));
+      for (const win of BrowserWindow.getAllWindows()) win.webContents.send("ai:status-changed");
+    });
+    await expect(page.locator(".ai-settings")).toContainText("Blank means automatic: gpt-6.3-luna for proofreading, gpt-6.6-sol for questions.");
+    await expect.poll(() => page.locator("#ai-models option").evaluateAll((els) => els.map((el) => (el as HTMLOptionElement).value))).toEqual(["gpt-6.6-sol", "gpt-6.3-luna"]);
+  } finally {
+    await closeApp(electronApp, page);
+  }
+});

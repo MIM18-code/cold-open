@@ -4,7 +4,7 @@ import { AI_CHANNELS, AI_SETTINGS, type AiMessage, type AiStatus, judgesWholeScr
 import type { App } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { desktop } from "../../core/platform.ts";
-import { AiClientError, runAi, type AiRun } from "./client.ts";
+import { AiClientError, runAiTurn, type AiTurnRun } from "./client.ts";
 import { readStoredCast } from "../table-read/cast-store.ts";
 import { FALLBACK_NOTE, runAgent } from "./agent.ts";
 import type { Suggestion } from "./suggestions.ts";
@@ -36,7 +36,7 @@ export class Chat {
   messages: ChatMessage[] = [];
   busy = false;
   version = 0;
-  private run: AiRun | null = null;
+  private run: AiTurnRun | null = null;
   private controller: AbortController | null = null;
   /** Bumped when the conversation is cleared, so an answer still on its way for the old one is dropped. */
   private generation = 0;
@@ -154,17 +154,19 @@ export class Chat {
         });
         update({ text: answer.text, streaming: false, proposals: answer.proposals,
           toolAnswer: answer.note !== FALLBACK_NOTE,
-          note: [model, ...(answer.note ? [answer.note] : ["Script lookup"]), ...(answer.coverage ? [answer.coverage] : []),
+          note: [answer.model ?? model, ...(answer.note ? [answer.note] : ["Script lookup"]), ...(answer.coverage ? [answer.coverage] : []),
             ...(answer.note === FALLBACK_NOTE ? [contextNote, ...(useBacklot ? ["Backlot data"] : [])] : [])].filter(Boolean).join(" · ") });
       } else {
-        this.run = runAi(fallback, (delta) => update({ text: reply.text + delta }));
+        this.run = runAiTurn(fallback, (delta) => update({ text: reply.text + delta }));
         const active = this.run;
         const started = active.started.then((started) => {
+          model = started.model;
           if (!controller.signal.aborted) update({ note: [started.model, contextNote, ...(useBacklot ? ["Backlot data"] : [])].join(" · ") });
         });
         const [answer] = await Promise.all([active.done, started]);
         if (controller.signal.aborted) throw new AiClientError("cancelled", "Cancelled.");
-        update({ text: answer, streaming: false });
+        update({ text: answer.text, streaming: false,
+          note: [answer.model ?? model, contextNote, ...(useBacklot ? ["Backlot data"] : [])].filter(Boolean).join(" · ") });
       }
     } catch (error) {
       const cancelled = error instanceof AiClientError && error.code === "cancelled";

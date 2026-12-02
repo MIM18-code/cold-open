@@ -31,7 +31,8 @@ export function Status({ pair, status, takes, back, forget, sendToMac, nextBatch
     finally { setSending(false); }
   }
   const disconnect = <Action label="Disconnect and pair again" press={() => Alert.alert("Disconnect from this Mac?",
-        "Your takes stay on this iPhone. Pending takes won’t be sent to a different pairing.", [
+        "Your takes stay on this iPhone. Pending takes won’t be sent to a different pairing." +
+          (pair.remembered ? " If the Mac can be reached, it forgets this iPhone too." : ""), [
           { text: "Cancel", style: "cancel" }, { text: "Disconnect", style: "destructive", onPress: () => {
             forget().catch(() => Alert.alert("Could not remove the pairing."));
           } },

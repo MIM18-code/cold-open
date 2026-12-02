@@ -1,13 +1,12 @@
 // Dictation: turns a recorded take or a pasted transcript into proposed screenplay elements. The work is in
 // src/main/dictation; this file owns the IPC channels, progress events and the microphone permission.
 import { app, dialog, session, systemPreferences } from "electron";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 
 import {
   DICTATION, SETTING_KEYS, type FormatTextRequest, type MicStatus, type ProcessAudioRequest, type ProgressStage, type TakeProgress,
 } from "../../shared/channels/dictation.ts";
 import type { ServiceContext } from "../context.ts";
+import { isAppPage } from "../renderer-url.ts";
 import { chosenHelperProblem } from "../dictation/config.ts";
 import type { DictationRuntime } from "../dictation/runtime.ts";
 
@@ -27,14 +26,17 @@ function allowOwnMicrophone(): void {
 function applyMicrophonePolicy(): void {
   // Same rule as the window: a packaged app always shows its own file, whatever the launching program sets.
   const devUrl = app.isPackaged ? undefined : process.env.SCREENPLAY_DEV_URL;
-  const ownPage = join(import.meta.dirname, "../renderer/index.html");
-  const isOwn = (url: string) => (devUrl ? url.startsWith(devUrl) : url.startsWith(pathToFileURL(ownPage).href));
+  const isOwn = (url: string) => (devUrl ? url.startsWith(devUrl) : isAppPage(url));
   const audioOnly = (types?: readonly string[]) => !types || types.every((type) => type === "audio");
+  // Only the window's own top frame: the same page shown in a subframe gets nothing, as the service bridge requires.
+  const topFrame = (details: { isMainFrame?: boolean }) => details.isMainFrame !== false;
   session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) => {
+    if (!topFrame(details)) return callback(false);
     if (permission === "media") return callback(isOwn(details.requestingUrl) && audioOnly((details as { mediaTypes?: string[] }).mediaTypes));
     callback(OWN_PAGE_PERMISSIONS.has(permission) && isOwn(details.requestingUrl));
   });
   session.defaultSession.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) => {
+    if (!topFrame(details as { isMainFrame?: boolean })) return false;
     const url = (details as { requestingUrl?: string }).requestingUrl ?? requestingOrigin;
     return (permission === "media" || OWN_PAGE_PERMISSIONS.has(permission)) && isOwn(url);
   });

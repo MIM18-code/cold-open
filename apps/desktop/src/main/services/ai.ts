@@ -35,7 +35,8 @@ export function register(ctx: ServiceContext): void {
     fetch: fetchFn, openBrowser: (url) => shell.openExternal(url),
   });
   const runner = new AiRunner({ setting: (key) => ctx.settings.get(key) as never, keys, fetch: fetchFn,
-    chatgpt: new ChatgptDirect(account, fetchFn) });
+    chatgpt: new ChatgptDirect(account, fetchFn),
+    onStatusChange: () => ctx.broadcast(AI_CHANNELS.statusChanged) });
   ctx.onQuit(() => account.stop());
 
   const owner = (event: { sender: { id: number } }) => String(event.sender.id);

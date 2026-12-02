@@ -96,7 +96,7 @@ export function register(ctx: ServiceContext,
     /** Remembered iPhones on this listener that no open script is serving, revoked ones included. */
     const idleRoutes = (host: PhoneHost) => {
         for (const device of devices.all().filter(d => d.address === host.address && !outdatedPhone(d) && !d.hostname === host.sealed))
-            if (!remembered.has(device.id)) host.park(device, devices, guardFor(device.id));
+            if (!remembered.has(device.id)) host.park(device, devices, guardFor(device.id), () => forgetDevice(device.id));
     };
     const errorText = (e: unknown) =>
         (e instanceof Error ? e.message : String(e)).replace(/^(?:[A-Za-z]*Error: )+/, "").trim() || "Something went wrong.";
@@ -144,6 +144,33 @@ export function register(ctx: ServiceContext,
             await folder.start();
             for (const opened of openScripts.values()) await folder.publish(opened.documentId, opened.snapshot);
         } catch (e) { folderScanError = errorText(e); }
+    };
+    /** Close a revoked iPhone's connections and routes, whether or not its script is open. */
+    const closeDevice = async (id: string) => {
+        const device = devices.device(id);
+        const connection = remembered.get(id);
+        remembered.delete(id);
+        syncAwake();
+        try {
+            if (device) for (const host of hosts.values()) host.routes.delete(device.tokenHash);
+            await connection?.server.stop(true);
+            for (const host of hosts.values()) idleRoutes(host);
+            for (const [windowId, session] of sessions) {
+                if (session.deviceId === id) { sessions.delete(windowId); inboxTargets.delete(windowId); }
+            }
+        } finally { syncAwake(); }
+        if (!devices.all().some(d => !d.revoked && !outdatedPhone(d))) connectionError = "";
+        ctx.broadcast("phone:sharing-changed");
+    };
+    /**
+     * The iPhone itself asked to be forgotten (Disconnect on the phone). The revocation is saved before the answer goes
+     * out; the connections close just after, so the answer still reaches the phone.
+     */
+    const forgetDevice = async (id: string) => {
+        // A forget that arrives after Revoke (or a second forget) has nothing left to do. The check is part of the
+        // store's own serialized write, so two at once can't both act.
+        if (!(await devices.revoke(id))) return;
+        setTimeout(() => void closeDevice(id).catch(() => undefined), 300);
     };
     const reportDevice = async (id: string, name?: string) => {
         await devices.seen(id, name);
@@ -344,7 +371,8 @@ export function register(ctx: ServiceContext,
                 const created = await devices.create(documentId, address, tail?.hostname);
                 deviceId = created.device.id;
                 info = server.attach(host, created.device, created.token,
-                    name => reportDevice(deviceId!, name), () => devices.decisions(deviceId!), guardFor(deviceId));
+                    name => reportDevice(deviceId!, name), () => devices.decisions(deviceId!), guardFor(deviceId),
+                    () => forgetDevice(deviceId!));
                 remembered.set(deviceId, { server, windowId: id, publisher: info.publisher });
                 openScripts.set(id, { documentId, snapshot });
                 scriptsChanged();
@@ -493,19 +521,7 @@ export function register(ctx: ServiceContext,
         const device = typeof id === "string" ? devices.device(id) : undefined;
         if (!device || !owns(event.sender, device.scriptId)) throw new Error("Open the paired script before revoking its iPhone.");
         await devices.revoke(device.id);
-        const connection = remembered.get(device.id);
-        remembered.delete(device.id);
-        syncAwake();
-        try {
-            for (const host of hosts.values()) host.routes.delete(device.tokenHash);
-            await connection?.server.stop(true);
-            for (const host of hosts.values()) idleRoutes(host);
-            for (const [windowId, session] of sessions) {
-                if (session.deviceId === device.id) { sessions.delete(windowId); inboxTargets.delete(windowId); }
-            }
-        } finally { syncAwake(); }
-        if (!devices.all().some(d => !d.revoked && !outdatedPhone(d))) connectionError = "";
-        ctx.broadcast("phone:sharing-changed");
+        await closeDevice(device.id);
     });
     ctx.handle("phone:resume", async (event, key: unknown, input: unknown) => {
         await restore;
@@ -534,7 +550,8 @@ export function register(ctx: ServiceContext,
                     ctx.send(window, "phone:inbox-changed");
                 });
                 const { publisher } = server.attach(host, device, undefined,
-                    name => reportDevice(device.id, name), () => devices.decisions(device.id), guardFor(device.id));
+                    name => reportDevice(device.id, name), () => devices.decisions(device.id), guardFor(device.id),
+                    () => forgetDevice(device.id));
                 remembered.set(device.id, { server, windowId: event.sender.id, publisher });
             }
         } finally { syncAwake(); }

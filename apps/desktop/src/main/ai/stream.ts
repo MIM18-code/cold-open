@@ -14,7 +14,7 @@ export const MAX_LINE = 4 * 1024 * 1024;
  */
 export const MAX_STREAM_BYTES = 32 * 1024 * 1024;
 /**
- * The body went past a limit above. The server answered, so this is a bad answer and not a lost connection: for the
+ * The body went past a limit above, or went quiet for STALL_MS. The server answered, so this is a bad answer and not a lost connection: for the
  * local model, a lost connection sends the writer to AI setup and hides the reason.
  */
 export class StreamLimitError extends Error {}
@@ -27,7 +27,8 @@ async function* chunks(body: ReadableStream<Uint8Array>, stallMs: number): Async
   let timer: ReturnType<typeof setTimeout> | undefined;
   let received = 0;
   const stalled = () => new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error(`it sent nothing for ${Math.round(stallMs / 60_000) || 1} minutes`)), stallMs);
+    // A stall is a limit too: the server answered and then went quiet, so it isn't reported as a lost connection.
+    timer = setTimeout(() => reject(new StreamLimitError(`it sent nothing for ${Math.round(stallMs / 60_000) || 1} minutes`)), stallMs);
   });
   try {
     for (;;) {

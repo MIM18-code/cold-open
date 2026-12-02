@@ -239,6 +239,17 @@ async function sealedChecks() {
   }
   console.log('PASS sealed app quits before a helper-program switch can make it run a planted program');
 
+  // --ignore-certificate-errors and --host-rules would let the page (and its co-writing connection) trust or reach a
+  // server it shouldn't. The sealed app must quit with either.
+  for (const flag of ['--ignore-certificate-errors', '--host-rules=MAP * 127.0.0.1']) {
+    const run = start(`switch-${flag.slice(2, 12)}-profile`, [flag]);
+    try {
+      await Promise.race([run.exited, sleep(20000)]);
+      check(run.exit?.code === 1, `The sealed app did not refuse "${flag}": ${run.describe()}`);
+    } finally { if (!run.exit) run.child.kill('SIGKILL'); }
+  }
+  console.log('PASS sealed app quits before --ignore-certificate-errors or --host-rules can reach its page');
+
   // The app refuses the planted script and then starts a signed Ollama from /Applications when the Mac has one. It
   // stops that server when it quits, but a launch this check has to kill cannot, and the server left behind would
   // answer on port 11434 and make the next run skip this check. So any server a launch started is stopped here.

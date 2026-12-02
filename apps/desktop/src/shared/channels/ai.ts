@@ -9,6 +9,8 @@ export const AI_CHANNELS = {
   /** main → renderer: AiEvent for a request. */
   event: "ai:event",
   status: "ai:status",
+  /** main → renderer: the runner's automatic picks or key status changed (refused model fallback or key swap). */
+  statusChanged: "ai:status-changed",
   localSetup: "ai:local-setup",
   startOllama: "ai:start-ollama",
   offerSetup: "ai:offer-setup",
@@ -108,6 +110,8 @@ export interface AiReasoning {
 
 export interface AiTurn {
   text: string;
+  /** The model that produced this turn (may be the built-in fallback when a newer automatic pick refused). */
+  model?: string;
   toolCalls?: AiToolCall[];
   reasoning?: AiReasoning[];
   /** Calls past MAX_TOOL_CALLS, dropped before any ran so the model can ask again next turn. */
@@ -173,6 +177,8 @@ export interface ProviderStatus {
   ready: boolean;
   /** Keyed providers: whether a key is stored. */
   keySet?: boolean;
+  /** Keyed providers: the runner's cached automatic pick for the current key, when one is cached. */
+  automatic?: Record<AiTier, string>;
   /** Why it is not ready, in plain words. */
   note?: string;
 }

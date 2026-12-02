@@ -17,10 +17,10 @@ export const releaseFuses = {
   // On. The app runs only Resources/app.asar, and only while its header matches the hash in Info.plist.
   enableEmbeddedAsarIntegrityValidation: true,
   onlyLoadAppFromAsar: true,
-  // Stays on. The window loads file://…/app.asar/dist/renderer/index.html, and with this fuse off Electron no longer
-  // serves file: URLs from inside app.asar: the page fails with ERR_FILE_NOT_FOUND (tested on Electron 44.2.0 and 44.11.3).
-  // It can go off once the page is served from a custom protocol.
-  grantFileProtocolExtraPrivileges: true,
+  // Off. The page comes from app://cold-open/ (src/main/app-protocol.ts), so no page needs file:// to have more than a
+  // browser gives it. (With this off, file: URLs inside app.asar fail with ERR_FILE_NOT_FOUND, which is why the page
+  // used to need it.)
+  grantFileProtocolExtraPrivileges: false,
 };
 
 const ENABLED = 0x31, DISABLED = 0x30;
