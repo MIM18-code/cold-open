@@ -7,7 +7,7 @@ import { CHANNELS, NATIVE_EXTENSION, type OpenedFile } from "../../../shared/api
 import { app, type App, type Feature, type ModalProps } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useSessionState } from "../../core/hooks.ts";
-import { baseName, fdxText, fountainText, readSession } from "./formats.ts";
+import { baseName, fdxText, fountainText, readSession, windowTitle } from "./formats.ts";
 import { nativeOnlyFeatures } from "./preflight.ts";
 import { decodeNative, encodeNative, mergeNativeFromDisk, sharesHistory } from "../../core/fileformat.ts";
 import { desktop, isDesktop, messageBox } from "../../core/platform.ts";
@@ -90,6 +90,11 @@ async function openFile(file: OpenedFile): Promise<void> {
   app.setSession(opened);
   await desktop.invoke(CHANNELS.addRecent, file.path);
   await restoreAfterOpen(app.session);
+}
+
+/** The message for a file that didn't open, naming it, since the window may be a new, empty one. */
+export function openFailed(path: string, error: unknown): string {
+  return `Couldn't open ${path.split("/").pop()}: ${errorMessage(error)}`;
 }
 
 export async function openPath(path: string): Promise<void> {
@@ -439,7 +444,7 @@ function RecentModal({ close }: ModalProps) {
     {error && <p role="alert">{error}</p>}
     {paths === null ? <p className="empty-note">Loading recent scripts…</p> : paths.length === 0 ? <p className="empty-note">No recent files.</p> :
       <div className="file-choice-list">{paths.map((path) => (
-        <button type="button" key={path} className="list-row file-choice" onClick={() => { close(); void openPath(path).catch((e) => app.toast(errorMessage(e), "error")); }}>
+        <button type="button" key={path} className="list-row file-choice" onClick={() => { close(); void openPath(path).catch((e) => app.toast(openFailed(path, e), "error")); }}>
           <strong>{path.split("/").pop()}</strong><small>{path}</small>
         </button>
       ))}</div>}
@@ -524,7 +529,7 @@ const feature: Feature = {
     } },
     { id: "file.open", label: "Open…", menu: "File", group: "open", accelerator: "CmdOrCtrl+O", run: async () => {
       const [file] = await desktop.invoke<OpenedFile[]>(CHANNELS.openDialog, { title: "Open", filters: OPEN_FILTERS });
-      if (file) await openFile(file);
+      if (file) await openFile(file).catch((error) => { throw new Error(openFailed(file.name, error)); });
     } },
     { id: "file.recent", label: "Open Recent…", menu: "File", group: "open", run: (a) => a.openModal("file.recent") },
     { id: "file.save", label: "Save", menu: "File", group: "save", accelerator: "CmdOrCtrl+S", run: (a) => save(a) },
@@ -569,7 +574,7 @@ const feature: Feature = {
     // Window title, edited dot and proxy icon.
     const syncTitle = () => {
       const s = a.session;
-      void desktop.invoke(CHANNELS.setWindowState, { title: s.name, edited: s.dirty, ...(s.path ? { path: s.path } : {}) });
+      void desktop.invoke(CHANNELS.setWindowState, { title: isDesktop ? windowTitle(s.name, s.path) : s.name, edited: s.dirty, ...(s.path ? { path: s.path } : {}) });
       a.refreshMenu();
     };
     let offState = a.session.onState(syncTitle);
@@ -581,7 +586,7 @@ const feature: Feature = {
     });
     syncTitle();
 
-    desktop.on(CHANNELS.openPath, (path) => void openPath(path as string).catch((error) => a.toast(errorMessage(error), "error")));
+    desktop.on(CHANNELS.openPath, (path) => void openPath(path as string).catch((error) => a.toast(openFailed(path as string, error), "error")));
     desktop.on(CHANNELS.closeRequested, async () => {
       // The main process ignores further close requests until it hears back, so every path must answer.
       // The writer can still type, undo or redo after answering the sheet, while Save and the backup cleanup run.
@@ -624,7 +629,7 @@ const feature: Feature = {
     const recovering = params.get("recover");
     const template = params.get("template");
     const opening = initial
-      ? openPath(initial).catch((error) => a.toast(`Couldn't open ${initial.split("/").pop()}: ${errorMessage(error)}`, "error"))
+      ? openPath(initial).catch((error) => a.toast(openFailed(initial, error), "error"))
       : Promise.resolve();
     if (recovering) void recoverPath(recovering).catch((error) => a.toast(`Couldn't recover the script: ${errorMessage(error)}`, "error"));
     // A new window opened from New from Template starts on that template's layout and act structure.

@@ -25,3 +25,73 @@ export function performTabAction(platform: string, window: TabWindow | null | un
     default: throw new Error("Unknown document tab action.");
   }
 }
+
+/**
+ * Which windows share a native tab bar, so each window can leave room for it. macOS draws the bar over the top of the
+ * page and Electron reports nothing about it, so this follows the app's own tab actions: a group shows its bar while
+ * it holds two or more tabs. Show / Hide Tab Bar acts only on a window with one tab, and AppKit applies the choice
+ * to every lone window, new ones included, so that choice is one flag for the app. A tab dragged between windows by
+ * hand isn't seen. Nor is a choice AppKit restores from an earlier session: the app can't read it, so with one
+ * restored, the tracker stays the opposite way round until the app restarts without it.
+ */
+export class TabGroups {
+  private readonly groupOf = new Map<number, number>();
+  private shownAlone = false;
+  private nextGroup = 1;
+
+  private readonly changed: (windows: number[]) => void;
+
+  /** `changed` gets the windows whose bar may have appeared or gone. */
+  constructor(changed: (windows: number[]) => void) { this.changed = changed; }
+
+  add(window: number): void { this.groupOf.set(window, this.nextGroup++); }
+
+  visible(window: number): boolean {
+    const group = this.groupOf.get(window);
+    return group !== undefined && (this.shownAlone || this.members(group).length > 1);
+  }
+
+  attach(parent: number, child: number): void {
+    const group = this.groupOf.get(parent);
+    if (group === undefined || !this.groupOf.has(child)) return;
+    const old = this.groupOf.get(child)!;
+    this.groupOf.set(child, group);
+    this.changed([...this.members(group), ...this.members(old)]);
+  }
+
+  /** Merge All Windows: every window with the tabbing identifier joins one group. */
+  merge(windows: number[]): void {
+    const known = windows.filter((window) => this.groupOf.has(window));
+    if (!known.length) return;
+    const group = this.groupOf.get(known[0]!)!;
+    for (const window of known) this.groupOf.set(window, group);
+    this.changed(known);
+  }
+
+  /** Move Tab to New Window. */
+  detach(window: number): void {
+    const group = this.groupOf.get(window);
+    if (group === undefined) return;
+    this.groupOf.set(window, this.nextGroup++);
+    this.changed([window, ...this.members(group)]);
+  }
+
+  /** Show / Hide Tab Bar, which does nothing to a window holding two or more tabs. */
+  toggle(window: number): void {
+    const group = this.groupOf.get(window);
+    if (group === undefined || this.members(group).length !== 1) return;
+    this.shownAlone = !this.shownAlone;
+    this.changed([...this.groupOf.keys()]);
+  }
+
+  remove(window: number): void {
+    const group = this.groupOf.get(window);
+    if (group === undefined) return;
+    this.groupOf.delete(window);
+    this.changed(this.members(group));
+  }
+
+  private members(group: number): number[] {
+    return [...this.groupOf].filter(([, g]) => g === group).map(([window]) => window);
+  }
+}

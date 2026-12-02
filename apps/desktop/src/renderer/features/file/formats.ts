@@ -1,6 +1,6 @@
 // Reading a script file of any supported format into a session, and writing a script as FDX or Fountain. Shared
 // by the File feature and `cold-open export` in the main process, so no DOM and no app state in here.
-import { ScreenplayDoc, parseFdx, parseFountain, writeFdx, writeFountain, type Script } from "@screenplay/engine";
+import { ScreenplayDoc, XmlError, parseFdx, parseFountain, writeFdx, writeFountain, type Script } from "@screenplay/engine";
 
 import type { OpenedFile } from "../../../shared/api.ts";
 import { NATIVE_EXTENSION } from "../../../shared/api.ts";
@@ -10,6 +10,14 @@ import { titleFields } from "../title-page/titlepage.ts";
 
 export function baseName(name: string): string {
   return name.replace(/\.[^.]+$/, "");
+}
+
+/** The window and tab title: the file's name, with the extension shown for exchange files, so a master and its
+ * FDX or Fountain copy can be told apart. */
+export function windowTitle(name: string, path: string | null): string {
+  const file = path?.split("/").pop();
+  if (!file || file.toLowerCase().endsWith(`.${NATIVE_EXTENSION}`)) return name;
+  return file;
 }
 
 export function formatOf(name: string, data: Uint8Array): SourceFormat {
@@ -32,13 +40,22 @@ export function readSession(file: OpenedFile): { session: DocumentSession; warni
     session = new DocumentSession(doc, { path: file.path, format, name, historyId });
   } else {
     const text = new TextDecoder().decode(file.data);
-    const script: Script = format === "fdx" ? parseFdx(text, { warnings }) : parseFountain(text);
+    const script: Script = format === "fdx" ? readFdx(text, warnings) : parseFountain(text);
     session = new DocumentSession(ScreenplayDoc.fromScript(script), { path: file.path, format, name });
   }
   session.undo.clear();
   session.dirty = false;
   session.fileHash = file.fileHash ?? null;
   return { session, warnings };
+}
+
+// The XML reader's messages ("2:0: text data outside of root node.") mean nothing to a writer.
+function readFdx(text: string, warnings: string[]): Script {
+  try { return parseFdx(text, { warnings }); }
+  catch (error) {
+    if (error instanceof XmlError) throw new Error("It isn't a Final Draft file Cold Open can read. It may be damaged, or saved by another program.");
+    throw error;
+  }
 }
 
 /** The script as Final Draft XML, with what Final Draft can't hold (notes, sections, synopses) listed in `warnings`. */

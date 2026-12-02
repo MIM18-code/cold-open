@@ -61,6 +61,8 @@ export const CHANNELS = {
   newWindow: "shell:new-window",
   newTab: "shell:new-tab",
   tabAction: "shell:tab-action",
+  /** main → renderer: whether macOS is drawing its tab bar over this window's title bar. */
+  nativeTabBar: "shell:native-tab-bar",
   /** main → renderer: open this file in this window (Finder double-click, recent menu, launch argument). */
   openPath: "shell:open-path",
   openDialog: "files:open-dialog",

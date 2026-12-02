@@ -3,6 +3,10 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEven
 import { app, type Command } from "../core/app.ts";
 import { useApp, useSessionState, useSetting } from "../core/hooks.ts";
 import { desktop } from "../core/platform.ts";
+import { CHANNELS } from "../../shared/api.ts";
+
+// macOS draws its native tab bar over the top of the page while a window shows document tabs; styles.css makes room.
+desktop.on(CHANNELS.nativeTabBar, (visible) => document.documentElement.toggleAttribute("data-native-tab-bar", visible === true));
 import { ErrorBoundary } from "./ErrorBoundary.tsx";
 import { PanelTabs } from "./PanelTabs.tsx";
 import { PageRoomContext } from "./PageRoomContext.ts";

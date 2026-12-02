@@ -379,6 +379,10 @@ table.data th { color: var(--ink-3); font-weight: 500; position: sticky; top: 0;
 .titlebar .segmented { background: transparent; padding: 3px; border: 1px solid var(--line); }
 .titlebar .segmented button { padding: 4px 13px; }
 .titlebar .segmented button.on { background: var(--paper); color: var(--ink); box-shadow: var(--shadow-1); }
+/* While a window shows macOS document tabs, the native tab bar fills the top 34px, beside the traffic lights
+   (main/native-tabs.ts). The title bar moves below it and no longer needs room for the traffic lights. */
+:root[data-native-tab-bar] { --titlebar-height: 82px; }
+:root[data-native-tab-bar] .titlebar { padding-top: 34px; padding-left: 10px; }
 .writingbar { display: flex; align-items: center; gap: 12px; padding: 6px 18px; background: var(--bg-raised); border-bottom: 1px solid var(--line); min-width: 0; overflow-x: auto; }
 .writingbar > * { flex-shrink: 0; }
 .writingbar .editor-marks { border-right: 1px solid var(--line); padding-right: 12px; }

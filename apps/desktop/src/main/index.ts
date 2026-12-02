@@ -18,7 +18,7 @@ import { matchesKey } from "../shared/accelerator.ts";
 import { CHANNELS, MENUS, type MenuCommand } from "../shared/api.ts";
 import { createContext } from "./context.ts";
 import { isScreenplayFile, reopenable, SCREENPLAY_EXTENSIONS } from "./recent-files.ts";
-import { attachDocumentTab, performTabAction } from "./native-tabs.ts";
+import { attachDocumentTab, performTabAction, TabGroups } from "./native-tabs.ts";
 import { registerSystemAccent } from "./system-accent.ts";
 import { registerServices } from "./services/index.ts";
 import { resetRecoveryOffer } from "./services/files.ts";
@@ -103,6 +103,28 @@ function rememberWindow(window: BrowserWindow): void {
   workspaceMemory.update(id, path && ctx.isAllowedPath(path) && isScreenplayFile(path) ? { path, ...(location ? { location } : {}), bounds: window.getNormalBounds() } : null);
 }
 
+// Tell each window whether macOS draws its tab bar over the top of the page, so the page can leave room for it.
+// AppKit first draws a new tab bar 32px down, then moves it into the traffic-light row at its next title-bar
+// layout. Setting the traffic-light position again makes that happen at once, so the page only has to allow for
+// the second position. It doesn't resize the window, so it also works on a zoomed or hidden one.
+const TRAFFIC_LIGHTS = { x: 14, y: 14 };
+function updateTabBar(id: number): void {
+  const window = BrowserWindow.fromId(id);
+  if (!window || window.isDestroyed()) return;
+  const visible = tabGroups.visible(id);
+  window.webContents.send(CHANNELS.nativeTabBar, visible);
+  if (visible && process.platform === "darwin") window.setWindowButtonPosition(TRAFFIC_LIGHTS);
+}
+const tabGroups = new TabGroups((ids) => { for (const id of ids) updateTabBar(id); });
+
+function tabAction(window: BrowserWindow | null | undefined, action: unknown): void {
+  performTabAction(process.platform, window, action);
+  if (process.platform !== "darwin" || !window || window.isDestroyed()) return;
+  if (action === "toggle") tabGroups.toggle(window.id);
+  else if (action === "detach") tabGroups.detach(window.id);
+  else if (action === "merge") tabGroups.merge(BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && w.tabbingIdentifier).map((w) => w.id));
+}
+
 type WindowMode = "open" | "recover";
 
 function createWindow(path?: string, mode: WindowMode = "open", tabParent?: BrowserWindow, restoredBounds?: WindowMemory["bounds"], template?: string): BrowserWindow {
@@ -115,7 +137,7 @@ function createWindow(path?: string, mode: WindowMode = "open", tabParent?: Brow
     show: false,
     titleBarStyle: "hiddenInset",
     ...(process.platform === "darwin" ? { tabbingIdentifier: "screenplay-documents" } : {}),
-    trafficLightPosition: { x: 14, y: 14 },
+    trafficLightPosition: TRAFFIC_LIGHTS,
     backgroundColor: windowBackground(ctx.settings.get("appearance.theme"), nativeTheme.shouldUseDarkColors),
     ...(focused ? { x: focused.getBounds().x + 28, y: focused.getBounds().y + 28 } : {}),
     ...(restoredBounds ? visibleBounds(restoredBounds, screen.getDisplayMatching(restoredBounds).workArea) : {}),
@@ -127,13 +149,16 @@ function createWindow(path?: string, mode: WindowMode = "open", tabParent?: Brow
       spellcheck: true,
     },
   });
-  const id = window.webContents.id;
+  const id = window.webContents.id, windowId = window.id;
+  tabGroups.add(windowId);
   if (mode === "open" && path && ctx.isAllowedPath(path)) windowPaths.set(id, path);
   rememberWindow(window);
   let positionTimer: ReturnType<typeof setTimeout> | undefined;
   const rememberPosition = () => { clearTimeout(positionTimer); positionTimer = setTimeout(() => rememberWindow(window), 300); };
   window.on("move", rememberPosition); window.on("resize", rememberPosition);
-  window.on("closed", () => { clearTimeout(positionTimer); windowPaths.delete(id); workspaceMemory.close(id); });
+  window.on("closed", () => { clearTimeout(positionTimer); windowPaths.delete(id); workspaceMemory.close(id); tabGroups.remove(windowId); });
+  // A tab attached before its window was shown gets its tab-bar layout when it appears.
+  window.on("show", () => { if (tabGroups.visible(windowId)) updateTabBar(windowId); });
   const query: Record<string, string> = {
     ...(path ? { [mode]: path } : {}),
     ...(template ? { template } : {}),
@@ -145,7 +170,7 @@ function createWindow(path?: string, mode: WindowMode = "open", tabParent?: Brow
   window.once("ready-to-show", () => {
     // Attaching hidden NSWindows may make them visible. Tests verify the adapter separately.
     if (!e2e) {
-      attachDocumentTab(process.platform, tabParent, window);
+      if (attachDocumentTab(process.platform, tabParent, window)) tabGroups.attach(tabParent!.id, windowId);
       window.show();
     }
   });
@@ -321,9 +346,9 @@ function rebuildMenu(): void {
   template.push(process.platform === "darwin" ? {
     label: "Window", submenu: [
       { role: "minimize" }, { role: "zoom" }, { type: "separator" },
-      { label: "Show / Hide Tab Bar", click: () => performTabAction(process.platform, BrowserWindow.getFocusedWindow(), "toggle") },
-      { label: "Merge All Windows into Tabs", click: () => performTabAction(process.platform, BrowserWindow.getFocusedWindow(), "merge") },
-      { label: "Move Tab to New Window", click: () => performTabAction(process.platform, BrowserWindow.getFocusedWindow(), "detach") },
+      { label: "Show / Hide Tab Bar", click: () => tabAction(BrowserWindow.getFocusedWindow(), "toggle") },
+      { label: "Merge All Windows into Tabs", click: () => tabAction(BrowserWindow.getFocusedWindow(), "merge") },
+      { label: "Move Tab to New Window", click: () => tabAction(BrowserWindow.getFocusedWindow(), "detach") },
       { type: "separator" }, { role: "front" }, { role: "window" },
     ],
   } : { role: "windowMenu" });
@@ -336,6 +361,8 @@ ctx.handle("shell:renderer-ready", (event) => {
   const window = ctx.windowOf(event.sender);
   for (const path of queuedOpen.get(id) ?? []) if (window) ctx.send(window, CHANNELS.openPath, path);
   queuedOpen.delete(id);
+  // A new window, or a reloaded page, starts without the tab-bar flag while its window may show the bar.
+  if (window && tabGroups.visible(window.id)) updateTabBar(window.id);
 });
 ctx.handle(CHANNELS.setMenu, (event, list: unknown) => {
   commands.set(event.sender.id, menuCommands(list));
@@ -396,7 +423,7 @@ ctx.handle(CHANNELS.newTab, (event, path?: string) => {
   if (path !== undefined && (typeof path !== "string" || !ctx.isAllowedPath(path))) throw new Error("That file was not opened through the app.");
   createWindow(path, "open", ctx.windowOf(event.sender) ?? undefined);
 });
-ctx.handle(CHANNELS.tabAction, (event, action: unknown) => performTabAction(process.platform, ctx.windowOf(event.sender), action));
+ctx.handle(CHANNELS.tabAction, (event, action: unknown) => tabAction(ctx.windowOf(event.sender), action));
 ctx.handle(CHANNELS.openExternal, (_event, url: string) => {
   if (isWebUrl(url)) void shell.openExternal(url);
 });

@@ -5,7 +5,7 @@ import { useSetting } from "../../core/hooks.ts";
 import { CHANNELS } from "../../../shared/api.ts";
 import { desktop, isDesktop } from "../../core/platform.ts";
 import type { EditorBridge } from "../../core/editor-bridge.ts";
-import { openPath } from "../file/index.tsx";
+import { openFailed, openPath } from "../file/index.tsx";
 
 interface PositionMemory { paragraphId: string; offset: number; scrollTop: number; at: number; }
 const pathKeys = new Map<string, Promise<string>>();
@@ -23,7 +23,7 @@ function RecentWorkspace(){
   return <div><p>Open a recent script. Pinned entries stay at the top.</p>
     {error&&<p role="alert">{error}</p>}
     <div className="file-choice-list">{listed.map((path)=><div className="workspace-recent-item" key={path} style={{display:"flex",gap:8}}>
-      <button className="file-choice list-row" onClick={()=>void openPath(path).then(()=>app.closeModal(),(e)=>setError(errorMessage(e)))}><strong>{path.split("/").pop()}</strong><small>{path}</small></button>
+      <button className="file-choice list-row" onClick={()=>void openPath(path).then(()=>app.closeModal(),(e)=>setError(openFailed(path,e)))}><strong>{path.split("/").pop()}</strong><small>{path}</small></button>
       <button className="button" aria-label={`${safePins.includes(path)?"Unpin":"Pin"} ${path.split("/").pop()}`} aria-pressed={safePins.includes(path)} onClick={()=>void setPins(safePins.includes(path)?safePins.filter((p)=>p!==path):[...safePins,path].slice(-20))}>{safePins.includes(path)?"Unpin":"Pin"}</button>
     </div>)}</div>
     {!listed.length&&<p>No recent scripts yet. Open a script to add it here.</p>}
