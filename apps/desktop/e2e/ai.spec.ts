@@ -313,40 +313,83 @@ test("spelling uses the macOS checker, skips names, and Learn remembers a word i
   await closeApp(electronApp, page);
 });
 
-test("Check with AI keeps only findings whose quote is in the script and never applies them by itself", async () => {
+test("Check with AI on this Mac keeps only typos whose quote is in the script and never applies them by itself", async () => {
   const mock = await mockOllama();
   const { electronApp, page } = await launch();
   await useMock(page, mock);
   await loadScript(page, KITCHEN);
   await page.evaluate(() => (window as any).__app.session.doc.setField("c4", "type", "character"));
   mock.reply = JSON.stringify({ findings: [
-    { paragraph: 2, quote: "pours coffee", kind: "typo", message: "Coffee is spelled pours in the next line.", replacement: "pours the coffee" },
+    { paragraph: 2, quote: "pours coffee", kind: "typo", message: "Coffee is spelled pours in the next line.", replacement: "pours cofee" },
+    { paragraph: 2, quote: "MAYA pours coffee.", kind: "typo", message: "A rewrite, not a typo.", replacement: "Maya sips tea." },
     { paragraph: 2, quote: "she drank tea", kind: "continuity", message: "Invented quote." },
     { paragraph: 12, quote: "Where did everyone go?", kind: "continuity", message: "Nobody else was in the scene." },
+    { paragraph: 3, quote: "MAYA", kind: "typo", message: "Capitals.", replacement: "Maya" },
   ] });
   await openPanel(page, "proofread");
   await page.locator(".proofread-item").first().waitFor();
   const before = await textOf(page, "a1");
 
   await page.getByRole("button", { name: "Check with AI" }).click();
-  await expect(page.locator(".proofread-ai-status")).toContainText("2 found");
+  // A local model checks typos only: the continuity finding, the capitals-only "fix" and the rewrite are dropped.
+  await expect(page.locator(".proofread-ai-status")).toContainText("1 found");
   const chat = mock.chats.at(-1);
   expect(chat.model).toBe("qwen3.5:4b");
   expect(chat.stream).toBe(true);
   expect(chat.think).toBe(false);
   expect(chat.format).toBe("json");
-  expect(chat.messages[0].content).toContain("Do not comment on story");
+  expect(chat.messages[0].content).toContain("typing mistakes only");
+  expect(chat.messages[1].content).not.toContain("Character names used");
   expect(chat.messages[1].content).toContain("P2 [action] MAYA pours coffee.");
   expect(chat.messages[1].content).not.toContain("Rain falls");
 
   const aiGroup = page.locator(".proofread-list section", { has: page.getByRole("heading", { name: /AI check/ }) });
-  await expect(aiGroup.locator(".proofread-item")).toHaveCount(2);
+  await expect(aiGroup.locator(".proofread-item")).toHaveCount(1);
   expect(await textOf(page, "a1")).toBe(before);
   await aiGroup.locator(".proofread-item", { hasText: "Coffee is spelled" }).getByRole("button", { name: /Accept/ }).click();
-  expect(await textOf(page, "a1")).toBe("MAYA pours the coffee.");
-  await expect(aiGroup.locator(".proofread-item")).toHaveCount(1);
+  expect(await textOf(page, "a1")).toBe("MAYA pours cofee.");
+  await expect(aiGroup.locator(".proofread-item")).toHaveCount(0);
   await closeApp(electronApp, page);
   await mock.close();
+});
+
+test("the AI check shows what it covers and calls the script clean only once nothing is pending", async () => {
+  const mock = await mockOllama();
+  const { electronApp, page } = await launch();
+  try {
+    await useMock(page, mock);
+    await loadScript(page, [
+      { id: "h1", type: "sceneHeading", text: "INT. KITCHEN - DAY" }, { id: "a1", type: "action", text: "Maya pours coffee." },
+      { id: "h2", type: "sceneHeading", text: "EXT. YARD - NIGHT" }, { id: "a2", type: "action", text: "Rain falls on the car." },
+    ]);
+    await openPanel(page, "proofread");
+    const clean = page.locator(".proofread-list .empty-note");
+    await expect(clean).toHaveText("The script looks clean.");
+    const scope = page.getByLabel("What to check");
+    await expect(scope).toHaveValue("scene");
+
+    // Hold the model's answer so the check stays running.
+    let release: (() => void) | undefined;
+    mock.reply = (res) => { release = () => res.end(JSON.stringify({ message: { content: "not json at all" }, done: true }) + "\n"); };
+    // As the Commands palette runs it; the command's promise waits for the held answer, so don't wait on it here.
+    await page.evaluate(() => { void (window as any).__app.runCommand("proofread.checkScript"); });
+    await expect(page.locator(".proofread-ai-status")).toContainText("Checking");
+    await expect(scope).toHaveValue("script");
+    await expect(clean).toHaveCount(0);
+
+    // An unreadable answer is an error, not a clean script.
+    await expect.poll(() => !!release).toBe(true);
+    release!();
+    await expect(page.locator(".proofread-error")).toContainText("could not be read");
+    await expect(clean).toHaveCount(0);
+    await expect(scope).toHaveValue("script");
+
+    mock.reply = JSON.stringify({ findings: [] });
+    await page.getByRole("button", { name: "Check with AI" }).click();
+    await expect(page.locator(".proofread-ai-status")).toContainText("0 found");
+    await expect(clean).toHaveText("The script looks clean.");
+    expect(mock.chats.at(-1).messages[1].content).toContain("Rain falls on the car.");
+  } finally { await closeApp(electronApp, page); await mock.close(); }
 });
 
 test("the assistant answers from the script and Backlot data, streams, applies suggestions and stops on request", async () => {

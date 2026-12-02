@@ -154,6 +154,31 @@ export function findMentions(text: string, name: string): Mention[] {
   return found;
 }
 
+/** Titles stripped when checking whether an introduced full name in action matches a speaking cue. */
+const NAME_TITLES: Readonly<Record<string, string>> = {
+  MR: "MR", MRS: "MRS", MS: "MS", MISS: "MISS", DR: "DR", DOCTOR: "DR",
+  PROF: "PROF", PROFESSOR: "PROF", REV: "REV", FR: "FR",
+  SGT: "SGT", LT: "LT", CPT: "CPT", CAPT: "CPT", COL: "COL", GEN: "GEN", ST: "ST",
+};
+
+function splitTitle(name: string): { title: string | null; words: string[] } {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  const first = words[0]?.replace(/\.$/, "");
+  const title = words.length > 1 && first ? NAME_TITLES[first] ?? null : null;
+  return { title, words: title ? words.slice(1) : words };
+}
+
+/** Whether a speaking cue fits an action-line introduced name (same bare name, or leading/trailing word match). */
+function cueFitsIntroduced(cue: string, introduced: string): boolean {
+  const a = splitTitle(cue), b = splitTitle(introduced);
+  if (a.title && b.title && a.title !== b.title) return false;
+  if (!a.words.length || !b.words.length || a.words.join("").length < 2) return false;
+  if (a.words.length > b.words.length) return false;
+  if (a.words.length === b.words.length) return a.words.every((word, i) => word === b.words[i]);
+  const starts = a.words.every((word, i) => word === b.words[i]);
+  const ends = a.words.every((word, i) => word === b.words[b.words.length - a.words.length + i]);
+  return starts || ends;
+}
 /** Paragraph types where a character can be named without speaking. */
 const MENTION_TYPES: ReadonlySet<ElementType> = new Set(["action", "general", "shot"]);
 
@@ -189,11 +214,34 @@ export function characterReport(script: Script, pagination: Pagination = paginat
   }
 
   // Names that appear in action: the speakers, plus anyone introduced in ALL CAPS with an age.
+  // An introduced full name that unambiguously fits one speaking cue (e.g. DANA REYES -> DANA) folds into that cue.
   const position = new Map(paragraphs.map((p, index) => [p.id, index]));
-  const introduced = new Map<string, string>();
+  const rawIntroduced = new Map<string, string>();
   for (const paragraph of paragraphs) {
     if (paragraph.type !== "action") continue;
-    for (const name of introducedNames(visibleText(paragraph))) if (!speakers.has(name) && !introduced.has(name)) introduced.set(name, paragraph.id);
+    for (const name of introducedNames(visibleText(paragraph))) if (!rawIntroduced.has(name)) rawIntroduced.set(name, paragraph.id);
+  }
+  const speakerNames = [...speakers.keys()];
+  const candidateTargets = new Map<string, string>();
+  const targetCounts = new Map<string, number>();
+  for (const name of rawIntroduced.keys()) {
+    // A name that is itself a speaking cue is that character; it counts only toward its own cue.
+    const fits = speakers.has(name) ? [name] : speakerNames.filter((cue) => cueFitsIntroduced(cue, name));
+    for (const cue of fits) targetCounts.set(cue, (targetCounts.get(cue) ?? 0) + 1);
+    if (!speakers.has(name) && fits.length === 1) candidateTargets.set(name, fits[0]!);
+  }
+  const introduced = new Map<string, string>();
+  const foldedAliases = new Map<string, { name: string; introducedAt: number }[]>();
+  for (const [name, paragraphId] of rawIntroduced) {
+    if (speakers.has(name)) continue;
+    const target = candidateTargets.get(name);
+    if (target && targetCounts.get(target) === 1) {
+      const list = foldedAliases.get(target) ?? [];
+      list.push({ name, introducedAt: position.get(paragraphId)! });
+      foldedAliases.set(target, list);
+    } else {
+      introduced.set(name, paragraphId);
+    }
   }
   const named = new Map<string, Sighting[]>();
   for (const name of [...speakers.keys(), ...introduced.keys()]) named.set(name, []);
@@ -201,12 +249,28 @@ export function characterReport(script: Script, pagination: Pagination = paginat
     if (!MENTION_TYPES.has(paragraph.type)) continue;
     const text = visibleText(paragraph);
     const lower = text.toLowerCase();
+    const paragraphPos = position.get(paragraph.id)!;
     for (const [name, sightings] of named) {
-      if (!lower.includes(name.toLowerCase())) continue;
-      // An introduced character exists from the line that introduces them.
-      const introducedAt = introduced.get(name);
-      if (introducedAt && position.get(paragraph.id)! < position.get(introducedAt)!) continue;
-      if (findMentions(text, name).length) sightings.push({ scene: sceneOfParagraph.get(paragraph.id) ?? -1, paragraphId: paragraph.id });
+      let matched = false;
+      if (lower.includes(name.toLowerCase())) {
+        // An introduced character exists from the line that introduces them.
+        const introducedAt = introduced.get(name);
+        if ((!introducedAt || paragraphPos >= position.get(introducedAt)!) && findMentions(text, name).length) {
+          matched = true;
+        }
+      }
+      if (!matched) {
+        const aliases = foldedAliases.get(name);
+        if (aliases) {
+          for (const alias of aliases) {
+            if (paragraphPos >= alias.introducedAt && lower.includes(alias.name.toLowerCase()) && findMentions(text, alias.name).length) {
+              matched = true;
+              break;
+            }
+          }
+        }
+      }
+      if (matched) sightings.push({ scene: sceneOfParagraph.get(paragraph.id) ?? -1, paragraphId: paragraph.id });
     }
   }
 

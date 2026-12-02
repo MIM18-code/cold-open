@@ -14,7 +14,7 @@ export function publicPath(path) {
   const parts = path.split('/');
   if (parts.some((part) => ['.git', 'node_modules', 'dist', 'release', '.build', 'test-results', 'playwright-report', '.claude', '__pycache__'].includes(part))) return false;
   if (/\.(tsbuildinfo|log)$/.test(path)) return false;
-  if (/^(apps\/(desktop|mobile)|packages\/(engine|relay|dictation)|native\/(speech-helper|voice-helper)|licenses)\//.test(path)) return true;
+  if (/^(apps\/(desktop|mobile)|packages\/(engine|relay|dictation)|native\/(speech-helper|voice-helper|window-tabs)|licenses)\//.test(path)) return true;
   if (/^docs\/phone-remote\//.test(path)) return true;
   if (parts[0] === 'docs' && parts.length === 2) return PUBLIC_DOCS.includes(parts[1]);
   if (/^scripts\/(prepare-licenses|prepare-native-source|release-source|verify-release|homebrew-cask)\.mjs$|^scripts\/build-helpers\.sh$/.test(path)) return true;

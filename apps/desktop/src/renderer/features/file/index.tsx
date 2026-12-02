@@ -78,15 +78,25 @@ async function writeTableReadAfterSave(session: DocumentSession, target: App): P
 // A draft is free for a file when it's untouched and isn't waiting for another file this window was made for.
 const takesFile = (session: DocumentSession, path: string) => session.pristine && (session.opening === null || session.opening === path);
 
+/** Verify a file parses before opening another window or tab for it, so a damaged file never leaves a blank one behind. */
+function checkReadable(file: OpenedFile): void {
+  const { session } = readSession(file);
+  session.destroy();
+  session.doc.ydoc.destroy();
+}
+
 async function openFile(file: OpenedFile): Promise<void> {
   app.flushPending();
   if (!takesFile(app.session, file.path)) {
+    checkReadable(file);
     await desktop.invoke(nextDocumentChannel(), file.path);
     return;
   }
   const waitingIn = app.session;
   const opened = await restoredSessionFromFile(file);
   if (app.session !== waitingIn || !takesFile(app.session, file.path)) {
+    opened.destroy();
+    opened.doc.ydoc.destroy();
     await desktop.invoke(nextDocumentChannel(), file.path);
     return;
   }
@@ -104,6 +114,8 @@ export async function openPath(path: string): Promise<void> {
   if (app.session.path === path) return;
   app.flushPending();
   if (!takesFile(app.session, path)) {
+    const file = await desktop.invoke<OpenedFile>(CHANNELS.readFile, path);
+    checkReadable(file);
     await desktop.invoke(nextDocumentChannel(), path);
     return;
   }
@@ -112,6 +124,8 @@ export async function openPath(path: string): Promise<void> {
   const opened = await restoredSessionFromFile(file);
   // The writer may have started typing, or another open may have landed, while the file was read.
   if (app.session !== waitingIn || !takesFile(app.session, path)) {
+    opened.destroy();
+    opened.doc.ydoc.destroy();
     if (app.session.path !== path) await desktop.invoke(nextDocumentChannel(), path);
     return;
   }
@@ -590,6 +604,9 @@ const feature: Feature = {
     syncTitle();
 
     desktop.on(CHANNELS.openPath, (path) => void openPath(path as string).catch((error) => a.toast(openFailed(path as string, error), "error")));
+    desktop.on(CHANNELS.showError, (message) => {
+      if (typeof message === "string" && message) a.toast(message, "error");
+    });
     desktop.on(CHANNELS.closeRequested, async () => {
       // The main process ignores further close requests until it hears back, so every path must answer.
       // The writer can still type, undo or redo after answering the sheet, while Save and the backup cleanup run.
@@ -632,11 +649,18 @@ const feature: Feature = {
     const recovering = params.get("recover");
     const template = params.get("template");
     // This window was made for `initial`. App's constructor locked its empty draft until the file is in
-    // (DocumentSession.setOpening); unlock it if the open fails.
+    // (DocumentSession.setOpening); close the empty window if the open fails, and unlock otherwise.
     const placeholder = initial ? a.session : null;
     if (initial) placeholder!.setOpening(initial);
+    let closedOnFailure = false;
     const opening = initial
-      ? openPath(initial).catch((error) => a.toast(openFailed(initial, error), "error")).finally(() => placeholder!.setOpening(null))
+      ? openPath(initial).catch(async (error) => {
+          if (isDesktop && a.session === placeholder && placeholder!.pristine) {
+            const closed = await desktop.invoke<boolean>(CHANNELS.openFailed).catch(() => false);
+            if (closed) { closedOnFailure = true; return; }
+          }
+          a.toast(openFailed(initial, error), "error");
+        }).finally(() => placeholder!.setOpening(null))
       : Promise.resolve();
     if (recovering) void recoverPath(recovering).catch((error) => a.toast(`Couldn't recover the script: ${errorMessage(error)}`, "error"));
     // A new window opened from New from Template starts on that template's layout and act structure.
@@ -647,7 +671,7 @@ const feature: Feature = {
     setInterval(() => void runBackup(a.session), BACKUP_INTERVAL);
     // Only the first window at launch (or after a crash reload) gets the one-shot recovery list.
     if (isDesktop && !recovering) {
-      void opening.then(() => desktop.invoke<string[]>("files:list-autosaves")).then((files) => {
+      void opening.then(() => closedOnFailure ? [] : desktop.invoke<string[]>("files:list-autosaves")).then((files) => {
         if (files.length) a.openModal("file.recover", { files });
       });
     }

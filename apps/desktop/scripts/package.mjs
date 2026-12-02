@@ -59,6 +59,10 @@ if (!existsSync(join(voiceStage, "mlx-swift_Cmlx.bundle/Contents/Resources/defau
 }
 extraResources.push({ from: voiceStage, to: "voice-helper" });
 
+// AppKit's tab state for the main process (native/window-tabs). It is a few kilobytes and builds in a second.
+execFileSync(join(repo, "native/window-tabs/build.sh"), { stdio: "inherit" });
+extraResources.push({ from: join(repo, "native/window-tabs/build/window_tabs.node"), to: "window-tabs/window_tabs.node" });
+
 const document = (ext, name, role = "Editor", rank = "Default") => ({ ext, name, role, rank, icon: join(root, "build/icon.icns") });
 
 const fused = policy.release || process.env.SCREENPLAY_FUSES === "1";

@@ -26,9 +26,28 @@ export function performTabAction(platform: string, window: TabWindow | null | un
   }
 }
 
+/** What AppKit says about a window's tabs, read by native/window-tabs. */
+export interface NativeTabState { tabs: number; barVisible: boolean }
+
+/**
+ * AppKit's answer to "does this window show a tab bar?", from the native add-on in native/window-tabs, or undefined
+ * when it can't load (another platform, or a development checkout that hasn't built it). It sees what TabGroups
+ * can't: tabs dragged between windows by hand, and a Show Tab Bar choice restored from an earlier session.
+ */
+export function loadNativeTabState(path: string): ((window: { getNativeWindowHandle(): Buffer }) => NativeTabState | null) | undefined {
+  try {
+    const module = { exports: {} as { tabState?: (handle: Buffer) => NativeTabState | null } };
+    process.dlopen(module, path);
+    const read = module.exports.tabState;
+    return read ? (window) => read(window.getNativeWindowHandle()) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Which windows share a native tab bar, so each window can leave room for it. macOS draws the bar over the top of the
- * page and Electron reports nothing about it, so this follows the app's own tab actions: a group shows its bar while
+ * page and Electron reports nothing about it, so when the native add-on can't load, this follows the app's own tab actions: a group shows its bar while
  * it holds two or more tabs. Show / Hide Tab Bar acts only on a window with one tab, and AppKit applies the choice
  * to every lone window, new ones included, so that choice is one flag for the app. A tab dragged between windows by
  * hand isn't seen. Nor is a choice AppKit restores from an earlier session: the app can't read it, so with one

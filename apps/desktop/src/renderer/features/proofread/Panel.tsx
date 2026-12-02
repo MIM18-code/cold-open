@@ -51,7 +51,6 @@ export function ProofreadPanel({ store }: { store: ProofreadStore }) {
   useSyncExternalStore(store.subscribe, store.getVersion);
   const { readOnly } = useSessionState();
   const [limits, setLimits] = useState<Record<string, number>>({});
-  const [scope, setScope] = useState<AiScope>("scene");
   const groups = FINDING_KINDS.map((kind) => ({ kind, items: store.findings.filter((finding) => finding.kind === kind) })).filter((group) => group.items.length);
   const { ai } = store;
   return (
@@ -61,19 +60,20 @@ export function ProofreadPanel({ store }: { store: ProofreadStore }) {
         {store.ignoredCount ? <button className="icon-button" title="Show ignored suggestions again" onClick={() => store.restoreIgnored()}>{store.ignoredCount} ignored, restore</button> : null}
       </div>
       <div className="proofread-ai-row">
-        <select aria-label="What to check" value={scope} disabled={ai.running} onChange={(event) => setScope(event.target.value as AiScope)}>
+        <select aria-label="What to check" value={store.aiScope} disabled={ai.running} onChange={(event) => store.setAiScope(event.target.value as AiScope)}>
           <option value="scene">This scene</option>
           <option value="script">Whole script</option>
         </select>
         {ai.running
           ? <button className="button" onClick={() => store.cancelAi()}>Stop</button>
-          : <button className="button" onClick={() => void store.checkWithAi(scope)}>Check with AI</button>}
+          : <button className="button" onClick={() => void store.checkWithAi(store.aiScope)}>Check with AI</button>}
         <span className="proofread-ai-status" role="status">
           {ai.running ? ai.progress : ai.error ? <span className="proofread-error">{ai.error}{ai.setupRequired && <button className="button" onClick={openAiSetup}>Set up AI…</button>}</span> : ai.kept !== undefined ? `${ai.kept} found` : ""}
         </span>
       </div>
       <div className="proofread-list">
-        {groups.length === 0 ? <div className="empty-note">The script looks clean.</div> : null}
+        {/* "Clean" only once nothing is pending: not while the AI check runs, and not after it failed. */}
+        {groups.length === 0 && !ai.running && !ai.error ? <div className="empty-note">The script looks clean.</div> : null}
         {groups.map((group) => (
           <section key={group.kind}>
             <h3>{FINDING_KIND_LABELS[group.kind]} <span>{group.items.length}</span></h3>

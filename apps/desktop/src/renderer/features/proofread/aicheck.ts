@@ -73,6 +73,22 @@ export const AI_CHECK_SYSTEM = [
   'kind is "typo" or "continuity". Copy quote exactly as written, letter for letter, and keep it short. If nothing is wrong, answer {"findings":[]}.',
 ].join("\n");
 
+/**
+ * The local model's check: typos only. On the Night Ferry sample, qwen3.5:4b given AI_CHECK_SYSTEM reported a
+ * "continuity slip" in nearly every run, none of them real ("Seattle is not on the ferry", "Dana" in action against
+ * the DANA cue), and long messages ran past the token limit into unreadable JSON. Given the cast list it reports
+ * capital letters as name misspellings, so this prompt goes without one; the Character names check covers names.
+ */
+export const AI_TYPO_SYSTEM = [
+  "You proofread screenplay excerpts for typing mistakes only:",
+  "- misspelled words",
+  '- repeated words, like "the the"',
+  "Report nothing else: no names, capital letters, continuity, logic, story, style, formatting or rewrites. Most excerpts have no typos; then the answer is empty.",
+  "Each line of the excerpt starts with its paragraph number and element type, like: P3 [dialogue] text.",
+  'Answer with one JSON object and nothing else: {"findings":[{"paragraph":3,"quote":"the misspelled word","kind":"typo","message":"what is wrong, in under 10 words","replacement":"the corrected word"}]}.',
+  'Copy quote exactly as written, letter for letter, and keep it short. If nothing is wrong, answer {"findings":[]}.',
+].join("\n");
+
 export function checkPrompt(chunk: Chunk, names: readonly string[]): string {
   const known = names.length ? `Character names used in this script: ${names.join(", ")}.\n\n` : "";
   return `${known}Excerpt:\n${chunk.text}`;
@@ -106,8 +122,47 @@ export function isReadable(raw: string): boolean {
   return extractJson(raw) !== null;
 }
 
-/** Findings from the model's answer, with every one whose quote is not found verbatim dropped. */
-export function parseAiFindings(raw: string, chunk: Chunk): Finding[] {
+/** Edits (insert, delete, replace) between two short strings. */
+function distance(a: string, b: string): number {
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) next.push(Math.min(row[j]! + 1, next[j - 1]! + 1, row[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1)));
+    row = next;
+  }
+  return row[b.length]!;
+}
+
+/** A typo fix changes a few letters. Anything bigger is a rewrite, or the model's fix for a different, shorter quote. */
+const isTypoFix = (quote: string, fix: string) => distance(quote, fix) <= Math.max(3, Math.floor(quote.length / 5));
+
+/**
+ * Where in the model's quote a typo fix applies. A model sometimes quotes a whole line and gives only the corrected
+ * word; then the fix narrows to the one word it corrects, so Accept can't replace the line with that word. When no
+ * single word in the quote fits, there is no fix: the finding stays, with nothing to accept.
+ */
+function typoSpan(quote: string, fix: string): { offset: number; length: number; fix?: string } {
+  const whole = { offset: 0, length: quote.length };
+  const words = [...quote.matchAll(/[\p{L}\p{N}'’-]+/gu)];
+  const word = fix.trim();
+  if (/^\S+$/.test(word) && words.length > 1) {
+    // "in side" to "inside": the fix joins the quoted pieces.
+    if (quote.replace(/\s+/g, "").toLowerCase() === word.toLowerCase()) return { ...whole, fix: word };
+    // "the the" to "the": the quote is the fix twice, with nothing but space between.
+    if (new RegExp(`^(${word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})\\s+\\1$`, "iu").test(quote)) return { ...whole, fix: word };
+    // The span is a bare word, so the fix loses its punctuation too ("coffee." for "cofee" would leave "coffee..").
+    const bare = word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+    const candidates = bare ? words.filter((w) => w[0] !== bare && distance(w[0], bare) < w[0].length && distance(w[0], bare) <= Math.max(2, Math.floor(bare.length / 3))) : [];
+    return candidates.length === 1 ? { offset: candidates[0]!.index, length: candidates[0]![0].length, fix: bare } : whole;
+  }
+  return isTypoFix(quote, fix) ? { ...whole, fix } : whole;
+}
+
+/**
+ * Findings from the model's answer, with every one whose quote is not found verbatim dropped. With `typosOnly`
+ * (the local model), only typos with a fix that changes more than capital letters are kept.
+ */
+export function parseAiFindings(raw: string, chunk: Chunk, { typosOnly = false } = {}): Finding[] {
   const parsed = extractJson(raw) as { findings?: unknown } | unknown[] | null;
   const list = Array.isArray(parsed) ? parsed : Array.isArray((parsed as { findings?: unknown } | null)?.findings) ? (parsed as { findings: unknown[] }).findings : [];
   const out: Finding[] = [];
@@ -119,14 +174,20 @@ export function parseAiFindings(raw: string, chunk: Chunk): Finding[] {
     const preferred = typeof paragraph === "number" ? chunk.lines.find((line) => line.n === paragraph) : undefined;
     const home = [preferred, ...chunk.lines].find((line) => line && line.text.includes(quote));
     if (!home) continue;
-    const from = home.text.indexOf(quote);
+    const span = kind !== "continuity" && typeof replacement === "string" && replacement !== quote && replacement.length <= 480
+      ? typoSpan(quote, replacement) : { offset: 0, length: quote.length, fix: undefined };
+    const flagged = quote.slice(span.offset, span.offset + span.length);
+    const same = (a: string, b: string) => a.replace(/\s+/g, " ").trim().toLowerCase() === b.replace(/\s+/g, " ").trim().toLowerCase();
+    if (typosOnly && (kind !== "typo" || span.fix === undefined || same(span.fix, flagged))) continue;
+    const from = home.text.indexOf(quote) + span.offset;
     const rule = kind === "continuity" ? "ai.continuity" : "ai.typo";
+    // The model's own quote, so the ID (and a saved Ignore) doesn't change with how the fix is narrowed.
     const id = findingId(rule, home.paragraph.id, `${quote}\u0000${message}`);
     if (seen.has(id)) continue;
     seen.add(id);
     out.push({
-      id, paragraphId: home.paragraph.id, from, to: from + quote.length, kind: "ai", rule, message: message.trim().slice(0, 300),
-      ...(kind !== "continuity" && typeof replacement === "string" && replacement !== quote && replacement.length <= 480 ? { replacement } : {}),
+      id, paragraphId: home.paragraph.id, from, to: from + span.length, kind: "ai", rule, message: message.trim().slice(0, 300),
+      ...(span.fix !== undefined ? { replacement: span.fix } : {}),
     });
   }
   return out;

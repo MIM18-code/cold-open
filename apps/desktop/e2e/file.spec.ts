@@ -759,3 +759,72 @@ test("keys pressed while a launch file opens stay out of it and don't send it to
   expect(electronApp.windows()).toHaveLength(1);
   await close(electronApp, page);
 });
+
+test("a failed open leaves no empty Untitled window or tab and keeps the error visible", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "screenplay-file-"));
+  const broken = join(dir, "broken.fdx");
+  writeFileSync(broken, "<FinalDraft><Content><Paragraph>unclosed");
+  const { electronApp, page } = await launch();
+  try {
+    await page.evaluate(write);
+    await electronApp.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [path] })) as any;
+    }, broken);
+
+    // File > Open while another script is open: no empty tab or window is created, and the writer's window shows the error.
+    await page.evaluate(() => (window as any).__app.runCommand("file.open"));
+    await expect(page.locator(".toast.toast-error", { hasText: "Couldn't open broken.fdx:" })).toHaveCount(1);
+    expect(electronApp.windows()).toHaveLength(1);
+    await expect(page.locator(".ProseMirror")).toContainText("Maya stands at the sink.");
+
+    // Dismiss the first toast, then open the damaged file directly in a new ?open= tab (as Project Search or a direct tab open does).
+    await page.locator(".toast-close").click();
+    await expect(page.locator(".toast.toast-error")).toHaveCount(0);
+    await page.evaluate((path) => (window as any).desktop.invoke("shell:new-tab", path), broken);
+    await expect(page.locator(".toast.toast-error", {
+      hasText: "Couldn't open broken.fdx. It may be damaged, or not a script Cold Open can read.",
+    })).toHaveCount(1);
+    await expect.poll(() => electronApp.windows().length).toBe(1);
+    await expect(page.locator(".ProseMirror")).toContainText("Maya stands at the sink.");
+
+    // A window holding the writer's work refuses to close even if shell:open-failed is called on it.
+    expect(await page.evaluate(() => (window as any).desktop.invoke("shell:open-failed", "fabricated warning"))).toBe(false);
+    expect(electronApp.windows()).toHaveLength(1);
+
+    // When the damaged file is the only window (for example, Finder open-file with no windows open), the blank window
+    // closes and the error is shown in a dialog instead of leaving an Untitled window behind.
+    await electronApp.evaluate(() => {
+      const g = globalThis as any;
+      g.openErrors = [];
+      g.e2eMessageBox = (options: any) => { g.openErrors.push(options.message); return 0; };
+    });
+    await page.evaluate(() => { (window as any).__app.session.dirty = false; });
+    await page.evaluate(() => (window as any).desktop.invoke("shell:close-allowed"));
+    await expect.poll(() => electronApp.windows().length).toBe(0);
+    await electronApp.evaluate(({ app }, path) => {
+      app.emit("open-file", { preventDefault() {} } as any, path);
+    }, broken);
+    await expect.poll(() => electronApp.evaluate(() => (globalThis as any).openErrors)).toEqual([
+      "Couldn't open broken.fdx. It may be damaged, or not a script Cold Open can read.",
+    ]);
+    await expect.poll(() => electronApp.windows().length).toBe(0);
+
+    // Opening two damaged files when no windows are open reports both errors and leaves no blank windows behind.
+    const brokenTwo = join(dir, "broken2.fdx");
+    writeFileSync(brokenTwo, "<FinalDraft><Content><Paragraph>also unclosed");
+    await electronApp.evaluate(({ dialog, Menu }, paths: string[]) => {
+      (globalThis as any).openErrors = [];
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: paths })) as any;
+      const fileMenu = Menu.getApplicationMenu()?.items.find((item) => item.label === "File");
+      const openItem = fileMenu?.submenu?.items.find((item) => item.label === "Open…");
+      openItem?.click(undefined as any, undefined as any, {} as any);
+    }, [broken, brokenTwo]);
+    await expect.poll(() => electronApp.evaluate(() => (globalThis as any).openErrors.length)).toBe(2);
+    const both = await electronApp.evaluate(() => (globalThis as any).openErrors as string[]);
+    expect(both.some((m) => m === "Couldn't open broken.fdx. It may be damaged, or not a script Cold Open can read.")).toBe(true);
+    expect(both.some((m) => m === "Couldn't open broken2.fdx. It may be damaged, or not a script Cold Open can read.")).toBe(true);
+    await expect.poll(() => electronApp.windows().length).toBe(0);
+  } finally {
+    await electronApp.close();
+  }
+});

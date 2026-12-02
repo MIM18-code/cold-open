@@ -5,7 +5,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 
 import { app, type Feature, type ModalProps } from "../../core/app.ts";
 import { useSessionState } from "../../core/hooks.ts";
-import { reorderClass, useReorderItem, useReorderMonitor } from "./reorder.ts";
+import { reorderClass, useReorderItem, useReorderListEnd, useReorderMonitor } from "./reorder.ts";
 import {
   flattenOutline, moveByDrop, moveSceneBy, revealScene, useCaretScene, useStructure, type FlatItem, type Structure,
 } from "./structure-data.ts";
@@ -53,6 +53,7 @@ function Navigator() {
   const caret = useCaretScene(structure);
   const { readOnly } = useSessionState();
   const filtering = query.trim() !== "";
+  const listEnd = useReorderListEnd<HTMLDivElement>("navigator", !filtering && !readOnly);
   useReorderMonitor("navigator", moveByDrop);
 
   const rows = useMemo(() => {
@@ -77,7 +78,7 @@ function Navigator() {
             if (event.key === "Escape") setQuery("");
           }} />
       </div>
-      <div className="navigator-list" role="listbox" aria-label="Scenes"
+      <div ref={listEnd.ref} className="navigator-list" role="listbox" aria-label="Scenes"
         onFocusCapture={(event) => { const row = (event.target as HTMLElement).closest<HTMLElement>("[data-scene-id]"); if (row?.dataset.sceneId) setFocusedId(row.dataset.sceneId); }}
         onKeyDown={(event) => {
           const row = (event.target as HTMLElement).closest<HTMLElement>("[data-scene-id]");
@@ -112,6 +113,7 @@ function Navigator() {
           const scene = structure.scenes.get(item.sceneId);
           return scene ? <SceneRow key={scene.sceneId} scene={scene} active={scene.sceneId === caret} draggable={!filtering && !readOnly} tabStop={scene.sceneId === tabStop} /> : null;
         })}
+        {listEnd.active ? <div className="navigator-drop-end" aria-hidden="true" /> : null}
         {!rows.length ? (
           <div className="empty-note">{filtering ? "No scene matches." : "No scenes yet. Add a scene heading in the script to see it here."}</div>
         ) : null}

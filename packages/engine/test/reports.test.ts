@@ -336,6 +336,128 @@ test("a title before an introduced name stays part of it", () => {
   assert.deepEqual(rows, ["DR. PARK", "MRS. LEE"]);
 });
 
+test("an action-line full name folds into a speaking cue only when one cue fits it", () => {
+  // DANA REYES in action folds into DANA; silent GUS stays action-only.
+  const single = parseFountain(`INT. FERRY - NIGHT
+
+DANA REYES (30s) checks the deck. GUS (50s) watches from the rail.
+
+DANA
+Almost there.
+`);
+  assert.deepEqual(characterReport(single).map((r) => [r.name, r.speaking, r.speeches]), [
+    ["DANA", true, 1],
+    ["GUS", false, 0],
+  ]);
+
+  // Title-bearing match folds and keeps the introduction sighting on the speaker.
+  const titled = parseFountain(`INT. CLINIC - DAY
+
+DR. DANA REYES (40s) reviews the chart.
+
+INT. HALL - DAY
+
+DR. REYES
+We start at noon.
+`);
+  const titledRows = characterReport(titled);
+  assert.deepEqual(titledRows.map((r) => [r.name, r.speaking, r.scenes, r.firstScene]), [
+    ["DR. REYES", true, 2, "1"],
+  ]);
+
+  // Conflicting titles (MR. vs MRS.) are distinct people and do not fold.
+  const titlesDiffer = parseFountain(`INT. HOUSE - DAY
+
+MR. REYES (50s) pours coffee.
+
+MRS. REYES
+We're late.
+`);
+  assert.deepEqual(characterReport(titlesDiffer).map((r) => [r.name, r.speaking]), [
+    ["MR. REYES", false],
+    ["MRS. REYES", true],
+  ]);
+
+  // Ambiguous: two speaking cues fit one introduced name -> keep the introduced row separate.
+  const twoCues = parseFountain(`INT. OFFICE - DAY
+
+DANA REYES (30s) steps between them.
+
+DANA
+Wait.
+
+REYES
+Not now.
+`);
+  assert.deepEqual(characterReport(twoCues).map((r) => [r.name, r.speaking]), [
+    ["DANA", true],
+    ["REYES", true],
+    ["DANA REYES", false],
+  ]);
+
+  // Ambiguous: two distinct introduced full names fit the same speaking cue -> keep both separate.
+  const twoIntros = parseFountain(`INT. HOUSE - DAY
+
+DANA REYES (30s) and MARCO REYES (40s) sit across the table.
+
+REYES
+Pass the salt.
+`);
+  assert.deepEqual(characterReport(twoIntros).map((r) => [r.name, r.speaking]), [
+    ["REYES", true],
+    ["DANA REYES", false],
+    ["MARCO REYES", false],
+  ]);
+
+  // Ambiguous: an exact-match introduction (DANA) plus a full-name introduction (DANA REYES) keeps DANA REYES separate.
+  const exactPlusFull = parseFountain(`INT. HOUSE - DAY
+
+DANA (40s) opens the door. DANA REYES (20s), her daughter, walks in.
+
+DANA
+Come inside.
+`);
+  assert.deepEqual(characterReport(exactPlusFull).map((r) => [r.name, r.speaking]), [
+    ["DANA", true],
+    ["DANA REYES", false],
+  ]);
+
+  // Ambiguous: an introduction fitting multiple cues (DANA REYES fits DANA and REYES) still counts toward REYES's ambiguity,
+  // so a silent MARCO REYES does not fold into REYES.
+  const multiFitAmbiguity = parseFountain(`INT. HOUSE - DAY
+
+DANA (40s) opens the door. DANA REYES (20s) and MARCO REYES (30s) walk in.
+
+DANA
+Sit down.
+
+REYES
+We can't stay.
+`);
+  assert.deepEqual(characterReport(multiFitAmbiguity).map((r) => [r.name, r.speaking]), [
+    ["DANA", true],
+    ["REYES", true],
+    ["DANA REYES", false],
+    ["MARCO REYES", false],
+  ]);
+
+  // A name that is its own speaking cue doesn't block another name folding into a shorter cue.
+  const ownCue = parseFountain(`INT. HOUSE - DAY
+
+DANA SMITH (40s) and DANA REYES (20s) sit down.
+
+DANA
+Tea?
+
+DANA REYES
+Please.
+`);
+  assert.deepEqual(characterReport(ownCue).map((r) => [r.name, r.speaking]), [
+    ["DANA", true],
+    ["DANA REYES", true],
+  ]);
+});
+
 test("CSV cells that a spreadsheet would run as formulas are quoted as text", () => {
   const csv = toCsv(["Name", "Count"], [["=HYPERLINK(\"x\")", -3], ["@SUM(A1)", 2], ["-1+1", 1], ["Normal", 0]]);
   assert.equal(csv, '\ufeffName,Count\r\n"\'=HYPERLINK(""x"")",-3\r\n\'@SUM(A1),2\r\n\'-1+1,1\r\nNormal,0\r\n');

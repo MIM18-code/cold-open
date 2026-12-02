@@ -73,8 +73,8 @@ function edit(change: (doc: ScreenplayDoc) => void): void {
   }
 }
 
-/** Move a scene or section next to another one, as one undoable edit. */
-export function moveByDrop(source: ItemRef, target: ItemRef, edge: Edge): void {
+/** Move a scene or section next to another one (or to the end when `target` is null), as one undoable edit. */
+export function moveByDrop(source: ItemRef, target: ItemRef | null, edge: Edge): void {
   edit((doc) => {
     const before = dropAnchor(app.session.script(), source, target, edge);
     if (source.kind === "scene") moveScenes(doc, [source.id], before);

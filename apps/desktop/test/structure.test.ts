@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { ScreenplayDoc, moveScenes, moveSection, parseFountain, plainText } from "@screenplay/engine";
 
-import { dropAnchor, flattenOutline, structureOf, type Edge, type ItemRef } from "../src/renderer/features/navigator/structure-model.ts";
+import { dropAnchor, dropWouldMove, flattenOutline, structureOf, type Edge, type ItemRef } from "../src/renderer/features/navigator/structure-model.ts";
 
 const SCRIPT = `INT. COLD OPEN - NIGHT
 
@@ -97,4 +97,32 @@ test("dropping a section moves it with its scenes", () => {
   // After ACT ONE means after all of its scenes, which is back where it started.
   drop(doc, section(doc, "ACT TWO"), section(doc, "ACT ONE"), "after");
   assert.deepEqual(headings(doc), ["INT. COLD OPEN - NIGHT", "INT. OFFICE - DAY", "EXT. YARD - NIGHT", "INT. DINER - DAY"]);
+});
+
+test("dropWouldMove is true only when a drop changes script order", () => {
+  const doc = make();
+  const script = doc.toScript();
+  const [open, office, yard, diner] = doc.scenes();
+  const actOne = section(doc, "ACT ONE"), actTwo = section(doc, "ACT TWO");
+
+  // Adjacent scenes in ACT ONE: no-op on the shared boundary, move on the far edge.
+  assert.equal(dropWouldMove(script, scene(office!.sceneId), scene(yard!.sceneId), "before"), false);
+  assert.equal(dropWouldMove(script, scene(office!.sceneId), scene(yard!.sceneId), "after"), true);
+  assert.equal(dropWouldMove(script, scene(yard!.sceneId), scene(office!.sceneId), "after"), false);
+  assert.equal(dropWouldMove(script, scene(yard!.sceneId), scene(office!.sceneId), "before"), true);
+
+  // Across a section header: open is right before ACT ONE, office is right after ACT ONE.
+  assert.equal(dropWouldMove(script, scene(open!.sceneId), actOne, "before"), false);
+  assert.equal(dropWouldMove(script, scene(open!.sceneId), actOne, "after"), true);
+  assert.equal(dropWouldMove(script, scene(office!.sceneId), actOne, "after"), false);
+  assert.equal(dropWouldMove(script, scene(office!.sceneId), actOne, "before"), true);
+
+  // End of script: moves any scene except the one already last.
+  assert.equal(dropWouldMove(script, scene(open!.sceneId), null, "after"), true);
+  assert.equal(dropWouldMove(script, scene(diner!.sceneId), null, "after"), false);
+
+  // Sections cannot drop into themselves or before their immediate following section.
+  assert.equal(dropWouldMove(script, actOne, scene(office!.sceneId), "before"), false);
+  assert.equal(dropWouldMove(script, actOne, actTwo, "before"), false);
+  assert.equal(dropWouldMove(script, actOne, actTwo, "after"), true);
 });

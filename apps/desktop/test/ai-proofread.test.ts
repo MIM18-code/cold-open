@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { type ElementType, type FindingKind, type Paragraph } from "@screenplay/engine";
 
-import { AI_CHECK_SYSTEM, chunkParagraphs, characterNames, checkPrompt, isReadable, parseAiFindings, sceneParagraphs } from "../src/renderer/features/proofread/aicheck.ts";
+import { AI_CHECK_SYSTEM, AI_TYPO_SYSTEM, chunkParagraphs, characterNames, checkPrompt, isReadable, parseAiFindings, sceneParagraphs } from "../src/renderer/features/proofread/aicheck.ts";
 import { SpellCache, computeFindings, spellingFindings } from "../src/renderer/features/proofread/check.ts";
 
 let n = 0;
@@ -123,6 +123,75 @@ test("AI findings keep only quotes found verbatim, anchored to the right paragra
   assert.equal(continuity!.rule, "ai.continuity");
   assert.equal(continuity!.replacement, undefined);
   assert.equal(moved!.paragraphId, SCRIPT[5]!.id);
+});
+
+test("a local model's check keeps only typos with a fix beyond capital letters", () => {
+  const [chunk] = chunkParagraphs(SCRIPT, 1e6);
+  const answer = JSON.stringify({ findings: [
+    { paragraph: 4, quote: "Morning, Ray.", kind: "typo", message: "Ray is spelled Rae elsewhere.", replacement: "Morning, Rae." },
+    { paragraph: 2, quote: "MAYA walks in.", kind: "continuity", message: "Maya was already inside." },
+    { paragraph: 2, quote: "MAYA", kind: "typo", message: "Name in capitals.", replacement: "Maya" },
+    { paragraph: 6, quote: "A dog barks.", kind: "typo", message: "No fix given." },
+  ] });
+  assert.equal(parseAiFindings(answer, chunk!).length, 4);
+  const local = parseAiFindings(answer, chunk!, { typosOnly: true });
+  assert.deepEqual(local.map((finding) => finding.replacement), ["Morning, Rae."]);
+  assert.match(AI_TYPO_SYSTEM, /typing mistakes only/);
+  assert.doesNotMatch(AI_TYPO_SYSTEM, /continuity slips/);
+});
+
+test("a typo fix narrows to the word it corrects and never replaces a line with something unlike it", () => {
+  const paragraphs = [p("action", "Dana kneels at the enigne, then reads glasses on a cord.")];
+  const [chunk] = chunkParagraphs(paragraphs, 1e6);
+  const answer = JSON.stringify({ findings: [
+    { paragraph: 1, quote: "Dana kneels at the enigne, then reads glasses on a cord.", kind: "typo", message: "enigne is misspelled", replacement: "engine" },
+    { paragraph: 1, quote: "glasses on a cord", kind: "typo", message: "Glasses aren't worn on a cord.", replacement: "glasses on his nose" },
+    { paragraph: 1, quote: "Dana", kind: "typo", message: "Space.", replacement: "Dana " },
+  ] });
+  const [engine, glasses, space] = parseAiFindings(answer, chunk!);
+  assert.deepEqual([engine!.from, engine!.to, engine!.replacement], [19, 25, "engine"]);
+  assert.equal(glasses!.replacement, undefined);
+  assert.equal(space!.replacement, "Dana ");
+  assert.deepEqual(parseAiFindings(answer, chunk!, { typosOnly: true }).map((finding) => finding.replacement), ["engine"]);
+});
+
+test("a narrowed typo fix lands on the one word it fits, or offers no fix", () => {
+  const one = (text: string, quote: string, replacement: string, kind = "typo", typosOnly = false) => {
+    const [chunk] = chunkParagraphs([p("action", text)], 1e6);
+    return parseAiFindings(JSON.stringify({ findings: [{ paragraph: 1, quote, kind, message: "Check spelling", replacement }] }), chunk!, { typosOnly });
+  };
+  // The intended word, not an earlier word that starts with it.
+  const [late] = one("The enigneXYZ rattles beside the enigne.", "The enigneXYZ rattles beside the enigne.", "engine");
+  assert.deepEqual([late!.from, late!.to, late!.replacement], [33, 39, "engine"]);
+  // Two words fit (a correct "engines" and the typo): no fix rather than the wrong one.
+  assert.equal(one("The engines rattle beside the enigne.", "The engines rattle beside the enigne.", "engine")[0]!.replacement, undefined);
+  // A short phrase doesn't collapse into one word.
+  const [wan] = one("I wan.", "I wan", "want");
+  assert.deepEqual([wan!.from, wan!.to, wan!.replacement], [2, 5, "want"]);
+  // A repeated word keeps its fix; a fix with stray spaces still narrows, and a fix already in the quote gives none.
+  const [twice] = one("She grabs the the keys.", "the the", "the");
+  assert.deepEqual([twice!.from, twice!.to, twice!.replacement], [10, 17, "the"]);
+  assert.equal(one("I go now.", "I go", "go ")[0]!.replacement, undefined);
+  assert.equal(one("No. No.", "No. No.", "No")[0]!.replacement, undefined);
+  const [coffee] = one("She wants cofee.", "wants cofee.", "coffee.");
+  assert.deepEqual([coffee!.from, coffee!.to, coffee!.replacement], [10, 15, "coffee"]);
+  const [inside] = one("She waits in side.", "in side", "inside");
+  assert.deepEqual([inside!.from, inside!.to, inside!.replacement], [10, 17, "inside"]);
+  assert.equal(one("Go go now.", "Go go", "Go ")[0]!.replacement, "Go");
+  const [sar] = one("The sar passed the car.", "The sar passed the car.", "car");
+  assert.deepEqual([sar!.from, sar!.to, sar!.replacement], [4, 7, "car"]);
+  const [teh] = one("Hand me teh wrench.", "Hand me teh", " the ");
+  assert.deepEqual([teh!.from, teh!.to, teh!.replacement], [8, 11, "the"]);
+  // The local check keeps typos only.
+  assert.equal(one("The enigne.", "enigne", "engine", "style", true).length, 0);
+  assert.equal(one("The enigne.", "enigne", "engine", "typo", true).length, 1);
+  // Two quotes narrowed to the same word stay two findings, each in its own sentence.
+  const [chunk] = chunkParagraphs([p("action", "The enigne rattles. The enigne stalls.")], 1e6);
+  const both = parseAiFindings(JSON.stringify({ findings: [
+    { paragraph: 1, quote: "The enigne rattles.", kind: "typo", message: "Check spelling", replacement: "engine" },
+    { paragraph: 1, quote: "The enigne stalls.", kind: "typo", message: "Check spelling", replacement: "engine" },
+  ] }), chunk!);
+  assert.deepEqual(both.map((finding) => finding.from), [4, 24]);
 });
 
 test("AI answers wrapped in prose or code fences still parse; junk gives nothing; IDs are stable", () => {

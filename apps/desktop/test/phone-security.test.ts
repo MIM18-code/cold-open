@@ -167,6 +167,51 @@ test("the phone is sent presence again only when something it reads has changed"
   } finally { client.destroy(); publisher.stop(); await server.stop(); host.ydoc.destroy(); reader.ydoc.destroy(); }
 });
 
+test("a phone that names the production summary it holds is sent it only when it changes", async () => {
+  const { parseInvite } = await import("@screenplay/relay/protocol");
+  const { RelayClient } = await import("@screenplay/relay/client");
+  const { ScreenplayDoc } = await import("@screenplay/engine");
+  const { publishToPhone } = await import("../src/renderer/features/phone/publisher.ts");
+  const { sealedWebSocket } = await import("@screenplay/relay/sealed");
+  const server = new PhoneServer(snapshot);
+  const info = await server.start("127.0.0.1");
+  const link = phoneLink(info.pairing);
+  const host = new ScreenplayDoc(), reader = new ScreenplayDoc();
+  const at = (offset: number) => ({ paragraphId: "p", offset });
+  let cursor = { anchor: at(0), head: at(0) };
+  let production = { scenes: Array.from({ length: 200 }, (_, i) => ({ id: `s${i}`, heading: `INT. ROOM ${i} - DAY` })) } as any;
+  const publisher = publishToPhone(info.publisher, host, () => ({ title: "Synthetic", name: "Writer", cursor, writers: [], production }));
+  const client = new RelayClient({ ...parseInvite(link.invite), doc: reader.ydoc, WebSocket: sealedWebSocket(link.keys) });
+  const sizes: number[] = [];
+  const hostState = () => client.awareness.getStates().get(host.ydoc.clientID);
+  client.awareness.on("update", ({ added, updated }: { added: number[]; updated: number[] }) => {
+    if ([...added, ...updated].includes(host.ydoc.clientID)) sizes.push(JSON.stringify(hostState()).length);
+  });
+  const until = async (ok: () => boolean) => { for (let i = 0; i < 200 && !ok(); i++) await delay(5); assert.ok(ok()); };
+  try {
+    await client.whenSynced();
+    // A phone that names nothing gets the summary, like a phone from before the name existed.
+    await until(() => hostState()?.production !== undefined);
+    const id = hostState()!.productionId;
+    assert.match(id, /^[0-9a-f]{16}-1$/);
+    client.awareness.setLocalStateField("have", id);
+    await until(() => hostState()?.production === undefined);
+    assert.equal(hostState()!.productionId, id);
+    // Caret moves now go without the summary.
+    const before = sizes.length;
+    cursor = { anchor: at(4), head: at(4) };
+    publisher.refresh();
+    await until(() => hostState()?.cursor?.head?.offset === 4);
+    assert.equal(hostState()!.production, undefined);
+    assert.ok(sizes.slice(before).every(size => size < 500), `caret sends were ${sizes.slice(before)} bytes`);
+    // A changed summary goes again, under its new name.
+    production = { ...production, scenes: production.scenes.slice(1) };
+    publisher.refresh();
+    await until(() => hostState()?.production?.scenes?.length === 199);
+    assert.notEqual(hostState()!.productionId, id);
+  } finally { client.destroy(); publisher.stop(); await server.stop(); host.ydoc.destroy(); reader.ydoc.destroy(); }
+});
+
 test("live anchors and review outcomes require the pairing token and bounded content", async () => {
   const server = new PhoneServer(snapshot);
   const info = await server.start("127.0.0.1"), u = phoneLink(info.pairing);

@@ -71,9 +71,17 @@ function checkNotices(tree) {
 /** The packaged app: its version, its notices and no private text in anything it carries. */
 async function checkApp(bundle, version) {
   const resources = join(bundle, 'Contents/Resources');
-  for (const name of ['speech-helper', 'voice-helper/voice-helper', 'voice-helper/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib']) {
+  for (const name of ['speech-helper', 'voice-helper/voice-helper', 'voice-helper/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib', 'window-tabs/window_tabs.node']) {
     assert.ok(existsSync(join(resources, name)), `Missing bundled speech resource: ${name}`);
   }
+  // A wrong-architecture add-on fails to load and the app quietly falls back, so check what Electron will load.
+  const addon = join(resources, 'window-tabs/window_tabs.node');
+  assert.equal(spawnSync('lipo', ['-archs', addon], { encoding: 'utf8' }).stdout?.trim(), 'arm64', 'window_tabs.node must be arm64');
+  // Signed with the app before anything here runs it.
+  assert.equal(spawnSync('codesign', ['--verify', '--strict', addon]).status, 0, 'window_tabs.node must carry a valid signature');
+  const loaded = { exports: {} };
+  process.dlopen(loaded, addon);
+  assert.equal(typeof loaded.exports.tabState, 'function', 'window_tabs.node must load and export tabState');
   await verifyParakeet(join(resources, 'parakeet-tdt-0.6b-v3'));
   const unpacked = mkdtempSync(join(tmpdir(), 'coldopen-asar-'));
   try {

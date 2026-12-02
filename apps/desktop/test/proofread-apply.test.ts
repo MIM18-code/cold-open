@@ -5,6 +5,7 @@ import { test } from "node:test";
 
 import { ScreenplayDoc, newRevisionSet, revisedRanges, updateRevisionState, type Finding, type Paragraph } from "@screenplay/engine";
 
+import type { DesktopBridge } from "../src/shared/api.ts";
 import type { App } from "../src/renderer/core/app.ts";
 import { DocumentSession } from "../src/renderer/core/session.ts";
 import { replaceInParagraph } from "../src/renderer/features/proofread/apply.ts";
@@ -14,7 +15,7 @@ import { trackSession } from "../src/renderer/features/revisions/tracking.ts";
 (globalThis as { window?: unknown }).window = {
   desktop: { spelling: { isMisspelled: () => false, suggestions: () => [], addToDictionary: () => undefined }, invoke: async () => undefined, on: () => () => undefined },
 };
-const { IGNORED_KEY, LEARNED_KEY, ProofreadStore } = await import("../src/renderer/features/proofread/store.ts");
+const { IGNORED_KEY, LEARNED_KEY, ProofreadStore, coveredBySpelling } = await import("../src/renderer/features/proofread/store.ts");
 
 function session(paragraphs: Paragraph[]): DocumentSession {
   const doc = new ScreenplayDoc();
@@ -133,4 +134,76 @@ test("after the document is swapped, the marks are drawn on the new one once the
   for (const listener of appListeners) listener();
   assert.equal(marks.length, 1);
   stop();
+});
+
+test("duplicate AI typo findings on the same span as a spelling finding are hidden unless the AI offers a different fix", async () => {
+  const desktop = (globalThis as unknown as { window: { desktop: DesktopBridge } }).window.desktop;
+  const originalSpelling = desktop.spelling;
+  const originalInvoke = desktop.invoke;
+  const originalOn = desktop.on;
+  const paragraphs: Paragraph[] = [
+    { id: "a", type: "action", runs: [{ text: "Dana checks the enigne and the wrnech beside the lamp." }] },
+  ];
+  const map = new Map(paragraphs.map((p) => [p.id, p]));
+  const spellEnigne: Finding = { id: "sp1", paragraphId: "a", from: 16, to: 22, kind: "spelling", rule: "spelling.word", message: '"enigne" may be misspelled.', replacement: "engine", alternatives: ["engine", "ensign"] };
+  const spellWrnech: Finding = { id: "sp2", paragraphId: "a", from: 31, to: 37, kind: "spelling", rule: "spelling.word", message: '"wrnech" may be misspelled.', replacement: "wench", alternatives: ["wench"] };
+  const aiSame: Finding = { id: "ai1", paragraphId: "a", from: 16, to: 22, kind: "ai", rule: "ai.typo", message: "enigne is misspelled", replacement: "engine" };
+  const aiWideSame: Finding = { id: "ai2", paragraphId: "a", from: 12, to: 22, kind: "ai", rule: "ai.typo", message: "enigne is misspelled", replacement: "the engine" };
+  const aiDifferent: Finding = { id: "ai3", paragraphId: "a", from: 31, to: 37, kind: "ai", rule: "ai.typo", message: "wrnech should be wrench", replacement: "wrench" };
+  const aiContinuity: Finding = { id: "ai4", paragraphId: "a", from: 16, to: 22, kind: "ai", rule: "ai.continuity", message: "The engine was already off." };
+  const aiMessageOnly: Finding = { id: "ai5", paragraphId: "a", from: 16, to: 22, kind: "ai", rule: "ai.typo", message: "Spelled Enigne-7 elsewhere in the script." };
+
+  assert.equal(coveredBySpelling(aiSame, [spellEnigne], map), true);
+  assert.equal(coveredBySpelling(aiWideSame, [spellEnigne], map), true);
+  assert.equal(coveredBySpelling(aiDifferent, [spellWrnech], map), false);
+  assert.equal(coveredBySpelling(aiContinuity, [spellEnigne], map), false);
+  assert.equal(coveredBySpelling(aiMessageOnly, [spellEnigne], map), false);
+
+  // End-to-end through ProofreadStore.checkWithAi: same fix is deduplicated (1 finding, kept = 1 for the different fix).
+  const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+  desktop.spelling = {
+    isMisspelled: (w: string) => w === "enigne" || w === "wrnech",
+    suggestions: (w: string) => (w === "enigne" ? ["engine"] : w === "wrnech" ? ["wench"] : []),
+    addToDictionary: () => undefined,
+  };
+  desktop.on = (ch: string, fn: (...args: unknown[]) => void) => {
+    let set = listeners.get(ch);
+    if (!set) listeners.set(ch, (set = new Set()));
+    set.add(fn);
+    return () => set.delete(fn);
+  };
+  desktop.invoke = (async (ch: string, arg?: unknown) => {
+    if (ch === "ai:status") return { active: { provider: "ollama", contextChars: 16_000 }, providers: [{ provider: "ollama", ready: true }], chatgpt: { signedIn: false } };
+    if (ch === "ai:start") {
+      const id = (arg as { id: string }).id;
+      const text = JSON.stringify({
+        findings: [
+          { paragraph: 1, quote: "enigne", kind: "typo", message: "enigne is misspelled", replacement: "engine" },
+          { paragraph: 1, quote: "wrnech", kind: "typo", message: "wrnech should be wrench", replacement: "wrench" },
+        ],
+      });
+      queueMicrotask(() => {
+        for (const fn of listeners.get("ai:event") ?? []) fn({ id, type: "done", text });
+      });
+      return { provider: "ollama", model: "test" };
+    }
+    return undefined;
+  }) as DesktopBridge["invoke"];
+  try {
+    const s = session(paragraphs);
+    const store = new ProofreadStore(fakeApp(s));
+    store.runNow();
+    assert.deepEqual(store.findings.map((f) => [f.kind, f.replacement]), [["spelling", "engine"], ["spelling", "wench"]]);
+    await store.checkWithAi("scene");
+    assert.deepEqual(store.findings.map((f) => [f.kind, f.from, f.replacement]), [
+      ["spelling", 16, "engine"],
+      ["spelling", 31, "wench"],
+      ["ai", 31, "wrench"],
+    ]);
+    assert.equal(store.ai.kept, 1);
+  } finally {
+    desktop.spelling = originalSpelling;
+    desktop.invoke = originalInvoke;
+    desktop.on = originalOn;
+  }
 });

@@ -18,13 +18,13 @@ import { matchesKey } from "../shared/accelerator.ts";
 import { CHANNELS, MENUS, type MenuCommand } from "../shared/api.ts";
 import { createContext } from "./context.ts";
 import { isScreenplayFile, reopenable, SCREENPLAY_EXTENSIONS } from "./recent-files.ts";
-import { attachDocumentTab, performTabAction, TabGroups } from "./native-tabs.ts";
+import { attachDocumentTab, loadNativeTabState, performTabAction, TabGroups } from "./native-tabs.ts";
 import { registerSystemAccent } from "./system-accent.ts";
 import { registerServices } from "./services/index.ts";
 import { resetRecoveryOffer } from "./services/files.ts";
 import { openTakesFile } from "./services/phone.ts";
 import { isTakesFileName } from "./phone/takes.ts";
-import { isWebUrl, menuCommands, orderMenuSections } from "./page-input.ts";
+import { isWebUrl, menuCommands, openFailedMessage, orderMenuSections, pickErrorRecipient } from "./page-input.ts";
 import { realLocation } from "./safe-fs.ts";
 import { legacyUserDataPath } from "./user-data.ts";
 import { windowBackground } from "./window-theme.ts";
@@ -49,6 +49,11 @@ const closing = new Set<number>();
 // Windows whose renderer has subscribed to messages, and paths waiting for one that has not yet.
 const ready = new Set<number>();
 const queuedOpen = new Map<number, string[]>();
+const queuedErrors = new Map<number, string[]>();
+// Windows created for an initial ?open= file that has not loaded yet (mapped to its file name), and who opened them.
+const openingWindows = new Map<number, string>();
+const openerOf = new Map<number, number>();
+let showingOpenError = 0;
 // Quit asks each window in turn (unsaved changes); after a window agrees and closes, quitting continues.
 let quitRequested = false;
 const joins = new WeakMap<WebContents, JoinHandoff>();
@@ -108,14 +113,27 @@ function rememberWindow(window: BrowserWindow): void {
 // layout. Setting the traffic-light position again makes that happen at once, so the page only has to allow for
 // the second position. It doesn't resize the window, so it also works on a zoomed or hidden one.
 const TRAFFIC_LIGHTS = { x: 14, y: 14 };
-function updateTabBar(id: number): void {
+const nativeTabState = process.platform === "darwin"
+  ? loadNativeTabState(app.isPackaged ? join(process.resourcesPath, "window-tabs/window_tabs.node") : join(import.meta.dirname, "../../../../native/window-tabs/build/window_tabs.node"))
+  : undefined;
+const tabBarSent = new Map<number, boolean>();
+/** Tell a window whether its tab bar shows. With `onlyIfChanged`, a window already told the same thing isn't told again. */
+function updateTabBar(id: number, onlyIfChanged = false): void {
   const window = BrowserWindow.fromId(id);
   if (!window || window.isDestroyed()) return;
-  const visible = tabGroups.visible(id);
+  const visible = nativeTabState?.(window)?.barVisible ?? tabGroups.visible(id);
+  if (onlyIfChanged && tabBarSent.get(id) === visible) return;
+  tabBarSent.set(id, visible);
   window.webContents.send(CHANNELS.nativeTabBar, visible);
   if (visible && process.platform === "darwin") window.setWindowButtonPosition(TRAFFIC_LIGHTS);
 }
 const tabGroups = new TabGroups((ids) => { for (const id of ids) updateTabBar(id); });
+// A tab dragged between windows by hand sends no event, so while there are windows to drag between, look twice a
+// second. Each look is one AppKit call per window, and a window hears only when its answer changes.
+if (nativeTabState) setInterval(() => {
+  const windows = BrowserWindow.getAllWindows();
+  if (windows.length > 1) for (const window of windows) if (window.isVisible()) updateTabBar(window.id, true);
+}, 500).unref();
 
 function tabAction(window: BrowserWindow | null | undefined, action: unknown): void {
   performTabAction(process.platform, window, action);
@@ -127,7 +145,7 @@ function tabAction(window: BrowserWindow | null | undefined, action: unknown): v
 
 type WindowMode = "open" | "recover";
 
-function createWindow(path?: string, mode: WindowMode = "open", tabParent?: BrowserWindow, restoredBounds?: WindowMemory["bounds"], template?: string): BrowserWindow {
+function createWindow(path?: string, mode: WindowMode = "open", tabParent?: BrowserWindow, restoredBounds?: WindowMemory["bounds"], template?: string, openerId?: number): BrowserWindow {
   const focused = BrowserWindow.getFocusedWindow();
   const window = new BrowserWindow({
     width: 1280,
@@ -151,14 +169,19 @@ function createWindow(path?: string, mode: WindowMode = "open", tabParent?: Brow
   });
   const id = window.webContents.id, windowId = window.id;
   tabGroups.add(windowId);
+  if (mode === "open" && path) openingWindows.set(id, basename(path));
+  if (openerId !== undefined) openerOf.set(id, openerId);
   if (mode === "open" && path && ctx.isAllowedPath(path)) windowPaths.set(id, path);
   rememberWindow(window);
   let positionTimer: ReturnType<typeof setTimeout> | undefined;
   const rememberPosition = () => { clearTimeout(positionTimer); positionTimer = setTimeout(() => rememberWindow(window), 300); };
   window.on("move", rememberPosition); window.on("resize", rememberPosition);
-  window.on("closed", () => { clearTimeout(positionTimer); windowPaths.delete(id); workspaceMemory.close(id); tabGroups.remove(windowId); });
-  // A tab attached before its window was shown gets its tab-bar layout when it appears.
-  window.on("show", () => { if (tabGroups.visible(windowId)) updateTabBar(windowId); });
+  window.on("closed", () => { clearTimeout(positionTimer); windowPaths.delete(id); workspaceMemory.close(id); tabGroups.remove(windowId); tabBarSent.delete(windowId);
+    // Closing a tab can hide the bar on the windows left, including a last one the poll no longer looks at.
+    if (nativeTabState) setTimeout(() => { for (const other of BrowserWindow.getAllWindows()) updateTabBar(other.id, true); }, 0);
+  });
+  // A tab attached before its window was shown, or a tab bar AppKit restored, gets its layout when the window appears.
+  window.on("show", () => { if (nativeTabState || tabGroups.visible(windowId)) updateTabBar(windowId); });
   const query: Record<string, string> = {
     ...(path ? { [mode]: path } : {}),
     ...(template ? { template } : {}),
@@ -230,6 +253,9 @@ function createWindow(path?: string, mode: WindowMode = "open", tabParent?: Brow
     closing.delete(id);
     ready.delete(id);
     queuedOpen.delete(id);
+    queuedErrors.delete(id);
+    openingWindows.delete(id);
+    openerOf.delete(id);
     rebuildMenu();
     if (quitRequested) setImmediate(() => app.quit());
   });
@@ -361,8 +387,10 @@ ctx.handle("shell:renderer-ready", (event) => {
   const window = ctx.windowOf(event.sender);
   for (const path of queuedOpen.get(id) ?? []) if (window) ctx.send(window, CHANNELS.openPath, path);
   queuedOpen.delete(id);
+  for (const message of queuedErrors.get(id) ?? []) if (window) ctx.send(window, CHANNELS.showError, message);
+  queuedErrors.delete(id);
   // A new window, or a reloaded page, starts without the tab-bar flag while its window may show the bar.
-  if (window && tabGroups.visible(window.id)) updateTabBar(window.id);
+  if (window && (nativeTabState || tabGroups.visible(window.id))) updateTabBar(window.id);
 });
 ctx.handle(CHANNELS.setMenu, (event, list: unknown) => {
   commands.set(event.sender.id, menuCommands(list));
@@ -374,6 +402,7 @@ ctx.handle(CHANNELS.setWindowState, (event, state: { title: string; edited: bool
   window.setTitle(state.title);
   window.setDocumentEdited(state.edited);
   const path = state.path && ctx.isAllowedPath(state.path) && isScreenplayFile(state.path) ? state.path : "";
+  if (state.edited || state.path) openingWindows.delete(event.sender.id);
   window.setRepresentedFilename(path);
   if (path) windowPaths.set(event.sender.id, path); else windowPaths.delete(event.sender.id);
   rememberWindow(window);
@@ -405,7 +434,7 @@ ctx.handle(CHANNELS.newWindow, async (event, path?: string, mode: WindowMode = "
     if (!ctx.isReadablePath(path)) throw new Error("That file changed while you were deciding. Search for it again.");
     ctx.allowPath(path);
   }
-  createWindow(path, mode === "recover" ? "recover" : "open", undefined, undefined, template);
+  createWindow(path, mode === "recover" ? "recover" : "open", undefined, undefined, template, event.sender.id);
 });
 async function confirmOpenForEditing(window: BrowserWindow | null, path: string): Promise<boolean> {
   const options: Electron.MessageBoxOptions = {
@@ -421,7 +450,59 @@ async function confirmOpenForEditing(window: BrowserWindow | null, path: string)
 }
 ctx.handle(CHANNELS.newTab, (event, path?: string) => {
   if (path !== undefined && (typeof path !== "string" || !ctx.isAllowedPath(path))) throw new Error("That file was not opened through the app.");
-  createWindow(path, "open", ctx.windowOf(event.sender) ?? undefined);
+  createWindow(path, "open", ctx.windowOf(event.sender) ?? undefined, undefined, undefined, event.sender.id);
+});
+ctx.handle(CHANNELS.openFailed, (event) => {
+  const id = event.sender.id;
+  const window = ctx.windowOf(event.sender);
+  const fileName = openingWindows.get(id);
+  if (!window || !fileName) return false;
+  const message = openFailedMessage(fileName);
+  openingWindows.delete(id);
+  closable.add(id);
+  const openerId = openerOf.get(id);
+  const alive = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed());
+  const recipientId = pickErrorRecipient(
+    id,
+    alive.map((w) => ({
+      id: w.webContents.id,
+      focused: w.isFocused(),
+      opening: openingWindows.has(w.webContents.id),
+      closing: closable.has(w.webContents.id) || closing.has(w.webContents.id),
+    })),
+    openerId,
+  );
+  const recipient = recipientId !== null ? alive.find((w) => w.webContents.id === recipientId) : undefined;
+  window.hide();
+  if (recipient) {
+    const targetId = recipient.webContents.id;
+    if (ready.has(targetId)) ctx.send(recipient, CHANNELS.showError, message);
+    else queuedErrors.set(targetId, [...(queuedErrors.get(targetId) ?? []), message]);
+    if (!e2e) {
+      if (recipient.isMinimized()) recipient.restore();
+      recipient.show();
+      recipient.focus();
+    }
+    setImmediate(() => { if (!window.isDestroyed()) window.close(); });
+    return true;
+  }
+  showingOpenError++;
+  const options: Electron.MessageBoxOptions = { type: "error", message, buttons: ["OK"], defaultId: 0, cancelId: 0 };
+  setImmediate(() => {
+    if (!window.isDestroyed()) window.close();
+    const finish = () => {
+      showingOpenError--;
+      if (!showingOpenError && !BrowserWindow.getAllWindows().length && (process.platform !== "darwin" || quitRequested)) app.quit();
+    };
+    if (e2e) {
+      const scripted = (globalThis as { e2eMessageBox?: (opts: Electron.MessageBoxOptions) => number }).e2eMessageBox;
+      scripted?.(options);
+      finish();
+    } else {
+      void dialog.showMessageBox(options).finally(finish);
+    }
+  });
+  return true;
 });
 ctx.handle(CHANNELS.tabAction, (event, action: unknown) => tabAction(ctx.windowOf(event.sender), action));
 ctx.handle(CHANNELS.openExternal, (_event, url: string) => {
@@ -526,7 +607,7 @@ app.on("before-quit", () => {
 });
 
 app.on("window-all-closed", () => {
-  if (process.platform !== "darwin" || quitRequested) app.quit();
+  if (!showingOpenError && (process.platform !== "darwin" || quitRequested)) app.quit();
 });
 
 // Keeps an older Screenplay or Inklot settings folder in use; see user-data.ts.

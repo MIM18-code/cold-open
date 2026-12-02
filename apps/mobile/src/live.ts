@@ -16,11 +16,19 @@ export function readScript(doc: Pick<ScreenplayDoc, "paragraphs">) {
   });
 }
 export type Row = ReturnType<typeof readScript>[number];
-export type Presence = { production?: PhoneProduction; title: string; writers: string[]; cursor: string | null; offset: number };
-export function readPresence(states: Iterable<Record<string, any>>): Presence | null {
+export type Presence = { production?: PhoneProduction; productionId?: string; title: string; writers: string[]; cursor: string | null; offset: number };
+/** The production summary the phone last took in, under the Mac's name for it, and the awareness client that sent it. */
+export type HeldProduction = { id: string; production: PhoneProduction; from: number };
+/**
+ * The Mac's presence. A Mac from beta 26 on names its production summary and sends it only when this phone lacks it;
+ * `held` fills it in when the Mac sends just the name. An older Mac sends the summary every time and names none.
+ */
+export function readPresence(states: Iterable<Record<string, any>>, held?: HeldProduction | null): Presence | null {
   for (const s of states) {
     if (typeof s.doc?.name !== "string" || typeof s.user?.name !== "string") continue;
-    return { ...(isPhoneProduction(s.production) ? { production: s.production } : {}), title: s.doc.name, writers: [s.user.name, ...(Array.isArray(s.writers)
+    const id = typeof s.productionId === "string" && s.productionId.length <= 64 ? s.productionId : undefined;
+    const production = isPhoneProduction(s.production) ? s.production : id && held?.id === id ? held.production : undefined;
+    return { ...(production ? { production } : {}), ...(production && id ? { productionId: id } : {}), title: s.doc.name, writers: [s.user.name, ...(Array.isArray(s.writers)
       ? s.writers.filter((w: unknown) => typeof w === "string").slice(0, 32) : [])],
       cursor: typeof s.cursor?.head?.paragraphId === "string" ? s.cursor.head.paragraphId : null,
       offset: Number.isSafeInteger(s.cursor?.head?.offset) ? Math.max(0, s.cursor.head.offset) : 0 };
@@ -29,7 +37,7 @@ export function readPresence(states: Iterable<Record<string, any>>): Presence | 
 }
 export function connect(pair: Pairing, script: (rows: Row[]) => void,
   presence: (p: Presence | null) => void, status: (s: string) => void) {
-  let stopped = false, attempts = 0;
+  let stopped = false, attempts = 0, held: HeldProduction | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let cleanup: (() => void) | undefined;
   // Wi-Fi: the relay's messages, the room and its key all travel inside a sealed tunnel.
@@ -39,11 +47,29 @@ export function connect(pair: Pairing, script: (rows: Row[]) => void,
     if (stopped) return;
     const doc = new ScreenplayDoc();
     const client = new RelayClient({ ...pair.invite, doc: doc.ydoc, readOnly: true, ...(Socket ? { WebSocket: Socket } : {}) });
-    client.awareness.setLocalState({ user: { name: "Cold Open Remote", app: "inklot-phone", readOnly: true }, cursor: null });
+    // `have` names the production summary this phone holds, so the Mac sends it only when it changes.
+    client.awareness.setLocalState({ user: { name: "Cold Open Remote", app: "inklot-phone", readOnly: true }, cursor: null, have: held?.id ?? null });
     // Each reconnect starts from an empty doc. Until the relay's sync arrives, an update would replace the cached reader with nothing.
     const update = () => { if (client.synced && readPresence(client.awareness.getStates().values())) script(readScript(doc)); };
     const offSynced = client.onSynced(update);
-    const people = () => { presence(readPresence(client.awareness.getStates().values())); update(); };
+    const people = () => {
+      const entries = [...client.awareness.getStates()];
+      // The same pick readPresence makes. A summary held from one sender is never shown for another, so a client that
+      // left can't leave its summary behind; the phone asks again instead.
+      const host = entries.find(([, s]) => typeof s.doc?.name === "string" && typeof s.user?.name === "string")?.[0];
+      const usable = held && held.from === host ? held : null;
+      const next = readPresence(entries.map(([, s]) => s), usable);
+      // A summary the Mac sent in full always replaces the held one, so a genuine copy overwrites a forged one.
+      const sentInFull = host !== undefined && isPhoneProduction(client.awareness.getStates().get(host)?.production);
+      if (next?.production && next.productionId && host !== undefined && (sentInFull || held?.id !== next.productionId || held.from !== host)) {
+        held = { id: next.productionId, production: next.production, from: host };
+        if (client.awareness.getLocalState()?.have !== held.id) client.awareness.setLocalStateField("have", held.id);
+      } else if (held && !usable) {
+        held = null;
+        if (client.awareness.getLocalState()?.have !== null) client.awareness.setLocalStateField("have", null);
+      }
+      presence(next); update();
+    };
     doc.ydoc.on("update", update);
     client.awareness.on("change", people);
     let disposed = false;

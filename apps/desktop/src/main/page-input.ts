@@ -124,3 +124,28 @@ export function menuCommands(value: unknown): MenuCommand[] {
   }
   return out;
 }
+
+/** Fixed failed-open message built solely from the file name main knows for the window. */
+export function openFailedMessage(fileName: string): string {
+  return `Couldn't open ${fileName}. It may be damaged, or not a script Cold Open can read.`;
+}
+
+export interface ErrorWindowCandidate {
+  id: number;
+  focused: boolean;
+  opening: boolean;
+  closing: boolean;
+}
+
+/** Pick a settled window to show a failed-open error in, skipping the sender and any window still opening or closing. */
+export function pickErrorRecipient(
+  senderId: number,
+  windows: readonly ErrorWindowCandidate[],
+  openerId?: number,
+): number | null {
+  const settled = windows.filter((w) => w.id !== senderId && !w.opening && !w.closing);
+  return (openerId !== undefined ? settled.find((w) => w.id === openerId) : undefined)?.id
+    ?? settled.find((w) => w.focused)?.id
+    ?? settled[0]?.id
+    ?? null;
+}

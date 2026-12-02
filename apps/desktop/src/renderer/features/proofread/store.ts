@@ -3,7 +3,7 @@
 // drawn in the script. The checks run a moment after the document stops changing, whether or not the panel is open.
 import { type Finding, type FindingKind, type Paragraph, FINDING_KINDS, plainText, scriptVocabulary } from "@screenplay/engine";
 
-import { AI_SETTINGS, type AiStatus } from "../../../shared/channels/ai.ts";
+import { AI_SETTINGS, type AiStatus, judgesWholeScript, type ProviderId } from "../../../shared/channels/ai.ts";
 import { AI_CHANNELS } from "../../../shared/channels/ai.ts";
 import type { App } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
@@ -12,7 +12,7 @@ import { desktop } from "../../core/platform.ts";
 import { runAi, type AiRun } from "../assistant/client.ts";
 import { needsAiSetup } from "../assistant/setup-state.ts";
 import { replaceInParagraph } from "./apply.ts";
-import { AI_CHECK_SYSTEM, type Chunk, characterNames, checkPrompt, chunkParagraphs, isReadable, parseAiFindings, sceneParagraphs } from "./aicheck.ts";
+import { AI_CHECK_SYSTEM, AI_TYPO_SYSTEM, type Chunk, characterNames, checkPrompt, chunkParagraphs, isReadable, parseAiFindings, sceneParagraphs } from "./aicheck.ts";
 import { SpellCache, computeFindings, inScriptOrder, scriptFindings, spellingFindings, type CheckOptions } from "./check.ts";
 
 export const IGNORED_KEY = "proofread.ignored";
@@ -52,12 +52,36 @@ function writeList(session: DocumentSession, key: string, list: string[]): void 
   session.doc.ydoc.transact(() => session.doc.meta.set(key, list), META_ORIGIN);
 }
 
+/**
+ * True when a spelling finding already flags the same word span and offers the AI typo's fix.
+ * Also catches a wider AI phrase quote whose edit only changes that misspelled word to one of the checker's fixes.
+ * An AI finding without a structured replacement is kept, since its message may explain a different correction.
+ */
+export function coveredBySpelling(ai: Finding, base: readonly Finding[], paragraphs: ReadonlyMap<string, Paragraph>): boolean {
+  if (ai.rule !== "ai.typo" || ai.replacement === undefined) return false;
+  const paragraph = paragraphs.get(ai.paragraphId);
+  const text = paragraph ? plainText(paragraph.runs) : null;
+  return base.some((finding) => {
+    if (finding.kind !== "spelling" || finding.paragraphId !== ai.paragraphId) return false;
+    const sameSpan = finding.from === ai.from && finding.to === ai.to;
+    if (!sameSpan && (text === null || ai.from > finding.from || ai.to < finding.to)) return false;
+    const offered = finding.alternatives?.slice(0, 4) ?? (finding.replacement !== undefined ? [finding.replacement] : []);
+    if (sameSpan) return offered.includes(ai.replacement!);
+    const prefix = text!.slice(ai.from, finding.from);
+    const suffix = text!.slice(finding.to, ai.to);
+    if (!ai.replacement!.startsWith(prefix) || !ai.replacement!.endsWith(suffix) || ai.replacement!.length < prefix.length + suffix.length) return false;
+    return offered.includes(ai.replacement!.slice(prefix.length, ai.replacement!.length - suffix.length));
+  });
+}
+
 export class ProofreadStore {
   /** Findings to show: not ignored, in script order, engine and spelling and AI together. */
   findings: Finding[] = [];
   ignoredCount = 0;
   selectedId: string | null = null;
   ai: AiState = { running: false };
+  /** What "Check with AI" covers. A run started from the Commands palette sets it too, so the panel shows what ran. */
+  aiScope: AiScope = "scene";
   version = 0;
   /** The script the findings were computed from. */
   paragraphs = new Map<string, Paragraph>();
@@ -274,7 +298,8 @@ export class ProofreadStore {
 
   private refresh(): void {
     const ignored = new Set([...readList(this.app.session, IGNORED_KEY), ...this.localIgnored]);
-    const all = [...this.base, ...this.aiFindings];
+    const ai = this.aiFindings.filter((finding) => !coveredBySpelling(finding, this.base, this.paragraphs));
+    const all = [...this.base, ...ai];
     const order = new Map([...this.paragraphs.keys()].map((id, index) => [id, index]));
     const shown = all.filter((finding) => !ignored.has(finding.id));
     shown.sort((a, b) => ((order.get(a.paragraphId) ?? 0) - (order.get(b.paragraphId) ?? 0)) || a.from - b.from);
@@ -387,6 +412,11 @@ export class ProofreadStore {
     if (this.ai.running) this.setAi({ running: false });
   }
 
+  setAiScope(scope: AiScope): void {
+    this.aiScope = scope;
+    this.emit();
+  }
+
   private setAi(state: AiState): void {
     this.ai = state;
     this.emit();
@@ -395,6 +425,7 @@ export class ProofreadStore {
   async checkWithAi(scope: AiScope): Promise<void> {
     if (this.ai.running) return;
     const token = ++this.aiToken;
+    this.aiScope = scope;
     const script = this.app.session.script();
     let paragraphs = script.paragraphs;
     if (scope === "scene") paragraphs = sceneParagraphs(paragraphs, this.app.editor?.currentParagraphId() ?? null);
@@ -407,15 +438,23 @@ export class ProofreadStore {
         this.setAi({ running: false, kept: 0 });
         return;
       }
-      const names = characterNames(script.paragraphs);
+      // Local models check typos only: their continuity findings were wrong nearly every time (see AI_TYPO_SYSTEM).
+      const typosOnly = !judgesWholeScript(status.active.provider);
+      const names = typosOnly ? [] : characterNames(script.paragraphs);
       const kept: Finding[] = [];
       for (const [index, chunk] of chunks.entries()) {
         if (token !== this.aiToken) return;
-        this.setAi({ running: true, progress: chunks.length > 1 ? `Checking part ${index + 1} of ${chunks.length}` : "Checking" });
-        const answer = await this.askChunk(chunk, names);
+        // The prompt was chosen for the provider the check started with, so every part goes to that provider, and the
+        // check stops if the writer picks another one partway (they may have switched to keep the script local).
+        if (index > 0 && (await desktop.invoke<AiStatus>(AI_CHANNELS.status)).active.provider !== status.active.provider) {
+          throw new Error("The AI provider changed during the check. Run the check again.");
+        }
+        if (token !== this.aiToken) return;
+        this.setAi({ running: true, progress: chunks.length > 1 ? `Checking part ${index + 1} of ${chunks.length}` : typosOnly ? "Checking for typos" : "Checking" });
+        const answer = await this.askChunk(chunk, names, typosOnly ? AI_TYPO_SYSTEM : AI_CHECK_SYSTEM, status.active.provider);
         if (token !== this.aiToken) return;
         if (!isReadable(answer)) throw new Error("The model's answer could not be read. Try again, or choose a larger model in Settings.");
-        for (const finding of parseAiFindings(answer, chunk)) {
+        for (const finding of parseAiFindings(answer, chunk, { typosOnly })) {
           kept.push(finding);
           this.aiQuotes.set(finding.id, chunk.lines.find((line) => line.paragraph.id === finding.paragraphId)!.text.slice(finding.from, finding.to));
         }
@@ -424,7 +463,8 @@ export class ProofreadStore {
       const checked = new Set(chunks.flatMap((chunk) => chunk.lines.map((line) => line.paragraph.id)));
       this.aiFindings = [...this.aiFindings.filter((finding) => !checked.has(finding.paragraphId)), ...kept];
       this.runNow();
-      this.setAi({ running: false, kept: kept.length });
+      const shownKept = kept.filter((finding) => !coveredBySpelling(finding, this.base, this.paragraphs)).length;
+      this.setAi({ running: false, kept: shownKept });
     } catch (error) {
       if (token !== this.aiToken) return;
       this.setAi({ running: false, setupRequired: needsAiSetup(error), error: errorMessage(error) });
@@ -433,8 +473,8 @@ export class ProofreadStore {
     }
   }
 
-  private askChunk(chunk: Chunk, names: string[]): Promise<string> {
-    const run = runAi({ tier: "fast", system: AI_CHECK_SYSTEM, messages: [{ role: "user", content: checkPrompt(chunk, names) }], json: true, maxTokens: 1500 });
+  private askChunk(chunk: Chunk, names: string[], system: string, provider: ProviderId): Promise<string> {
+    const run = runAi({ tier: "fast", provider, system, messages: [{ role: "user", content: checkPrompt(chunk, names) }], json: true, maxTokens: 1500 });
     this.aiRun = run;
     return run.done;
   }

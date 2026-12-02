@@ -17,6 +17,52 @@ async function until(ok: () => boolean) {
   for (let i = 0; i < 200 && !ok(); i++) await sleep(10);
   assert.ok(ok());
 }
+test("the phone keeps the production summary while the Mac sends only its name", async () => {
+  const server = new PhoneServer({ title: "Ferry", revision: "v1", cues: [] });
+  const info = await server.start("127.0.0.1"), pair = decodePairing(info.pairing, nodeLinkCrypto);
+  const doc = ScreenplayDoc.fromScript(parseFountain("INT. FERRY - DAY\n\nA rope.\n\nINT. DECK - NIGHT\n\nRain."));
+  const [, first, , second] = doc.paragraphs().map(p => p.id);
+  let point = { paragraphId: first!, offset: 0 };
+  let production = { v: 2 as const, active: null, sets: [], scenes: [], marks: {}, lockedPages: [] } as any;
+  const host = publishToPhone(info.publisher, doc, () => ({ title: "Ferry", name: "Writer", writers: [], cursor: { head: point, anchor: point }, production }));
+  let presence: Presence | null = null, state = "";
+  const leave = connect(pair, () => {}, v => { presence = v; }, v => { state = v; });
+  try {
+    await until(() => state === "Live" && !!presence?.production);
+    // Once the phone holds it, a caret move arrives without the summary and the phone still shows it.
+    point = { paragraphId: second!, offset: 0 };
+    host.refresh();
+    await until(() => presence?.cursor === second);
+    assert.deepEqual(presence!.production, production);
+    production = { ...production, lockedPages: ["1"] };
+    host.refresh();
+    await until(() => (presence?.production as any)?.lockedPages?.[0] === "1");
+  } finally { leave(); host.stop(); doc.ydoc.destroy(); await server.stop(); }
+});
+
+test("a forged summary from a client that left is replaced by the Mac's", async () => {
+  const { RelayClient } = await import("@screenplay/relay/client");
+  const { parseInvite } = await import("@screenplay/relay/protocol");
+  const { sealedWebSocket } = await import("@screenplay/relay/sealed");
+  const server = new PhoneServer({ title: "Ferry", revision: "v1", cues: [] });
+  const info = await server.start("127.0.0.1"), pair = decodePairing(info.pairing, nodeLinkCrypto);
+  // Another client with the same pairing poses as the Mac with a forged summary under a made-up name.
+  const forger = new RelayClient({ ...pair.invite, doc: new ScreenplayDoc().ydoc, readOnly: true, WebSocket: sealedWebSocket(pair.link!) });
+  const forged = { v: 2 as const, active: null, sets: [], scenes: [], marks: {}, lockedPages: ["forged"] } as any;
+  forger.awareness.setLocalState({ user: { name: "Writer" }, doc: { name: "Ferry" }, cursor: null, production: forged, productionId: "x-1", have: "x-1" });
+  let presence: Presence | null = null, state = "";
+  const leave = connect(pair, () => {}, v => { presence = v; }, v => { state = v; });
+  const doc = ScreenplayDoc.fromScript(parseFountain("INT. FERRY - DAY\n\nA rope."));
+  let host: ReturnType<typeof publishToPhone> | undefined;
+  try {
+    await until(() => state === "Live" && (presence?.production as any)?.lockedPages?.[0] === "forged");
+    forger.destroy();
+    const real = { v: 2 as const, active: null, sets: [], scenes: [], marks: {}, lockedPages: ["real"] } as any;
+    host = publishToPhone(info.publisher, doc, () => ({ title: "Ferry", name: "Writer", writers: [], cursor: null, production: real }));
+    await until(() => (presence?.production as any)?.lockedPages?.[0] === "real");
+  } finally { leave(); forger.destroy(); host?.stop(); doc.ydoc.destroy(); await server.stop(); }
+});
+
 test("live edits and awareness reach the reader; retries survive desktop review without editing the script", async () => {
   const dir = await mkdtemp(join(tmpdir(), "inklot-mobile-"));
   const store = new PhoneInboxStore(dir), key = "test-document-key";

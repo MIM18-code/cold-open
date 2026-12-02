@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { fileWriter } from "../src/main/file-writer.ts";
-import { isWebUrl, menuCommands, orderMenuSections } from "../src/main/page-input.ts";
+import { isWebUrl, menuCommands, openFailedMessage, orderMenuSections, pickErrorRecipient } from "../src/main/page-input.ts";
 import { scriptFromFile } from "../src/renderer/features/compare/load.ts";
 
 test("only an http or https address with a host opens in the browser", () => {
@@ -91,5 +91,48 @@ test("Compare Drafts refuses a damaged .screenplay file instead of reading it as
   assert.throws(
     () => scriptFromFile({ path: "/tmp/damaged.screenplay", name: "damaged.screenplay", data: new Uint8Array([0, 1, 2, 3]) }),
     /not a screenplay file/i,
+  );
+});
+
+test("openFailedMessage uses main's fixed wording and file name without renderer text", () => {
+  assert.equal(
+    openFailedMessage("broken.fdx"),
+    "Couldn't open broken.fdx. It may be damaged, or not a script Cold Open can read.",
+  );
+});
+
+test("pickErrorRecipient skips windows that are still opening or already pending close", () => {
+  // Window 1 failed first, left openingWindows, and is pending its deferred close (closing: true) when window 2 fails.
+  assert.equal(
+    pickErrorRecipient(2, [
+      { id: 1, focused: true, opening: false, closing: true },
+      { id: 2, focused: false, opening: false, closing: true },
+    ]),
+    null,
+  );
+  // A second still-opening window is also skipped.
+  assert.equal(
+    pickErrorRecipient(1, [
+      { id: 1, focused: false, opening: false, closing: true },
+      { id: 2, focused: true, opening: true, closing: false },
+    ]),
+    null,
+  );
+  // Prefers a settled opener, otherwise falls back to a focused settled window.
+  assert.equal(
+    pickErrorRecipient(3, [
+      { id: 1, focused: false, opening: false, closing: false },
+      { id: 2, focused: true, opening: false, closing: false },
+      { id: 3, focused: false, opening: false, closing: true },
+    ], 1),
+    1,
+  );
+  assert.equal(
+    pickErrorRecipient(3, [
+      { id: 1, focused: false, opening: false, closing: true },
+      { id: 2, focused: true, opening: false, closing: false },
+      { id: 3, focused: false, opening: false, closing: true },
+    ], 1),
+    2,
   );
 });

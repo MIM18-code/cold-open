@@ -65,6 +65,10 @@ export const CHANNELS = {
   nativeTabBar: "shell:native-tab-bar",
   /** main → renderer: open this file in this window (Finder double-click, recent menu, launch argument). */
   openPath: "shell:open-path",
+  /** renderer → main: this window's initial open failed while still blank; close it and show the error elsewhere. */
+  openFailed: "shell:open-failed",
+  /** main → renderer: show an error toast in this window (for example, after a companion tab failed to open). */
+  showError: "shell:show-error",
   openDialog: "files:open-dialog",
   saveDialog: "files:save-dialog",
   readFile: "files:read",

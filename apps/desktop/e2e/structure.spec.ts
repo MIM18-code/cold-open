@@ -115,6 +115,99 @@ test("the navigator lists scenes, follows engine moves, numbers scenes and reord
     await page.evaluate(() => (window as any).__app.session.undo.undo());
     await expect.poll(() => headings(page)).toEqual([OPEN, YARD, DINER, OFFICE, ROAD]);
 
+    // No-op edges draw no indicator; moving edges draw one and reorder; dropping below the last row moves to the end.
+    const hoverDrag = async (fromId: string, toSelector: string, yMode: "top" | "bottom" | "below", finish: boolean) => {
+      return await page.evaluate(({ fromId, toSelector, yMode, finish }) => {
+        const src = document.querySelector<HTMLElement>(`.navigator-row[data-scene-id="${fromId}"]`)!;
+        const dst = document.querySelector<HTMLElement>(toSelector)!;
+        const rect = dst.getBoundingClientRect();
+        const x = rect.left + Math.min(40, rect.width / 2);
+        const y = yMode === "top" ? rect.top + 3 : yMode === "bottom" ? rect.bottom - 3 : rect.bottom - 4;
+        const dt = new DataTransfer();
+        src.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+        dst.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+        dst.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+        return new Promise<{ before: boolean; after: boolean; end: boolean }>((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            const state = {
+              before: dst.classList.contains("structure-drop-before"),
+              after: dst.classList.contains("structure-drop-after"),
+              end: !!document.querySelector(".navigator-drop-end"),
+            };
+            if (finish) dst.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+            src.dispatchEvent(new DragEvent("dragend", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+            resolve(state);
+          }));
+        });
+      }, { fromId, toSelector, yMode, finish });
+    };
+
+    // Order is [s1(OPEN), s3(YARD), s4(DINER), s2(OFFICE), s5(ROAD)], with ACT ONE before s3 and ACT TWO before s4.
+    // Dragging s2 over the top half of s5 (immediately below it) cannot move it, so no indicator is drawn.
+    expect(await hoverDrag("s2", `.navigator-row[data-scene-id="s5"]`, "top", false)).toEqual({ before: false, after: false, end: false });
+    // Dragging s5 over the bottom half of s2 (immediately above it) cannot move it either.
+    expect(await hoverDrag("s5", `.navigator-row[data-scene-id="s2"]`, "bottom", false)).toEqual({ before: false, after: false, end: false });
+    // Dragging the already-last scene (s5) below the last row draws no end indicator.
+    expect(await hoverDrag("s5", ".navigator-list", "below", false)).toEqual({ before: false, after: false, end: false });
+    // Dragging s2 over the bottom half of s5 draws the bottom indicator and moves s2 after s5.
+    expect(await hoverDrag("s2", `.navigator-row[data-scene-id="s5"]`, "bottom", true)).toEqual({ before: false, after: true, end: false });
+    await expect.poll(() => headings(page)).toEqual([OPEN, YARD, DINER, ROAD, OFFICE]);
+    // Dragging s1 below the last row draws the end indicator and moves s1 to the end.
+    expect(await hoverDrag("s1", ".navigator-list", "below", true)).toEqual({ before: false, after: false, end: true });
+    await expect.poll(() => headings(page)).toEqual([YARD, DINER, ROAD, OFFICE, OPEN]);
+
+    // Hovering a row and then releasing below the last row without an intermediate dragover must still use the drop's own coordinates.
+    const hoverThenDropBelow = async (fromId: string, hoverId: string, hoverHalf: "top" | "bottom") => {
+      await page.evaluate(({ fromId, hoverId, hoverHalf }) => {
+        const src = document.querySelector<HTMLElement>(`.navigator-row[data-scene-id="${fromId}"]`)!;
+        const hovered = document.querySelector<HTMLElement>(`.navigator-row[data-scene-id="${hoverId}"]`)!;
+        const list = document.querySelector<HTMLElement>(".navigator-list")!;
+        const hRect = hovered.getBoundingClientRect();
+        const lRect = list.getBoundingClientRect();
+        const hx = hRect.left + Math.min(40, hRect.width / 2);
+        const hy = hoverHalf === "top" ? hRect.top + 3 : hRect.bottom - 3;
+        const dx = lRect.left + Math.min(40, lRect.width / 2);
+        const dy = lRect.bottom - 4;
+        const dt = new DataTransfer();
+        src.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: hx, clientY: hy }));
+        hovered.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: hx, clientY: hy }));
+        hovered.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: hx, clientY: hy }));
+        list.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: dx, clientY: dy }));
+        src.dispatchEvent(new DragEvent("dragend", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: dx, clientY: dy }));
+      }, { fromId, hoverId, hoverHalf });
+    };
+    // Current order: [s3(YARD), s4(DINER), s5(ROAD), s2(OFFICE), s1(OPEN)].
+    // Hover s3 over lower half of s5, then drop below s1 without another dragover -> must land at the end (after OPEN), not after ROAD.
+    await hoverThenDropBelow("s3", "s5", "bottom");
+    await expect.poll(() => headings(page)).toEqual([DINER, ROAD, OFFICE, OPEN, YARD]);
+    // Hover s4 over top half of s5 (cached no-op), then drop below s3 without another dragover -> must still move DINER to the end.
+    await hoverThenDropBelow("s4", "s5", "top");
+    await expect.poll(() => headings(page)).toEqual([ROAD, OFFICE, OPEN, YARD, DINER]);
+
+    // Releasing over an overlay (such as a toast) covering another row must not reorder through the overlay.
+    await page.evaluate(() => {
+      const src = document.querySelector<HTMLElement>('.navigator-row[data-scene-id="s4"]')!;
+      const hovered = document.querySelector<HTMLElement>('.navigator-row[data-scene-id="s2"]')!;
+      const covered = document.querySelector<HTMLElement>('.navigator-row[data-scene-id="s5"]')!;
+      const hRect = hovered.getBoundingClientRect();
+      const cRect = covered.getBoundingClientRect();
+      const overlay = document.createElement("div");
+      overlay.className = "toast";
+      overlay.style.cssText = `position:fixed;left:${cRect.left}px;top:${cRect.top}px;width:${cRect.width}px;height:${cRect.height}px;z-index:9999;pointer-events:auto;animation:none;`;
+      document.body.appendChild(overlay);
+      const dt = new DataTransfer();
+      try {
+        src.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: hRect.left + 20, clientY: hRect.top + 3 }));
+        hovered.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: hRect.left + 20, clientY: hRect.top + 3 }));
+        hovered.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: hRect.left + 20, clientY: hRect.top + 3 }));
+        overlay.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: cRect.left + 20, clientY: cRect.top + 3 }));
+        src.dispatchEvent(new DragEvent("dragend", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: cRect.left + 20, clientY: cRect.top + 3 }));
+      } finally {
+        overlay.remove();
+      }
+    });
+    expect(await headings(page)).toEqual([ROAD, OFFICE, OPEN, YARD, DINER]);
+
     // The Go to Scene dialog lists scenes and filters them.
     await runCommand(page, "structure.goToScene");
     await expect(page.getByRole("dialog", { name: "Go to Scene" })).toBeVisible();

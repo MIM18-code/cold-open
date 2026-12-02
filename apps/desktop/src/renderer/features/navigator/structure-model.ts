@@ -69,11 +69,45 @@ export interface ItemRef {
 }
 
 /**
- * The `beforeId` that makes a drop of `source` land on `edge` of `target`. A scene dropped on the lower half of a
- * section goes first inside it; a section dropped there goes after the whole target section.
+ * The `beforeId` that makes a drop of `source` land on `edge` of `target`, or null for the end of the script.
+ * A scene dropped on the lower half of a section goes first inside it; a section dropped there goes after the whole target section.
  */
-export function dropAnchor(script: Script, source: ItemRef, target: ItemRef, edge: Edge): string | null {
+export function dropAnchor(script: Script, source: ItemRef, target: ItemRef | null, edge: Edge): string | null {
+  if (!target) return null;
   if (target.kind === "scene") return edge === "before" ? target.id : sceneEndAnchor(script, target.id);
   if (edge === "before") return target.id;
   return source.kind === "scene" ? sectionStartAnchor(script, target.id) : sectionEndAnchor(script, target.id);
+}
+
+/** Whether dropping `source` on `edge` of `target` (or at the end when `target` is null) would change script order. */
+export function dropWouldMove(script: Script, source: ItemRef, target: ItemRef | null, edge: Edge): boolean {
+  const { paragraphs } = script;
+  let start = -1, end = -1;
+  if (source.kind === "scene") {
+    const block = sceneBlocks(paragraphs).find((b) => b.sceneId === source.id);
+    if (!block) return false;
+    start = block.start;
+    end = block.end;
+  } else {
+    start = paragraphs.findIndex((p) => p.id === source.id && p.type === "section");
+    if (start < 0) return false;
+    const depth = paragraphs[start]!.depth ?? 1;
+    end = start + 1;
+    while (end < paragraphs.length && !(paragraphs[end]!.type === "section" && (paragraphs[end]!.depth ?? 1) <= depth)) end++;
+  }
+  let beforeId: string | null;
+  try {
+    beforeId = dropAnchor(script, source, target, edge);
+  } catch {
+    return false;
+  }
+  let anchor: number;
+  if (beforeId === null) {
+    anchor = paragraphs.length;
+  } else {
+    const byScene = paragraphs.findIndex((p) => p.type === "sceneHeading" && (p.sceneId ?? p.id) === beforeId);
+    anchor = byScene >= 0 ? byScene : paragraphs.findIndex((p) => p.id === beforeId);
+    if (anchor < 0) return false;
+  }
+  return anchor < start || anchor > end;
 }

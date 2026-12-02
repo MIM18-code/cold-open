@@ -10,6 +10,7 @@
 /* Contained so typing in the script never lays out or repaints the list. The rows are not content-visibility: auto,
    which costs a visibility check and a paint layer per row on every frame, about 1 ms a keystroke on 375 scenes. */
 .navigator-list { flex: 1; overflow: auto; min-height: 0; padding: 0 6px 8px; contain: strict; }
+.navigator-drop-end { height: 3px; background: var(--accent); border-radius: 2px; pointer-events: none; margin-top: 2px; }
 
 .navigator-row {
   position: relative; display: grid; grid-template-columns: 3px 2.1em minmax(0, 1fr) auto; align-items: start; gap: 7px;
