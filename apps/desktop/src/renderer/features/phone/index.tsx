@@ -1,5 +1,5 @@
 import { plainText, tagDefinitions, productionChanges, revisionState, compileReadPlan, DEFAULT_READ_OPTIONS, FDX_STYLE_NAMES, NARRATOR, type ElementType, type Paragraph } from "@screenplay/engine";
-import { phoneAddress } from "./address";
+import { phoneAddress, phoneAddressLabel } from "./address";
 import { QRCodeSVG } from "qrcode.react";
 import type { Invite } from "@screenplay/relay/protocol";
 import { collab } from "../collab/index.tsx";
@@ -368,7 +368,7 @@ function PhonePanel() {
       <label className="field"><span>Connect through</span>
         <select aria-label="Phone network address" value={address} onChange={e => setAddress(e.target.value)}>
           {status?.addresses.map(a => <option key={a.address} value={a.address}>
-            {a.tailscale ? a.name : `${a.name} · ${a.address}`}</option>)}
+            {phoneAddressLabel(a, status.addresses)}</option>)}
         </select>
       </label>
       <p className="phone-note">{tail ? "Encrypted automatically. Works at home and away, as long as Tailscale is connected on this Mac and the iPhone, on the same account."

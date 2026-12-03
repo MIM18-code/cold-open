@@ -46,6 +46,8 @@ export function Capture({ initial, script, paired = script !== null, connected =
     if (!text.trim()) return;
     try {
       const id = save(text, row);
+      // Cleared here too, so a second commit in the same moment (Save and leaving the app) finds nothing to file.
+      state.current = { text: "", row: null };
       updateText(""); setRow(null); setSaveError(""); mic.setError("");
       setSaved({ id });
       input.current?.focus();
@@ -53,7 +55,7 @@ export function Capture({ initial, script, paired = script !== null, connected =
   }
   // Leaving the app files the note, so "open, speak, close" is the whole job.
   // Leaving mid-take stops recognition (useSpeech); the note is filed once its last words arrive.
-  const latest = useRef({ phase, commit }), filePending = useRef(false);
+  const latest = useRef({ phase, commit }), filePending = useRef(false), savePending = useRef(false);
   latest.current = { phase, commit };
   useEffect(() => {
     const watch = AppState.addEventListener("change", s => {
@@ -63,8 +65,18 @@ export function Capture({ initial, script, paired = script !== null, connected =
     return () => watch.remove();
   }, []);
   useEffect(() => {
-    if (phase === "idle" && filePending.current) { filePending.current = false; commit(); }
+    if (phase !== "idle") return;
+    // Leaving the app files the note whatever happened; a Save waits on dictation that ended without an error.
+    const leaving = filePending.current, saving = savePending.current;
+    filePending.current = false; savePending.current = false;
+    if (leaving || (saving && !mic.error)) commit();
   }, [phase]);
+  // Save while dictating is Stop then Save: dictation ends, and the note is saved once its last words arrive.
+  function saveNow() {
+    if (phase === "idle") { commit(); return; }
+    savePending.current = true;
+    if (phase === "listening" || phase === "starting") mic.finish();
+  }
   const swipe = useMemo(() => PanResponder.create({
     onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dx) > 24 && Math.abs(g.dx) > Math.abs(g.dy) * 2,
     onPanResponderRelease: (_, g) => { if (g.dx < -60) reader(); },
@@ -84,7 +96,7 @@ export function Capture({ initial, script, paired = script !== null, connected =
   const failed = outcome === "rejected" || (!!saved?.id && !!ended && !done);
   return <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }} {...swipe.panHandlers}>
     <NavBar title="Note" leading={<Action label={readerLabel} icon="doc.text" press={reader} />}
-      trailing={<Action label="Save" disabled={!text.trim() || phase !== "idle"} press={commit} />} />
+      trailing={<Action label="Save" disabled={phase === "idle" && !text.trim()} press={saveNow} />} />
     <View style={{ flex: 1, padding: 20, gap: 12 }}>
       <Caption>{!paired ? "No Mac paired yet. Tap Pair to connect, or keep taking notes here."
         : ended ? "This pairing ended. Tap Script to pair again, or keep taking notes here."

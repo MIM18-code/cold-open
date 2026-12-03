@@ -29,7 +29,7 @@ let lastStart: Promise<void> = Promise.resolve();
  * Events reach only the screen that started the take, so a hidden screen never receives another's words. */
 export function useSpeech(begin: () => void, heard: (text: string) => void) {
   const [phase, setPhase] = useState<SpeechPhase>("idle"), [error, setError] = useState("");
-  const held = useRef(false), active = useRef(false), mounted = useRef(true);
+  const held = useRef(false), active = useRef(false), mounted = useRef(true), ending = useRef(false);
   const handlers = useRef({ begin, heard });
   const stall = useRef<ReturnType<typeof setTimeout>>(undefined);
   // Counts presses, so a start the give-up timer abandoned cannot answer for a later press.
@@ -46,7 +46,7 @@ export function useSpeech(begin: () => void, heard: (text: string) => void) {
       if (message) setError(message);
     });
     const watch = AppState.addEventListener("change", s => {
-      if (s === "background") { held.current = false; if (active.current) { setPhase("finishing"); speech.finish(); giveUpLater(); } }
+      if (s === "background") finish();
     });
     return () => {
       mounted.current = false; held.current = false; clearTimeout(stall.current);
@@ -57,7 +57,7 @@ export function useSpeech(begin: () => void, heard: (text: string) => void) {
   async function start() {
     if (held.current || active.current) return;
     clearTimeout(stall.current);
-    held.current = true; setError(""); setPhase("starting");
+    held.current = true; ending.current = false; setError(""); setPhase("starting");
     const mine = run.current = ++presses;
     // Set when the start limit gives this take up; its late answer, even a failure, then says nothing.
     let gaveUp = false;
@@ -106,7 +106,11 @@ export function useSpeech(begin: () => void, heard: (text: string) => void) {
       if (mounted.current) setPhase("idle");
     }, FINISH_LIMIT);
   }
-  function finish() { held.current = false; if (active.current) { setPhase("finishing"); speech.finish(); giveUpLater(); } }
+  // Once a take is finishing, asking again (Save, then lifting a held mic) neither re-sends the stop nor restarts the limit.
+  function finish() {
+    held.current = false;
+    if (active.current && !ending.current) { ending.current = true; setPhase("finishing"); speech.finish(); giveUpLater(); }
+  }
   return { phase, error, setError, start, finish, toggle: () => active.current || held.current ? finish() : void start(),
     held, active };
 }

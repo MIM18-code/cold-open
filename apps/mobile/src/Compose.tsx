@@ -67,9 +67,22 @@ export function Compose({ row, kind, text: initialText, keep, ended, close, send
       { text: "At the end of the script", onPress: () => deliver("end") },
       { text: "Cancel", style: "cancel" },
     ]);
+  // Send while dictating is Stop then Send: dictation ends, and the choices open once its last words arrive.
+  const sendPending = useRef(false);
+  useEffect(() => {
+    if (phase !== "idle" || !sendPending.current) return;
+    sendPending.current = false;
+    // Dictation that ended with an error leaves the text and the error on screen; Send waits for the writer.
+    if (textRef.current.trim() && !mic.error && !ended) chooseDestination();
+  }, [phase]);
+  function sendNow() {
+    if (phase === "idle") { chooseDestination(); return; }
+    sendPending.current = true;
+    if (phase === "listening" || phase === "starting") mic.finish();
+  }
   return <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
     <NavBar title={draft ? "Write" : "Dictate"} leading={<Action label="Cancel" press={cancel} />}
-      trailing={<Action label="Send" disabled={ended || !text.trim() || phase !== "idle"} press={chooseDestination} />} />
+      trailing={<Action label="Send" disabled={ended || (phase === "idle" && !text.trim())} press={sendNow} />} />
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 24, gap: 18, flexGrow: 1 }}>
       {ended && <Label accessibilityRole="alert" style={{ color: c.danger }}>This pairing ended. Copy your text, then cancel and pair with the Mac again.</Label>}
       <View style={{ borderLeftWidth: 2, borderColor: c.accent, paddingLeft: 12 }}>

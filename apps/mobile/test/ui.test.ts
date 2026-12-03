@@ -5,9 +5,10 @@ import { resolve } from "node:path";
 
 // Exercise native component props and handlers without a Simulator or a JS renderer dependency.
 const result = await build({ stdin: { contents: `export { Pair } from "./src/Pair";
-  export { Reader } from "./src/Reader"; export { Capture } from "./src/Capture"; export { begin, reset } from "react";
+  export { Reader } from "./src/Reader"; export { Capture } from "./src/Capture"; export { Compose } from "./src/Compose";
+  export { begin, reset } from "react";
   export { StatusDot } from "./src/ui";
-  export { opened, keyboard, appState } from "react-native"; export { speech } from "expo";`, resolveDir: resolve(import.meta.dirname, "..") },
+  export { opened, keyboard, appState, alerts } from "react-native"; export { speech } from "expo";`, resolveDir: resolve(import.meta.dirname, "..") },
   bundle: true, write: false, platform: "node", format: "esm", jsx: "automatic",
   plugins: [{ name: "native-controls", setup(b) {
     b.onResolve({ filter: /^(react|react\/jsx-runtime|react-native|expo|expo-camera|expo-symbols|react-native-safe-area-context)$/ }, args =>
@@ -36,7 +37,11 @@ const result = await build({ stdin: { contents: `export { Pair } from "./src/Pai
       export const PanResponder = { create(config) { return { panHandlers: {}, config }; } };
       export const Linking = { openURL(url) { opened.push(url); }, openSettings() { opened.push("settings"); } };
       export const Keyboard = { addListener(name, fn) { keyboard[name] = fn; return { remove() {} }; } };
-      export const Alert = { alert() { throw Error("Unexpected alert"); } };
+      export const alerts = { allowed: false, shown: [] };
+      export const Alert = { alert(title, message, buttons) {
+        if (!alerts.allowed) throw Error("Unexpected alert"); alerts.shown.push({ title, buttons }); } };
+      export const AccessibilityInfo = { isScreenReaderEnabled: async () => false, addEventListener() { return { remove() {} }; } };
+      export const useWindowDimensions = () => ({ fontScale: 1 });
       export const PlatformColor = name => name;
       export const useColorScheme = () => "dark";
     ` : path === "expo" ? `
@@ -304,6 +309,76 @@ test("leaving the app mid-dictation files the note once the last words arrive", 
   for (const fn of ui.speech.listeners.ended) fn({ error: "" });
   render(ui.Capture, props);
   assert.deepEqual(saved, ["the lamp on the water"]);
+});
+
+test("Save during dictation stops it and saves the note once the last words arrive", async () => {
+  ui.reset();
+  const saved: string[] = [];
+  const props = { initial: { row: null, text: "" }, script: "Ferry", waiting: 0, keep() {},
+    save(text: string) { saved.push(text); return "take-1"; }, reader() {}, readerLabel: "Script" };
+  let tree = render(ui.Capture, props);
+  button(tree, "Dictate a note").props.onPress();
+  await new Promise(r => setTimeout(r, 0));
+  tree = render(ui.Capture, props);
+  for (const fn of ui.speech.listeners.result) fn({ text: "the lamp on the" });
+  tree = render(ui.Capture, props);
+  const finished = ui.speech.finished;
+  assert.equal(button(tree, "Save").props.disabled, false, "Save works while dictating");
+  button(tree, "Save").props.onPress();
+  assert.equal(ui.speech.finished, finished + 1, "Save stops the dictation");
+  assert.deepEqual(saved, [], "and waits for the last words");
+  for (const fn of [...new Set(ui.appState)]) fn("background");
+  assert.equal(ui.speech.finished, finished + 1, "a second stop while finishing isn't sent again");
+  for (const fn of ui.speech.listeners.result) fn({ text: "the lamp on the water" });
+  for (const fn of ui.speech.listeners.ended) fn({ error: "" });
+  render(ui.Capture, props);
+  assert.deepEqual(saved, ["the lamp on the water"]);
+  tree = render(ui.Capture, props);
+  assert.equal(tree.find(n => n.type === "TextInput")!.props.value, "", "the screen is ready for the next note");
+});
+
+test("Save during dictation that ends in an error keeps the text and the error instead of saving", async () => {
+  ui.reset();
+  const saved: string[] = [];
+  const props = { initial: { row: null, text: "" }, script: "Ferry", waiting: 0, keep() {},
+    save(text: string) { saved.push(text); return "take-1"; }, reader() {}, readerLabel: "Script" };
+  let tree = render(ui.Capture, props);
+  button(tree, "Dictate a note").props.onPress();
+  await new Promise(r => setTimeout(r, 0));
+  tree = render(ui.Capture, props);
+  for (const fn of ui.speech.listeners.result) fn({ text: "half a thought" });
+  tree = render(ui.Capture, props);
+  button(tree, "Save").props.onPress();
+  for (const fn of ui.speech.listeners.ended) fn({ error: "Failed to initialize recognizer" });
+  render(ui.Capture, props);
+  tree = render(ui.Capture, props);
+  assert.deepEqual(saved, [], "nothing is saved");
+  assert.equal(tree.find(n => n.type === "TextInput")!.props.value, "half a thought", "what was heard stays to edit or save");
+  assert.ok(tree.some(n => n.props.accessibilityRole === "alert" && /^Dictation stopped/.test(n.props.children)));
+});
+
+test("Send during dictation into a draft stops it and opens the send choices once the last words arrive", async () => {
+  ui.reset();
+  ui.alerts.allowed = true; ui.alerts.shown.length = 0;
+  try {
+    const props = { row: { id: "p", scene: "Scene 1", text: "NORA waits." }, kind: "draft", text: "", keep() {}, ended: false,
+      close() {}, send() {} };
+    let tree = render(ui.Compose, props);
+    button(tree, "Dictate into draft").props.onPress();
+    await new Promise(r => setTimeout(r, 0));
+    tree = render(ui.Compose, props);
+    for (const fn of ui.speech.listeners.result) fn({ text: "She checks the" });
+    tree = render(ui.Compose, props);
+    const finished = ui.speech.finished;
+    assert.equal(button(tree, "Send").props.disabled, false, "Send works while dictating");
+    button(tree, "Send").props.onPress();
+    assert.equal(ui.speech.finished, finished + 1, "Send stops the dictation");
+    assert.equal(ui.alerts.shown.length, 0, "and waits for the last words");
+    for (const fn of ui.speech.listeners.result) fn({ text: "She checks the clock" });
+    for (const fn of ui.speech.listeners.ended) fn({ error: "" });
+    render(ui.Compose, props);
+    assert.deepEqual(ui.alerts.shown.map(a => a.title), ["Send this writing"]);
+  } finally { ui.alerts.allowed = false; }
 });
 
 test("dictation whose last words never arrive returns to editing after 5 seconds, keeping what was heard", async t => {
