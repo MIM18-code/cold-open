@@ -201,7 +201,8 @@ test("Disconnect on a remembered iPhone removes it from the Mac's list, which sa
     const addresses = await page.evaluate(async () => (await (window as any).desktop.invoke("phone:status")).addresses);
     const lan = addresses.find((a: { tailscale?: boolean }) => !a.tailscale);
     test.skip(!lan, "This test requires a private LAN interface.");
-    await page.getByLabel("Phone network address").selectOption(lan.address);
+    // Home Wi-Fi is the default even when Tailscale is offered: a Tailscale pairing needs Tailscale on the iPhone.
+    await expect(page.getByLabel("Phone network address")).toHaveValue(lan.address);
     await page.getByLabel("Remember this iPhone", { exact: true }).check();
     await page.getByRole("button", { name: "Start phone pairing…" }).click();
     await expect(page.locator("figure svg")).toHaveCount(1);

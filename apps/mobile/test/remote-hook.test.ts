@@ -228,3 +228,36 @@ test("a resend that finishes after the new pairing has shared does not replace t
   assert.equal(JSON.parse(hook.shared.at(-1)).takes[0].id, "other-000000100");
   hook.unmount();
 });
+
+test("a one-off Tailscale pairing the iPhone can't reach says why, instead of only Reconnecting", async t => {
+  t.mock.method(globalThis, "fetch", async () => { throw new TypeError("Network request failed"); });
+  hook.unmount(); hook.takes.length = 0; hook.ended.clear();
+  hook.keychain.raw = JSON.stringify({ v: 1, url: `https://mac.tail123.ts.net:61020/#${"t".repeat(43)}`,
+    invite: formatInvite({ relay: "wss://mac.tail123.ts.net:61020", key: "k".repeat(22), room, readOnly: true }),
+    expiresAt: Date.now() + 3_600_000 });
+  try {
+    render(); await flush(); render();
+    hook.relay.status("Reconnecting");
+    const status = render().status;
+    assert.match(status, /^Can’t reach the Mac\. This pairing goes through Tailscale/);
+    assert.match(status, /installed and on, on this iPhone/);
+  } finally { hook.unmount(); }
+});
+
+test("the relay coming back doesn't show Live while the Mac's inbox still can't be reached", async t => {
+  let offline = true;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (offline) throw new TypeError("Network request failed");
+    return answer(200, url.endsWith("/api/device") ? { open: true } : {});
+  });
+  hook.unmount(); hook.takes.length = 0; hook.ended.clear(); hook.keychain.raw = remembered;
+  try {
+    render(); await flush(); render();
+    await flush();
+    assert.match(render().status, /^Can’t reach the Mac/);
+    hook.relay.status("Live");
+    assert.match(render().status, /^Can’t reach the Mac/, "the relay alone doesn't make notes deliverable");
+    offline = false;
+    assert.equal((await poll()).status, "Live", "a poll that gets through puts Live back");
+  } finally { hook.unmount(); }
+});

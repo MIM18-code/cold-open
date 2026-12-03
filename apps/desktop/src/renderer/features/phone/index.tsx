@@ -1,4 +1,5 @@
 import { plainText, tagDefinitions, productionChanges, revisionState, compileReadPlan, DEFAULT_READ_OPTIONS, FDX_STYLE_NAMES, NARRATOR, type ElementType, type Paragraph } from "@screenplay/engine";
+import { phoneAddress } from "./address";
 import { QRCodeSVG } from "qrcode.react";
 import type { Invite } from "@screenplay/relay/protocol";
 import { collab } from "../collab/index.tsx";
@@ -175,8 +176,9 @@ function PhonePanel() {
             setNotesUnfiled(unfiled);
             setStatus(next);
             setPort(String(next.port));
-            // A stopped Tailscale drops out of the list, so keep the choice only while it is still offered.
-            setAddress(a => next.addresses.some(n => n.address === a) ? a : next.addresses[0]?.address ?? "");
+            // A stopped Tailscale drops out of the list, so keep the choice only while it is still offered. Home Wi-Fi
+            // comes first: a Tailscale pairing only works on an iPhone that has Tailscale, so the writer picks it.
+            setAddress(a => phoneAddress(a, next.addresses));
         } catch (e) {
             fail("top", e);
         }

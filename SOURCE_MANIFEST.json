@@ -125,7 +125,7 @@
   },
   {
     "path": "apps/desktop/e2e/phone-remote.spec.ts",
-    "sha256": "9b009930ae846e9826584b13d04716805c7d72154b064d390deb564b0bcbceb1"
+    "sha256": "196a4ddc8d61c845c973bbb1f7fb4c4cc9b0b6d31175a3fc643c1a75933f4e88"
   },
   {
     "path": "apps/desktop/e2e/print.spec.ts",
@@ -213,7 +213,7 @@
   },
   {
     "path": "apps/desktop/package.json",
-    "sha256": "b933f750ce704190a44f87c35f692a18581d9f5d2e44345063ad3526fd35a2b9"
+    "sha256": "3233ee399d945446b5d503dcbbf4ca3ae9d929527618d6f9c7ae3d065252aeb5"
   },
   {
     "path": "apps/desktop/playwright.config.ts",
@@ -1132,6 +1132,10 @@
     "sha256": "cafc1f746cf5fa2dcf58b5e59cf745e0cf64aa282f39593a03091ce7a7cac229"
   },
   {
+    "path": "apps/desktop/src/renderer/features/phone/address.ts",
+    "sha256": "0ba7393b218bfce297f28b6db5f9e0a243e2a4f9da943a0d7eabab5154da28c3"
+  },
+  {
     "path": "apps/desktop/src/renderer/features/phone/checklist.ts",
     "sha256": "faaa1ab5d80ad91afe853d5ba5fea9538a28a7e8a9259e42aed2081186d22c0b"
   },
@@ -1145,7 +1149,7 @@
   },
   {
     "path": "apps/desktop/src/renderer/features/phone/index.tsx",
-    "sha256": "ed60ab89f2b1e9836fbf0bdd7caba0f5140b21a5e28f1fd77f5958c1e332a592"
+    "sha256": "b13e40325105159ec2d584f1809cdbc9fd94bd4fd1c4762a61495065667a918d"
   },
   {
     "path": "apps/desktop/src/renderer/features/phone/phone.css",
@@ -1776,6 +1780,10 @@
     "sha256": "eab2ee3453ff935c155a25eaf4ccf542a339f86578053c48bc652e6264e81e85"
   },
   {
+    "path": "apps/desktop/test/phone-address.test.ts",
+    "sha256": "6facf5601996964e8b16e1069f3112c2160642b4ecc354bee39bab7bde2d842d"
+  },
+  {
     "path": "apps/desktop/test/phone-away.test.ts",
     "sha256": "1a762204a1e49b3f7719bbbd6f0261a99a836480a742f15f42f44f0e70fc8496"
   },
@@ -2049,7 +2057,7 @@
   },
   {
     "path": "apps/mobile/App.tsx",
-    "sha256": "a678efe330301c3319fe418413965ba15d48cbe57b187e8ead44072b9dcd28f5"
+    "sha256": "305c49c6129fec72ecbdaa1d8960e1b9a37bbdc432559548cdc8e0201de28857"
   },
   {
     "path": "apps/mobile/README.md",
@@ -2057,7 +2065,7 @@
   },
   {
     "path": "apps/mobile/app.json",
-    "sha256": "a13d3b2d790bd7277970329b6d28272c027c858793675ae411dd4cf9b8a41b36"
+    "sha256": "175bd2854c38e3db8057e4c07d1ae2aa4e6b43a9b019caaae8f6b9e8dc119385"
   },
   {
     "path": "apps/mobile/assets/icon.png",
@@ -2129,7 +2137,7 @@
   },
   {
     "path": "apps/mobile/src/Capture.tsx",
-    "sha256": "ad8eda9f05cd2c66a2f16c1a1d8ade9fd577790ae464f96b166abae0220b3303"
+    "sha256": "9adcd61a5ce532aed7d786c23bad595a1e67e9e041188b6427e6d520e4372527"
   },
   {
     "path": "apps/mobile/src/Compose.tsx",
@@ -2137,7 +2145,7 @@
   },
   {
     "path": "apps/mobile/src/Pair.tsx",
-    "sha256": "04e5775d92064318272613965974df3aab6cf4d7c5fac9ea3c70304a5ea3c9b9"
+    "sha256": "31a3c602c14b40522c1e684d93dc49363e63c105aeb421e296868729aa6066b6"
   },
   {
     "path": "apps/mobile/src/Reader.tsx",
@@ -2181,7 +2189,7 @@
   },
   {
     "path": "apps/mobile/src/reach.ts",
-    "sha256": "405b78afd8901ce3f4362ca172248032815443a22c0bb03fc7a30b4b5ed7e1bc"
+    "sha256": "f5cf1986dd844bc8a207f762fcb5a0d777ccd7b7299da7472915fb5aaf6c54db"
   },
   {
     "path": "apps/mobile/src/reader-anchor.ts",
@@ -2217,7 +2225,7 @@
   },
   {
     "path": "apps/mobile/src/useRemote.ts",
-    "sha256": "809426e2bca82c390325d7d3855835b17cf6f86819f4af8376a950aa5df92b13"
+    "sha256": "b9a91fdff66dd967516204f99af164230430d3add1353ce426973c20685845fa"
   },
   {
     "path": "apps/mobile/src/useSpeech.ts",
@@ -2265,7 +2273,7 @@
   },
   {
     "path": "apps/mobile/test/remote-hook.test.ts",
-    "sha256": "b9af2c2fe917b41c453c99b6e83b10311c87ce270cca582e8fe6d40cb9e550c2"
+    "sha256": "1c7cbf659c5f808e617ac38d5522c98372652fbf2b5aebb0f4a51f28a84f8de2"
   },
   {
     "path": "apps/mobile/test/remote.test.ts",
@@ -2289,11 +2297,11 @@
   },
   {
     "path": "apps/mobile/test/takes-file.test.ts",
-    "sha256": "6489971c9115c64865c245b785ca2d0753cc548e1008ccd952f271306d68023a"
+    "sha256": "77e1e2a0d02318fc47e993a586b45e5d9ab998d6cb696022e6df45df606c54ba"
   },
   {
     "path": "apps/mobile/test/ui.test.ts",
-    "sha256": "cdea4b354c5605e7c0422a97770978c25ace8276a59e6ba2a3b06f0c52f4dfdd"
+    "sha256": "17fa64fb3f91c7271aad1729c9cf375dbd5eab3ccf51e16394a176fc48f80c12"
   },
   {
     "path": "apps/mobile/test/unpaired-notes.test.ts",
@@ -2857,7 +2865,7 @@
   },
   {
     "path": "package-lock.json",
-    "sha256": "94ddc783269b0ca06d436cdc54c36445ba122c302909512c1f4d4d9100891e82"
+    "sha256": "7af165fb82e2de104633274b52e38195c74e09a7bc95bc37558164824ac4d654"
   },
   {
     "path": "package.json",

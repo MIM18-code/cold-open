@@ -32,7 +32,7 @@ export function Pair({ scan, initialError, back }: { scan(raw: string): Promise<
   async function start() {
     setError("");
     if (!permission?.granted && !(await ask()).granted) {
-      setError("Allow Camera in Settings, or paste the pairing code."); return;
+      setError("Camera access is off for Cold Open Remote. Tap Open Settings and turn on Camera, or paste the pairing code instead."); return;
     }
     showCamera(true);
   }
@@ -58,7 +58,7 @@ export function Pair({ scan, initialError, back }: { scan(raw: string): Promise<
       </>}
       {error ? <View style={{ gap: 8 }}>
         <Label accessibilityRole="alert" style={{ color: c.danger }}>{error}</Label>
-        {/Allow Camera/i.test(error) && <Action label="Open Settings" press={() => void Linking.openSettings()} />}
+        {/^Camera access is off/.test(error) && <Action label="Open Settings" press={() => void Linking.openSettings()} />}
       </View> : null}
       {manual && <View onLayout={e => { inputY.current = e.nativeEvent.layout.y; }}><TextInput accessibilityLabel="Private pairing code" value={raw} onChangeText={value => { setRaw(value); setError(""); }}
         autoFocus autoCapitalize="none" autoCorrect={false} autoComplete="off" textContentType="none"

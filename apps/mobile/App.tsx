@@ -58,12 +58,13 @@ function Workspace({ r }: { r: Remote }) {
   }, []);
   if (!pair) return view === "script"
     ? <Pair scan={r.scan} initialError={r.error} back={() => note()} />
-    : <Capture key="unpaired" initial={capture} script={null} waiting={waiting} keep={keepCapture}
+    : <Capture key="unpaired" initial={capture} script={null} paired={false} waiting={waiting} keep={keepCapture}
       save={r.note} reader={() => setView("script")} readerLabel="Pair" />;
   const ended = pairingEnded(r.status);
   return <>
-    {view === "note" && !editor && <Capture initial={capture} script={ended ? null : r.people.title || "your script"} ended={ended}
-      waiting={waiting} keep={keepCapture} save={r.note} reader={() => setView("script")} readerLabel="Script" />}
+    {view === "note" && !editor && <Capture initial={capture} script={ended ? null : r.people.title || null} paired
+      connected={r.status === "Live"} ended={ended} waiting={waiting} keep={keepCapture} save={r.note}
+      delivery={id => r.takes.find(t => t.id === id)?.outcome} reader={() => setView("script")} readerLabel="Script" />}
     <View style={{ flex: 1, display: view === "script" && !editor ? "flex" : "none" }}>
       <Reader rows={r.rows} people={r.people} status={r.status}
         showStatus={() => setView("status")} note={note}

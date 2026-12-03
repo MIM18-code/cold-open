@@ -1,30 +1,39 @@
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { AppState, KeyboardAvoidingView, Linking, PanResponder, Pressable, TextInput, View } from "react-native";
 import type { Capture as Draft, Passage } from "./store";
+import type { Outcome } from "./outbox";
 import { useSpeech } from "./useSpeech";
 import { Action, Bar, c, Caption, errorText, Label, NavBar, Symbol } from "./ui";
 
 /** The screen Cold Open Remote opens on: type or tap the mic, and the note is kept from the first keystroke. */
-export function Capture({ initial, script, ended, waiting, keep, save, reader, readerLabel }: {
+export function Capture({ initial, script, paired = script !== null, connected = paired, ended, waiting, keep, save, delivery,
+  reader, readerLabel }: {
   initial: Draft;
-  /** The paired script's title, or null when no Mac is paired. */
+  /** The paired script's title once the Mac has sent it, or null. */
   script: string | null;
+  /** A Mac is paired (the pairing may still be out of reach). */
+  paired?: boolean;
+  /** The pairing is live right now, so a saved note goes straight to the Mac. */
+  connected?: boolean;
   /** The pairing ended; notes wait for the next one. */
   ended?: boolean;
   /** Notes saved before pairing, waiting for a Mac. */
   waiting: number;
   keep(draft: Draft): void;
-  /** Saves the note; true when it goes to the paired script now. */
-  save(text: string, row: Passage | null): boolean;
+  /** Saves the note; its ID when it is queued for the paired Mac, or null when it waits for a pairing. */
+  save(text: string, row: Passage | null): string | null;
+  /** How far a queued note has got: delivered or accepted means the Mac has it. */
+  delivery?(id: string): Outcome | undefined;
   reader(): void; readerLabel: string;
 }) {
   const input = useRef<ComponentRef<typeof TextInput>>(null);
   const [text, updateText] = useState(initial.text), [row, setRow] = useState(initial.row);
-  const [saved, setSaved] = useState(""), [saveError, setSaveError] = useState("");
+  // The last saved note: its ID when it was queued for the paired Mac, null when it waits for a pairing.
+  const [saved, setSaved] = useState<{ id: string | null } | null>(null), [saveError, setSaveError] = useState("");
   const state = useRef({ text, row });
   state.current = { text, row };
   function update(next: Draft) {
-    updateText(next.text); setRow(next.row); setSaved("");
+    updateText(next.text); setRow(next.row); setSaved(null);
     try { keep(next); setSaveError(""); }
     catch { setSaveError("Your iPhone couldn’t save this edit. Copy the text before leaving."); }
   }
@@ -36,10 +45,9 @@ export function Capture({ initial, script, ended, waiting, keep, save, reader, r
     const { text, row } = state.current;
     if (!text.trim()) return;
     try {
-      const sent = save(text, row);
+      const id = save(text, row);
       updateText(""); setRow(null); setSaveError(""); mic.setError("");
-      setSaved(sent ? `Saved. It goes to Notes in “${script || "your script"}” on your Mac.`
-        : "Saved on this iPhone. Pair with your Mac and it goes to that script’s Notes.");
+      setSaved({ id });
       input.current?.focus();
     } catch (e) { setSaveError(errorText(e)); }
   }
@@ -62,12 +70,26 @@ export function Capture({ initial, script, ended, waiting, keep, save, reader, r
     onPanResponderRelease: (_, g) => { if (g.dx < -60) reader(); },
   }), [reader]);
   const listening = phase === "listening";
+  // Say only what is true: sent once the Mac has it, otherwise where the note is waiting.
+  const outcome = saved?.id ? delivery?.(saved.id) : undefined;
+  const savedText = !saved ? ""
+    : !saved.id ? "Saved on this iPhone. Pair with your Mac and it goes to that script’s Notes."
+    : outcome === "delivered" || outcome === "accepted" ? script ? `Sent to Notes in “${script}” on your Mac.` : "Sent to Notes on your Mac."
+    : outcome === "ignored" ? "Your Mac received this note, and it was discarded there."
+    : outcome === "rejected" ? "Your Mac didn’t take this note. Open Script, then Status, to see why."
+    : ended ? "This pairing ended before your Mac confirmed this note. A copy stays on this iPhone, in Status."
+    : connected ? "Saved on this iPhone. Sending it to your Mac."
+    : "Saved on this iPhone. It goes to your Mac once this iPhone connects.";
+  const done = outcome === "delivered" || outcome === "accepted" || outcome === "ignored";
+  const failed = outcome === "rejected" || (!!saved?.id && !!ended && !done);
   return <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }} {...swipe.panHandlers}>
     <NavBar title="Note" leading={<Action label={readerLabel} icon="doc.text" press={reader} />}
       trailing={<Action label="Save" disabled={!text.trim() || phase !== "idle"} press={commit} />} />
     <View style={{ flex: 1, padding: 20, gap: 12 }}>
-      <Caption>{script ? `For “${script}”` : ended ? "This pairing ended. Tap Script to pair again, or keep taking notes here."
-        : "No Mac paired yet. Tap Pair to connect, or keep taking notes here."}</Caption>
+      <Caption>{!paired ? "No Mac paired yet. Tap Pair to connect, or keep taking notes here."
+        : ended ? "This pairing ended. Tap Script to pair again, or keep taking notes here."
+        : connected ? script ? `For “${script}”` : "Connected to your Mac."
+        : "Not connected to your Mac. Notes wait on this iPhone and send once it connects. Tap Script to see why."}</Caption>
       {row && <View style={{ flexDirection: "row", alignItems: "center", gap: 8, borderLeftWidth: 2, borderColor: c.accent, paddingLeft: 12 }}>
         <View style={{ flex: 1 }}>
           <Caption>{row.scene ? `${row.scene} · attached passage` : "Attached passage"}</Caption>
@@ -79,7 +101,7 @@ export function Capture({ initial, script, ended, waiting, keep, save, reader, r
         value={text} onChangeText={value => update({ text: value, row })} maxLength={20000}
         placeholder="Type or dictate a note…" scrollEnabled
         style={{ flex: 1, textAlignVertical: "top", fontSize: 20, color: c.ink }} />
-      {saved ? <Label accessibilityRole="alert" style={{ color: c.green }}>{saved}</Label> : null}
+      {savedText ? <Label accessibilityRole="alert" style={{ color: failed ? c.danger : done ? c.green : c.sub }}>{savedText}</Label> : null}
       {saveError ? <Label accessibilityRole="alert" style={{ color: c.danger }}>{saveError}</Label> : null}
       {mic.error ? <View style={{ gap: 8 }}>
         <Label accessibilityRole="alert" style={{ color: c.danger }}>{mic.error}</Label>

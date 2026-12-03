@@ -53,16 +53,15 @@ test("an AirDrop export needs a remembered pairing, waiting takes and takes with
 
 test("an unreachable remembered iPhone explains the likely causes and where waiting takes go", () => {
   const tailnet = reachStatus("unreachable", { tailnet: true, folder: true });
-  assert.match(tailnet, /Tailscale may be off on this iPhone/);
+  assert.match(tailnet, /needs Tailscale installed and on, on this iPhone and on the Mac/);
   assert.match(tailnet, /asleep/);
-  assert.match(tailnet, /Cold Open may be closed/);
-  assert.match(tailnet, /or on the Mac/);
+  assert.match(tailnet, /Cold Open closed/);
   assert.match(tailnet, /Unsent items go to your iCloud Drive folder, or send when the Mac is reachable\./);
   const lan = reachStatus("unreachable", { tailnet: false, folder: true });
   assert.match(lan, /works only on the Mac’s home network/);
   assert.match(lan, /asleep/);
   assert.match(lan, /pair through Tailscale when you are back at the Mac/);
-  assert.doesNotMatch(lan, /Tailscale may be off/);
+  assert.doesNotMatch(lan, /needs Tailscale installed/);
   const closed = reachStatus("script-closed", { tailnet: true, folder: false });
   assert.match(closed, /The script is not open on the Mac/);
   assert.match(closed, /Unsent items stay on this iPhone and send when the Mac is reachable\./);

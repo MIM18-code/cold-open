@@ -45,7 +45,7 @@ export function useRemote() {
     // Paired on Wi-Fi before links were encrypted: nothing is sent or received until it is paired again.
     if (pair.legacy) { setStatus(PAIR_AGAIN); return; }
     if (pair.expiresAt > Date.now() && !endedPairing(pair.invite.room) && claimUnpairedNotes(pair.invite.room)) setTakes(listTakes());
-    let stopped = false, busy = false, reported = false, wait = 1000, relay = "";
+    let stopped = false, busy = false, reported = false, wait = 1000, relay = "", pollFailed = false;
     let timer: ReturnType<typeof setTimeout>, expiry: ReturnType<typeof setTimeout>;
     let disconnect: (() => void) | undefined;
     let request: AbortController | undefined;
@@ -83,7 +83,7 @@ export function useRemote() {
         }
         if (!device.open) throw new DeliveryError(503, "The paired script is not open on the Mac.");
         await sendPending(pair, listTakes().filter(t => !conflicts.has(t.id)), signal, mark, sha256);
-        wait = 3500;
+        wait = 3500; pollFailed = false;
         // A failed poll replaced "Live" with "Can't reach the Mac"; the relay only reports changes, so put it back.
         if (relay === "Live" && !stopped) setStatus(relay);
       } catch (e) {
@@ -92,8 +92,9 @@ export function useRemote() {
         if (pairingRefused(e)) {
           end(pair.remembered ? "This Mac revoked the pairing" : e.status === 410 ? "Pairing expired" : "Refused");
         } else {
-          if (pair.remembered) unreachable(e instanceof DeliveryError && /not open on the Mac/.test(e.message)
-            ? "script-closed" : "unreachable");
+          // Any pairing says why it can't reach the Mac, so "Live" never stands while deliveries fail.
+          pollFailed = true;
+          unreachable(e instanceof DeliveryError && /not open on the Mac/.test(e.message) ? "script-closed" : "unreachable");
           if (pair.remembered && phoneFolder.configured() && !stopped) {
             try {
               const raw = await phoneFolder.read(pair.deviceId!);
@@ -114,7 +115,9 @@ export function useRemote() {
         }
       } finally {
         busy = false;
-        if (!stopped) { setTakes(listTakes()); timer = setTimeout(tick, wait); }
+        // Publish what this poll recorded even if the pairing ended meanwhile, so a note the Mac took shows as sent.
+        setTakes(listTakes());
+        if (!stopped) timer = setTimeout(tick, wait);
       }
     };
     // Do not reconnect on relaunch after receiving a terminal relay close code.
@@ -133,8 +136,10 @@ export function useRemote() {
         if (s === "Refused" || s === "Host stopped sharing") {
           end(pair.remembered ? "This Mac revoked the pairing"
             : Date.now() >= pair.expiresAt ? "Pairing expired" : s);
-        } else if (pair.remembered && s === "Reconnecting") unreachable("unreachable");
+        } else if (s === "Reconnecting") unreachable("unreachable");
         else if (pair.remembered && s === "Paired script is not open on the Mac") unreachable("script-closed");
+        // The relay coming back says nothing about deliveries: "Live" waits for a poll that gets through, which puts it back.
+        else if (s === "Live" && pollFailed) return;
         else setStatus(s);
       });
       if (!pair.remembered) expiry = setTimeout(() => end("Pairing expired"), pair.expiresAt - Date.now());
@@ -179,7 +184,7 @@ export function useRemote() {
     validateTakeSize(item);
     saveNote(item);
     setTakes(listTakes()); if (live) wake.current();
-    return live;
+    return live ? item.id : null;
   }
   async function sendToMac() {
     if (!pair) throw new Error("Pair with your Mac first.");

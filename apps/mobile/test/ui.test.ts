@@ -184,7 +184,7 @@ test("the note screen keeps every keystroke, saves without a passage, saves on l
   let opened = 0;
   const props = { initial: { row: null, text: "" }, script: "The Last Crossing", waiting: 2,
     keep(d: { text: string; row: unknown }) { kept.push(d); },
-    save(text: string, row: unknown) { saved.push({ text, row }); return true; }, reader() { opened++; }, readerLabel: "Script" };
+    save(text: string, row: unknown) { saved.push({ text, row }); return `take-${saved.length}`; }, reader() { opened++; }, readerLabel: "Script" };
   let tree = render(ui.Capture, props);
   const input = () => tree.find(n => n.type === "TextInput")!;
   assert.equal(input().props.autoFocus, true, "the keyboard is up on open");
@@ -198,7 +198,7 @@ test("the note screen keeps every keystroke, saves without a passage, saves on l
   assert.deepEqual(saved, [{ text: "Eli should sound tired", row: null }]);
   tree = render(ui.Capture, props);
   assert.equal(input().props.value, "");
-  assert.ok(tree.some(n => n.props.accessibilityRole === "alert" && /Notes in “The Last Crossing”/.test(n.props.children)));
+  assert.ok(tree.some(n => n.props.accessibilityRole === "alert" && n.props.children === "Saved on this iPhone. Sending it to your Mac."));
 
   input().props.onChangeText("Lamp on the water");
   tree = render(ui.Capture, props);
@@ -241,7 +241,7 @@ test("an attached passage shows on the note screen and Detach makes the note loo
   const row = { id: "p", scene: "Scene 1", text: "NORA sets a thermos on the counter." };
   const saved: unknown[] = [];
   const props = { initial: { row, text: "Two cups" }, script: null, waiting: 0, keep() {},
-    save(_: string, r: unknown) { saved.push(r); return false; }, reader() {}, readerLabel: "Pair" };
+    save(_: string, r: unknown) { saved.push(r); return null; }, reader() {}, readerLabel: "Pair" };
   let tree = render(ui.Capture, props);
   assert.ok(tree.some(n => n.type === "Text" && n.props.children === "No Mac paired yet. Tap Pair to connect, or keep taking notes here."));
   assert.ok(tree.some(n => n.type === "Text" && n.props.children === "Scene 1 · attached passage"));
@@ -252,6 +252,38 @@ test("an attached passage shows on the note screen and Detach makes the note loo
   assert.deepEqual(saved, [null]);
   tree = render(ui.Capture, props);
   assert.ok(tree.some(n => n.props.accessibilityRole === "alert" && /Pair with your Mac/.test(n.props.children)));
+});
+
+test("the note screen says a note was sent only once the Mac has it, and says when the Mac is out of reach", () => {
+  ui.reset();
+  const outcomes = new Map<string, string>();
+  const props: any = { initial: { row: null, text: "" }, script: null, paired: true, connected: false, waiting: 0, keep() {},
+    save() { return "take-1"; }, delivery: (id: string) => outcomes.get(id), reader() {}, readerLabel: "Script" };
+  const alert = (tree: Node[]) => tree.find(n => n.props.accessibilityRole === "alert")?.props.children;
+  // Paired, but the Mac hasn't answered: no "your script" stand-in and no promise that the note is on its way.
+  let tree = render(ui.Capture, props);
+  assert.ok(tree.some(n => n.type === "Text" && n.props.children === "Not connected to your Mac. Notes wait on this iPhone and send once it connects. Tap Script to see why."));
+  assert.ok(!tree.some(n => n.type === "Text" && /your script/.test(String(n.props.children))));
+  tree.find(n => n.type === "TextInput")!.props.onChangeText("Cut the ferry horn");
+  tree = render(ui.Capture, props);
+  button(tree, "Save").props.onPress();
+  tree = render(ui.Capture, props);
+  assert.equal(alert(tree), "Saved on this iPhone. It goes to your Mac once this iPhone connects.");
+  // The link comes up and the Mac takes it.
+  props.connected = true; props.script = "The Last Crossing";
+  tree = render(ui.Capture, props);
+  assert.ok(tree.some(n => n.type === "Text" && n.props.children === "For “The Last Crossing”"));
+  assert.equal(alert(tree), "Saved on this iPhone. Sending it to your Mac.");
+  outcomes.set("take-1", "delivered");
+  assert.equal(alert(render(ui.Capture, props)), "Sent to Notes in “The Last Crossing” on your Mac.");
+  outcomes.set("take-1", "rejected");
+  assert.match(alert(render(ui.Capture, props)), /^Your Mac didn’t take this note/);
+  // Discarded on the Mac is still received, never "sending" again.
+  outcomes.set("take-1", "ignored");
+  assert.equal(alert(render(ui.Capture, props)), "Your Mac received this note, and it was discarded there.");
+  // A note still waiting when its pairing ends won't be sent by a new pairing, so the screen doesn't promise it.
+  outcomes.set("take-1", "pending"); props.ended = true; props.connected = false;
+  assert.match(alert(render(ui.Capture, props)), /^This pairing ended before your Mac confirmed this note/);
 });
 
 test("leaving the app mid-dictation files the note once the last words arrive", async () => {
