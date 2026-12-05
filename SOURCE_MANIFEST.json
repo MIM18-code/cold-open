@@ -213,7 +213,7 @@
   },
   {
     "path": "apps/desktop/package.json",
-    "sha256": "97a367cc7e4117b3f5ed5e64f7feb20c74335a8133d09aeeb1a42f3898d08cb0"
+    "sha256": "7cec401dc21ed9b5415421607193cecbfebf693dc10b32b8b403a3fd1ccf9db3"
   },
   {
     "path": "apps/desktop/playwright.config.ts",
@@ -381,7 +381,7 @@
   },
   {
     "path": "apps/desktop/src/main/dictation/pipeline.ts",
-    "sha256": "7e09c25988e1d99a1cbad51f0b5416662e562b108ed0b48fbf69cfc0513fd87f"
+    "sha256": "f2a71f57ba97bd2ba5a25269e9146a058cb2f0cb601706eca8db071e92f8cc31"
   },
   {
     "path": "apps/desktop/src/main/dictation/runtime.ts",
@@ -953,7 +953,7 @@
   },
   {
     "path": "apps/desktop/src/renderer/features/dictation/controller.ts",
-    "sha256": "b6de9452b6c60f5117cc967a5a1761e1868c8ac667ef7b24099df3f311da5e32"
+    "sha256": "2d10a8f1ec9e15fd55a2ee6a1e002daf90d2145eacc8ea90b17ebf12b8e80ae2"
   },
   {
     "path": "apps/desktop/src/renderer/features/dictation/delivery.ts",
@@ -1065,7 +1065,7 @@
   },
   {
     "path": "apps/desktop/src/renderer/features/format-draft/incoming.ts",
-    "sha256": "a3ded366030b75c164b616bdfcd31e8ad14757688537bb727469491a9b56fca5"
+    "sha256": "a72586f7fc255faed4e12807c5df5a8e6ee5a87ce550ff3f2940abc2316985fa"
   },
   {
     "path": "apps/desktop/src/renderer/features/format-draft/index.tsx",
@@ -1545,7 +1545,7 @@
   },
   {
     "path": "apps/desktop/src/shared/channels/dictation.ts",
-    "sha256": "6dd448985450103d632b6587524cac06b33f72042f3a9943b364f48daf5c851c"
+    "sha256": "2449e9cce18bf229f4b59fab60896b8ab68e8f3837227eb90b1b4a8f58902537"
   },
   {
     "path": "apps/desktop/src/shared/channels/history.ts",
@@ -1729,7 +1729,7 @@
   },
   {
     "path": "apps/desktop/test/dictation-pipeline.test.ts",
-    "sha256": "1341ba6788ea82db50930a78b55d4515139ed80b1d13340d04420cda043a0d72"
+    "sha256": "222055dcfac2f4adedd4839f9244d15028e7776380e8c33d23c89332cb4d6d54"
   },
   {
     "path": "apps/desktop/test/dictation-script.test.ts",
@@ -1797,7 +1797,7 @@
   },
   {
     "path": "apps/desktop/test/incoming-format.test.ts",
-    "sha256": "11e1a75337e5e80cc9b933e72c5b89e68d1415dbe1b91c68cdd5cd6305f5057d"
+    "sha256": "37c2693a18536ebdd2219ed84c8f0a68fa07e7b396d407cf8771304293808072"
   },
   {
     "path": "apps/desktop/test/launch-switches.test.ts",
@@ -2933,7 +2933,7 @@
   },
   {
     "path": "package-lock.json",
-    "sha256": "4d730faa7cf6bd46aa8a6876720b78645233ff624b73dfc3688d1824012522a7"
+    "sha256": "e74b6c08d931b42f424bd6ef1fadeb0a6316d5dadfa080bd7dafeb4ecd7bc1ed"
   },
   {
     "path": "package.json",
@@ -2977,7 +2977,7 @@
   },
   {
     "path": "packages/dictation/src/validation.ts",
-    "sha256": "7ffad819e9e65468ac0c9eddb51052d87fdfbf9f11969cef67ecf81a4261d8ba"
+    "sha256": "c86c289dee57a4163050e34b63c0d49ab00f085238ec13d1c74f205d0c80b463"
   },
   {
     "path": "packages/dictation/test/formatter.test.ts",

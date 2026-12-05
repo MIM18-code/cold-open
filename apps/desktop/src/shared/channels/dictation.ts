@@ -195,18 +195,38 @@ export interface TakeResult {
 }
 
 /**
- * Whether a take may go into the script without the writer reviewing it first.
- *
- * Every note still sends a take to review, with one exception: `omitted_words`. It appears whenever four or more
- * spoken words are absent from the result, and it counts the cue words the formatter is meant to drop ("interior",
- * "says"), so any scene with a heading and a few lines of dialogue carries it. Stopping on it made automatic
- * formatting give up on exactly those scenes. Words that really went missing are not lost by letting it through:
- * the formatter's own list, `autoApplyErrors`, names them ("Some dictated words were omitted: ...") and must be empty.
+ * Findings that never stop an automatic apply. They are about the writer's dictation or the model's own doubts,
+ * not about damage to the words: a missing time of day, a pronoun where a name belongs, a doubt about a speaker,
+ * a correction phrase left on the page. Any code that is not listed here holds the take.
  */
+const NOTES = new Set(["omitted_words", "removed_from_quote", "model_warning", "uncertain", "pronoun_speaker", "correction_unapplied"]);
+/** Notes with nothing for the writer to do: they count the cue words the formatter is meant to drop. */
+const QUIET = new Set(["omitted_words", "removed_from_quote"]);
+
+/**
+ * Why a take waits for the writer to review it, or null when it may go into the script directly.
+ *
+ * A take is held only when the result is unusable or the model may have damaged what was said: lost, added or
+ * reordered words (`autoApplyErrors`, which must be empty), a dropped line or a mangled correction, a cue that
+ * contradicts the spoken name, a line with no speaker. A slip in the dictation itself is never a reason to hold.
+ * The scene is formatted and `autoApplyNotes` says what to check.
+ */
+export function autoApplyHold(take: TakeResult): string | null {
+  if (take.error) return take.error;
+  if (take.needsFormatterSetup) return "Formatting is not set up.";
+  if (take.commands.length) return "It contains an editing command.";
+  if (!take.autoApplyErrors || !take.elements.length) return "Nothing was formatted.";
+  if (take.autoApplyErrors.length) return take.autoApplyErrors[0]!;
+  return take.diagnostics.find((d) => d.severity !== "warning" || !NOTES.has(d.code))?.message ?? null;
+}
+
 export function autoApplySafe(take: TakeResult): boolean {
-  return take.autoApplyErrors?.length === 0 && !take.error && !take.needsFormatterSetup && !take.commands.length &&
-    !take.warnings.length && take.diagnostics.every((d) => d.code === "omitted_words" && d.severity === "warning") &&
-    !take.elements.some((e) => e.uncertainty) && take.elements.length > 0;
+  return autoApplyHold(take) === null;
+}
+
+/** What to tell the writer after an automatic apply: each thing to check, once. */
+export function autoApplyNotes(take: TakeResult): string[] {
+  return [...new Set(take.diagnostics.filter((d) => NOTES.has(d.code) && !QUIET.has(d.code)).map((d) => d.message))].slice(0, 3);
 }
 
 export type ProgressStage = "saved" | "transcribing" | "formatting" | "done";

@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { HELPER_RELATIVE, readConfig, resolveHelperPath } from "../src/main/dictation/config.ts";
 import { explainError } from "../src/main/dictation/errors.ts";
 import { DictationPipeline, modelContext, plainDiagnostic } from "../src/main/dictation/pipeline.ts";
-import { autoApplySafe, EMPTY_CONTEXT, type ProgressStage, type TakeContext } from "../src/shared/channels/dictation.ts";
+import { autoApplyHold, autoApplyNotes, autoApplySafe, EMPTY_CONTEXT, type ProgressStage, type TakeContext } from "../src/shared/channels/dictation.ts";
 import { encodeWav } from "../src/renderer/features/dictation/wav.ts";
 
 const lookup = { repoRoot: "/repo", exists: () => false };
@@ -189,6 +189,36 @@ test("a scene with a heading and several lines of dialogue is safe to apply with
   assert.deepEqual(lost.diagnostics.map((d) => d.code), ["omitted_words"]);
   assert.deepEqual(lost.autoApplyErrors, ["Some dictated words were omitted: and, i, you"]);
   assert.equal(autoApplySafe(lost), false);
+});
+
+test("a heading dictated without a time of day formats automatically, with the model's note kept for the writer", async () => {
+  const spoken = "Interior, Maya's bedroom. Tommy and Maya come in. Tommy says, Wow that was kind of cool.";
+  const scene: Proposal = {
+    elements: [
+      { type: "scene_heading", text: "INT. MAYA'S BEDROOM", source_quote: "Interior, Maya's bedroom.", uncertainty: "Time of day not specified." },
+      { type: "action", text: "TOMMY and MAYA come in.", source_quote: "Tommy and Maya come in.", uncertainty: "" },
+      { type: "character", text: "TOMMY", source_quote: "Tommy says,", uncertainty: "" },
+      { type: "dialogue", text: "Wow that was kind of cool.", source_quote: "Wow that was kind of cool.", uncertainty: "" },
+    ],
+    omissions: [], warnings: ["The scene heading has no time of day."],
+  };
+  const take = await new DictationPipeline({ speech: () => fakeSpeech(spoken), formatter: () => fakeFormatter(scene) })
+    .processText({ takeId: 12, text: spoken, context: EMPTY_CONTEXT, extractCommands: false }, config);
+  assert.deepEqual(take.autoApplyErrors, []);
+  assert.deepEqual(take.diagnostics.map((d) => d.code).sort(), ["model_warning", "uncertain"]);
+  assert.equal(autoApplyHold(take), null);
+  assert.deepEqual(autoApplyNotes(take), ["Time of day not specified.", "The scene heading has no time of day."]);
+  // A doubt on the cue is a note too: the scene is formatted and the writer is told to check the speaker.
+  const doubted: Proposal = { ...scene, warnings: [], elements: scene.elements.map((e) => ({ ...e, uncertainty: e.type === "character" ? "The speaker may be Maya." : "" })) };
+  const guessed = await new DictationPipeline({ speech: () => fakeSpeech(spoken), formatter: () => fakeFormatter(doubted) })
+    .processText({ takeId: 13, text: spoken, context: EMPTY_CONTEXT, extractCommands: false }, config);
+  assert.equal(autoApplyHold(guessed), null);
+  assert.deepEqual(autoApplyNotes(guessed), ["The speaker may be Maya."]);
+  // A cue that contradicts the spoken name is the checks' finding, not the model's doubt. It holds the take.
+  const swapped: Proposal = { ...scene, warnings: [], elements: scene.elements.map((e) => ({ ...e, uncertainty: "", text: e.type === "character" ? "MAYA" : e.text })) };
+  const held = await new DictationPipeline({ speech: () => fakeSpeech(spoken), formatter: () => fakeFormatter(swapped) })
+    .processText({ takeId: 14, text: spoken, context: EMPTY_CONTEXT, extractCommands: false }, config);
+  assert.match(autoApplyHold(held) ?? "", /does not match the spoken attribution/);
 });
 
 test("a formatting failure keeps the transcript and says what to do", async () => {

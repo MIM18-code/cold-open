@@ -1,5 +1,5 @@
 import { isOmitted, pageLocks, plainText, sceneNumbersLocked } from "@screenplay/engine";
-import { autoApplySafe, DICTATION, type FormatTextRequest, type TakeResult } from "../../../shared/channels/dictation.ts";
+import { autoApplyHold, autoApplyNotes, DICTATION, type FormatTextRequest, type TakeResult } from "../../../shared/channels/dictation.ts";
 import { errorMessage } from "../../core/errors.ts";
 import type { DraftFormatDeps } from "./controller.ts";
 import { nextFormatRequestId } from "./controller.ts";
@@ -78,13 +78,16 @@ export class IncomingFormatter {
         if (generation !== this.generation) return;
         this.activeId = undefined;
         if (!this.current(job)) continue;
-        if (!autoApplySafe(take)) {
+        const hold = autoApplyHold(take);
+        if (hold !== null) {
           this.deps.notify(take.error ? `Incoming text kept. ${take.error}`
-            : "Incoming text kept as dictated. Use Format Draft to review its formatting.", !!take.error);
+            : `Incoming text kept as dictated: ${hold.replace(/\.$/, "")}. Use Format Draft to review it.`, !!take.error);
           continue;
         }
         // The editor carries its current caret through this change. Formatting never steals focus.
         applyDraftFormatting(job.session, job.target, take.elements);
+        const notes = autoApplyNotes(take);
+        if (notes.length) this.deps.notify(`Formatted, with a note to check: ${notes.join(" ")} Undo restores what you dictated.`);
       } catch (error) {
         if (generation !== this.generation) return;
         this.deps.notify(`Incoming text kept. ${errorMessage(error)}`, true);

@@ -163,6 +163,42 @@ test("a note about dropped cue words does not stop automatic formatting; any oth
   }
 });
 
+test("slips in the dictation are formatted and noted; a dropped line still waits, and the notice says why", async () => {
+  // The writer never said a time of day. The model formats the scene and says so twice: on the heading and as a warning.
+  const heading = { type: "sceneHeading" as const, text: "INT. MAYA'S BEDROOM", uncertainty: "Time of day not specified." };
+  const cue = { type: "character" as const, text: "MAYA", uncertainty: "" }, line = { type: "dialogue" as const, text: "No.", uncertainty: "" };
+  const h = harness();
+  h.controller.accept("Interior, Maya's bedroom. Maya says, No.");
+  await until(() => h.requests.length === 1);
+  h.requests[0]!.finish({ elements: [heading, cue, line], warnings: ["The scene heading has no time of day."], diagnostics: [
+    { code: "uncertain", severity: "warning" as const, elementIndex: 0, message: "Time of day not specified." },
+    { code: "model_warning", severity: "warning" as const, elementIndex: null, message: "The scene heading has no time of day." },
+  ] });
+  await until(() => h.controller.snapshot() === 0);
+  assert.deepEqual(rows(h.s), [["action", "Keep this."], ["sceneHeading", "INT. MAYA'S BEDROOM"], ["character", "MAYA"], ["dialogue", "No."], ["action", ""]]);
+  assert.deepEqual(h.notices, ["Formatted, with a note to check: Time of day not specified. The scene heading has no time of day. Undo restores what you dictated."]);
+
+  // "She says" with two women in the scene: the model picks one and says it is unsure. The scene is still formatted.
+  const guessed = harness();
+  guessed.controller.accept("She says, No.");
+  await until(() => guessed.requests.length === 1);
+  guessed.requests[0]!.finish({ elements: [{ ...cue, uncertainty: "The speaker may be Maya or June." }, line],
+    diagnostics: [{ code: "uncertain", severity: "warning" as const, elementIndex: 0, message: "The speaker may be Maya or June." }] });
+  await until(() => guessed.controller.snapshot() === 0);
+  assert.deepEqual(rows(guessed.s), [["action", "Keep this."], ["character", "MAYA"], ["dialogue", "No."], ["action", ""]]);
+  assert.deepEqual(guessed.notices, ["Formatted, with a note to check: The speaker may be Maya or June. Undo restores what you dictated."]);
+
+  // The model dropped a line of dialogue. That is damage, not a slip: the text stays as dictated and the notice says why.
+  const stopped = harness();
+  stopped.controller.accept("Maya says, No. June says, Yes.");
+  await until(() => stopped.requests.length === 1);
+  const before = structuredClone(stopped.s.script());
+  stopped.requests[0]!.finish({ diagnostics: [{ code: "missing_speech", severity: "warning" as const, elementIndex: null, message: "A line of dialogue may have been dropped." }] });
+  await until(() => stopped.controller.snapshot() === 0);
+  assert.deepEqual(stopped.s.script(), before);
+  assert.deepEqual(stopped.notices, ["Incoming text kept as dictated: A line of dialogue may have been dropped. Use Format Draft to review it."]);
+});
+
 test("explicit highlights use normal paste rather than expanding an automatic replacement", () => {
   const h = harness();
   h.select({ anchor: { paragraphId: "old", offset: 0 }, head: { paragraphId: "old", offset: 4 } });

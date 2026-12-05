@@ -700,8 +700,12 @@ export function omittedStoryWords(proposal: Proposal, transcript: string): strin
 }
 
 /** Automatic delivery permits formatting controls, but not unsupported prose. */
-export function shortcutErrors(proposal: Proposal, transcript: string): string[] {
-  const blocking = new Set(["uncertain", "new_words", "word_order", "source_changed", "model_warning", "cue_mismatch"]);
+/**
+ * `notesBlock: false` lets through what the model says about its own work ("Time of day not specified", a doubt
+ * about a speaker). The caller shows those as notes after the apply.
+ */
+export function shortcutErrors(proposal: Proposal, transcript: string, { notesBlock = true } = {}): string[] {
+  const blocking = new Set(["new_words", "word_order", "source_changed", "cue_mismatch", ...(notesBlock ? ["uncertain", "model_warning"] : [])]);
   const errors = audit(proposal, transcript)
     .filter((d) => d.severity === "error" || blocking.has(d.code)).map((d) => d.message);
   let speaker: string[] = [];

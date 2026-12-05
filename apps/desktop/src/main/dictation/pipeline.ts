@@ -142,7 +142,7 @@ export class DictationPipeline {
         formatter = await this.deps.formatter(config);
         const { proposal, diagnostics } = await formatTake(formatter, rest, modelContext(request.context),
           { cast: request.context.characters, introduced: request.context.introduced, signal });
-        result.autoApplyErrors = [...new Set(shortcutErrors(proposal, rest).map(plainDiagnostic))];
+        result.autoApplyErrors = [...new Set(shortcutErrors(proposal, rest, { notesBlock: false }).map(plainDiagnostic))];
         // The omitted-words note alone does not stop an automatic apply (autoApplySafe), because cue words raise it.
         // When anything other than a cue went missing with them, that does: pronouns and "and" included, which the
         // check above forgives.

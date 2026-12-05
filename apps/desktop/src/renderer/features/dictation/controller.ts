@@ -1,6 +1,6 @@
 // Record into the main script. Selections, uncertain formatting and edit commands need review.
 import {
-  autoApplySafe, DICTATION, formattedByText, type FormatTextRequest, type MicStatus, type PrepareResult, type ProcessAudioRequest, type TakeContext, type TakeProgress,
+  autoApplyNotes, autoApplySafe, DICTATION, formattedByText, type FormatTextRequest, type MicStatus, type PrepareResult, type ProcessAudioRequest, type TakeContext, type TakeProgress,
   type TakeResult,
 } from "../../../shared/channels/dictation.ts";
 import { app } from "../../core/app.ts";
@@ -269,7 +269,8 @@ export function insertTake(): void {
     return app.toast(errorMessage(error), "error");
   }
   const by = take.formattedBy ? ` (${formattedByText(take.formattedBy).replace(/^Formatted /, "")})` : "";
-  app.toast(`Inserted ${take.elements.length} screenplay elements${by}. Undo restores the previous draft.`, "success");
+  const notes = autoApplyNotes(take);
+  app.toast(`Inserted ${take.elements.length} screenplay elements${by}. Undo restores the previous draft.${notes.length ? ` Check: ${notes.join(" ")}` : ""}`, "success");
   store.set({ inserted: true });
   settle();
 }
