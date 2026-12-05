@@ -47,18 +47,48 @@ export interface XmlReadOptions {
   warnings?: string[];
 }
 
-const LITERAL_SPANS = /(<!\[CDATA\[[\s\S]*?\]\]>|<!--[\s\S]*?-->)/;
+/**
+ * The source split around CDATA sections and comments, as split(/(<!\[CDATA\[[\s\S]*?\]\]>|<!--[\s\S]*?-->)/) does:
+ * text and spans alternate, spans at odd indexes. That regex rescanned to the end of the source from every start
+ * that never closes, which took seconds on a file of unclosed starts. A start opens a span only if its terminator
+ * comes later, and if the first remaining start of a kind has none, no later start of that kind can, so this scans
+ * forward once.
+ */
+function splitLiteralSpans(source: string): string[] {
+  const kinds = [
+    { open: "<![CDATA[", close: "]]>", last: source.lastIndexOf("]]>"), next: -1, done: false },
+    { open: "<!--", close: "-->", last: source.lastIndexOf("-->"), next: -1, done: false },
+  ];
+  const parts: string[] = [];
+  let at = 0;
+  for (;;) {
+    let kind: (typeof kinds)[number] | undefined;
+    for (const candidate of kinds) {
+      if (candidate.done) continue;
+      if (candidate.next < at) candidate.next = source.indexOf(candidate.open, at);
+      if (candidate.next < 0 || candidate.last < candidate.next + candidate.open.length) {
+        candidate.done = true;
+        continue;
+      }
+      if (!kind || candidate.next < kind.next) kind = candidate;
+    }
+    if (!kind) break;
+    const end = source.indexOf(kind.close, kind.next + kind.open.length) + kind.close.length;
+    parts.push(source.slice(at, kind.next), source.slice(kind.next, end));
+    at = end;
+  }
+  parts.push(source.slice(at));
+  return parts;
+}
 
 /** The source with characters XML 1.0 does not allow (raw or as character references) dropped; and how many. */
 function cleanSource(source: string): { source: string; removed: number } {
   let removed = 0;
-  const cleaned = source
-    .replace(DISALLOWED, (character) => {
-      removed++;
-      return replacement(character.charCodeAt(0));
-    })
-    // Inside CDATA and comments "&#1;" is literal text, not a reference, so those spans are left alone.
-    .split(LITERAL_SPANS)
+  // Inside CDATA and comments "&#1;" is literal text, not a reference, so those spans are left alone.
+  const cleaned = splitLiteralSpans(source.replace(DISALLOWED, (character) => {
+    removed++;
+    return replacement(character.charCodeAt(0));
+  }))
     .map((part, index) => index % 2 ? part : part.replace(CHARACTER_REFERENCE, (reference, hex: string | undefined, decimal: string | undefined) => {
       const code = hex !== undefined ? Number.parseInt(hex, 16) : Number.parseInt(decimal!, 10);
       if (allowedCode(code)) return reference;

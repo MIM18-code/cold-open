@@ -466,10 +466,18 @@ test("the permission handlers decide the microphone and still let the page use t
     } catch (error) {
       wrote = (error as Error).name;
     }
-    return { write: await state("clipboard-write"), wrote, geolocation: await state("geolocation") };
+    // Electron 45 asks screen capture as display-capture, which the handlers refuse. The desktopCapturer form of
+    // getUserMedia needs no user gesture, unlike getDisplayMedia, so the permission answer is what stops it.
+    let screen = "allowed";
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: { chromeMediaSource: "desktop" } } as MediaTrackConstraints });
+      stream.getTracks().forEach((track) => track.stop());
+    } catch (error) { screen = (error as Error).name; }
+    return { write: await state("clipboard-write"), wrote, geolocation: await state("geolocation"), screen };
   });
   expect(result.write).toBe("granted");
   expect(result.geolocation).toBe("denied");
+  expect(result.screen).toBe("NotAllowedError");
   // writeText also needs a focused document, which a hidden test window may lack; what matters is the handler's answer above.
   expect(["yes", "NotAllowedError"]).toContain(result.wrote);
   await finish(electronApp, page);

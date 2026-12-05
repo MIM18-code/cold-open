@@ -95,6 +95,7 @@ test("two instances share, join, edit in both and converge", async () => {
     }, { timeout: 10_000 }).toBe(true);
 
     // Stopping ends the guest's session and leaves the script open there.
+    await confirmNextPrompt(host.electronApp);
     await runCommand(host.page, "collab.stop");
     await expect(guest.page.locator(".collab-panel")).toContainText("Share for Co-writing");
     await expect(guest.page.locator(".collab-statusbar")).toHaveCount(0);
@@ -266,6 +267,7 @@ test("carets reach the other writer's editor, including an editor that mounts af
     await guest.page.evaluate((paragraphId) => (window as any).__editor.move(paragraphId, 0), id);
     await expect.poll(() => host.page.evaluate(() => (window as any).__editor.state.cursors.length)).toBe(1);
     // Leaving clears the cursors on both sides.
+    await confirmNextPrompt(guest.electronApp);
     await runCommand(guest.page, "collab.leave");
     await expect.poll(() => host.page.evaluate(() => (window as any).__editor.state.cursors.length)).toBe(0);
     expect(await guest.page.evaluate(() => (window as any).__editor.state.cursors.length)).toBe(0);

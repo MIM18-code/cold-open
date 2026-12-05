@@ -1,5 +1,6 @@
 import { NON_PRINTING, plainText, scenesOf, type Paragraph, type Script } from "./model.ts";
 import { TAG_CATEGORIES, tagDefinitions } from "./tags.ts";
+import { replaceParentheticals } from "./cue-text.ts";
 
 export interface BreakdownSuggestion {
   id: string;
@@ -76,7 +77,7 @@ function suggestion(script: Script, sceneIndex: number, category: string, label:
 export function castSuggestions(script: Script, sceneIndex: number): BreakdownSuggestion[] {
   const paragraphs = sceneParagraphs(script, sceneIndex), action = paragraphs.filter(p => p.type === "action");
   const seen = new Set<string>(), out: BreakdownSuggestion[] = [];
-  const cueName = (p: Paragraph) => visible(p).text.replace(/\s*\([^)]*\)/g, "").trim();
+  const cueName = (p: Paragraph) => replaceParentheticals(visible(p).text, "").trim();
   const cues = new Set(script.paragraphs.filter(p => p.type === "character").map(cueName));
   // A first name stands for a character only when no other two-word cue shares it (JOHN SMITH and JOHN DOE).
   const firsts = new Map<string, number>();
@@ -97,7 +98,7 @@ export function castSuggestions(script: Script, sceneIndex: number): BreakdownSu
     const flush = () => {
       const d = definitions.get(number);
       // A tagged cue reads "MAYA SANTOS (V.O.)"; the extension isn't part of the name.
-      if (d?.category === "Cast Members") tagged.add(text.replace(/\s*\([^)]*\)/g, "").trim().toLowerCase()).add(d.label.trim().toLowerCase());
+      if (d?.category === "Cast Members") tagged.add(replaceParentheticals(text, "").trim().toLowerCase()).add(d.label.trim().toLowerCase());
       number = ""; text = "";
     };
     for (const r of p.runs) {

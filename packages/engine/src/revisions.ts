@@ -28,7 +28,7 @@
 import * as Y from "yjs";
 
 import type { ScreenplayDoc } from "./doc.ts";
-import { DELETION_NODE, LOCK_OFFSET_ATTR, LOCK_PARAGRAPH_ATTR, OMITTED_NATIVE_ATTR, fdxPositionAt, paragraphsFromFdxNodes } from "./fdx.ts";
+import { DELETION_NODE, LOCK_OFFSET_ATTR, LOCK_PARAGRAPH_ATTR, OMITTED_NATIVE_ATTR, fdxPositionLookup, paragraphsFromFdxNodes } from "./fdx.ts";
 import { newId } from "./ids.ts";
 import type { FdxDocumentExtras, Paragraph, Run, Script, XmlNode } from "./model.ts";
 import type { Line, PageLock, Pagination } from "./pagination.ts";
@@ -347,8 +347,9 @@ export function importedDeletionMarks(script: Pick<Script, "paragraphs" | "fdx">
   const out = new Map<string, { offset: number; setId: string }[]>();
   const node = topNode(script.fdx, "DeletedText");
   if (!node) return out;
+  const positionAt = fdxPositionLookup(script.paragraphs);
   for (const location of childNodes(node, "DeletedTextLocation")) {
-    const at = fdxPositionAt(script.paragraphs, Number.parseInt(attrOf(location, "Offset") ?? "", 10));
+    const at = positionAt(Number.parseInt(attrOf(location, "Offset") ?? "", 10));
     const setId = attrOf(location, "RevisionID");
     if (!at || !setId || setId === "0") continue;
     const list = out.get(at.paragraphId) ?? [];

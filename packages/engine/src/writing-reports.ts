@@ -1,5 +1,5 @@
 import { printedTagPlacements, tagDefinitions } from "./tags.ts";
-import { fdxPositionAt } from "./fdx.ts";
+import { fdxPositionLookup } from "./fdx.ts";
 // Detailed writing reports over the same paragraph IDs and printed page numbers as the editor.
 import { NON_PRINTING, type ElementType, type Script, type XmlNode } from "./model.ts";
 import type { Pagination } from "./pagination.ts";
@@ -56,10 +56,11 @@ export function notesReport(script: Script, pagination: Pagination): NoteRow[] {
   }
   // ScreenplayDoc projects observed ranges to their current printed positions. Unknown encodings
   // and detached targets remain reportable without a guessed page.
+  const positionAt = fdxPositionLookup(script.paragraphs);
   for (const note of nodesNamed([...(script.fdx?.before ?? []), ...(script.fdx?.after ?? [])], "ScriptNote")) {
     const range = /^(\d+),(\d+)$/.exec(attr(note, "Range") ?? "");
     const target = range && Number(range[1]) <= Number(range[2]) && !attr(note, "InklotUnresolvedNote")
-      ? fdxPositionAt(script.paragraphs, Number(range[1])) : null;
+      ? positionAt(Number(range[1])) : null;
     const place = target && loc.get(target.paragraphId);
     rows.push({ ...(place ?? { paragraphId: "", sceneId: "", scene: "", heading: attr(note, "InklotUnresolvedNote") ? "Detached ScriptNote" : "Imported range not anchored", page: "" }),
       kind: `Imported ScriptNote (range ${attr(note, "Range") || "unknown"})`, text: noteText(note) });

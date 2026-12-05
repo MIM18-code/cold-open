@@ -16,15 +16,23 @@ import type { ServiceContext } from "../context.ts";
 
 /** End-to-end tests must not touch the real keychain, so they use a plain reversible stand-in. Never in a packaged app: an environment variable must not switch encryption off. */
 const testCipher: Cipher = {
-  available: () => true,
-  encrypt: (text) => Buffer.from(`test:${text}`),
-  decrypt: (data) => data.toString().replace(/^test:/, ""),
+  available: async () => true,
+  encrypt: async (text) => Buffer.from(`test:${text}`),
+  decrypt: async (data) => ({ text: data.toString().replace(/^test:/, ""), stale: false }),
 };
 
+/**
+ * safeStorage's asynchronous calls. Electron 45 deprecates the synchronous ones and 46 removes them. They use the same
+ * keychain item, and Electron documents that data from encryptString opens with decryptStringAsync, so keys saved by
+ * beta 29 and earlier still open (scripts/safe-storage-compat.mjs checks this inside Electron).
+ */
 const keychainCipher: Cipher = {
-  available: () => safeStorage.isEncryptionAvailable(),
-  encrypt: (text) => safeStorage.encryptString(text),
-  decrypt: (data) => safeStorage.decryptString(data),
+  available: () => safeStorage.isAsyncEncryptionAvailable(),
+  encrypt: (text) => safeStorage.encryptStringAsync(text),
+  decrypt: async (data) => {
+    const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(data);
+    return { text: result, stale: shouldReEncrypt };
+  },
 };
 
 export function register(ctx: ServiceContext): void {
@@ -37,7 +45,8 @@ export function register(ctx: ServiceContext): void {
   const runner = new AiRunner({ setting: (key) => ctx.settings.get(key) as never, keys, fetch: fetchFn,
     chatgpt: new ChatgptDirect(account, fetchFn),
     onStatusChange: () => ctx.broadcast(AI_CHANNELS.statusChanged) });
-  ctx.onQuit(() => account.stop());
+  // Quit waits for credential writes still in flight (a rotated refresh token, a key being saved); context.ts bounds it.
+  ctx.onQuit(() => Promise.all([account.stop(), keys.close()]));
 
   const owner = (event: { sender: { id: number } }) => String(event.sender.id);
   const provider = (value: unknown): ProviderId => {
@@ -95,9 +104,9 @@ export function register(ctx: ServiceContext): void {
   });
   ctx.handle(AI_CHANNELS.chatgptLogout, async () => { await account.signOut(); return account.status(); });
   ctx.handle(AI_CHANNELS.chatgptCancelLogin, () => { account.cancelSignIn(); return account.status(); });
-  ctx.handle(AI_CHANNELS.chatgptSelect, (_event, id: unknown) => {
+  ctx.handle(AI_CHANNELS.chatgptSelect, async (_event, id: unknown) => {
     if (typeof id !== "string") throw new Error("Choose a ChatGPT connection.");
-    account.select(id); return account.status();
+    await account.select(id); return account.status();
   });
-  ctx.handle(AI_CHANNELS.chatgptResume, () => { account.resume(); return account.status(); });
+  ctx.handle(AI_CHANNELS.chatgptResume, async () => { await account.resume(); return account.status(); });
 }

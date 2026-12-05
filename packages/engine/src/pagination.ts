@@ -8,8 +8,12 @@
 // the breaks Final Draft allows: action and dialogue at sentence ends with two lines either side, a speech
 // between its paragraphs, never right after a cue or a parenthetical. A broken speech prints (MORE) under the
 // break and CHARACTER (CONT'D) above the rest. Everything else starts a new page.
+import { replaceParentheticals, withoutContdSuffix } from "./cue-text.ts";
 import { ELEMENT_LAYOUT, PAGE, linesPerPage, type ElementLayout, type PageLayout } from "./layout.ts";
+import { WIDE, lineRoom, solidColumns, wrapLines, wrapping, type Wrapping } from "./line-wrap.ts";
 import { NON_PRINTING, type ElementType, type Paragraph, type Run, type Script, type XmlNode } from "./model.ts";
+import { runStarts, sliceRuns } from "./run-slices.ts";
+import { sentenceEnds } from "./sentence-ends.ts";
 import { templateBreakBefore } from "./template-rules.ts";
 
 export interface PaginationOptions {
@@ -119,103 +123,6 @@ export function wrap(text: string, width: number): [number, number][] {
   return wrapLines(text, width, width);
 }
 
-/**
- * East Asian wide characters in the Basic Multilingual Plane fill two Courier columns. (Emoji and other astral
- * characters are two UTF-16 units, so index arithmetic already counts them as two.) Lines may break between them.
- */
-const WIDE = /[\u1100-\u115F\u2E80-\u303E\u3041-\u3098\u309B-\u33FF\u3400-\u4DBF\u4E00-\u9FFF\uA000-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]/;
-
-/** CJK line-breaking rules (kinsoku): closing punctuation never starts a line, and opening brackets never end one. */
-const NO_LINE_START = /[、。，．・：；？！ー々〟」』）］｝〕〉》】〙〗ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ]/;
-const NO_LINE_END = /[「『（［｛〔〈《【〘〖〝]/;
-
-/** wrap() with a different width for the first line (a hanging or indented first line). */
-function wrapLines(text: string, firstWidth: number, width: number): [number, number][] {
-  const lines: [number, number][] = [];
-  // Column offsets and grapheme boundaries, only for text with wide characters; everything else keeps plain
-  // index arithmetic. A grapheme is two columns when wide or an emoji, else one, and a line never ends inside one.
-  let cols: number[] | undefined, edges: Set<number> | undefined;
-  if (WIDE.test(text)) {
-    cols = new Array<number>(text.length + 1).fill(0); edges = new Set([text.length]);
-    for (const { index, segment } of new Intl.Segmenter("en", { granularity: "grapheme" }).segment(text)) {
-      edges.add(index);
-      const width = WIDE.test(segment) || /[\uD800-\uDBFF\uFE0F]/.test(segment) ? 2 : 1;
-      for (let k = 0; k < segment.length; k++) cols[index + k + 1] = cols[index + k]! + (k === 0 ? width : 0);
-    }
-  }
-  const span = (from: number, to: number) => cols ? cols[to]! - cols[from]! : to - from;
-  const whole = (i: number) => !edges || edges.has(i);
-  const reach = (from: number, limit: number) => {
-    if (!cols) return from + limit;
-    let i = from;
-    while (i < text.length && cols[i + 1]! - cols[from]! <= limit) i++;
-    while (i > from + 1 && !whole(i)) i--;
-    while (i < text.length && (i <= from || !whole(i))) i++;
-    return i;
-  };
-  let start = 0;
-  while (start < text.length) {
-    const limit = Math.max(1, lines.length ? width : firstWidth);
-    const hard = text.indexOf("\n", start);
-    const end = hard >= 0 ? hard : text.length;
-    if (span(start, end) <= limit) {
-      lines.push([start, end]);
-      if (hard < 0) break;
-      start = hard + 1;
-      if (start === text.length) lines.push([start, start]);
-      continue;
-    }
-    let cut = -1, next = -1;
-    // A hyphen just past the margin hangs there, ending the line (measured: Final Draft prints 62-character
-    // action lines that end in a hyphen).
-    const hang = reach(start, limit);
-    if (text[hang] === "-" && text[hang - 1] !== " " && text[hang + 1] !== "-" && whole(hang + 1)) {
-      cut = next = hang + 1;
-    }
-    for (let i = hang; i > start && cut < 0; i--) {
-      if (cols && whole(i) && (WIDE.test(text[i - 1]!) || WIDE.test(text[i] ?? "")) && !NO_LINE_START.test(text[i] ?? "") && !NO_LINE_END.test(text[i - 1]!)) {
-        cut = next = i;
-        break;
-      }
-      if (text[i] === " " && whole(i + 1)) {
-        cut = i;
-        next = i;
-        break;
-      }
-      // Final Draft also breaks after a hyphen inside a word (not after an em dash; measured).
-      if (text[i - 1] === "-" && i - 1 > start && text[i - 2] !== " " && i < end && text[i] !== "-" && whole(i)) {
-        cut = next = i;
-        break;
-      }
-    }
-    if (cut < 0) cut = next = hang;
-    lines.push([start, cut]);
-    start = next;
-    while (text[start] === " ") start++;
-    // A hanging hyphen or trailing spaces before a soft return already ended the line, so consume that break.
-    if (text[start] === "\n") {
-      start++;
-      if (start === text.length) lines.push([start, start]);
-    }
-  }
-  if (!lines.length) lines.push([0, 0]);
-  return lines;
-}
-
-/** Offsets just past each sentence end in text[from, to), with where the next sentence starts. */
-function sentenceEnds(text: string, from: number, to: number): { end: number; next: number }[] {
-  const ends: { end: number; next: number }[] = [];
-  const pattern = /[.!?]+["'”’)\]]*(?=\s)/g;
-  pattern.lastIndex = from;
-  for (let match = pattern.exec(text); match && match.index < to; match = pattern.exec(text)) {
-    const end = match.index + match[0].length;
-    let next = end;
-    while (next < to && /\s/.test(text[next]!)) next++;
-    if (end > from && next < to) ends.push({ end, next });
-  }
-  return ends;
-}
-
 // ----- Printed text ---------------------------------------------------------------------------------------
 
 /** A paragraph's text as printed, with a map from printed offsets back to the paragraph's own offsets. */
@@ -224,6 +131,10 @@ interface Printed {
   runs: Run[];
   /** source[i] is the paragraph offset of printed character i; source[text.length] is the paragraph's length. */
   source: number[];
+  /** Where each run starts in `text`, worked out when a line is first cut from the runs. */
+  starts?: number[];
+  /** No wide character in `text` from `from` up to `at`, where one is (Infinity for none): what nextWide last found. */
+  wide?: { from: number; at: number };
 }
 
 /** Upper-case without changing the length, so offsets stay valid. */
@@ -280,15 +191,30 @@ function onlyNotes(paragraph: Paragraph): boolean {
   return paragraph.runs.some((run) => run.note) && paragraph.runs.every((run) => run.note || !run.text.trim());
 }
 
-function sliceRuns(runs: readonly Run[], from: number, to: number): Run[] {
-  const out: Run[] = [];
-  let at = 0;
-  for (const run of runs) {
-    const start = Math.max(from, at), end = Math.min(to, at + run.text.length);
-    if (end > start) out.push({ ...run, text: run.text.slice(start - at, end - at) });
-    at += run.text.length;
+/**
+ * Offset of the first wide character at or after `from` in a paragraph's printed text, Infinity for none: text
+ * before it wraps by index alone. The last answer is kept, so pieces that start further and further into a long
+ * paragraph do not each search to the same character.
+ */
+function nextWide(printed: Printed, from: number): number {
+  const known = printed.wide;
+  if (known && from >= known.from && from <= known.at) return known.at;
+  const { text } = printed;
+  let i = Math.max(0, from);
+  // Every wide character is U+1100 or above, so most text is settled by its character codes.
+  while (i < text.length && !(text.charCodeAt(i) >= 0x1100 && WIDE.test(text[i]!))) {
+    i++;
+    // From where the last search began there is nothing up to what it found.
+    if (known && i === known.from) i = Math.min(known.at, text.length);
   }
-  return out;
+  const at = i < text.length ? i : Infinity;
+  printed.wide = { from, at };
+  return at;
+}
+
+/** Whether a piece holds a wide character, so that it wraps by columns and not by index. */
+function hasWide(piece: Piece): boolean {
+  return nextWide(piece.text, piece.from) < piece.to;
 }
 
 // ----- Groups ----------------------------------------------------------------------------------------------
@@ -335,6 +261,15 @@ interface Context {
   breakAtSentences: boolean;
   breakBefore: ReadonlySet<ElementType>;
   laid: WeakMap<Group, { drafts: Draft[]; height: number }>;
+  /** Each piece's lines, as far as they have been asked for. */
+  wraps: WeakMap<Piece, Wrapping>;
+  /**
+   * No element's space before is below zero and none has line spacing of zero or less, so every paragraph adds to
+   * the height of its chain and none takes from it. True of every layout the app or Final Draft can make.
+   */
+  orderly: boolean;
+  /** For each line spacing, the least number of lines that cannot be on one page (linesPastPage). */
+  pastPage: { capacity: number; lines: Map<number, number> };
   element(type: ElementType): ElementLayout;
   /** Scene ID of each scene heading paragraph. */
   sceneIds: Map<string, string>;
@@ -342,7 +277,7 @@ interface Context {
 
 /** Character name without extensions such as (V.O.) or (CONT'D), for matching speakers. */
 function speakerName(text: string): string {
-  return upper(text).replace(/\^\s*$/, "").replace(/\s*\([^)]*\)/g, "").trim();
+  return replaceParentheticals(upper(text).replace(/\^\s*$/, ""), "").trim();
 }
 
 function hasContd(text: string): boolean {
@@ -447,18 +382,128 @@ function buildGroups(script: Script, ctx: Context): Group[] {
 
 // ----- Laying out a group ----------------------------------------------------------------------------------
 
-function pieceRanges(piece: Piece, ctx: Context): [number, number][] {
+/** Characters that fit on a piece's first line and on each line after it. */
+function lineWidths(piece: Piece, ctx: Context): { first: number; width: number } {
   const cpi = ctx.layout.page.charsPerInch;
   const { element } = piece;
   const width = columns(element.right - element.left, cpi);
   // The hanging first indent applies only to the paragraph's real first line.
   const first = piece.from === 0 ? columns(element.right - element.left - (element.firstIndent ?? 0), cpi) : width;
-  return wrapLines(piece.text.text.slice(piece.from, piece.to), first, width)
-    .map(([from, to]) => [from + piece.from, to + piece.from] as [number, number]);
+  return { first, width };
 }
 
-function lineCount(piece: Piece, ctx: Context): number {
-  return pieceRanges(piece, ctx).length;
+/** A piece's wrap into lines, in printed offsets, with no line found yet. */
+function newWrap(piece: Piece, ctx: Context): Wrapping {
+  const { first, width } = lineWidths(piece, ctx);
+  return wrapping(piece.text.text.slice(piece.from, piece.to), first, width, piece.from, hasWide(piece));
+}
+
+/** Every line of a piece. */
+function pieceRanges(piece: Piece, ctx: Context): readonly [number, number][] {
+  const wrap = newWrap(piece, ctx);
+  wrap.more(Infinity);
+  return wrap.lines;
+}
+
+/**
+ * A piece's lines, wrapped only as far as callers have asked, for finding where it may break: a paragraph of many
+ * pages is asked for a page of lines, not all of them. Kept by piece, so its callers share the lines found.
+ */
+function pieceWrap(piece: Piece, ctx: Context): Wrapping {
+  let wrap = ctx.wraps.get(piece);
+  if (!wrap) ctx.wraps.set(piece, wrap = newWrap(piece, ctx));
+  return wrap;
+}
+
+/**
+ * How many lines the pieces wrap to, counted no further than `most`: whether a speech has two lines either side of a
+ * break does not need all of a long paragraph wrapped.
+ */
+function linesUpTo(pieces: readonly Piece[], ctx: Context, most: number): number {
+  let count = 0;
+  for (const piece of pieces) {
+    const wrap = pieceWrap(piece, ctx);
+    wrap.more(most - count);
+    count += wrap.lines.length;
+    if (count >= most) return most;
+  }
+  return count;
+}
+
+/** Line counts past this are not looked for: a page of more lines than this is measured the usual way. */
+const MOST_LINES = 1 << 16;
+
+/**
+ * The least number of lines of one spacing that cannot be on a page of `capacity` lines, wherever on the page they
+ * start and whatever else is with them; Infinity when there are more than MOST_LINES. It is found with the sums and
+ * the test that put real lines on a page, in the same floating-point arithmetic, so that rounding cannot make it
+ * differ from them: layoutGroup adds a paragraph's line heights one at a time from zero, and Pager.fits takes a
+ * line off for (MORE) and compares with the capacity. Each line is at least `spacing` tall (a tall line is taller),
+ * every other height in a chain is zero or more (Context.orderly), and a rounded sum or difference is never smaller
+ * for larger operands. So the height Pager.fits is given for anything that holds this many lines of a paragraph is
+ * at least the height here, and it fails there as it fails here.
+ */
+function linesPastPage(spacing: number, capacity: number, ctx: Context): number {
+  const known = ctx.pastPage;
+  if (!Object.is(known.capacity, capacity)) {
+    known.capacity = capacity;
+    known.lines.clear();
+  }
+  let lines = known.lines.get(spacing);
+  if (lines === undefined) {
+    let height = 0;
+    lines = 0;
+    do {
+      height += spacing;
+      lines++;
+    } while (height - 1 <= capacity + EPSILON && lines < MOST_LINES);
+    if (height - 1 <= capacity + EPSILON) lines = Infinity;
+    known.lines.set(spacing, lines);
+  }
+  return lines;
+}
+
+/**
+ * The most a stretch of a piece can hold and still be on a page of `room` lines; any more and it is sure to be
+ * taller. What is counted are characters other than spaces and returns, or for a piece with a wide character,
+ * columns (solidColumns). A wrapped line holds at most one more than its width (a hyphen may hang past the margin;
+ * with wide characters see lineRoom) and only spaces and returns fall between lines, so the count gives a least
+ * number of lines without wrapping anything, and linesPastPage says how many lines are too many. The counts and
+ * their product are whole numbers, so nothing here is rounded. Infinity when that cannot be said: the piece is too
+ * short to hold more than the count, the layout's heights do not only add up, or a page holds more lines than are
+ * counted.
+ */
+function solidRoom(piece: Piece, ctx: Context, room: number): number {
+  if (!ctx.orderly) return Infinity;
+  const { first, width } = lineWidths(piece, ctx);
+  const lines = linesPastPage(piece.element.spacing ?? 1, room, ctx) - 1, limit = Math.max(first, width, 1), length = piece.to - piece.from;
+  // A character is at most two columns, so nearly every piece is too short whatever it holds, and is not searched.
+  const narrow = lines * lineRoom(limit, false);
+  if (!Number.isSafeInteger(narrow) || 2 * length <= narrow) return Infinity;
+  const wide = hasWide(piece);
+  const most = lines * lineRoom(limit, wide);
+  return Number.isSafeInteger(most) && length * (wide ? 2 : 1) > most ? most : Infinity;
+}
+
+const NEVER = () => false;
+
+/** Tells when the start of a piece, up to an end that only moves forward, is sure to be taller than a page of `room` lines. */
+function tooTall(piece: Piece, ctx: Context, room: number): (end: number) => boolean {
+  const most = solidRoom(piece, ctx, room);
+  if (most === Infinity) return NEVER;
+  const text = piece.text.text, stop = Math.min(piece.to, text.length);
+  if (hasWide(piece)) {
+    const columns = solidColumns(text.slice(piece.from, stop));
+    return (end) => columns(Math.min(end, stop) - piece.from, most) > most;
+  }
+  let at = piece.from, solid = 0;
+  return (end) => {
+    for (const until = Math.min(end, stop); at < until && solid <= most; at++) {
+      const code = text.charCodeAt(at);
+      if (code !== 32 && code !== 10) solid++;
+    }
+    return solid > most;
+  };
 }
 
 /**
@@ -476,13 +521,14 @@ function pieceDrafts(piece: Piece, ctx: Context, top: number): Draft[] {
   const cpi = ctx.layout.page.charsPerInch;
   const spacing = element.spacing ?? 1;
   const ranges = pieceRanges(piece, ctx);
+  const starts = text.starts ??= runStarts(text.runs);
   let dy = top;
   return ranges.map(([from, to], index) => {
     const line = text.text.slice(from, to), tall = FALLBACK_GLYPHS.test(line) || TALL_SCRIPTS.test(line), height = spacing * (tall ? TALL_LINE : 1);
     const suffix = index === ranges.length - 1 ? piece.suffix : undefined;
     let end = to;
     if (suffix) while (end > from && text.text[end - 1] === " ") end--;
-    const runs = sliceRuns(text.runs, from, end);
+    const runs = sliceRuns(text.runs, starts, from, end);
     if (suffix) runs.push({ text: suffix });
     const chars = end - from + (suffix?.length ?? 0);
     const left = element.left + (from === 0 ? element.firstIndent ?? 0 : 0);
@@ -508,7 +554,7 @@ function generatedDraft(cue: Piece, text: string, kind: "more" | "contd", dy: nu
 }
 
 function contdText(cue: Piece, ctx: Context): string {
-  const name = cue.text.text.replace(/\s*\(\s*CONT['’]?D\s*\)\s*$/i, "").trim();
+  const name = withoutContdSuffix(cue.text.text).trim();
   return `${name} ${cue.element.caps ? upper(ctx.contd) : ctx.contd}`;
 }
 
@@ -523,7 +569,8 @@ function layoutGroup(group: Group, ctx: Context): { drafts: Draft[]; height: num
       group.pieces.filter((piece) => piece.column === column).forEach((piece, index) => {
         if (index) y += piece.element.spaceBefore;
         const lines = pieceDrafts(piece, ctx, y);
-        drafts.push(...lines);
+        // One at a time: spreading a long paragraph's lines as arguments overflowed the stack.
+        for (const line of lines) drafts.push(line);
         y += lines.reduce((sum, line) => sum + line.height, 0);
       });
       height = Math.max(height, y);
@@ -539,7 +586,7 @@ function layoutGroup(group: Group, ctx: Context): { drafts: Draft[]; height: num
     group.pieces.forEach((piece, index) => {
       if (index) y += piece.element.spaceBefore;
       const lines = pieceDrafts(piece, ctx, y);
-      drafts.push(...lines);
+      for (const line of lines) drafts.push(line);
       y += lines.reduce((sum, line) => sum + line.height, 0);
     });
     if (group.more && group.cue) {
@@ -559,44 +606,59 @@ function spaceBefore(group: Group): number {
 
 // ----- Breaking a group ------------------------------------------------------------------------------------
 
-/** Places a paragraph may break: [end of the first part, start of the second], in printed offsets. */
-function breakPoints(piece: Piece, ctx: Context): { end: number; next: number }[] {
-  if (ctx.breakAtSentences) return sentenceEnds(piece.text.text, piece.from, piece.to);
-  return pieceRanges(piece, ctx).slice(0, -1).map(([, to], index, ranges) => ({ end: to, next: ranges[index + 1]?.[0] ?? to }))
-    .filter((point) => point.end > piece.from);
+/**
+ * Places a paragraph may break: [end of the first part, start of the second], in printed offsets, in order. They
+ * come one at a time, so a caller that stops early does not pay for the rest of a long paragraph.
+ */
+function* breakPoints(piece: Piece, ctx: Context): Generator<{ end: number; next: number }> {
+  if (ctx.breakAtSentences) {
+    yield* sentenceEnds(piece.text.text, piece.from, piece.to);
+    return;
+  }
+  // At the end of every line but the last. The second part starts at the next line, except that the break before
+  // the last line starts it where the first part ends.
+  const wrap = pieceWrap(piece, ctx);
+  for (let line = 0; wrap.more(line + 2); line++) {
+    const end = wrap.lines[line]![1];
+    if (end > piece.from) yield { end, next: wrap.more(line + 3) ? wrap.lines[line + 1]![0] : end };
+  }
 }
 
 /**
- * Ways to split a piece at a break point. Lines are counted on the paragraph as it wraps unbroken: Final Draft
- * wants `before` lines up to and including the line where the sentence ends, and `after` whole lines below it.
+ * Ways to split a piece at a break point, in order. Lines are counted on the paragraph as it wraps unbroken: Final
+ * Draft wants `before` lines up to and including the line where the sentence ends, and `after` whole lines below it.
  * (Counting the re-wrapped halves instead lets a three-line paragraph break 2 + 2, which Final Draft never does.)
+ * With `room`, the lines a page holds, the splits stop at the first whose first part is sure to be taller than a
+ * page: break points come in order, so every later first part is taller still.
  */
-function pieceSplits(piece: Piece, ctx: Context, before: number, after: number): [Piece, Piece][] {
-  const splits: [Piece, Piece][] = [];
-  const ranges = pieceRanges(piece, ctx);
+function* pieceSplits(piece: Piece, ctx: Context, before: number, after: number, room?: number): Generator<[Piece, Piece]> {
+  const wrap = pieceWrap(piece, ctx);
+  const over = room === undefined ? undefined : tooTall(piece, ctx, room);
   for (const { end, next } of breakPoints(piece, ctx)) {
-    const line = ranges.findIndex(([, to]) => end - 1 < to);
-    if (line + 1 < before || ranges.length - line - 1 < after) continue;
+    if (over?.(end)) return;
+    // The line the first part ends on: -1 when no line reaches that far.
+    let line = 0;
+    while (wrap.more(line + 1) && !(end - 1 < wrap.lines[line]![1])) line++;
+    if (!wrap.more(line + 1)) line = -1;
+    if (line + 1 < before || !wrap.more(line + 1 + after)) continue;
     const head = { ...piece, to: end }, tail = { ...piece, from: next };
     delete head.suffix;
-    splits.push([head, tail]);
+    yield [head, tail];
   }
-  return splits;
 }
 
-function lines(pieces: readonly Piece[], ctx: Context): number {
-  return pieces.reduce((sum, piece) => sum + lineCount(piece, ctx), 0);
-}
-
-function splitOptions(group: Group, ctx: Context): { first: Group; rest: Group }[] {
-  const options: { first: Group; rest: Group }[] = [];
+/**
+ * Ways to break a group in two, in order. With `room`, the lines a page holds, ways whose first part is sure to be
+ * taller than a page are left out, and so is the wrapping and scanning it would take to find them.
+ */
+function* splitOptions(group: Group, ctx: Context, room?: number): Generator<{ first: Group; rest: Group }> {
   const base = { keepWithNext: false, keepWithPrevious: false, newPage: false };
   if (group.role === "action") {
-    for (const [head, tail] of pieceSplits(group.pieces[0]!, ctx, MIN_LINES, MIN_LINES)) {
-      options.push({
+    for (const [head, tail] of pieceSplits(group.pieces[0]!, ctx, MIN_LINES, MIN_LINES, room)) {
+      yield {
         first: { ...base, role: "action", pieces: [head], keepWithPrevious: group.keepWithPrevious, newPage: group.newPage },
         rest: { ...base, role: "action", pieces: [tail], keepWithNext: group.keepWithNext },
-      });
+      };
     }
   }
   if (group.role === "speech" && group.cue) {
@@ -614,21 +676,26 @@ function splitOptions(group: Group, ctx: Context): { first: Group; rest: Group }
     for (let j = body; j < pieces.length; j++) {
       const piece = pieces[j]!;
       const as = ctx.paginateAs(piece.paragraph.type);
-      const prior = lines(pieces.slice(body, j), ctx);
-      const later = lines(pieces.slice(j + 1), ctx);
+      // Only whether these reach MIN_LINES matters, so they are counted no further.
+      const prior = linesUpTo(pieces.slice(body, j), ctx, MIN_LINES);
+      const later = linesUpTo(pieces.slice(j + 1), ctx, MIN_LINES);
       const spoken = pieces.slice(body, j).some((p) => ctx.paginateAs(p.paragraph.type) === "dialogue");
+      // A paragraph taller than a page by itself: nothing that holds all of it fits.
+      const whole = room !== undefined && tooTall(piece, ctx, room)(piece.to);
       // After a dialogue paragraph, or after a parenthetical once some dialogue has printed (measured: Final
       // Draft will end a page on "(beat)" + (MORE) mid-speech).
-      const boundary = j < pieces.length - 1 && prior + lineCount(piece, ctx) >= MIN_LINES && later >= MIN_LINES
+      const boundary = j < pieces.length - 1 && prior + linesUpTo([piece], ctx, MIN_LINES) >= MIN_LINES && later >= MIN_LINES
         && (as === "dialogue" || (as === "parenthetical" && spoken));
-      if (boundary) options.push({ first: first(pieces.slice(0, j + 1)), rest: rest(pieces.slice(j + 1)) });
-      if (as !== "dialogue") continue;
-      for (const [head, tail] of pieceSplits(piece, ctx, Math.max(1, MIN_LINES - prior), Math.max(1, MIN_LINES - later))) {
-        options.push({ first: first([...pieces.slice(0, j), head]), rest: rest([tail, ...pieces.slice(j + 1)]) });
+      if (boundary && !whole) yield { first: first(pieces.slice(0, j + 1)), rest: rest(pieces.slice(j + 1)) };
+      if (as === "dialogue") {
+        for (const [head, tail] of pieceSplits(piece, ctx, Math.max(1, MIN_LINES - prior), Math.max(1, MIN_LINES - later), room)) {
+          yield { first: first([...pieces.slice(0, j), head]), rest: rest([tail, ...pieces.slice(j + 1)]) };
+        }
       }
+      // Every way to break the speech further down holds this paragraph whole in its first part.
+      if (whole) return;
     }
   }
-  return options;
 }
 
 // ----- Pages -----------------------------------------------------------------------------------------------
@@ -651,18 +718,39 @@ function chains(groups: readonly Group[]): Group[][] {
   return out;
 }
 
-function splitCandidates(chain: readonly Group[], ctx: Context): { first: Group[]; rest: Group[] }[] {
-  const candidates: { first: Group[]; rest: Group[] }[] = [];
-  chain.forEach((group, i) => {
-    const next = chain[i + 1];
+/** Ways to break a chain in two, in order; `room` as for splitOptions. */
+function* splitCandidates(chain: readonly Group[], ctx: Context, room?: number): Generator<{ first: Group[]; rest: Group[] }> {
+  for (let i = 0; i < chain.length; i++) {
+    const group = chain[i]!, next = chain[i + 1];
     if (next && !group.keepWithNext && !next.keepWithPrevious) {
-      candidates.push({ first: chain.slice(0, i + 1), rest: chain.slice(i + 1) });
+      yield { first: chain.slice(0, i + 1), rest: chain.slice(i + 1) };
     }
-    for (const option of splitOptions(group, ctx)) {
-      candidates.push({ first: [...chain.slice(0, i), option.first], rest: [option.rest, ...chain.slice(i + 1)] });
+    for (const option of splitOptions(group, ctx, room)) {
+      yield { first: [...chain.slice(0, i), option.first], rest: [option.rest, ...chain.slice(i + 1)] };
     }
-  });
-  return candidates;
+  }
+}
+
+/**
+ * The lines a page holds, for telling what is too tall for one (solidRoom), or undefined when there is nothing to gain
+ * or no way to tell: no paragraph in the chain is long enough to be taller than a page (true of nearly every chain,
+ * and settled by arithmetic alone), or a group in it already has a height below zero or none at all (rows cut by
+ * hand in cutRows), so that its groups do not only add to its height.
+ */
+function pageRoom(chain: readonly Group[], pager: Pager, ctx: Context): number | undefined {
+  const room = pager.capacity;
+  if (!chain.some((group) => group.pieces.some((piece) => solidRoom(piece, ctx, room) !== Infinity))) return undefined;
+  for (const group of chain) {
+    const laid = ctx.laid.get(group);
+    if (laid && !(laid.height >= 0)) return undefined;
+  }
+  return room;
+}
+
+/** True only when a chain is sure to be taller than a page of `room` lines, because one of its paragraphs alone is. */
+function overflows(chain: readonly Group[], ctx: Context, room: number): boolean {
+  // A dual-dialogue block and a group already laid out are measured the usual way.
+  return chain.some((group) => group.role !== "dual" && !ctx.laid.has(group) && group.pieces.some((piece) => tooTall(piece, ctx, room)(piece.to)));
 }
 
 /** A new page's printed number; `added` marks an A-page after a locked page. */
@@ -781,6 +869,11 @@ function context(script: Script, options: PaginationOptions): Context {
     breakAtSentences: options.breakAtSentences !== false,
     breakBefore: new Set(options.breakBefore ?? []),
     laid: new WeakMap(),
+    wraps: new WeakMap(),
+    pastPage: { capacity: Number.NaN, lines: new Map() },
+    // A paragraph's own space before (paragraphLayout) is at least zero in lines only when lines per inch is positive.
+    orderly: layout.page.linesPerInch > 0
+      && Object.values(layout.elements).every((element) => element.spaceBefore >= 0 && (element.spacing ?? 1) > 0),
     sceneIds: new Map(script.paragraphs.filter((p) => p.type === "sceneHeading").map((p) => [p.id, p.sceneId ?? p.id])),
   };
 }
@@ -791,12 +884,15 @@ const moreLine = (groups: readonly Group[]) => (groups.at(-1)?.more ? 1 : 0);
 /** Lay a chain onto pages from where the pager is: whole if it fits, else split where it fills the page most. */
 function placeChain(pager: Pager, chain: Group[], ctx: Context): void {
   for (;;) {
-    if (pager.fits(chainHeight(chain, pager.fresh, ctx) - moreLine(chain))) {
+    // A paragraph of many pages is not laid out whole for every page it crosses, nor is every sentence end left in
+    // it tried: what is sure to be taller than a page is passed over unmeasured.
+    const room = pageRoom(chain, pager, ctx);
+    if (!(room !== undefined && overflows(chain, ctx, room)) && pager.fits(chainHeight(chain, pager.fresh, ctx) - moreLine(chain))) {
       pager.emit(chain);
       return;
     }
     let best: { first: Group[]; rest: Group[]; height: number } | undefined;
-    for (const candidate of splitCandidates(chain, ctx)) {
+    for (const candidate of splitCandidates(chain, ctx, room)) {
       const height = chainHeight(candidate.first, pager.fresh, ctx);
       if (pager.fits(height - moreLine(candidate.first)) && (!best || height >= best.height)) best = { ...candidate, height };
     }
@@ -981,8 +1077,9 @@ function cutGroup(group: Group, point: Point, at: Map<Paragraph, number>, ctx: C
   // Never a cue alone at the foot of a page: the page starts with the cue instead.
   if (atStart && (j === 0 || group.pieces[j - 1] === group.cue)) return "before";
 
-  const same = splitOptions(group, ctx).find(({ rest }) => rest.pieces[0]!.paragraph === piece.paragraph && rest.pieces[0]!.from === cut);
-  if (same) return same;
+  for (const same of splitOptions(group, ctx)) {
+    if (same.rest.pieces[0]!.paragraph === piece.paragraph && same.rest.pieces[0]!.from === cut) return same;
+  }
 
   const text = piece.text.text;
   let end = cut;
@@ -995,7 +1092,8 @@ function cutGroup(group: Group, point: Point, at: Map<Paragraph, number>, ctx: C
   if (!before.length) return "before";
   // A speech broken between its paragraphs or at a sentence keeps its (MORE) and CONT'D, as Final Draft prints it.
   const spoken = (pieces: readonly Piece[]) => pieces.some((p) => p !== group.cue && ctx.paginateAs(p.paragraph.type) === "dialogue");
-  const sentence = !atStart && breakPoints(piece, ctx).some((stop) => stop.next === cut);
+  let sentence = false;
+  if (!atStart) for (const stop of breakPoints(piece, ctx)) if ((sentence = stop.next === cut)) break;
   const markers = group.role === "speech" && ctx.dialogueBreaks && (atStart ? spoken(group.pieces.slice(0, j)) : sentence);
   const base = { role: group.role, keepWithNext: false, keepWithPrevious: false, newPage: false, ...(group.cue ? { cue: group.cue } : {}) };
   return {
@@ -1028,7 +1126,10 @@ function cutRows(group: Group, point: Point, at: Map<Paragraph, number>, ctx: Co
   const below = drafts.slice(index).map((draft) => ({ ...draft, dy: draft.dy - row }));
   const first: Group = { role: "dual", pieces: group.pieces, keepWithNext: false, keepWithPrevious: group.keepWithPrevious, newPage: group.newPage };
   const rest: Group = { role: "dual", pieces: group.pieces, keepWithNext: group.keepWithNext, keepWithPrevious: false, newPage: false };
-  ctx.laid.set(first, { drafts: above, height: Math.max(...above.map((draft) => draft.dy + draft.height)) });
+  // A loop, not Math.max(...): spreading a block of hundreds of thousands of lines overflowed the stack.
+  let aboveHeight = -Infinity;
+  for (const draft of above) aboveHeight = Math.max(aboveHeight, draft.dy + draft.height);
+  ctx.laid.set(first, { drafts: above, height: aboveHeight });
   ctx.laid.set(rest, { drafts: below, height: height - row });
   return { first, rest };
 }
@@ -1113,7 +1214,7 @@ function paginateLocked(script: Script, options: PaginationOptions, locks: reado
       return;
     }
   });
-  cut.push(...groups.slice(g));
+  for (; g < groups.length; g++) cut.push(groups[g]!);
 
   const used = new Set(locks.map((lock) => lock.number));
   // The lock whose page was started last.

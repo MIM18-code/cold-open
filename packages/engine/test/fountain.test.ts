@@ -291,3 +291,42 @@ test("an opening bracket right before an inline note stays in the page text", ()
     roundTrip([{ type: "action", runs }]);
   }
 });
+
+// A line with a long run of spaces inside it used to take time growing with the square of the run: the caret test
+// for dual dialogue (/\s*\^$/) and the trailing-whitespace trim (/\s+$/) rescanned the run from every position.
+// Before the fix every case here took more than a second at 60,000 spaces, and most took four or more.
+test("lines with long interior runs of spaces parse and write in linear time", () => {
+  const spaces = " ".repeat(60_000);
+  const cases: Record<string, string> = {
+    cue: `A${spaces}B\nhi\n`,
+    "dual cue": `\nBOB\nhi\n\nA${spaces}B ^\nyo\n`,
+    "forced cue": `@a${spaces}b\nhi\n`,
+    heading: `INT. X #1${spaces}#\n`,
+    action: `x${spaces}y\n`,
+    tabs: `x${"\t ".repeat(30_000)}y\n`,
+  };
+  for (const [name, text] of Object.entries(cases)) {
+    const started = performance.now();
+    const script = parseFountain(text);
+    const written = writeFountain(script);
+    const ms = performance.now() - started;
+    assert.ok(script.paragraphs.length > 0 && written.length > 0, name);
+    assert.ok(ms < 1000, `${name}: parse and write took ${Math.round(ms)} ms`);
+  }
+});
+
+test("the caret and trim changes read cues the same way", () => {
+  const dual = parseFountain("\nANN\nHi.\n\nBOB ^\nYo.\n").paragraphs;
+  assert.equal(plainText(dual[2]!.runs), "BOB");
+  assert.equal(dual[2]!.dual?.side, 2);
+  const tabbed = parseFountain("\nANN\nHi.\n\nBOB \t^\nYo.\n").paragraphs;
+  assert.equal(plainText(tabbed[2]!.runs), "BOB");
+  assert.equal(tabbed[2]!.dual?.side, 2);
+  const extension = parseFountain("\nANN\nHi.\n\nBOB (V.O.) ^\nYo.\n").paragraphs;
+  assert.equal(plainText(extension[2]!.runs), "BOB (V.O.)");
+  assert.equal(extension[2]!.dual?.side, 2);
+  const spaced = parseFountain("\nA   B\nhi\n").paragraphs;
+  assert.deepEqual(spaced.map((p) => [p.type, plainText(p.runs)]), [["character", "A   B"], ["dialogue", "hi"]]);
+  const script: Script = { titlePage: [], paragraphs: [{ id: "a", type: "action", runs: [{ text: "  x  " }, { text: " \t", bold: true }] }] };
+  assert.equal(writeFountain(script), "  x\n");
+});

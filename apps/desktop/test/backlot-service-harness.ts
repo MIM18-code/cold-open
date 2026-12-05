@@ -1,0 +1,29 @@
+// Loads main/services/backlot.ts without Electron: the dialog and the Backlot client module come from the caller, so a
+// test can pass fakes or the real client. Returns the registered IPC handlers by channel name.
+import { createRequire } from "node:module";
+import { runInNewContext } from "node:vm";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+
+let bundled: Promise<string> | undefined;
+function bundle(): Promise<string> {
+  bundled ??= build({ entryPoints: [fileURLToPath(new URL("../src/main/services/backlot.ts", import.meta.url))],
+    bundle: true, write: false, platform: "node", format: "cjs", plugins: [{ name: "backlot-fixtures", setup(plugin) {
+      plugin.onResolve({ filter: /^electron$/ }, () => ({ path: "electron", namespace: "fixture" }));
+      plugin.onResolve({ filter: /backlot\/client\.ts$/ }, () => ({ path: "client", namespace: "fixture" }));
+      plugin.onLoad({ filter: /^electron$/, namespace: "fixture" }, () => ({ contents: "export const dialog = globalThis.dialog;" }));
+      plugin.onLoad({ filter: /^client$/, namespace: "fixture" }, () => ({ contents: "module.exports = globalThis.client;" }));
+    } }],
+  }).then(result => result.outputFiles[0]!.text);
+  return bundled;
+}
+
+export async function backlotService(options: { client: Record<string, unknown>; dialog?: Record<string, unknown>; settings?: Record<string, unknown> }) {
+  const handlers = new Map<string, (...args: any[]) => any>();
+  const module = { exports: {} as { register: (ctx: any) => void } };
+  runInNewContext(await bundle(), { module, exports: module.exports, require: createRequire(import.meta.url), TextDecoder, TextEncoder, Buffer, URL,
+    dialog: options.dialog ?? {}, client: options.client });
+  const settings = new Map(Object.entries(options.settings ?? {}));
+  module.exports.register({ handle: (name: string, fn: (...args: any[]) => any) => handlers.set(name, fn), settings, windowOf: () => ({}) });
+  return handlers;
+}

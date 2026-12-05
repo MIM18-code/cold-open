@@ -2,7 +2,7 @@
 // the other's editor, typing in both converges, and a read-only invite gives a script that follows but cannot change.
 import { expect, test, type ElectronApplication, type Page } from "@playwright/test";
 
-import { launch, runCommand } from "./helpers.ts";
+import { confirmNextPrompt, launch, runCommand } from "./helpers.ts";
 
 async function quit(electronApp: ElectronApplication): Promise<void> {
   await electronApp.evaluate(({ app }) => void setTimeout(() => app.exit(0), 10)).catch(() => undefined);
@@ -118,6 +118,7 @@ test("a read-only invite opens a script that follows the host and refuses typing
     expect(await texts(host.page)).toEqual(["sceneHeading:INT. HALL - DAY - LATER"]);
 
     // Leaving keeps the script open and editable as the reader's own copy.
+    await confirmNextPrompt(reader.electronApp);
     await runCommand(reader.page, "collab.leave");
     await expect(reader.page.locator(".editor-banner")).toHaveCount(0);
     expect(await reader.page.evaluate(() => (window as any).__app.session.readOnly)).toBe(false);

@@ -59,33 +59,74 @@ export class ChatgptStore {
   private readonly file: string;
   private readonly cipher: Cipher;
   private usable: boolean | undefined;
+  /** Writes in the order they were asked for: encryption is asynchronous, and a later state must not be overwritten by an earlier one. */
+  private writing: Promise<void> = Promise.resolve();
   constructor(file: string, cipher: Cipher) { this.file = file; this.cipher = cipher; }
 
   /** For status checks: the last answer, without asking the keychain again. */
   get available(): boolean { return this.usable ?? true; }
-  canEncrypt(): boolean { return (this.usable = this.cipher.available()); }
+  /** A keychain check that throws counts as "can't encrypt". */
+  async canEncrypt(): Promise<boolean> { return (this.usable = await this.cipher.available().catch(() => false)); }
 
-  read(): SavedState {
+  async read(): Promise<SavedState> {
+    await this.writing;
     let encrypted: Buffer;
     try { encrypted = readFileSync(this.file); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return { hostId: `urn:uuid:${randomUUID()}`, profiles: [] };
       throw new AiError("not-configured", "The saved ChatGPT connection could not be read.");
     }
-    if (!this.canEncrypt()) throw new AiError("not-configured", "This Mac cannot unlock the saved ChatGPT connection.");
+    if (!(await this.canEncrypt())) throw new AiError("not-configured", "This Mac cannot unlock the saved ChatGPT connection.");
+    let state: SavedState, stale: boolean;
     try {
-      const state = JSON.parse(this.cipher.decrypt(encrypted)) as SavedState;
+      const opened = await this.cipher.decrypt(encrypted);
+      state = JSON.parse(opened.text) as SavedState;
+      stale = opened.stale;
       if (!state.hostId?.startsWith("urn:uuid:") || !Array.isArray(state.profiles)) throw new Error();
-      return state;
     } catch { throw new AiError("not-configured", "The saved ChatGPT connection could not be unlocked."); }
+    // Sealed with a key the keychain has since replaced: seal it again, unless a newer write landed meanwhile. The
+    // state was read either way.
+    if (stale) await this.reseal(encrypted, JSON.stringify(state)).catch(() => undefined);
+    return state;
   }
 
-  write(state: SavedState): void {
-    if (!this.canEncrypt()) throw new AiError("not-configured", "This Mac cannot encrypt ChatGPT credentials.");
+  /** In the write queue: replaces the file only if it still holds exactly the ciphertext that was read. */
+  private reseal(read: Buffer, text: string): Promise<void> {
+    const done = this.writing.then(async () => {
+      let current: Buffer;
+      try { current = readFileSync(this.file); } catch { return; }
+      if (!current.equals(read)) return;
+      const sealed = await this.cipher.encrypt(text);
+      if (!readFileSync(this.file).equals(read)) return;
+      this.replace(sealed);
+    });
+    this.writing = done.catch(() => undefined);
+    return done;
+  }
+
+  private replace(sealed: Buffer): void {
     mkdirSync(dirname(this.file), { recursive: true });
     const temp = `${this.file}.tmp`;
-    writeFileSync(temp, this.cipher.encrypt(JSON.stringify(state)), { mode: 0o600 });
+    writeFileSync(temp, sealed, { mode: 0o600 });
     renameSync(temp, this.file);
+  }
+
+  /** Resolves once every write asked for so far has finished (or failed). */
+  settled(): Promise<void> { return this.writing; }
+
+  /** The state is taken as it is now; the file is written once every earlier write has finished. */
+  write(state: SavedState): Promise<void> {
+    const text = JSON.stringify(state);
+    const done = this.writing.then(async () => {
+      if (!(await this.canEncrypt())) throw new AiError("not-configured", "This Mac cannot encrypt ChatGPT credentials.");
+      let sealed: Buffer;
+      try { sealed = await this.cipher.encrypt(text); }
+      catch { throw new AiError("not-configured", "This Mac could not encrypt the ChatGPT connection, so it was not saved. Check that the login keychain is unlocked."); }
+      try { this.replace(sealed); }
+      catch { throw new AiError("not-configured", "Could not save the ChatGPT connection to disk."); }
+    });
+    this.writing = done.catch(() => undefined);
+    return done;
   }
 }
 
@@ -186,6 +227,14 @@ interface OAuthDeps {
 
 export class ChatgptOAuth {
   private state: SavedState | undefined;
+  private loading: Promise<SavedState> | undefined;
+  /**
+   * Accounts whose renewed tokens are in memory but failed to save. OpenAI has already replaced the refresh token on
+   * disk, so the rotation is kept and saved again before its access token is handed out.
+   */
+  private readonly unsaved = new Set<string>();
+  /** Set at quit: no new sign-in, request or account change starts. */
+  private stopped = false;
   /** Why a saved connection could not be unlocked. Status reports it instead of asking the keychain again; signing in or out retries. */
   private locked: string | undefined;
   private pending: AbortController | undefined;
@@ -196,6 +245,8 @@ export class ChatgptOAuth {
   private renewal = new AbortController();
   private note: string | undefined;
   private signingOut = false;
+  /** Counts sign-outs started, so a sign-in they cancelled leaves their notice alone. */
+  private signOuts = 0;
   private readonly renewedAfter401 = new Set<string>();
   private readonly issuer: string;
   private readonly now: () => number;
@@ -207,19 +258,41 @@ export class ChatgptOAuth {
     this.now = deps.now ?? Date.now;
   }
 
-  private saved(): SavedState { this.state ??= this.deps.store.read(); this.locked = undefined; return this.state; }
-  private active(): Profile | undefined { const saved = this.saved(); return saved.profiles.find((p) => p.id === saved.active); }
-  private save(): void { this.deps.store.write(this.saved()); }
+  /** Reads and decrypts the saved connection once. Every public entry point waits for it before using saved(). */
+  private async load(): Promise<SavedState> {
+    if (!this.state) {
+      this.loading ??= this.deps.store.read().finally(() => { this.loading = undefined; });
+      this.state ??= await this.loading;
+    }
+    this.locked = undefined;
+    return this.state;
+  }
+  private saved(): SavedState {
+    if (!this.state) throw new AiError("not-configured", "The saved ChatGPT connection is not open yet.");
+    return this.state;
+  }
+  /** Undefined before the saved connection is open: the synchronous paths only follow a request, which opens it. */
+  private active(): Profile | undefined { const saved = this.state; return saved?.profiles.find((p) => p.id === saved.active); }
+  /** Saves the state as it is now. A successful save also lands any rotation an earlier save failed to write. */
+  private async save(): Promise<void> {
+    const covered = [...this.unsaved];
+    await this.deps.store.write(this.saved());
+    for (const id of covered) this.unsaved.delete(id);
+  }
+  /** For the synchronous paths: the write is queued, and a failure to save reaches the writer through status. */
+  private persist(): void {
+    void this.save().catch((error) => { this.note = error instanceof Error ? error.message : "Could not save the ChatGPT connection."; });
+  }
   private endRequests(): void {
     this.session.abort(); this.session = new AbortController();
     this.renewal.abort(); this.renewal = new AbortController();
   }
   get signal(): AbortSignal { return this.session.signal; }
 
-  status(): ChatgptStatus {
+  async status(): Promise<ChatgptStatus> {
     if (this.locked) return { available: this.deps.store.available, signedIn: false, pending: !!this.pending, note: this.locked };
     try {
-      const saved = this.saved(), profile = this.active();
+      const saved = await this.load(), profile = this.active();
       const signedIn = !!profile?.tokens;
       const planUsageGranted = !!profile?.tokens?.access && profile.tokens.scopes.includes(DIRECT_SCOPE);
       return {
@@ -297,23 +370,31 @@ export class ChatgptOAuth {
 
   /** Resolves only after identity validation. IPC starts this in the background and returns status alone. */
   async signIn(options: { profileId?: string; newProfile?: boolean; consent?: boolean } = {}): Promise<void> {
+    this.refuseIfStopped();
     if (this.pending || this.signingOut) throw new AiError("failed", "A ChatGPT account operation is already running.");
     // IPC starts sign-in in the background, so a failure before the browser opens reaches the user only through status.
     this.locked = undefined;
-    if (!this.deps.store.canEncrypt()) throw new AiError("not-configured", this.note = "This Mac cannot encrypt ChatGPT credentials.");
-    let saved: SavedState;
-    try { saved = this.saved(); } catch (error) { this.locked = error instanceof Error ? error.message : "Could not unlock ChatGPT."; throw error; }
-    // A registration whose code exchange failed is reused for the next attempt instead of registering again.
-    const retry = saved.profiles.find((p) => p.id === saved.retry && !p.tokens);
-    const existing = options.profileId ? saved.profiles.find((p) => p.id === options.profileId)
-      : options.newProfile ? retry : this.active() ?? retry;
-    if (options.profileId && !existing) throw new AiError("failed", "Choose a saved ChatGPT connection.");
+    // Claimed before the first wait, so the status IPC returns right after starting this already shows it pending.
     const controller = new AbortController();
     this.pending = controller;
+    const release = () => { controller.abort(); if (this.pending === controller) this.pending = undefined; };
+    let saved: SavedState, existing: Profile | undefined;
+    try {
+      if (!(await this.deps.store.canEncrypt())) throw new AiError("not-configured", this.note = "This Mac cannot encrypt ChatGPT credentials.");
+      try { saved = await this.load(); } catch (error) { this.locked = error instanceof Error ? error.message : "Could not unlock ChatGPT."; throw error; }
+      // A registration whose code exchange failed is reused for the next attempt instead of registering again.
+      const retry = saved.profiles.find((p) => p.id === saved.retry && !p.tokens);
+      existing = options.profileId ? saved.profiles.find((p) => p.id === options.profileId)
+        : options.newProfile ? retry : this.active() ?? retry;
+      if (options.profileId && !existing) throw new AiError("failed", "Choose a saved ChatGPT connection.");
+    } catch (error) { release(); throw error; }
+    // Cancelled, signed out or quitting while the keychain answered: stop before saving anything.
+    if (controller.signal.aborted || this.signingOut || this.stopped) { release(); throw new AiError("cancelled", "Cancelled."); }
+    const signOutsBefore = this.signOuts;
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(300_000)]);
     this.note = undefined;
     try {
-      this.save(); // Persist host identity before opening the browser.
+      await this.save(); // Persist host identity before opening the browser.
       const metadata = await this.metadata(signal);
       const state = randomBytes(32).toString("base64url"), nonce = randomBytes(32).toString("base64url");
       const verifier = randomBytes(64).toString("base64url");
@@ -340,7 +421,14 @@ export class ChatgptOAuth {
       if (!code) throw new AiError("unauthorized", "ChatGPT returned no authorization code.");
       // Retain a new issued registration even if exchange fails; never activate it before validation.
       const profile = existing ?? { id: randomUUID(), clientId };
-      if (!existing) { saved.profiles.push(profile); saved.retry = profile.id; this.save(); }
+      if (!existing) {
+        signal.throwIfAborted(); // a sign-out aborts this sign-in's signal; nothing is saved after it
+        const retryBefore = saved.retry;
+        saved.profiles.push(profile); saved.retry = profile.id;
+        // A failed save takes the registration back out of memory, so memory never runs ahead of the disk.
+        try { await this.save(); }
+        catch (error) { saved.profiles.splice(saved.profiles.indexOf(profile), 1); saved.retry = retryBefore; throw error; }
+      }
       const response = await request(this.deps.fetch, metadata.token_endpoint, {
         method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ grant_type: "authorization_code", client_id: clientId, code,
@@ -355,37 +443,55 @@ export class ChatgptOAuth {
       }
       signal.throwIfAborted();
       const updated: Profile = { ...profile, ...identity, tokens: this.tokens(data), paused: false };
+      const before = { retry: saved.retry, active: saved.active, index: saved.profiles.findIndex((p) => p.id === profile.id) };
       if (saved.retry === profile.id) delete saved.retry;
       this.renewedAfter401.delete(updated.id);
-      saved.profiles[saved.profiles.findIndex((p) => p.id === profile.id)] = updated;
+      saved.profiles[before.index] = updated;
       saved.active = profile.id;
-      this.save();
+      try { await this.save(); }
+      catch (error) {
+        // Not signed in after all: memory goes back to what the disk holds.
+        saved.profiles[before.index] = profile;
+        if (before.retry === undefined) delete saved.retry; else saved.retry = before.retry;
+        if (before.active === undefined) delete saved.active; else saved.active = before.active;
+        throw error;
+      }
       this.endRequests();
     } catch (error) {
       const failure = connectionError(signal, error);
-      this.note = failure.message;
+      // A sign-out that started meanwhile set its own notice; a "Cancelled." from this sign-in must not replace it.
+      if (this.signOuts === signOutsBefore && !this.signingOut) this.note = failure.message;
       throw failure;
     } finally {
-      controller.abort();
-      if (this.pending === controller) this.pending = undefined;
+      release();
     }
   }
 
-  select(profileId: string): void {
+  async select(profileId: string): Promise<void> {
+    this.refuseIfStopped();
     if (this.pending || this.signingOut) throw new AiError("failed", "Finish the current ChatGPT account operation first.");
-    if (!this.saved().profiles.some((p) => p.id === profileId)) throw new AiError("failed", "Unknown ChatGPT connection.");
+    const saved = await this.load();
+    // Checked again after the wait, as access() does: a sign-in or sign-out may have started meanwhile.
+    this.refuseIfStopped();
+    if (this.pending || this.signingOut) throw new AiError("failed", "Finish the current ChatGPT account operation first.");
+    if (!saved.profiles.some((p) => p.id === profileId)) throw new AiError("failed", "Unknown ChatGPT connection.");
     // Inference stops at once; a renewal already on the wire settles, since OpenAI may have rotated its refresh token.
     this.session.abort(); this.session = new AbortController();
-    this.saved().active = profileId; this.note = undefined; this.save();
+    this.saved().active = profileId; this.note = undefined; await this.save();
   }
 
   /** The account a request was sent for, by id, or the active one. A response can arrive after a switch. */
   /** Marked on the saved account with this id: a sign-in may have replaced the object a renewal started with. */
-  private strand(id: string): void { const profile = this.profile(id); if (profile) { profile.strandedToken = true; this.save(); } }
-  private profile(id?: string): Profile | undefined { return id ? this.saved().profiles.find((p) => p.id === id) : this.active(); }
+  private strand(id: string): void { const profile = this.profile(id); if (profile) { profile.strandedToken = true; this.persist(); } }
+  private profile(id?: string): Profile | undefined { return id ? this.state?.profiles.find((p) => p.id === id) : this.active(); }
 
-  pause(profileId?: string): void { const profile = this.profile(profileId); if (profile) { profile.paused = true; this.save(); } }
-  resume(): void { const profile = this.active(); if (profile) { profile.paused = false; this.note = undefined; this.save(); } }
+  pause(profileId?: string): void { const profile = this.profile(profileId); if (profile) { profile.paused = true; this.persist(); } }
+  async resume(): Promise<void> {
+    this.refuseIfStopped();
+    await this.load();
+    const profile = this.active();
+    if (profile) { profile.paused = false; this.note = undefined; await this.save(); }
+  }
   /**
    * Mark the access token used up so the next request renews it; the refresh result decides what happens next.
    * Without a refresh token there is nothing to renew with, so the token is left as it is (false).
@@ -397,7 +503,7 @@ export class ChatgptOAuth {
     // Once per account until a request succeeds: a fresh token that is still refused is not renewed again.
     if (!profile || !tokens?.refresh || this.renewedAfter401.has(profile.id)) return false;
     this.renewedAfter401.add(profile.id);
-    tokens.expiresAt = 0; this.save();
+    tokens.expiresAt = 0; this.persist();
     return true;
   }
 
@@ -406,7 +512,7 @@ export class ChatgptOAuth {
    * "[redacted]". A server can echo an opaque token in a header or body that no format filter can recognize.
    */
   redact(text: string, ...extra: (string | undefined)[]): string {
-    const held = this.saved().profiles.flatMap((p) => p.tokens ? [p.tokens.access, p.tokens.refresh, p.tokens.id] : []);
+    const held = (this.state?.profiles ?? []).flatMap((p) => p.tokens ? [p.tokens.access, p.tokens.refresh, p.tokens.id] : []);
     const secrets = [...new Set([...held, ...extra])].filter((t): t is string => typeof t === "string" && t.length >= 8).sort((a, b) => b.length - a.length);
     return secrets.reduce((out, secret) => out.split(secret).join("[redacted]"), text);
   }
@@ -419,7 +525,7 @@ export class ChatgptOAuth {
    * after the writer switched accounts, and must not clear the account switched to.
    */
   invalidate(profile = this.active()): void {
-    if (profile) { delete profile.tokens; this.save(); }
+    if (profile) { delete profile.tokens; this.persist(); }
     if (profile && profile !== this.active()) return;
     this.note = profile?.strandedToken ? STRANDED_NOTE : "ChatGPT credentials expired or were revoked. Continue with ChatGPT to sign in again.";
     this.endRequests();
@@ -432,18 +538,44 @@ export class ChatgptOAuth {
   /** The access token and the account it belongs to, so a response is applied to the account that sent it. */
   async access(signal: AbortSignal): Promise<{ token: string; profileId: string }> {
     signal.throwIfAborted();
+    this.refuseIfStopped();
     // OpenAI: stop requests before revoking. Nothing new uses or renews the tokens while sign-out runs.
     if (this.signingOut) throw new AiError("cancelled", "Signing out of ChatGPT.");
+    // Only the first request waits to open the saved connection. After that a renewal is registered with no wait in
+    // between, so a sign-out that starts right after this call still finds it and lets it settle.
+    if (!this.state) {
+      await this.load();
+      signal.throwIfAborted();
+      if (this.signingOut) throw new AiError("cancelled", "Signing out of ChatGPT.");
+    }
     const profile = this.active(), tokens = profile?.tokens;
     if (profile?.paused) throw new AiError("plan-limit", `${PLAN_LIMIT_MESSAGE}. ChatGPT requests are paused. Check usage, then resume in Settings > AI.`);
     if (!tokens?.access || !tokens.scopes.includes(DIRECT_SCOPE)) throw new AiError("not-configured", "Enable ChatGPT plan usage in Settings > AI.");
+    // A renewal in flight is joined before anything else: its new tokens are in memory before they are saved, and
+    // must not be handed out until the save has finished.
+    let renewing = this.refreshing.get(profile!.id);
+    if (!renewing && this.unsaved.has(profile!.id)) {
+      // A rotation that failed to save: save it now, or fail this request with the storage error.
+      await this.save();
+      signal.throwIfAborted();
+      // Its ID token never got its identity check (the save failed first): check it now, before the tokens are used
+      // or renewed again. A later renewal without an ID token would otherwise end the set unverified.
+      const kept = this.profile(profile!.id);
+      if (kept?.tokens?.unverified && kept.tokens.id) {
+        try { await this.verifyRenewal(kept, kept.tokens.id, await this.metadata(signal), signal); }
+        catch (error) {
+          if (!signal.aborted && error instanceof AiError && error.code === "unauthorized") this.invalidate(kept);
+          throw connectionError(signal, error);
+        }
+      }
+      return this.access(signal);
+    }
     // An unverified set (its identity check still running, or cut off by a crash) is not handed out: callers join
     // the renewal, or start one that ends verified.
-    if (tokens.expiresAt > this.now() + 60_000 && !tokens.unverified) return { token: tokens.access, profileId: profile!.id };
-    if (!tokens.refresh) { this.invalidate(); throw new AiError("unauthorized", "ChatGPT credentials expired. Sign in again."); }
+    if (!renewing && tokens.expiresAt > this.now() + 60_000 && !tokens.unverified) return { token: tokens.access, profileId: profile!.id };
+    if (!renewing && !tokens.refresh) { this.invalidate(); throw new AiError("unauthorized", "ChatGPT credentials expired. Sign in again."); }
     // One rotating refresh per account. A cancelled caller does not cancel another caller's renewal.
     const refreshSignal = AbortSignal.any([this.renewal.signal, AbortSignal.timeout(15_000)]);
-    let renewing = this.refreshing.get(profile!.id);
     if (!renewing) {
       const promise = this.refresh(profile!, refreshSignal).finally(() => {
         if (this.refreshing.get(profile!.id) === promise) this.refreshing.delete(profile!.id);
@@ -456,11 +588,28 @@ export class ChatgptOAuth {
     return { token: result, profileId: profile!.id };
   }
 
+  /**
+   * The identity check on a renewal's ID token. Keys that could not be loaded say nothing about the token, so the
+   * renewed access stands; a token that fails verification, or a different account, throws, and the caller ends the
+   * session.
+   */
+  private async verifyRenewal(profile: Profile, idToken: string, metadata: Metadata, signal: AbortSignal): Promise<void> {
+    try {
+      const identity = await this.identity(idToken, profile.clientId, undefined, metadata, signal);
+      if (identity.subject !== profile.subject) throw new AiError("unauthorized", "ChatGPT returned a different account during renewal.");
+    } catch (error) {
+      if (!(error instanceof AiError && error.code === "unreachable")) throw error;
+    }
+    if (profile.tokens?.unverified) { delete profile.tokens.unverified; await this.save(); }
+  }
+
   private async refresh(profile: Profile, signal: AbortSignal): Promise<string> {
     let sent = false, answered = false, rotated = false;
     try {
       const previous = profile.tokens!;
       const metadata = await this.metadata(signal);
+      // Quit lets a renewal already sent settle, but starts none.
+      if (this.stopped) throw new AiError("cancelled", "Cold Open is quitting.");
       sent = true;
       const response = await request(this.deps.fetch, metadata.token_endpoint, {
         method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -491,7 +640,8 @@ export class ChatgptOAuth {
       // sign-out, because a rotated refresh token is exactly what sign-out then has to revoke.
       const pending = typeof data.id_token === "string";
       profile.tokens = pending ? { ...tokens, unverified: true } : tokens;
-      this.save();
+      // A save that fails keeps the rotation in memory for the next request (or quit) to save, and fails this one.
+      try { await this.save(); } catch (error) { this.unsaved.add(profile.id); throw error; }
       rotated = true;
       if (!tokens.access || !tokens.scopes.includes(DIRECT_SCOPE)) {
         // Recorded before invalidating, which ends this renewal's signal.
@@ -499,21 +649,12 @@ export class ChatgptOAuth {
         this.invalidate(profile);
         throw new AiError("unauthorized", "ChatGPT plan permission changed. Sign in again.");
       }
-      if (typeof data.id_token === "string") {
-        try {
-          const identity = await this.identity(data.id_token, profile.clientId, undefined, metadata, signal);
-          if (identity.subject !== profile.subject) throw new AiError("unauthorized", "ChatGPT returned a different account during renewal.");
-        } catch (error) {
-          // Keys that could not be loaded say nothing about the token; the renewed access stands. A token that fails
-          // verification, or a different account, still ends the session (the catch below invalidates).
-          if (!(error instanceof AiError && error.code === "unreachable")) throw error;
-        }
-        if (profile.tokens?.unverified) { delete profile.tokens.unverified; this.save(); }
-      }
+      if (typeof data.id_token === "string") await this.verifyRenewal(profile, data.id_token, metadata, signal);
       return tokens.access;
     } catch (error) {
       // Sent, but no refusal and no saved answer: OpenAI may have rotated the refresh token, and the new one is lost.
-      if (sent && !answered && !rotated) this.strand(profile.id);
+      // A rotation kept in memory for another save is not lost, so it is not marked stranded.
+      if (sent && !answered && !rotated && !this.unsaved.has(profile.id)) this.strand(profile.id);
       if (!signal.aborted && error instanceof AiError && error.code === "unauthorized") {
         if (rotated) this.strand(profile.id);
         this.invalidate(profile);
@@ -539,6 +680,7 @@ export class ChatgptOAuth {
   }
 
   private async signOutNow(): Promise<void> {
+    this.signOuts++;
     this.locked = undefined;
     this.pending?.abort();
     // OpenAI says to stop requests first, so inference ends now; only a renewal is allowed to settle.
@@ -554,6 +696,7 @@ export class ChatgptOAuth {
       if (!(error instanceof AiError && error.code === "unauthorized")) lost.add(id);
     })));
     this.endRequests();
+    if (!this.state) await this.load();
     const profile = this.active(), tokens = profile?.tokens;
     let confirmed = !(profile && (lost.has(profile.id) || profile.strandedToken));
     try {
@@ -584,10 +727,30 @@ export class ChatgptOAuth {
     } catch { confirmed = false; }
     finally {
       this.note = confirmed ? undefined : "Signed out on this Mac. Remote revocation was not confirmed; disconnect Cold Open in ChatGPT Settings.";
-      if (profile) { delete profile.tokens; profile.paused = false; this.renewedAfter401.delete(profile.id); delete profile.strandedToken; this.save(); }
+      if (profile) { delete profile.tokens; profile.paused = false; this.renewedAfter401.delete(profile.id); delete profile.strandedToken; await this.save(); }
     }
   }
 
   cancelSignIn(): void { this.pending?.abort(); }
-  stop(): void { this.cancelSignIn(); this.endRequests(); }
+  private refuseIfStopped(): void {
+    if (this.stopped) throw new AiError("cancelled", "Cold Open is quitting.");
+  }
+  /**
+   * For quit: stops requests and new credential work, lets a renewal already sent settle, makes one more try at a
+   * rotation that failed to save, and resolves once every queued write has finished. The app's quit handler bounds
+   * the wait (context.ts).
+   */
+  async stop(): Promise<void> {
+    this.stopped = true;
+    this.cancelSignIn();
+    // Inference stops at once. A renewal already sent may have rotated the refresh token, so its reply is awaited
+    // and saved (its own 15 s timeout and the quit bound limit the wait), and only then are renewals ended.
+    this.session.abort(); this.session = new AbortController();
+    await Promise.allSettled([...this.refreshing.values()]);
+    this.renewal.abort(); this.renewal = new AbortController();
+    // Queued writes finish first, so a save that fails after quit began is recorded before the retry below.
+    await this.deps.store.settled();
+    if (this.unsaved.size && this.state) await this.save().catch(() => undefined);
+    await this.deps.store.settled();
+  }
 }

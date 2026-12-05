@@ -7,7 +7,7 @@ import { readResponseTurn, responseInput, responseTools } from "./tool-calls.ts"
 export interface ChatgptModel { id: string; label: string }
 export interface DirectProvider {
   readonly signal?: AbortSignal;
-  status(): ChatgptStatus;
+  status(): Promise<ChatgptStatus>;
   models(signal: AbortSignal): Promise<ChatgptModel[]>;
   stream(chat: ChatRequest, signal: AbortSignal): Promise<string>;
   turn?(chat: ChatRequest, signal: AbortSignal): Promise<AiTurn>;
@@ -34,7 +34,7 @@ export class ChatgptDirect implements DirectProvider {
     this.timeoutMs = timeoutMs;
   }
 
-  status(): ChatgptStatus { return this.account.status(); }
+  status(): Promise<ChatgptStatus> { return this.account.status(); }
   get signal(): AbortSignal { return this.account.signal; }
 
   /**

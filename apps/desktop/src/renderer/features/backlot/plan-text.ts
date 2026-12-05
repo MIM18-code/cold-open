@@ -1,4 +1,4 @@
-import type { ImportOptions, PlanRow } from "../../../shared/channels/backlot.ts";
+import type { ImportOptions, PlanRow, ProductionReviewRow } from "../../../shared/channels/backlot.ts";
 
 const eighths = (n: number) => { const whole = Math.floor(n / 8), rest = n % 8; return whole && rest ? `${whole} ${rest}/8` : whole ? `${whole}` : `${rest}/8`; };
 const names = (value: unknown) => Array.isArray(value) ? value.filter((v): v is string => typeof v === "string").join(", ") : "";
@@ -43,4 +43,43 @@ function describe(key: string, row: PlanRow): string {
     key === "castIgnored" ? names(row.ignoredNames) :
     key === "elementsRemoved" || key === "occurrencesChanged" ? names(row.elements) : "";
   return detail ? `${scene}: ${detail}` : scene;
+}
+
+const numbers = (list: string[]) => list.filter(Boolean).join(", ");
+
+/**
+ * Backlot's own review of the changed scenes (productionReview), for the handoff dialog. Issued days are named by the
+ * numbers Backlot gives (issuedNumbers), so a split part on an issued day goes by its own number.
+ */
+export function productionReviewGroup(rows: ProductionReviewRow[]): { title: string; rows: string[] } {
+  if (!rows.length) return { title: "Checked by Backlot: no changed scene is scheduled.", rows: [] };
+  return { title: "Checked by Backlot: changed scenes that are scheduled or on a day with an issued call sheet", rows: rows.map(row => {
+    const scene = [row.number, row.heading].filter(Boolean).join(" · ") || "Scene";
+    const issued = numbers(row.issuedNumbers);
+    const day = issued ? `${issued} ${row.issuedNumbers.filter(Boolean).length === 1 ? "is" : "are"} on a day with an issued call sheet` : row.issuedCallSheet ? "on a day with an issued call sheet" : "";
+    return `${scene}: scheduled${day ? `; ${day}` : ""}`;
+  }) };
+}
+
+/** Where the production panel's schedule flags came from (INTEROP.md 6). */
+export const PRODUCTION_SOURCE_LABELS = {
+  live: "Live from Backlot",
+  service: "From Backlot on this Mac",
+  file: "From the Backlot project file (update Backlot for live updates)",
+  closed: "From the Backlot project file (Backlot isn’t running)",
+} as const;
+
+/** The label for a production-state reply that has flags. */
+export function productionSourceLabel(result: { source: "service" } | { source: "file"; closed?: true }): string {
+  return result.source === "file" && result.closed ? PRODUCTION_SOURCE_LABELS.closed : PRODUCTION_SOURCE_LABELS[result.source];
+}
+
+/** The panel's note when Backlot's live list was cut to fit the session's presence. */
+export function partialListNote(shown: number, total: number | undefined): string {
+  return total === undefined ? "Backlot sent part of the list." : `Backlot sent part of the list (${shown.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} scenes).`;
+}
+
+/** "as of 18:04", for flags kept from earlier in the session while Backlot is closed. */
+export function asOf(time: Date): string {
+  return `as of ${String(time.getHours()).padStart(2, "0")}:${String(time.getMinutes()).padStart(2, "0")}`;
 }

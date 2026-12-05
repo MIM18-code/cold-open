@@ -4,8 +4,9 @@ import { AI_SETTINGS } from "../../shared/channels/ai.ts";
 import { dialog } from "electron";
 import { randomUUID, createHash } from "node:crypto";
 import type { ServiceContext } from "../context.ts";
-import { connectProject, stageDraft, readBounded, validateOptions } from "../backlot/client.ts";
-import { reviewForChange, type BacklotPlan, type ImportOptions } from "../../shared/channels/backlot.ts";
+import { connectProject, stageDraft, readBounded, validateOptions, runningService, servesProductionState, productionReviewOf, NEWER_BACKLOT } from "../backlot/client.ts";
+import { MAX_BACKLOT_PROJECT_BYTES } from "../backlot/limits.ts";
+import { reviewForChange, type BacklotPlan, type ImportOptions, type ProductionStateResult } from "../../shared/channels/backlot.ts";
 type Connection = Awaited<ReturnType<typeof connectProject>>;
 const CAST_MODE_LABELS: Record<ImportOptions["castMode"], string> = {
     add: "add script cast and keep existing cast",
@@ -19,17 +20,53 @@ interface Pending {
     hash: string;
     options: ImportOptions;
     result: any;
+    /** Its token went to Backlot in an apply; kept only so the next preview can check the writer's choices. */
+    spent?: boolean;
     snapshot: ProductionSnapshot;
     changes: ProductionChanges;
 }
 export function register(ctx: ServiceContext): void {
-    const connections = new Map<number, Connection>(), pending = new Map<number, Pending>(), busy = new Set<number>();
-    const view = (c: Connection, p: Pending): BacklotPlan => ({ id: p.id, title: c.title, project: c.project, stagedPath: p.path, revision: p.result.revision, plan: p.result.plan, addedElements: p.result.addedElements ?? 0, removedElements: p.result.removedElements ?? 0, unresolved: p.result.plan.unresolved });
-    ctx.handle("backlot:production-state", async (event) => {
-        const c = connections.get(event.sender.id);
-        if (c) return productionState(JSON.parse(await readBounded(c.project, 16000000)));
-        const path = ctx.settings.get<string>(AI_SETTINGS.backlotPath);
-        return path ? readProductionState(path) : null;
+    const connections = new Map<number, Connection>(), pending = new Map<number, Pending>(), busy = new Set<number>(), watched = new Set<number>();
+    const view = (c: Connection, p: Pending): BacklotPlan => { const review = productionReviewOf(p.result.productionReview); return { id: p.id, title: c.title, project: c.project, stagedPath: p.path, revision: p.result.revision, plan: p.result.plan, addedElements: p.result.addedElements ?? 0, removedElements: p.result.removedElements ?? 0, unresolved: p.result.plan.unresolved, ...(review ? { productionReview: review } : {}) }; };
+    // The last title each chosen project's Backlot reported, so "isn't running" can name it without reading the file.
+    const titles = new Map<string, string>();
+    // A Backlot that serves GET /production-state is asked; an api 1 Backlot, or a closed one, has its project file read
+    // when the file is in a format this Cold Open knows (INTEROP.md 5, and the owner's call for a closed Backlot).
+    /**
+     * One project's flags, for a handoff connection and a project chosen in Settings alike. Each poll finds the project's
+     * current service from its run record, so the bearer only goes to the service that record names and a Backlot that
+     * reopened on a new port is picked up. With Backlot closed, a file in a format this Cold Open knows is read.
+     */
+    const projectState = async (path: string, known: { projectId?: string; title?: string }): Promise<ProductionStateResult> => {
+        const running = await runningService(path);
+        if (!running) {
+            try {
+                return { source: "file", state: await readProductionState(path, 14), closed: true };
+            }
+            catch {
+                const title = known.title ?? titles.get(path);
+                return { source: "none", reason: "not-running", message: `Backlot isn’t running. Open ${title ? `“${title}”` : "this project"} in Backlot to check schedule impacts.` };
+            }
+        }
+        if (running.title) titles.set(path, running.title);
+        if (!servesProductionState(running.contract)) return { source: "file", state: await readProductionState(path) };
+        // The service, the handoff (when there is one) and the reply must all name the same project.
+        if (known.projectId !== undefined && running.contract!.projectId !== known.projectId)
+            throw new Error("Backlot has another project open than the one this script was handed to. Choose the open Backlot project again.");
+        return { source: "service", ...(await running.client.productionState({ projectId: running.contract!.projectId, revision: running.revision })) };
+    };
+    ctx.handle("backlot:production-state", async (event): Promise<ProductionStateResult> => {
+        try {
+            const c = connections.get(event.sender.id);
+            if (c) return await projectState(c.project, { projectId: c.id, title: c.title });
+            const path = ctx.settings.get<string>(AI_SETTINGS.backlotPath);
+            if (!path) return { source: "none", reason: "not-chosen", message: "Choose a Backlot project in Settings > AI, under Production data, to check schedule impacts." };
+            return await projectState(path, {});
+        }
+        catch (error) {
+            const message = typeof (error as Error | undefined)?.message === "string" ? (error as Error).message : String(error);
+            return message === NEWER_BACKLOT ? { source: "none", reason: "newer-backlot", message } : { source: "none", reason: "error", message };
+        }
     });
     ctx.handle("backlot:choose", async (event) => { const w = ctx.windowOf(event.sender), id = event.sender.id; if (!w || busy.has(id))
         throw new Error("Finish the current Backlot request first."); const choice = await dialog.showOpenDialog(w, { title: "Choose the project already open in Backlot", properties: ["openFile"], filters: [{ name: "Backlot project", extensions: ["json"] }] }); if (choice.canceled || !choice.filePaths[0])
@@ -39,16 +76,20 @@ export function register(ctx: ServiceContext): void {
             return null;
         connections.set(id, c);
         pending.delete(id);
-        event.sender.once("destroyed", () => { connections.delete(id); pending.delete(id); });
+        if (!watched.has(id)) {
+            watched.add(id);
+            event.sender.once("destroyed", () => { connections.delete(id); pending.delete(id); watched.delete(id); });
+        }
         return { title: c.title, project: c.project, projectId: c.id };
     }
     finally {
         busy.delete(id);
     } });
     ctx.handle("backlot:preview", async (event, xml: unknown, input: unknown, production: unknown) => {
-        const id = event.sender.id, c = connections.get(id);
-        if (!c || busy.has(id))
+        const id = event.sender.id, chosen = connections.get(id);
+        if (!chosen || busy.has(id))
             throw new Error("Choose an open Backlot project and finish the current request first.");
+        let c: Connection = chosen;
         if (typeof xml !== "string")
             throw new Error("Invalid screenplay source.");
         if (!production || Buffer.byteLength(JSON.stringify(production)) > 8000000)
@@ -69,8 +110,21 @@ export function register(ctx: ServiceContext): void {
         }
         busy.add(id);
         try {
-            await c.client.check(c.project, c.id);
-            const state = productionState(JSON.parse(await readBounded(c.project, 16000000)));
+            // After a Backlot restart, the project's current service is found as the panel finds it; check() still requires
+            // the handed-off project id, and the previous plan stays to validate the writer's choices.
+            const running = await runningService(c.project).catch(() => null);
+            if (running) connections.set(id, c = { ...c, client: running.client, contract: running.contract });
+            const checked = await c.client.check(c.project, c.id);
+            const fromFile = async () => productionState(JSON.parse(await readBounded(c.project, MAX_BACKLOT_PROJECT_BYTES)));
+            let state: Awaited<ReturnType<typeof fromFile>> | null;
+            if (!servesProductionState(checked.contract)) state = await fromFile();
+            else try {
+                state = (await c.client.productionState({ projectId: c.id, revision: checked.revision })).state;
+            }
+            catch {
+                // Cold Open's own flags are only a guess sent along; a Backlot that reviews the list checks its board itself.
+                state = (checked.contract?.accepts.breakdownImport?.productionChanges ?? 0) >= 1 ? null : await fromFile();
+            }
             for (const change of changes.scenes) change.review = reviewForChange(state, change, options.sceneDecisions);
             const path = await stageDraft(c.project, xml), result = await c.client.plan(path, options, undefined, changes);
             if (event.sender.isDestroyed() || connections.get(id) !== c)
@@ -85,7 +139,7 @@ export function register(ctx: ServiceContext): void {
     });
     ctx.handle("backlot:apply", async (event, planId: unknown) => {
         const id = event.sender.id, c = connections.get(id), p = pending.get(id), w = ctx.windowOf(event.sender);
-        if (!c || !p || p.id !== planId || !w || busy.has(id))
+        if (!c || !p || p.spent || p.id !== planId || !w || busy.has(id))
             throw new Error("Review a current import plan first.");
         if (p.result.plan.unresolved.length)
             throw new Error("Resolve ambiguous scene identities and preview again before applying.");
@@ -101,6 +155,9 @@ export function register(ctx: ServiceContext): void {
                 throw new Error("Backlot changed since the preview. Preview again.");
             if (createHash("sha256").update(await readBounded(p.path, 8000000)).digest("hex") !== p.hash)
                 throw new Error("The captured FDX changed. Preview again.");
+            // A plan token is single-use and dies with Backlot's service, so a refused apply needs a new preview, not a retry.
+            // The plan stays, spent, so that preview can still check the writer's scene choices against it.
+            p.spent = true;
             const result = await c.client.plan(p.path, p.options, p.token, p.changes);
             pending.delete(id);
             return { revision: result.revision, project: c.title, stagedPath: p.path, baseline: { ...p.snapshot, sentAt: new Date().toISOString(), projectId: c.id, revision: result.revision } };

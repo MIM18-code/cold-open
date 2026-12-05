@@ -377,6 +377,7 @@ export async function createRelay(options: RelayOptions = {}): Promise<Relay> {
   // syncProtocol.readUpdate, with the payload length checked before it is applied. An update Yjs cannot read closes
   // the writer like any other malformed message.
   const applyUpdate = (room: Room, connection: Connection, decoder: decoding.Decoder) => {
+    let applying = false;
     try {
       const update = decoding.readVarUint8Array(decoder);
       if (!accepts(room, update)) {
@@ -384,8 +385,15 @@ export async function createRelay(options: RelayOptions = {}): Promise<Relay> {
         connection.socket.close(CLOSE_TOO_LARGE, "the script is too large for this relay");
         return;
       }
+      applying = true;
       Y.applyUpdate(room.doc, update, connection);
     } catch (error) {
+      // Yjs may have kept none of it or part of it before failing, so measure the document rather than guess. The
+      // sender is closed below, so this costs one measurement per connection.
+      if (applying && options.maxDocBytes !== undefined) {
+        room.measured = Y.encodeStateAsUpdate(room.doc).length;
+        room.since = 0;
+      }
       log(`dropped an update Yjs could not read: ${error instanceof Error ? error.message : String(error)}`);
       connection.socket.close(CLOSE_BAD_MESSAGE, "malformed message");
     }

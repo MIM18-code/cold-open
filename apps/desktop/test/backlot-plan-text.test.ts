@@ -13,3 +13,26 @@ test("Backlot's import plan reads as writer-facing groups", () => {
   assert.match(planGroups(plan, "sync")[2]!.title, /removes/);
   assert.deepEqual(groups[2]!.rows, ["4 · EXT. LOT - NIGHT: − MAYA, JERRY"]);
 });
+
+import { productionReviewGroup, partialListNote, PRODUCTION_SOURCE_LABELS } from "../src/renderer/features/backlot/plan-text.ts";
+
+test("Backlot's own review of the changed scenes reads as one group, issued days named by their own numbers", () => {
+  const group = productionReviewGroup([
+    { sceneId: "a", number: "12", heading: "EXT. PIER - NIGHT", kinds: ["heading"], scheduled: true, issuedCallSheet: false, issuedNumbers: [] },
+    // A change to 16 whose split part 16A is on the issued day.
+    { sceneId: "b", number: "16", heading: "EXT. LIGHTHOUSE - NIGHT", kinds: ["length"], scheduled: true, issuedCallSheet: true, issuedNumbers: ["16A"] },
+    { sceneId: "c", number: "20", heading: "INT. HUT - DAY", kinds: ["omitted"], scheduled: true, issuedCallSheet: true, issuedNumbers: ["20", "20A"] },
+  ]);
+  assert.match(group.title, /^Checked by Backlot/);
+  assert.deepEqual(group.rows, [
+    "12 · EXT. PIER - NIGHT: scheduled",
+    "16 · EXT. LIGHTHOUSE - NIGHT: scheduled; 16A is on a day with an issued call sheet",
+    "20 · INT. HUT - DAY: scheduled; 20, 20A are on a day with an issued call sheet",
+  ]);
+  assert.deepEqual(productionReviewGroup([]), { title: "Checked by Backlot: no changed scene is scheduled.", rows: [] });
+});
+
+test("the production panel names where its schedule flags came from", () => {
+  assert.deepEqual(PRODUCTION_SOURCE_LABELS, { live: "Live from Backlot", service: "From Backlot on this Mac", file: "From the Backlot project file (update Backlot for live updates)", closed: "From the Backlot project file (Backlot isn’t running)" });
+  assert.equal(partialListNote(800, 1214), "Backlot sent part of the list (800 of 1,214 scenes).");
+});

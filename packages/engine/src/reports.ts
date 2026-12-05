@@ -8,6 +8,7 @@ import {
 import {
   type ElementType, NON_PRINTING, type Paragraph, type Script, scenesOf,
 } from "./model.ts";
+import { replaceParentheticals, replaceTrailingContd, searchContd, trimQuotes } from "./cue-text.ts";
 
 const WORD = /[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu;
 
@@ -22,20 +23,14 @@ function visibleText(paragraph: Paragraph): string {
 
 /** "ROBERT (V.O.)", "Robert (CONT'D)" and "ROBERT ^" all name ROBERT. */
 export function characterName(cue: string): string {
-  return cue
-    .replace(/\s*\([^)]*\)/g, " ")
-    .replace(/\^/g, " ")
-    .replace(/\s+CONT['’]D\.?\s*$/i, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/^["']+|["']+$/g, "")
-    .toUpperCase();
+  const name = replaceTrailingContd(replaceParentheticals(cue, " ").replace(/\^/g, " "), " ").replace(/\s+/g, " ").trim();
+  return trimQuotes(name).toUpperCase();
 }
 
 /** Where the cue's name ends, so (V.O.) and (CONT'D) stay put when the name is replaced. */
 function cueNameRange(cue: string): [number, number] {
   const open = cue.indexOf("(");
-  const contd = cue.search(/\s+CONT['’]D\b/i);
+  const contd = searchContd(cue);
   const stops = [open, contd, cue.indexOf("^")].filter((i) => i >= 0);
   const end = stops.length ? Math.min(...stops) : cue.length;
   const head = cue.slice(0, end);
@@ -59,9 +54,9 @@ export function parseHeading(heading: string): HeadingParts {
     setting = found[1] ? "INT/EXT" : found[2] ? "INT" : "EXT";
     text = text.slice(found[0].length);
   }
-  text = text.replace(/\s*\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
+  text = replaceParentheticals(text, " ").replace(/\s+/g, " ").trim();
   const split = text.match(/^(.*\S)\s+[-–—]{1,2}\s+([^-–—]+)$/);
-  const location = (split ? split[1]! : text).replace(/^["']+|["']+$/g, "").trim().toUpperCase();
+  const location = trimQuotes(split ? split[1]! : text).trim().toUpperCase();
   const timeOfDay = split ? split[2]!.trim().toUpperCase() : "";
   return { setting, location, timeOfDay };
 }

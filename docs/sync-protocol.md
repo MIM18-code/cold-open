@@ -109,6 +109,14 @@ Each client publishes one JSON object:
 - `user.name` is required; states without it are ignored. The desktop default is the macOS account's full name, overridden by the "collab.name" setting. `color` is `#rrggbb`. `readOnly` and `app` are optional.
 - `cursor` is the caret and selection by paragraph ID (the engine's stable IDs) and character offset into the paragraph's text, or `null`.
 - `doc.name` is published only by the host; guests use it to title their window.
+- `production` is published only by Backlot (`user.app` is `"backlot"`) while it follows the live script. It lists the scenes on Backlot's board:
+
+  ```json
+  "production": { "v": 1, "projectId": "p_3f2a9c1e", "revision": 418, "at": "2026-12-03T17:04:11Z", "complete": true,
+                  "scenes": [["s_12", "Pq8vX2", 3], ["s_40", null, 1]] }
+  ```
+
+  Each tuple is `[sceneId, headingId or null, flags]`; flag 1 means scheduled, flag 2 means on a day that has an issued call sheet (the board as it stands now). `headingId` is the script's heading paragraph ID, and a part split in Backlot carries the heading ID of the scene it came from, so it can repeat. When Backlot had to leave scenes out to stay under 32,768 bytes, `complete` is false and `total` counts every flagged scene. The desktop app reads the field only from a state whose `user.app` is `"backlot"`, only with `v` 1, string IDs of at most 200 characters, at most 5,000 tuples and flags 1 to 3, and otherwise ignores it whole. Of several, it takes the highest `revision` for the project. The Production changes panel uses it, labelled "Live from Backlot", only for the project the script was last handed off to and only when `complete` is true. The field is advisory: anyone in the session could publish one, so it never decides what a handoff may do. Older readers ignore the key.
 
 The relay keeps awareness per room and removes a client's states when its socket closes. Clients renew their state every 15 seconds; states not renewed for 30 seconds expire (y-protocols defaults).
 
@@ -180,7 +188,7 @@ The desktop app applies the same rule outside folder sync. A script the writer o
 1. Parse the read-only invite (`parseInvite`), connect to `<relay>/<room>?key=<read-key>`.
 2. Use `RelayClient` from `@screenplay/relay/client` with `readOnly: true`, or implement the handshake above.
 3. Load the Y.Doc into `ScreenplayDoc` from `@screenplay/engine` and observe it; scene and paragraph IDs are stable across edits.
-4. Publish awareness with `user.name` (for example "Backlot") and `user.readOnly: true`, and `cursor: null`.
+4. Publish awareness with `user.name` (for example "Backlot") and `user.readOnly: true`, and `cursor: null`. Backlot also sets `user.app: "backlot"` and may publish the `production` field (Presence, above).
 5. On close code 4404 the host stopped sharing; keep the last state.
 6. On close code 4425 (a self-hosted relay restarted, or the room sat empty and expired) keep the last state and reconnect with backoff; the room comes back when a writer connects. `RelayClient` does this, with status "reconnecting" and `reason` "the room is not open yet". Never try to open a room with the read-only key: the relay refuses it by design.
 7. Room names in invites are derived from the read-write key. Take the room from the invite as it is; a reader cannot and need not derive it.
@@ -633,14 +641,37 @@ Before/after values provide character/tag additions and removals without parsing
 Tags compare resolved identities/category/label once per scene, independent of run
 splitting and display tag numbers. Unresolved references use `number:<TagNumber>` IDs.
 
-Main reads only a project chosen in a native dialog (the handoff project, or the existing
-read-only Backlot project grant). It maps scenes through `scriptKey.paragraphId`, with
-exact scene ID as a fallback, never by heading or scene number. Scheduled strips set
-`scheduled`; strips on a day break with a call sheet containing issues set
-`issuedCallSheet`. Either sets `needsBacklotReview`. These are advisory flags captured
-at preview; Backlot's project-revision check remains authoritative at apply. The panel
-refreshes the readable project every five seconds and reports unavailable state rather
-than claiming it is unscheduled. A different project cannot supply flags for an existing
-baseline. Backlot currently records issue/day references rather than historical issue
-scene snapshots, so scenes removed from an issued day's board cannot be recovered from
-that data alone.
+Main finds the project's running Backlot service from its run file, as the handoff does.
+Its `/health`, asked with the bearer token, carries a `contract` (api 2) naming the project
+and what the service serves. With a contract, main asks `GET /production-state` (version 1)
+for the flags and never reads `project.json`; the handoff takes the project ID from the
+contract, reads the title by path and does not pin the project format. A Backlot without a
+contract (api 1) has its chosen project file read as before. A contract with any other api
+is refused with "This Backlot is newer than Cold Open knows. Update Cold Open." Scenes map
+through `scriptKey.paragraphId` (a split part through the scene it came from), with exact
+scene ID as a fallback, never by heading or scene number. Scheduled strips set `scheduled`;
+strips on a day break with a call sheet containing issues set `issuedCallSheet`; an omitted
+scene sets neither. Either sets `needsBacklotReview`. These are advisory flags captured at
+preview. A Backlot with a contract that accepts `productionChanges` returns its own
+`productionReview` in every plan, which the handoff dialog shows as "Checked by Backlot";
+a plan without it, or with a row the dialog cannot show as sent, is refused. If the
+separate `GET /production-state` read fails, that review carries the preview. The reply
+must be for the project `/health` named (and the handed-off project, when there is one)
+and at least the revision `/health` reported, which a contract Backlot must send; each
+review row names one number per issued scene; name each scene
+once, and never mark an omitted scene scheduled. Each poll of a handoff
+connection finds the project's current service from its run record and checks its
+process, so a bearer is never sent to a service that has since been replaced, and a
+Backlot that quit and reopened is picked up without choosing the project again. The plan token is single-use and dies when Backlot's service
+restarts, so a refused apply drops the plan and the writer previews again.
+
+The panel prefers Backlot's live presence field (Presence, above), then `GET
+/production-state`, then an api 1 Backlot's project file, then a partial live list, and
+says which it used. It polls every five seconds only while no complete live field is
+available. When Backlot is closed, the project's file (for a handoff connection or a
+project chosen in Settings alike) is read if it is in a format this Cold Open knows,
+labelled as the project file (a Backlot whose process is alive but whose `/health` fails
+is reported as not answering, and its file is not read); otherwise the panel says Backlot isn't
+running and keeps the last flags it received, with their time. A different project cannot supply flags for an existing baseline. Backlot
+records issue/day references rather than historical issue scene snapshots, so scenes
+removed from an issued day's board cannot be recovered from that data alone.

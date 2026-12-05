@@ -2,6 +2,7 @@
 // the sync protocol (docs/sync-protocol.md), so Backlot and the phone show the same names and cursors.
 import { plainFileName } from "../../../shared/file-name.ts";
 import type { Position, RemoteCursor, Selection } from "../../core/editor-bridge.ts";
+import type { BacklotProductionState } from "../../../shared/channels/backlot.ts";
 
 export interface PresenceState {
   user: { name: string; color: string; readOnly?: boolean; app?: string };
@@ -81,4 +82,67 @@ export function hostDocName(states: Map<number, unknown>, self: number): string 
     if (plain) return plain;
   }
   return null;
+}
+
+/**
+ * Backlot's production field (docs/sync-protocol.md, Presence): which scenes are scheduled (flag 1) or on a day with an
+ * issued call sheet (flag 2), as [sceneId, headingId or null, flags]. Advisory: any participant could publish one.
+ */
+export interface BacklotLiveProduction {
+  projectId: string;
+  revision: number;
+  at: string;
+  complete: boolean;
+  /** When complete is false, how many scenes Backlot flagged, those left out included. */
+  total?: number;
+  scenes: [string, string | null, number][];
+}
+
+/** The most bytes of JSON Backlot publishes in the field (docs/sync-protocol.md). */
+const MAX_PRODUCTION_FIELD_BYTES = 32_768;
+const shortId = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 200;
+
+/** A state's production field, or null unless it is Backlot's and every part of it has the expected shape. */
+function liveProductionOf(state: unknown): BacklotLiveProduction | null {
+  const s = state as { user?: { app?: unknown }; production?: any } | undefined;
+  const p = s?.production;
+  if (s?.user?.app !== "backlot" || !p || typeof p !== "object" || p.v !== 1 || !shortId(p.projectId) || !Number.isSafeInteger(p.revision) || p.revision < 0
+    || typeof p.at !== "string" || p.at.length > 40 || typeof p.complete !== "boolean" || !Array.isArray(p.scenes) || p.scenes.length > 5000) return null;
+  // Backlot keeps the field within 32,768 bytes of JSON; a complete list's count, when given, is its length.
+  if (p.total !== undefined && (p.complete ? p.total !== p.scenes.length : !Number.isSafeInteger(p.total) || p.total < p.scenes.length)) return null;
+  try {
+    if (new TextEncoder().encode(JSON.stringify(p)).length > MAX_PRODUCTION_FIELD_BYTES) return null;
+  } catch {
+    return null;
+  }
+  const scenes: BacklotLiveProduction["scenes"] = [], seen = new Set<string>();
+  // Through Array.from, so a hole in the list is refused rather than skipped. Heading ids may repeat (split parts); scene ids may not.
+  for (const t of Array.from(p.scenes as unknown[])) {
+    if (!Array.isArray(t) || t.length !== 3 || !shortId(t[0]) || seen.has(t[0]) || t[1] !== null && !shortId(t[1]) || !Number.isInteger(t[2]) || t[2] < 1 || t[2] > 3) return null;
+    seen.add(t[0]);
+    scenes.push([t[0], t[1], t[2]]);
+  }
+  return { projectId: p.projectId, revision: p.revision, at: p.at, complete: p.complete, ...(!p.complete && Number.isSafeInteger(p.total) && p.total >= 0 ? { total: p.total } : {}), scenes };
+}
+
+/** Every valid Backlot production field in the session, the highest revision for each project. */
+export function backlotProductionsFrom(states: Map<number, unknown>): BacklotLiveProduction[] {
+  const best = new Map<string, BacklotLiveProduction>();
+  for (const state of states.values()) {
+    const field = liveProductionOf(state);
+    if (field && (best.get(field.projectId)?.revision ?? -1) < field.revision) best.set(field.projectId, field);
+  }
+  return [...best.values()];
+}
+
+/** The production field for one Backlot project: the highest revision among the states that qualify. */
+export function backlotProductionFrom(states: Map<number, unknown>, projectId: string): BacklotLiveProduction | null {
+  return backlotProductionsFrom(states).find((field) => field.projectId === projectId) ?? null;
+}
+
+/** The field in the shape the review reads (reviewForChange). */
+export function liveProductionState(field: BacklotLiveProduction): BacklotProductionState {
+  return { projectId: field.projectId, scenes: field.scenes.map(([sceneId, headingId, flags]) => ({
+    sceneId, ...(headingId !== null ? { headingId } : {}), scheduled: (flags & 1) !== 0, issuedCallSheet: (flags & 2) !== 0,
+  })) };
 }

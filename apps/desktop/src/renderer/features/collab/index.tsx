@@ -129,16 +129,28 @@ function FolderSection() {
   );
 }
 
+/** Asks before disconnecting anyone else. False when the writer chose Keep. */
+async function confirmStop(): Promise<boolean> {
+  const state = collab.state;
+  const others = state.participants.filter((person) => !person.self).length;
+  if (others === 0) return true;
+  const hosting = state.mode === "host" && state.inviteRoute !== "relay";
+  // A relay host has no invite of its own to rejoin with; sharing again makes a new room.
+  const leaving = state.mode === "host" ? "Other writers can keep working. To return to this session, join with an invite you copied earlier. Sharing again starts a new session." : "You will stop receiving the other writers' changes until you rejoin.";
+  const response = await messageBox({ type: "warning", message: hosting ? "Stop sharing with your co-writers?" : "Leave this session?", detail: hosting ? `${others} ${others === 1 ? "person is" : "people are"} connected and will be disconnected.` : leaving, buttons: ["Keep", hosting ? "Stop Sharing" : "Leave"], defaultId: 0, cancelId: 0 });
+  return response === 1;
+}
+
+/** Stop Sharing and Leave Session from the menu ask the same question as the panel's button. */
+async function confirmedStop(): Promise<void> {
+  if (await confirmStop()) await collab.stop();
+}
+
 function CollabPanel() {
   const state = useCollab();
   const [stopping, setStopping] = useState(false);
   const stop = async () => {
-    const others = state.participants.filter((person) => !person.self).length;
-    if (others > 0) {
-      const hosting = state.mode === "host" && state.inviteRoute !== "relay";
-      const response = await messageBox({ type: "warning", message: hosting ? "Stop sharing with your co-writers?" : "Leave this session?", detail: hosting ? `${others} ${others === 1 ? "person is" : "people are"} connected and will be disconnected.` : "You will stop receiving the other writers' changes until you rejoin.", buttons: ["Keep", hosting ? "Stop Sharing" : "Leave"], defaultId: 0, cancelId: 0 });
-      if (response !== 1) return;
-    }
+    if (!await confirmStop()) return;
     setStopping(true);
     try { await collab.stop(); } finally { setStopping(false); }
   };
@@ -175,7 +187,7 @@ function CollabPanel() {
             <HostInvites key={state.invite} state={state} />
           ) : null}
           <section className="collab-section">
-            {state.inviteRoute === "relay" && <p className="collab-note">Leaving disconnects this Mac. Other writers can keep working, and existing invites can still be used.</p>}
+            {state.inviteRoute === "relay" && <p className="collab-note">Leaving disconnects this Mac. Other writers can keep working, and existing invites can still be used. Sharing again starts a new session.</p>}
             <button className="button collab-stop" disabled={stopping} onClick={() => run(stop)}>{state.mode === "host" && state.inviteRoute !== "relay" ? "Stop Sharing" : "Leave Session"}</button>
           </section>
         </>
@@ -287,9 +299,9 @@ const feature: Feature = {
     { id: "collab.copyReadOnlyInvite", label: "Copy Read-only Invite", enabled: () => !!collab.selectedInvites,
       run: () => copyText(collab.selectedInvites!.readOnlyInvite, "Read-only invite") },
     { id: "collab.stop", label: "Stop Sharing", menu: "File", group: "collab",
-      enabled: () => collab.state.mode === "host" && collab.state.inviteRoute !== "relay", run: () => collab.stop() },
+      enabled: () => collab.state.mode === "host" && collab.state.inviteRoute !== "relay", run: () => confirmedStop() },
     { id: "collab.leave", label: "Leave Session", menu: "File", group: "collab",
-      enabled: () => collab.state.mode === "guest" || collab.state.inviteRoute === "relay", run: () => collab.stop() },
+      enabled: () => collab.state.mode === "guest" || collab.state.inviteRoute === "relay", run: () => confirmedStop() },
     { id: "collab.folderSync", label: "Sync Through Folder", menu: "File", group: "collab",
       enabled: (a) => collab.state.folder.active || collab.folder.eligible(a.session),
       checked: () => collab.state.folder.active, run: (a) => collab.folder.toggle(a.session) },

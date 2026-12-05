@@ -14,9 +14,9 @@ import { AiRunner } from "../src/main/ai/runner.ts";
 import { register as registerSettings } from "../src/main/services/settings.ts";
 
 const cipher: Cipher = {
-  available: () => true,
-  encrypt: (text) => Buffer.from(text.split("").reverse().join("")),
-  decrypt: (data) => data.toString().split("").reverse().join(""),
+  available: async () => true,
+  encrypt: async (text) => Buffer.from(text.split("").reverse().join("")),
+  decrypt: async (data) => ({ text: data.toString().split("").reverse().join(""), stale: false }),
 };
 const folder = () => mkdtempSync(join(tmpdir(), "ai-test-"));
 
@@ -41,30 +41,30 @@ function collect(): { events: AiEvent[]; emit: (e: AiEvent) => void; finished: P
   return { events, finished, emit: (e) => { events.push(e); if (e.type !== "delta") resolve(e); } };
 }
 
-test("keys are stored encrypted and read back only inside the main process", () => {
+test("keys are stored encrypted and read back only inside the main process", async () => {
   const file = join(folder(), "keys.json");
   const keys = new KeyStore(file, cipher);
   assert.equal(keys.has("anthropic"), false);
-  keys.set("anthropic", "  sk-ant-secret-123 ");
+  await keys.set("anthropic", "  sk-ant-secret-123 ");
   assert.equal(keys.has("anthropic"), true);
-  assert.equal(keys.get("anthropic"), "sk-ant-secret-123");
+  assert.equal(await keys.get("anthropic"), "sk-ant-secret-123");
   assert.ok(!readFileSync(file, "utf8").includes("sk-ant-secret"), "the key is not on disk in the clear");
-  assert.throws(() => keys.set("google", "has space"), /no spaces/);
-  assert.throws(() => keys.set("google", " "), /Paste the key/);
-  keys.clear("anthropic");
+  await assert.rejects(keys.set("google", "has space"), /no spaces/);
+  await assert.rejects(keys.set("google", " "), /Paste the key/);
+  await keys.clear("anthropic");
   assert.equal(keys.has("anthropic"), false);
-  assert.throws(() => new KeyStore(file, { ...cipher, available: () => false }).set("openai", "k"), /can't encrypt/);
+  await assert.rejects(new KeyStore(file, { ...cipher, available: async () => false }).set("openai", "k"), /can't encrypt/);
 });
 
 test("status shows only whether a key is set", async () => {
   const { runner } = runnerWith({}, async () => new Response("{}"));
-  runner.setKey("anthropic", "sk-ant-secret-456");
+  await runner.setKey("anthropic", "sk-ant-secret-456");
   const status = await runner.status();
   assert.equal(status.providers.find((p) => p.provider === "anthropic")?.keySet, true);
   assert.equal(status.providers.find((p) => p.provider === "google")?.keySet, false);
   assert.ok(!JSON.stringify(status).includes("secret"));
   assert.equal(status.active.provider, "ollama");
-  assert.throws(() => runner.setKey("ollama", "x"), /does not use a key/);
+  await assert.rejects(runner.setKey("ollama", "x"), /does not use a key/);
 });
 
 test("runner returns validated tool calls and preserves tool result history through IPC", async () => {
@@ -145,7 +145,7 @@ test("a model chosen in Settings wins, and the tier picks Anthropic's model", as
     return new Response(ANTHROPIC_OK);
   };
   const { runner } = runnerWith({ "ai.provider": "anthropic" }, fetchFn);
-  runner.setKey("anthropic", "sk-ant-x");
+  await runner.setKey("anthropic", "sk-ant-x");
   for (const tier of ["fast", "smart"] as const) {
     const sink = collect();
     await runner.start("w1", request({ id: tier, tier }), sink.emit);
@@ -154,7 +154,7 @@ test("a model chosen in Settings wins, and the tier picks Anthropic's model", as
   assert.deepEqual(seen.map((s) => s.body.model), ["claude-haiku-5-5", "claude-sonnet-5-5"]);
   assert.equal(seen[0].headers["x-api-key"], "sk-ant-x");
   const custom = runnerWith({ "ai.provider": "anthropic", "ai.model.anthropic": "claude-opus-5-5" }, fetchFn);
-  custom.runner.setKey("anthropic", "k");
+  await custom.runner.setKey("anthropic", "k");
   const sink = collect();
   const started = await custom.runner.start("w1", request(), sink.emit);
   assert.equal(started.model, "claude-opus-5-5");
@@ -168,7 +168,7 @@ test("a provider without a key refuses to start", async () => {
 
 test("provider errors arrive as an error event", async () => {
   const { runner } = runnerWith({ "ai.provider": "google" }, async () => new Response(JSON.stringify({ error: { message: "API key not valid." } }), { status: 400 }));
-  runner.setKey("google", "bad");
+  await runner.setKey("google", "bad");
   const sink = collect();
   await runner.start("w1", request(), sink.emit);
   const end = await sink.finished;
@@ -321,7 +321,7 @@ test("a request from the renderer is validated and its length capped", async () 
 });
 
 /** A keyed provider whose list request and chat requests are answered by the given functions, with every call logged. */
-function keyed(provider: "anthropic" | "openai" | "google", list: (signal: AbortSignal) => Promise<Response>, chat: (model: string) => Response, settings: Record<string, unknown> = {}) {
+async function keyed(provider: "anthropic" | "openai" | "google", list: (signal: AbortSignal) => Promise<Response>, chat: (model: string) => Response, settings: Record<string, unknown> = {}) {
   const lists: string[] = [];
   const models: string[] = [];
   const { runner } = runnerWith({ "ai.provider": provider, ...settings }, async (url, init) => {
@@ -330,7 +330,7 @@ function keyed(provider: "anthropic" | "openai" | "google", list: (signal: Abort
     models.push(model);
     return chat(model);
   });
-  runner.setKey(provider, "test-key");
+  await runner.setKey(provider, "test-key");
   const ask = async (extra: Partial<AiRequest> = {}) => {
     const sink = collect();
     const started = await runner.start("w", request({ id: `r${Math.random()}`, ...extra }), sink.emit);
@@ -342,7 +342,7 @@ function keyed(provider: "anthropic" | "openai" | "google", list: (signal: Abort
 const listing = (...ids: string[]) => async () => new Response(JSON.stringify({ data: ids.map((id) => ({ id })) }));
 
 test("with no model chosen, the newest listed model in the line is used, and the list is cached", async () => {
-  const { lists, models, ask, runner } = keyed("anthropic", listing("claude-sonnet-5-6", "claude-haiku-4-5-20251001", "claude-opus-6-0"), () => new Response(ANTHROPIC_OK));
+  const { lists, models, ask, runner } = await keyed("anthropic", listing("claude-sonnet-5-6", "claude-haiku-4-5-20251001", "claude-opus-6-0"), () => new Response(ANTHROPIC_OK));
   const smart = await ask({ tier: "smart" });
   assert.equal(smart.started.model, "claude-sonnet-5-6");
   assert.equal(smart.end.type, "done");
@@ -359,7 +359,7 @@ test("with no model chosen, the newest listed model in the line is used, and the
 
 test("a failed list gives the built-in model and is not retried for a few minutes", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
-  const { lists, models, ask } = keyed("openai", async () => new Response("{}", { status: 500 }), () => new Response(OPENAI_OK));
+  const { lists, models, ask } = await keyed("openai", async () => new Response("{}", { status: 500 }), () => new Response(OPENAI_OK));
   assert.equal((await ask()).started.model, "gpt-6.2-sol");
   assert.equal((await ask()).end.type, "done");
   assert.deepEqual([lists.length, models], [1, ["gpt-6.2-sol", "gpt-6.2-sol"]]);
@@ -370,9 +370,11 @@ test("a failed list gives the built-in model and is not retried for a few minute
 
 test("a slow list gives the built-in model after a few seconds", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const { ask } = keyed("google", (signal) => new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))),
+  const { ask } = await keyed("google", (signal) => new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))),
     () => new Response(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: "STOP" }] })}\n\n`));
   const pending = ask();
+  // The key is decrypted asynchronously before the list request starts its timer.
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
   t.mock.timers.tick(4000);
   const { started, end } = await pending;
   assert.equal(started.model, "gemini-4-hydrogen");
@@ -380,7 +382,7 @@ test("a slow list gives the built-in model after a few seconds", async (t) => {
 });
 
 test("cancelling while the list loads reports a cancelled request", async () => {
-  const { runner } = keyed("google", (signal) => new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(new Error("aborted")))), () => new Response("{}"));
+  const { runner } = await keyed("google", (signal) => new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(new Error("aborted")))), () => new Response("{}"));
   const started = runner.start("w", request(), () => undefined);
   runner.cancel("w", "r1");
   await assert.rejects(started, (error: AiError) => error.code === "cancelled");
@@ -389,19 +391,19 @@ test("cancelling while the list loads reports a cancelled request", async () => 
 test("concurrent requests share one list request, and a chosen model makes none", async () => {
   let release!: () => void;
   const gate = new Promise<void>((resolve) => (release = resolve));
-  const { lists, ask } = keyed("openai", async () => { await gate; return listing("gpt-6.3-sol")(); }, () => new Response(OPENAI_OK));
+  const { lists, ask } = await keyed("openai", async () => { await gate; return listing("gpt-6.3-sol")(); }, () => new Response(OPENAI_OK));
   const both = Promise.all([ask(), ask()]);
   release();
   assert.deepEqual((await both).map((r) => r.started.model), ["gpt-6.3-sol", "gpt-6.3-sol"]);
   assert.equal(lists.length, 1);
-  const chosen = keyed("openai", listing("gpt-6.3-sol"), () => new Response(OPENAI_OK), { "ai.model.openai": "gpt-6.1-sol" });
+  const chosen = await keyed("openai", listing("gpt-6.3-sol"), () => new Response(OPENAI_OK), { "ai.model.openai": "gpt-6.1-sol" });
   assert.equal((await chosen.ask()).started.model, "gpt-6.1-sol");
   assert.deepEqual([chosen.lists.length, chosen.models], [0, ["gpt-6.1-sol"]]);
 });
 
 test("a newer pick the provider refuses is retried once with the built-in, and not picked again", async () => {
   const refuse = (model: string) => model === "gpt-6.3-sol" ? new Response(JSON.stringify({ error: { message: "Unsupported parameter: 'max_output_tokens'." } }), { status: 400 }) : new Response(OPENAI_OK);
-  const { models, ask, runner } = keyed("openai", listing("gpt-6.3-sol"), refuse);
+  const { models, ask, runner } = await keyed("openai", listing("gpt-6.3-sol"), refuse);
   const first = await ask();
   assert.equal(first.started.model, "gpt-6.3-sol", "start reports the pick; the retry happens after");
   assert.deepEqual(first.end, { id: first.end.id, type: "done", text: "ok", model: "gpt-6.2-sol" });
@@ -414,7 +416,7 @@ test("a newer pick the provider refuses is retried once with the built-in, and n
 
 test("a request both models refuse does not count against the newer pick", async () => {
   let refuse = true;
-  const { models, ask } = keyed("openai", listing("gpt-6.3-sol"), () => refuse ? new Response(JSON.stringify({ error: { message: "Input is too long." } }), { status: 400 }) : new Response(OPENAI_OK));
+  const { models, ask } = await keyed("openai", listing("gpt-6.3-sol"), () => refuse ? new Response(JSON.stringify({ error: { message: "Input is too long." } }), { status: 400 }) : new Response(OPENAI_OK));
   assert.equal((await ask()).end.type, "error");
   refuse = false;
   assert.equal((await ask()).started.model, "gpt-6.3-sol");
@@ -423,7 +425,7 @@ test("a request both models refuse does not count against the newer pick", async
 
 test("a newer pick that is down is answered by the built-in", async () => {
   for (const message of ["The model is unavailable.", "The model is overloaded."]) {
-    const { models, ask } = keyed("openai", listing("gpt-6.3-sol"), (model) => model === "gpt-6.3-sol" ? new Response(JSON.stringify({ error: { message } }), { status: 503 }) : new Response(OPENAI_OK));
+    const { models, ask } = await keyed("openai", listing("gpt-6.3-sol"), (model) => model === "gpt-6.3-sol" ? new Response(JSON.stringify({ error: { message } }), { status: 503 }) : new Response(OPENAI_OK));
     assert.equal((await ask()).end.type, "done", message);
     assert.deepEqual(models, ["gpt-6.3-sol", "gpt-6.2-sol"], message);
   }
@@ -431,7 +433,7 @@ test("a newer pick that is down is answered by the built-in", async () => {
 
 test("a tool turn refused on the newer pick is retried with the built-in", async () => {
   const tools = [{ name: "list_scenes", description: "List scenes", parameters: { type: "object", properties: {} } }];
-  const { models, ask } = keyed("anthropic", listing("claude-sonnet-5-6"), (model) => model === "claude-sonnet-5-6"
+  const { models, ask } = await keyed("anthropic", listing("claude-sonnet-5-6"), (model) => model === "claude-sonnet-5-6"
     ? new Response(JSON.stringify({ error: { message: "model not found" } }), { status: 404 })
     : new Response(JSON.stringify({ content: [{ type: "text", text: "Answer." }], stop_reason: "end_turn" })));
   const { end } = await ask({ tools });
@@ -445,7 +447,7 @@ test("a key, limit or mid-stream failure on the newer pick is not retried", asyn
     [() => new Response(`data: ${JSON.stringify({ type: "response.output_text.delta", delta: "Half" })}\n\ndata: ${JSON.stringify({ type: "response.failed", response: { error: { message: "Stopped." } } })}\n\n`), "failed"],
   ];
   for (const [answer, code] of cases) {
-    const { models, ask } = keyed("openai", listing("gpt-6.3-sol"), answer);
+    const { models, ask } = await keyed("openai", listing("gpt-6.3-sol"), answer);
     const { end } = await ask();
     assert.equal((end as { code: string }).code, code);
     assert.deepEqual(models, ["gpt-6.3-sol"], code);
@@ -453,7 +455,7 @@ test("a key, limit or mid-stream failure on the newer pick is not retried", asyn
 });
 
 test("done event names the fallback model that answered, and status carries the cached automatic pick", async () => {
-  const { runner, ask } = keyed(
+  const { runner, ask } = await keyed(
     "openai",
     listing("gpt-6.3-sol", "gpt-6.1-luna"),
     (model) => model === "gpt-6.3-sol"
@@ -468,7 +470,7 @@ test("done event names the fallback model that answered, and status carries the 
   const status = await runner.status();
   assert.deepEqual(status.providers.find((p) => p.provider === "openai")?.automatic, { fast: "gpt-6.1-luna", smart: "gpt-6.2-sol" });
   // Replacing the key clears the old key's cached pick immediately.
-  runner.setKey("openai", "other-account-key");
+  await runner.setKey("openai", "other-account-key");
   const afterReplace = await runner.status();
   assert.equal(afterReplace.providers.find((p) => p.provider === "openai")?.automatic, undefined);
 });
@@ -489,11 +491,11 @@ test("replacing an API key while the model list loads keeps the starting key and
     chatCalls.push({ auth, model: JSON.parse(String(init.body)).model });
     return new Response(OPENAI_OK);
   });
-  runner.setKey("openai", "key-old");
+  await runner.setKey("openai", "key-old");
   const sink = collect();
   const pending = runner.start("w", request({ id: "r-swap", tier: "smart" }), sink.emit);
   await enteredList;
-  runner.setKey("openai", "key-new");
+  await runner.setKey("openai", "key-new");
   releaseList();
   const started = await pending;
   await sink.finished;
@@ -518,12 +520,121 @@ test("runner notifies status listeners when a newer automatic pick is refused or
     },
     onStatusChange: () => { notifications++; },
   });
-  runner.setKey("openai", "test-key");
+  await runner.setKey("openai", "test-key");
   assert.equal(notifications, 1);
   const sink = collect();
   await runner.start("w", request({ id: "r-notify", tier: "smart" }), sink.emit);
   await sink.finished;
   assert.equal(notifications, 2);
-  runner.clearKey("openai");
+  await runner.clearKey("openai");
   assert.equal(notifications, 3);
+});
+
+test("a key sealed with a replaced keychain key is sealed again when read", async () => {
+  const file = join(folder(), "keys.json");
+  let generation = 1;
+  // Each seal records the key generation it used; data from an older generation opens but reports itself stale.
+  const rotating: Cipher = {
+    available: async () => true,
+    encrypt: async (text) => Buffer.from(`${generation}:${text}`),
+    decrypt: async (data) => { const [used, ...rest] = data.toString().split(":"); return { text: rest.join(":"), stale: Number(used) !== generation }; },
+  };
+  const keys = new KeyStore(file, rotating);
+  await keys.set("anthropic", "sk-ant-old-seal");
+  const sealed = () => Buffer.from(JSON.parse(readFileSync(file, "utf8")).anthropic, "base64").toString();
+  assert.equal(sealed(), "1:sk-ant-old-seal");
+  generation = 2;
+  assert.equal(await keys.get("anthropic"), "sk-ant-old-seal");
+  await keys.settled();
+  assert.equal(sealed(), "2:sk-ant-old-seal", "re-sealed with the current key");
+  assert.equal(await keys.get("anthropic"), "sk-ant-old-seal");
+});
+
+test("a saved key the keychain won't open says so, instead of saying no key is set", async () => {
+  for (const [name, broken] of [
+    ["decryption fails", { ...cipher, decrypt: async () => { throw new Error("Error while decrypting the ciphertext provided to safeStorage.decryptString."); } }],
+    ["storage is unavailable", { ...cipher, available: async () => false }],
+  ] as const) {
+    const file = join(folder(), "keys.json");
+    await new KeyStore(file, cipher).set("anthropic", "sk-ant-secret-789");
+    const sealed = JSON.parse(readFileSync(file, "utf8")).anthropic as string;
+    const keys = new KeyStore(file, broken as Cipher);
+    const { runner } = runnerWith({ "ai.provider": "anthropic" }, async () => new Response("{}"), keys);
+    await assert.rejects(runner.start("w", request(), () => undefined), (error: AiError) => {
+      assert.match(error.message, /Could not unlock the saved API key/, name);
+      assert.doesNotMatch(error.message, /No API key is set|sk-ant|decrypting/, name);
+      assert.ok(!error.message.includes(sealed), name);
+      return true;
+    });
+    const status = (await runner.status()).providers.find((p) => p.provider === "anthropic")!;
+    assert.equal(status.keySet, true, name);
+    assert.equal(status.ready, false, name);
+    assert.match(status.note ?? "", /Could not unlock the saved API key/, name);
+  }
+  // A provider with no saved key still says so.
+  const { runner } = runnerWith({ "ai.provider": "anthropic" }, async () => new Response("{}"));
+  await assert.rejects(runner.start("w", request(), () => undefined), /No API key is set/);
+});
+
+test("saves and clears of keys land in the order they were made, however long each encryption takes", async () => {
+  const file = join(folder(), "keys.json");
+  const gates: (() => void)[] = [];
+  // Each encryption waits until the test lets it finish, so the later call can finish first.
+  const slow: Cipher = { ...cipher, encrypt: (text) => new Promise((done) => gates.push(() => done(cipher.encrypt(text)))) };
+  const keys = new KeyStore(file, slow);
+  const older = keys.set("anthropic", "sk-ant-older");
+  const newer = keys.set("anthropic", "sk-ant-newer");
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  for (let i = 0; i < 10 && gates.length < 2; i++) await settle();
+  for (const open of gates.splice(0).reverse()) open();
+  for (let i = 0; i < 10 && gates.length < 1; i++) await settle();
+  gates.splice(0).forEach((open) => open());
+  await Promise.all([older, newer]);
+  assert.equal(await new KeyStore(file, cipher).get("anthropic"), "sk-ant-newer", "the newer save stands");
+
+  const saving = keys.set("openai", "sk-openai-deleted");
+  const clearing = keys.clear("openai");
+  for (let i = 0; i < 10 && gates.length < 1; i++) await settle();
+  gates.splice(0).forEach((open) => open());
+  await Promise.all([saving, clearing]);
+  assert.equal(keys.has("openai"), false, "a save that was still encrypting does not bring back a cleared key");
+});
+
+test("closing the key store waits for a save still encrypting and refuses later changes", async () => {
+  const file = join(folder(), "keys.json");
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  const keys = new KeyStore(file, { ...cipher, encrypt: async (text) => { await gate; return cipher.encrypt(text); } });
+  const saving = keys.set("anthropic", "sk-ant-saved-at-quit");
+  let closed = false;
+  const closing = keys.close().then(() => { closed = true; });
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(closed, false);
+  open(); await saving; await closing;
+  assert.equal(await new KeyStore(file, cipher).get("anthropic"), "sk-ant-saved-at-quit");
+  await assert.rejects(keys.set("openai", "sk-late"), /quitting/);
+  await assert.rejects(keys.clear("anthropic"), /quitting/);
+});
+
+test("a keychain check or encryption that throws is a plain can't-encrypt error for keys", async () => {
+  const throwing = new KeyStore(join(folder(), "keys.json"), { ...cipher, available: async () => { throw new Error("keychain unavailable"); } });
+  await assert.rejects(throwing.set("openai", "sk-x"), /can't encrypt/);
+  assert.equal(throwing.encryption, false);
+  const failing = new KeyStore(join(folder(), "keys.json"), { ...cipher, encrypt: async () => { throw new Error("errSecInteractionNotAllowed sk-x"); } });
+  await assert.rejects(failing.set("openai", "sk-x"), (error: Error) => /could not encrypt/i.test(error.message) && !error.message.includes("sk-x"));
+});
+
+test("a saved key entry that is empty, or opens to an empty key, is an unlock error too", async () => {
+  // Electron's decryptStringAsync answers an empty ciphertext with an empty string rather than an error.
+  const lenient: Cipher = { ...cipher, decrypt: async (data) => ({ text: data.length ? (await cipher.decrypt(data)).text : "", stale: false }) };
+  for (const [name, stored, opener] of [
+    ["empty entry", "", lenient],
+    ["empty after decryption", Buffer.from("x").toString("base64"), { ...cipher, decrypt: async () => ({ text: "", stale: false }) }],
+  ] as const) {
+    const file = join(folder(), "keys.json");
+    writeFileSync(file, JSON.stringify({ anthropic: stored }));
+    const keys = new KeyStore(file, opener as Cipher);
+    await assert.rejects(keys.get("anthropic"), /Could not unlock the saved API key/, name);
+    assert.equal(keys.locked("anthropic"), true, name);
+  }
 });

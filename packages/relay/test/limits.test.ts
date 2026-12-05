@@ -391,6 +391,74 @@ test("a writer whose update Yjs cannot read is closed with 4400", async () => {
   assert.equal(await closedWith(socket), 4400);
 });
 
+test("an update Yjs cannot read does not count toward maxDocBytes", async () => {
+  const limit = 64 * 1024;
+  const { relay, url } = await startRelay({ maxDocBytes: limit });
+  const { room, key } = relay.createRoom();
+  const syncUpdate = (update: Uint8Array) => {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, 0);
+    encoding.writeVarUint(encoder, 2);
+    encoding.writeVarUint8Array(encoder, update);
+    return encoding.toUint8Array(encoder);
+  };
+  const insert = (length: number) => {
+    const doc = new Y.Doc();
+    doc.getText("body").insert(0, "x".repeat(length));
+    return Y.encodeStateAsUpdate(doc);
+  };
+  // One large update, measured exactly, leaves the room about 4 KiB under the limit.
+  const fill = insert(limit - 4040 - 20);
+  assert.ok(limit - fill.length >= 4040 && limit - fill.length < 4096, `the fill is ${fill.length} bytes`);
+  const writer = await rawSocket(url, room, key);
+  writer.send(syncUpdate(fill));
+  assert.equal(await closedWith(writer, 300), 0);
+  // 4000 bytes Yjs cannot read: the relay closes the sender.
+  const garbage = await rawSocket(url, room, key);
+  garbage.send(syncUpdate(new Uint8Array(4000).fill(0xff)));
+  assert.equal(await closedWith(garbage), 4400);
+  // A small real edit still fits.
+  const next = await rawSocket(url, room, key);
+  next.send(syncUpdate(insert(30)));
+  assert.equal(await closedWith(next, 300), 0);
+  writer.close();
+  next.close();
+});
+
+test("an update Yjs applies in part before failing is counted as what the document kept", async () => {
+  const limit = 64 * 1024;
+  const { relay, url } = await startRelay({ maxDocBytes: limit });
+  const { room, key } = relay.createRoom();
+  const syncUpdate = (update: Uint8Array) => {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, 0);
+    encoding.writeVarUint(encoder, 2);
+    encoding.writeVarUint8Array(encoder, update);
+    return encoding.toUint8Array(encoder);
+  };
+  const insert = (length: number, letter = "x") => {
+    const doc = new Y.Doc();
+    doc.getText("body").insert(0, letter.repeat(length));
+    return Y.encodeStateAsUpdate(doc);
+  };
+  // Without its last byte, the delete set, Yjs keeps the text and then throws.
+  const kept = insert(3000);
+  const probe = new Y.Doc();
+  assert.throws(() => Y.applyUpdate(probe, kept.subarray(0, kept.length - 1)));
+  assert.equal(probe.getText("body").length, 3000, "Yjs kept the text of the update it rejected");
+  // Each is under a sixteenth of the limit, so nothing but the failure itself makes the relay measure. Sent over and
+  // over, they must run into the limit instead of filling the room without end.
+  const codes: number[] = [];
+  for (let i = 0; i < 40 && codes.at(-1) !== 4413; i++) {
+    const part = insert(3000);
+    const sender = await rawSocket(url, room, key);
+    sender.send(syncUpdate(part.subarray(0, part.length - 1)));
+    codes.push(await closedWith(sender));
+  }
+  assert.equal(codes.at(-1), 4413, `the relay refused once the room was full, after ${codes.length} senders`);
+  assert.ok(codes.length <= 24, `full after about 21 senders of 3 KB into 64 KB, not ${codes.length}`);
+});
+
 test("sockets that never join a room are capped at the HTTP server too", async () => {
   const { relay, url } = await startRelay({ maxConnections: 2 });
   const { room, key } = relay.createRoom();

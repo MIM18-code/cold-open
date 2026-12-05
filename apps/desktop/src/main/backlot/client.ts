@@ -3,7 +3,74 @@ import { basename, dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { realpath, mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import { openForRead } from "../safe-fs.ts";
-import type { ImportOptions } from "../../shared/channels/backlot.ts";
+import type { BacklotContract, BacklotProductionState, ImportOptions, ProductionReviewRow } from "../../shared/channels/backlot.ts";
+import { MAX_BACKLOT_PROJECT_BYTES } from "./limits.ts";
+/** What Cold Open says to a Backlot whose contract api it does not know (INTEROP.md 1). */
+export const NEWER_BACKLOT = "This Backlot is newer than Cold Open knows. Update Cold Open.";
+const isRecord = (value: unknown): value is Record<string, any> => !!value && typeof value === "object" && !Array.isArray(value);
+const versions = (value: unknown): Record<string, number> => isRecord(value) ? Object.fromEntries(Object.entries(value).filter(([, v]) => Number.isSafeInteger(v))) : {};
+/**
+ * The contract on /health (sent only with the bearer). Null means api 1: no contract, or an api below 2. Api 2 is read;
+ * any other api is refused with the update message.
+ */
+export function contractOf(health: unknown): BacklotContract | null {
+    const c = isRecord(health) ? health.contract : undefined;
+    if (c === undefined || c === null)
+        return null;
+    if (!isRecord(c) || !Number.isSafeInteger(c.api))
+        throw new Error("Backlot returned an unreadable response.");
+    if (c.api < 2)
+        return null;
+    if (c.api !== 2)
+        throw new Error(NEWER_BACKLOT);
+    if (typeof c.projectId !== "string" || !c.projectId || c.projectId.length > 200)
+        throw new Error("Backlot returned an unreadable response.");
+    return { api: 2, projectId: c.projectId, ...(Number.isSafeInteger(c.formatVersion) ? { formatVersion: c.formatVersion } : {}), accepts: { breakdownImport: versions(c.accepts?.breakdownImport) }, serves: versions(c.serves) };
+}
+/** Whether this Backlot serves GET /production-state version 1. */
+export const servesProductionState = (contract: BacklotContract | null | undefined) => (contract?.serves.productionState ?? 0) >= 1;
+/**
+ * GET /production-state version 1, checked, in the shape Cold Open's review reads. With expected, the reply must be for
+ * that project and at least the revision /health reported.
+ */
+export function readProductionStateV1(value: unknown, expected?: { projectId: string; revision: number }): { state: BacklotProductionState; revision: number } {
+    const unreadable = () => new Error("Backlot sent a schedule Cold Open cannot read.");
+    if (!isRecord(value) || value.contract !== "backlot.production-state/1" || typeof value.projectId !== "string" || !Number.isSafeInteger(value.revision) || !Array.isArray(value.scenes) || value.scenes.length > 10000)
+        throw unreadable();
+    if (expected && (value.projectId !== expected.projectId || value.revision < expected.revision))
+        throw new Error("Backlot sent the schedule of another project or an older revision.");
+    const seen = new Set<string>();
+    // Through Array.from, so a hole in the list is refused rather than skipped. Heading ids may repeat (split parts);
+    // scene ids may not, and an omitted scene is never scheduled, nor an unscheduled one on an issued day.
+    const scenes = Array.from(value.scenes as unknown[], (s) => {
+        if (!isRecord(s) || typeof s.sceneId !== "string" || seen.has(s.sceneId) || s.headingId !== undefined && typeof s.headingId !== "string" || typeof s.scheduled !== "boolean" || typeof s.issuedCallSheet !== "boolean"
+            || s.issuedCallSheet && !s.scheduled || s.omitted === true && s.scheduled)
+            throw unreadable();
+        seen.add(s.sceneId);
+        return { sceneId: s.sceneId, ...(s.headingId !== undefined ? { headingId: s.headingId as string } : {}), scheduled: s.scheduled, issuedCallSheet: s.issuedCallSheet };
+    });
+    return { state: { projectId: value.projectId, scenes }, revision: value.revision };
+}
+/**
+ * Backlot's productionReview rows from a plan, or undefined when the plan has none or they cannot be read. Backlot lists
+ * only scheduled scenes, and a row is on an issued day exactly when it names the issued scenes' numbers.
+ */
+export function productionReviewOf(value: unknown): ProductionReviewRow[] | undefined {
+    if (!Array.isArray(value) || value.length > 10000)
+        return undefined;
+    const strings = (list: unknown) => Array.isArray(list) && list.length <= 10000 && Array.from(list).every(v => typeof v === "string");
+    const rows: ProductionReviewRow[] = [];
+    for (const r of Array.from(value as unknown[])) {
+        if (!isRecord(r) || typeof r.sceneId !== "string" || typeof r.number !== "string" || typeof r.heading !== "string" || !strings(r.kinds) || r.scheduled !== true || typeof r.issuedCallSheet !== "boolean" || !strings(r.issuedNumbers) || r.issuedCallSheet !== (r.issuedNumbers.length > 0)
+            // One number the dialog can show for each issued scene the plan token covers.
+            || !strings(r.issuedBacklotSceneIds) || r.issuedBacklotSceneIds.length !== r.issuedNumbers.length || r.issuedNumbers.some((n: string) => !n.trim()))
+            return undefined;
+        rows.push({ sceneId: r.sceneId, number: r.number, heading: r.heading, kinds: [...r.kinds], scheduled: r.scheduled, issuedCallSheet: r.issuedCallSheet, issuedNumbers: [...r.issuedNumbers] });
+    }
+    return rows;
+}
+/** Cap on any one Backlot reply. check() reads single fields through /project?path=, so this does not limit project size. */
+const MAX_RESPONSE = 16000000;
 export async function readBounded(path: string, max: number): Promise<string> { const opened = await openForRead(path); if (!opened)
     throw new Error("Required local file is missing."); try {
     if (opened.info.size > max)
@@ -23,28 +90,47 @@ export function validateConnection(value: unknown, project: string): {
 export class BacklotClient {
     private readonly url: string;
     private readonly token: string;
+    private readonly pid: number | undefined;
     private readonly request: typeof fetch;
+    /** The contract the last check() saw: null for an api 1 Backlot, undefined before any check. */
+    private contract: BacklotContract | null | undefined;
+    /** With a pid, check() also requires /health to report that pid, as Backlot's own run-file reader does. */
     constructor(connection: {
         url: string;
         token: string;
+        pid?: number;
     }, request: typeof fetch = fetch) { if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(connection.url))
-        throw new Error("Backlot must be a loopback service."); this.url = connection.url; this.token = connection.token; this.request = request; }
-    async call(path: "/health" | "/project" | "/breakdown/import", body?: unknown): Promise<any> {
-        const response = await this.request(this.url + path, { method: body === undefined ? "GET" : "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" }, redirect: "error", signal: AbortSignal.timeout(120000), ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
-        if (Number(response.headers.get("content-length") ?? 0) > 8000000)
+        throw new Error("Backlot must be a loopback service."); this.url = connection.url; this.token = connection.token; this.pid = connection.pid; this.request = request; }
+    async call(path: "/health" | "/project" | "/production-state" | `/project?path=${string}` | "/breakdown/import", body?: unknown): Promise<any> {
+        let response: Response;
+        try {
+            response = await this.request(this.url + path, { method: body === undefined ? "GET" : "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" }, redirect: "error", signal: AbortSignal.timeout(120000), ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+        }
+        catch {
+            // Backlot quit, or stopped answering, between the pick and this request.
+            throw new Error("Backlot is not answering. Open this project in Backlot again.");
+        }
+        if (Number(response.headers.get("content-length") ?? 0) > MAX_RESPONSE)
             throw new Error("Backlot response is too large.");
         const reader = response.body?.getReader();
         if (!reader)
-            throw new Error("Backlot returned no response.");
+            throw new Error(response.ok ? "Backlot returned no response." : `Backlot refused the request (${response.status}).`);
         const chunks: Uint8Array[] = [];
         let length = 0;
         try {
             while (true) {
-                const { done, value } = await reader.read();
-                if (done)
+                let done: boolean, value: Uint8Array | undefined;
+                try {
+                    ({ done, value } = await reader.read());
+                }
+                catch {
+                    // Backlot sent its headers and then went away.
+                    throw new Error("Backlot stopped answering before it finished. Open this project in Backlot again.");
+                }
+                if (done || !value)
                     break;
                 length += value.length;
-                if (length > 8000000) {
+                if (length > MAX_RESPONSE) {
                     await reader.cancel();
                     throw new Error("Backlot response is too large.");
                 }
@@ -60,28 +146,55 @@ export class BacklotClient {
             bytes.set(chunk, at);
             at += chunk.length;
         }
-        const value = JSON.parse(new TextDecoder().decode(bytes));
+        let value: any;
+        try {
+            value = JSON.parse(new TextDecoder().decode(bytes));
+        }
+        catch {
+            if (!response.ok)
+                throw new Error(`Backlot refused the request (${response.status}).`);
+            throw new Error("Backlot returned an unreadable response.");
+        }
         if (!response.ok)
-            throw new Error(typeof value.message === "string" ? value.message.slice(0, 1000) : `Backlot refused the request (${response.status}).`);
+            throw new Error(typeof value?.message === "string" ? value.message.slice(0, 1000) : `Backlot refused the request (${response.status}).`);
         return value;
     }
+    /**
+     * The open project's title and revision, after checking the service is the one for this project and file. With a
+     * contract (api 2) the project id comes from it and the format is not pinned; an api 1 Backlot is checked as before.
+     */
     async check(project: string, id: string): Promise<{
         title: string;
         revision: number;
-    }> { const health = await this.call("/health"); if (health.project !== project || health.diverged || health.refused)
-        throw new Error("Backlot’s project changed or is refusing writes. Review it in Backlot first."); const p = await this.call("/project"); if (p.id !== id || p.formatVersion !== 14 || !Number.isSafeInteger(p.revision) || typeof p.meta?.title !== "string")
-        throw new Error("This Backlot project/version is not supported by the reviewed bridge."); return { title: p.meta.title, revision: p.revision }; }
+        contract: BacklotContract | null;
+    }> { const health = await this.call("/health"); if (!health || typeof health !== "object")
+        throw new Error("Backlot returned an unreadable response."); if (this.pid !== undefined && health.pid !== this.pid)
+        throw new Error("Open this project in Backlot first."); if (health.project !== project || health.diverged || health.refused)
+        throw new Error("Backlot’s project changed or is refusing writes. Review it in Backlot first."); const contract = contractOf(health); const field = (path: string) => this.call(`/project?path=${encodeURIComponent(path)}`); if (contract) {
+        const title = await field("/meta/title");
+        if (contract.projectId !== id || !Number.isSafeInteger(health.revision) || typeof title !== "string")
+            throw new Error("This Backlot project/version is not supported by the reviewed bridge.");
+        this.contract = contract;
+        return { title, revision: health.revision, contract };
+    } const p = { id: await field("/id"), formatVersion: await field("/formatVersion"), revision: await field("/revision"), title: await field("/meta/title") }; if (p.id !== id || p.formatVersion !== 14 || !Number.isSafeInteger(p.revision) || typeof p.title !== "string")
+        throw new Error("This Backlot project/version is not supported by the reviewed bridge."); this.contract = null; return { title: p.title, revision: p.revision, contract: null }; }
+    /** Which scenes are scheduled or on a day with an issued call sheet, from GET /production-state. */
+    async productionState(expected: { projectId: string; revision: number }): Promise<{ state: BacklotProductionState; revision: number }> { return readProductionStateV1(await this.call("/production-state"), expected); }
     async plan(path: string, options: ImportOptions, token?: string, productionChanges?: unknown): Promise<any> { const value = await this.call("/breakdown/import", { fdxPath: path, ...(productionChanges ? { productionChanges } : {}), mode: "merge", plan: !token, ...(token ? { planToken: token } : {}), ...options, actor: { kind: "user", name: "Cold Open reviewed handoff" } }); if (!value?.plan || typeof value.planToken !== "string" || !Number.isSafeInteger(value.revision) || !Array.isArray(value.plan.unresolved))
-        throw new Error("Backlot returned an unsupported import plan."); return value; }
+        throw new Error("Backlot returned an unsupported import plan."); // A Backlot that says it accepts the change list reviews it in every plan; one that does not has ignored it.
+    if (productionChanges && (this.contract?.accepts.breakdownImport?.productionChanges ?? 0) >= 1 && !Array.isArray(value.productionReview))
+        throw new Error("Backlot did not check the changed scenes against its schedule. Preview again."); // A review the dialog cannot show must not stand behind an applicable plan.
+    if (value.productionReview !== undefined && !productionReviewOf(value.productionReview))
+        throw new Error("Backlot sent a schedule review Cold Open cannot read. Preview again."); return value; }
 }
-export function validateOptions(input: unknown): ImportOptions { const o = input as any; if (!o || !["add", "sync", "none"].includes(o.castMode) || typeof o.revisionLabel !== "string" || o.revisionLabel.length > 120 || !Array.isArray(o.omitSceneIds) || o.omitSceneIds.length > 5000 || o.omitSceneIds.some((v: unknown) => typeof v !== "string" || v.length > 200) || !Array.isArray(o.sceneDecisions) || o.sceneDecisions.length > 5000)
+export function validateOptions(input: unknown): ImportOptions { const o = input as any; if (!o || !["add", "sync", "none"].includes(o.castMode) || typeof o.revisionLabel !== "string" || !o.revisionLabel.trim() || o.revisionLabel.length > 120 || !Array.isArray(o.omitSceneIds) || o.omitSceneIds.length > 5000 || o.omitSceneIds.some((v: unknown) => typeof v !== "string" || v.length > 200) || !Array.isArray(o.sceneDecisions) || o.sceneDecisions.length > 5000)
     throw new Error("Invalid import options."); const seen = new Set<string>(), matches = new Set<string>(); for (const d of o.sceneDecisions) {
     if (!d || typeof d.incomingNumber !== "string" || d.incomingNumber.length > 100 || seen.has(d.incomingNumber) || !["new", "match"].includes(d.action) || d.action === "match" && (typeof d.sceneId !== "string" || d.sceneId.length > 200 || matches.has(d.sceneId)))
         throw new Error("Each draft scene and existing match may be chosen only once.");
     seen.add(d.incomingNumber);
     if (d.action === "match")
         matches.add(d.sceneId);
-} return { castMode: o.castMode, revisionLabel: o.revisionLabel, omitSceneIds: [...new Set(o.omitSceneIds)] as string[], sceneDecisions: o.sceneDecisions.map((d: any) => ({ incomingNumber: d.incomingNumber, action: d.action, ...(d.action === "match" ? { sceneId: d.sceneId } : {}) })) }; }
+} return { castMode: o.castMode, revisionLabel: o.revisionLabel.trim(), omitSceneIds: [...new Set(o.omitSceneIds)] as string[], sceneDecisions: o.sceneDecisions.map((d: any) => ({ incomingNumber: d.incomingNumber, action: d.action, ...(d.action === "match" ? { sceneId: d.sceneId } : {}) })) }; }
 /** Immutable source copies stay beside the project so Backlot sourcePath remains portable. Never pruned silently. */
 export async function stageDraft(project: string, xml: string): Promise<string> {
     if (typeof xml !== "string" || Buffer.byteLength(xml) > 8000000 || !/<FinalDraft[\s>]/.test(xml) || /<!DOCTYPE|<!ENTITY/i.test(xml))
@@ -113,22 +226,79 @@ export async function stageDraft(project: string, xml: string): Promise<string> 
     await writeFile(path, xml, { flag: "wx", mode: 0o600 });
     return path;
 }
-export async function connectProject(path: string): Promise<{
-    client: BacklotClient;
-    project: string;
-    id: string;
-    title: string;
-}> {
-    const project = await realpath(path), raw = JSON.parse(await readBounded(project, 16000000));
-    if (raw.formatVersion !== 14 || typeof raw.id !== "string")
-        throw new Error("Choose a current Backlot project JSON file.");
+/** A project's run record, checked, with its process alive. */
+export async function runRecord(project: string): Promise<ReturnType<typeof validateConnection>> {
     const connection = validateConnection(JSON.parse(await readBounded(runFileFor(project), 10000)), project);
+    // The run file is in this user's home and Backlot runs as this user, so EPERM is a stale record too.
     try {
         process.kill(connection.pid, 0);
     }
     catch {
         throw new Error("Open this project in Backlot first.");
     }
-    const client = new BacklotClient(connection), info = await client.check(project, raw.id);
-    return { client, project, id: raw.id, title: info.title };
+    return connection;
+}
+/** The project id and format from project.json, for an api 1 Backlot only. */
+async function legacyProjectId(project: string): Promise<string> {
+    const raw = JSON.parse(await readBounded(project, MAX_BACKLOT_PROJECT_BYTES));
+    if (raw.formatVersion !== 14 || typeof raw.id !== "string")
+        throw new Error("Choose a current Backlot project JSON file.");
+    return raw.id;
+}
+export async function connectProject(path: string): Promise<{
+    client: BacklotClient;
+    project: string;
+    id: string;
+    title: string;
+    contract: BacklotContract | null;
+}> {
+    const project = await realpath(path);
+    let connection: ReturnType<typeof validateConnection>;
+    try {
+        connection = await runRecord(project);
+    }
+    catch (error) {
+        // Without a run file a file that is not a project still gets the message that says so.
+        if (!(error instanceof Error && error.message === "Open this project in Backlot first."))
+            await legacyProjectId(project);
+        throw error;
+    }
+    // A Backlot with a contract names its project; only an api 1 Backlot needs project.json read.
+    // The first /health must be this project's service before its contract counts (check() repeats this).
+    const client = new BacklotClient(connection), health = await client.call("/health");
+    if (!isRecord(health) || health.pid !== connection.pid)
+        throw new Error("Open this project in Backlot first.");
+    if (health.project !== project || health.diverged || health.refused)
+        throw new Error("Backlot’s project changed or is refusing writes. Review it in Backlot first.");
+    const contract = contractOf(health);
+    const id = contract ? contract.projectId : await legacyProjectId(project), info = await client.check(project, id);
+    return { client, project, id, title: info.title, contract: info.contract };
+}
+/**
+ * The running Backlot service for a project, found as a handoff finds it (run file, live pid, /health naming this
+ * project and pid) without reading the project file. Null only when there is no run record or its process is gone; a
+ * live process whose /health fails or does not match throws "not answering", since Backlot has not closed.
+ */
+export async function runningService(path: string): Promise<{
+    client: BacklotClient;
+    contract: BacklotContract | null;
+    title: string | null;
+    revision: number;
+} | null> {
+    let project: string, connection: ReturnType<typeof validateConnection>;
+    try {
+        project = await realpath(path);
+        connection = await runRecord(project);
+    }
+    catch {
+        return null;
+    }
+    const client = new BacklotClient(connection), health = await client.call("/health");
+    if (!isRecord(health) || health.pid !== connection.pid || health.project !== project)
+        throw new Error("Backlot is not answering. Open this project in Backlot again.");
+    const contract = contractOf(health);
+    // The schedule must be at least as new as this revision, so a contract Backlot has to report one.
+    if (contract && !Number.isSafeInteger(health.revision))
+        throw new Error("Backlot returned an unreadable response.");
+    return { client, contract, title: typeof health.title === "string" ? health.title.slice(0, 200) : null, revision: Number.isSafeInteger(health.revision) ? health.revision : 0 };
 }

@@ -499,7 +499,8 @@ export function register(ctx: ServiceContext,
         if (!session) throw new Error("Start pairing first.");
         if (kind !== "browser" && kind !== "remote") throw new Error("Invalid pairing link type.");
         if (kind === "browser" && !session.url) throw new Error("This pairing has no Safari link.");
-        clipboard.writeText(kind === "remote" ? session.pairing : session.url);
+        // A Promise since Electron 44: the copy has finished, or failed, when the IPC answers.
+        await clipboard.writeText(kind === "remote" ? session.pairing : session.url);
     });
     ctx.handle("phone:choose-folder", async event => {
         const window = ctx.windowOf(event.sender);

@@ -34,7 +34,7 @@ export function validateSnapshot(value: unknown): PhoneSnapshot {
     if (s.production && !isPhoneProduction(s.production)) throw new Error("Invalid production changes.");
     if (s.paragraphs && (!Array.isArray(s.paragraphs) || s.paragraphs.length > 50000
         || s.paragraphs.some(p => !p || typeof p.id !== "string" || !isElementType(p.type) || !Array.isArray(p.runs)
-            || p.runs.some(r => typeof r.text !== "string")))) throw new Error("Invalid phone script.");
+            || p.runs.some(r => !r || typeof r.text !== "string")))) throw new Error("Invalid phone script.");
     return { title: s.title, revision: s.revision, cues, ...(s.production ? { production: s.production } : {}),
         ...(s.paragraphs ? { paragraphs: s.paragraphs } : {}) };
 }
@@ -203,8 +203,21 @@ export class PhoneServer {
     private limited(remote: string): boolean {
         const now = Date.now(), previous = this.rates.get(remote), rate = previous && now - previous.at < 1000 ? previous : { at: now, count: 0 };
         rate.count++;
-        if (this.rates.size >= 64 && !this.rates.has(remote))
-            this.rates.clear();
+        if (this.rates.size >= 64 && !this.rates.has(remote)) {
+            // Make room without forgetting an address that is still being throttled.
+            for (const [key, r] of this.rates)
+                if (now - r.at >= 1000) this.rates.delete(key);
+            if (this.rates.size >= 64) {
+                // Prefer an address under the limit. If every one is throttled, drop the throttle that ends
+                // soonest: a new address is never refused for a full table, and the evicted flooder only
+                // loses what is left of its own one-second window.
+                let victim = [...this.rates].find(([, r]) => r.count <= 20)?.[0];
+                if (victim === undefined)
+                    for (const [key, r] of this.rates)
+                        if (victim === undefined || r.at < this.rates.get(victim)!.at) victim = key;
+                this.rates.delete(victim!);
+            }
+        }
         this.rates.set(remote, rate);
         return rate.count > 20;
     }

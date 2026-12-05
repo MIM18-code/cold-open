@@ -10,7 +10,7 @@ import { readBacklot } from "./backlot.ts";
 import { localAiSetup } from "./local-setup.ts";
 import type { LocalAiSetup } from "../../shared/channels/ai.ts";
 import type { DirectProvider } from "./chatgpt-direct.ts";
-import { isKeyedProvider, type KeyStore } from "./keys.ts";
+import { isKeyedProvider, KeyUnlockError, type KeyStore } from "./keys.ts";
 import {
   AiError, DEFAULT_MODELS, type FetchLike, type HttpProvider, listModels, newestModel, pickOllamaModel, streamChat, toolChat,
 } from "./providers.ts";
@@ -153,7 +153,8 @@ export class AiRunner {
   }
 
   /** The newest model in the tier's line that the key lists, else the built-in. Without a key, the built-in. */
-  private async automatic(provider: KeyedProvider, tier: AiTier, signal: AbortSignal, apiKey = this.deps.keys.get(provider)): Promise<string> {
+  private async automatic(provider: KeyedProvider, tier: AiTier, signal: AbortSignal, apiKey?: string): Promise<string> {
+    apiKey ??= await this.openKey(provider);
     if (!apiKey) return DEFAULT_MODELS[provider][tier];
     return this.pick(provider, tier, await this.listed(provider, apiKey, signal));
   }
@@ -169,7 +170,7 @@ export class AiRunner {
       return model;
     }
     if (chosen) return chosen;
-    if (provider !== "ollama") return this.automatic(provider, tier, signal, apiKey ?? this.deps.keys.get(provider));
+    if (provider !== "ollama") return this.automatic(provider, tier, signal, apiKey);
     const picked = pickOllamaModel(await this.installedOllama(signal));
     if (!picked) throw new AiError("not-configured", "Ollama has no models installed. Choose Tools > Set up AI… to download one, or choose another provider.");
     return picked;
@@ -180,9 +181,19 @@ export class AiRunner {
     return this.deps.chatgpt;
   }
 
-  private keyFor(provider: ProviderId): string | undefined {
+  /** The saved key, undefined when none is saved. A key that won't open becomes the error the writer sees. */
+  private async openKey(provider: KeyedProvider): Promise<string | undefined> {
+    try {
+      return await this.deps.keys.get(provider);
+    } catch (error) {
+      if (error instanceof KeyUnlockError) throw new AiError("not-configured", error.message);
+      throw error;
+    }
+  }
+
+  private async keyFor(provider: ProviderId): Promise<string | undefined> {
     if (!isKeyedProvider(provider)) return undefined;
-    const key = this.deps.keys.get(provider);
+    const key = await this.openKey(provider);
     if (!key) throw new AiError("not-configured", `No API key is set for ${PROVIDER_LABELS[provider]}. Add one in Settings > AI.`);
     return key;
   }
@@ -208,7 +219,7 @@ export class AiRunner {
     try {
       const tier = request.tier === "smart" ? "smart" : "fast";
       // Read the key once so a key replaced while the model list loads cannot pair one key's pick with the other key.
-      const apiKey = this.keyFor(provider);
+      const apiKey = await this.keyFor(provider);
       const builtin = isKeyedProvider(provider) && !this.chosenModel(provider) ? DEFAULT_MODELS[provider][tier] : undefined;
       const model = await this.model(provider, tier, controller.signal, apiKey);
       let system = request.system;
@@ -325,7 +336,7 @@ export class AiRunner {
 
   async status(): Promise<AiStatus> {
     const selected = this.provider();
-    const chatgpt: ChatgptStatus = this.deps.chatgpt?.status()
+    const chatgpt: ChatgptStatus = await this.deps.chatgpt?.status()
       ?? { available: false, signedIn: false, pending: false, note: CHATGPT_OFF };
     // Only the local model's own requests wait for the probe; a cloud request reads the last answer.
     const local = selected === "ollama" ? await this.localReadiness() : this.localReadiness(true);
@@ -333,6 +344,7 @@ export class AiRunner {
       if (provider === "chatgpt") return { provider, ready: chatgpt.signedIn && !!chatgpt.planUsageGranted && !chatgpt.paused, note: chatgpt.note };
       if (provider === "ollama") return { provider, ready: local ? local.running && local.model : true };
       const keySet = this.deps.keys.has(provider);
+      if (keySet && this.deps.keys.locked(provider)) return { provider, ready: false, keySet, note: new KeyUnlockError().message };
       const automatic = keySet ? this.cachedAutomatic(provider) : undefined;
       return { provider, ready: keySet, keySet, ...(automatic ? { automatic } : {}), ...(keySet ? {} : { note: "Add an API key." }) };
     });
@@ -347,11 +359,11 @@ export class AiRunner {
         const entries = await this.direct().models(controller.signal);
         return { models: entries.map((model) => model.id), entries };
       }
-      const apiKey = this.keyFor(provider);
+      const apiKey = await this.keyFor(provider);
       const listed = await listModels(provider, { ollamaEndpoint: this.endpoint(), ...(apiKey ? { apiKey } : {}) }, this.deps.fetch, controller.signal);
       const names = listed.map((m) => m.id);
       if (isKeyedProvider(provider) && apiKey) {
-        const current = this.deps.keys.get(provider);
+        const current = await this.openKey(provider);
         if (current && digest(current) === digest(apiKey)) this.remember(provider, digest(apiKey), names);
         return { models: names, automatic: { fast: this.pick(provider, "fast", names), smart: this.pick(provider, "smart", names) } };
       }
@@ -382,16 +394,16 @@ export class AiRunner {
     }
   }
 
-  setKey(provider: string, key: string): void {
+  async setKey(provider: string, key: string): Promise<void> {
     if (!isKeyedProvider(provider)) throw new Error("That provider does not use a key.");
-    this.deps.keys.set(provider, key);
+    await this.deps.keys.set(provider, key);
     this.lists.delete(provider);
     this.deps.onStatusChange?.();
   }
 
-  clearKey(provider: string): void {
+  async clearKey(provider: string): Promise<void> {
     if (!isKeyedProvider(provider)) throw new Error("That provider does not use a key.");
-    this.deps.keys.clear(provider);
+    await this.deps.keys.clear(provider);
     this.lists.delete(provider);
     this.deps.onStatusChange?.();
   }

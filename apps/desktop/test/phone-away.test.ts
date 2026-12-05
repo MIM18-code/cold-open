@@ -4,7 +4,8 @@ import test from "node:test";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, readFile, writeFile, symlink, link, rm, rename, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
+import os, { tmpdir } from "node:os";
+import { syncBuiltinESMExports } from "node:module";
 import { PhoneDevices, matchesToken } from "../src/main/phone/devices.ts";
 import { PhoneFolder, FolderGuard, validateFolderItem } from "../src/main/phone/folder.ts";
 import { PhoneInboxStore } from "../src/main/phone/inbox.ts";
@@ -263,5 +264,18 @@ test("a Tailscale this app may not run is reported as refused, and another VPN's
   assert.deepEqual(await tailscaleCheck(never, none, async () => []),
     { installed: false, running: false, magicDns: false, https: false });
   // No Tailscale on this Mac: an address in Tailscale's range belongs to something else, so nothing is offered.
-  assert.equal(await tailscaleNetwork(never, none, async () => []), null);
+  assert.equal(await tailscaleNetwork(never, none), null);
+});
+
+test("a Tailscale this app may not run is not offered as a pairing address", async () => {
+  const none = async () => null;
+  const never = async () => { throw new Error("must not run"); };
+  const real = os.networkInterfaces;
+  os.networkInterfaces = () => ({ utun4: [{ family: "IPv4", address: "100.101.102.103", netmask: "255.255.255.255",
+    mac: "00:00:00:00:00:00", internal: false, cidr: "100.101.102.103/32" }] });
+  syncBuiltinESMExports();
+  try {
+    // tailscaleTls needs a CLI and MagicDNS name this app may run, so an address without them can never pair.
+    assert.equal(await tailscaleNetwork(never, none), null);
+  } finally { os.networkInterfaces = real; syncBuiltinESMExports(); }
 });

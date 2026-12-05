@@ -163,7 +163,7 @@ test("a cloud provider's status doesn't wait for the local probe, and probes are
   const settings: Record<string, string> = { "ai.provider": "anthropic" };
   const runner = new AiRunner({
     setting: (key: string) => settings[key] as any,
-    keys: { has: () => true, encryption: true } as any,
+    keys: { has: () => true, locked: () => false, encryption: true } as any,
     fetch: (async () => { probes++; await stalled; return Response.json({ models: [{ name: "qwen3.5:4b" }] }); }) as any,
   } as any);
   const started = Date.now();

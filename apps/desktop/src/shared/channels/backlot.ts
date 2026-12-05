@@ -40,12 +40,50 @@ export interface BacklotPlan {
     addedElements: number;
     removedElements: number;
     unresolved: UnresolvedScene[];
+    /** Backlot's own check of the changed scenes against its board, when this Backlot makes one. */
+    productionReview?: ProductionReviewRow[];
+}
+
+/** A changed scene that Backlot found scheduled or on a day with an issued call sheet (INTEROP.md 4.3). */
+export interface ProductionReviewRow {
+    sceneId: string;
+    number: string;
+    heading: string;
+    kinds: string[];
+    scheduled: boolean;
+    issuedCallSheet: boolean;
+    /** The numbers of the matched scenes on a day with an issued call sheet; a split part goes by its own number. */
+    issuedNumbers: string[];
+}
+
+/** What a Backlot says it accepts and serves, from /health with the bearer (INTEROP.md 1). Only api 2 is read. */
+export interface BacklotContract {
+    api: 2;
+    projectId: string;
+    formatVersion?: number;
+    accepts: { breakdownImport?: { planToken?: number; productionChanges?: number } };
+    serves: { productionState?: number; projectPath?: number };
+}
+
+/** GET /production-state version 1, as Backlot sends it. */
+export interface BacklotProductionStateV1 {
+    contract: "backlot.production-state/1";
+    projectId: string;
+    revision: number;
+    computedAt?: string;
+    scenes: { sceneId: string; headingId?: string; number?: string; omitted?: boolean; scheduled: boolean; issuedCallSheet: boolean }[];
 }
 
 export interface BacklotProductionState {
     projectId: string;
     scenes: { sceneId: string; headingId?: string; scheduled: boolean; issuedCallSheet: boolean }[];
 }
+
+/** The backlot:production-state reply: where the flags came from, or why there are none. */
+export type ProductionStateResult =
+    | { source: "service"; state: BacklotProductionState; revision: number }
+    | { source: "file"; state: BacklotProductionState; /** Backlot is closed; the file was read in a format this Cold Open knows. */ closed?: true }
+    | { source: "none"; reason: "not-chosen" | "not-running" | "newer-backlot" | "error"; message: string };
 
 export function reviewForChange(state: BacklotProductionState | null, change: ProductionChange, sceneDecisions: SceneDecision[] = []): NonNullable<ProductionChange["review"]> {
     const headings = [change.before?.headingId, change.after?.headingId].filter((id): id is string => !!id);

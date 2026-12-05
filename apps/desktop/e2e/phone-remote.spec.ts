@@ -14,7 +14,8 @@ test("pair the iPhone reader, follow typing and review an anchored suggestion", 
   try {
     await electronApp.evaluate(({ dialog, ipcMain, clipboard }) => {
       // Exercise the real review flow without starting a model or changing the system clipboard.
-      clipboard.writeText = value => { (globalThis as any).__copiedCode = value; };
+      // A slow write, so the IPC call answering before the copy finished (a writeText that is not awaited) shows below.
+      clipboard.writeText = value => new Promise<void>(done => setTimeout(() => { (globalThis as any).__copiedCode = value; done(); }, 300));
       ipcMain.removeHandler("dictation:format");
       ipcMain.handle("dictation:format", (_event, request) => ({
         elements: [{ type: "dialogue", text: request.text.toUpperCase(), uncertainty: "" }],
@@ -34,6 +35,7 @@ test("pair the iPhone reader, follow typing and review an anchored suggestion", 
     await expect(page.locator("figure svg")).toHaveCount(1);
     const payload = await page.evaluate(async () => (await (window as any).desktop.invoke("phone:status")).pairing);
     await page.getByRole("button", { name: "Copy app pairing code" }).click();
+    await expect(page.getByText("App pairing code copied.")).toBeVisible();
     expect(await electronApp.evaluate((_, expected) =>
       (globalThis as any).__copiedCode === expected, payload)).toBe(true);
     const pair = decodePairing(payload, nodeLinkCrypto);

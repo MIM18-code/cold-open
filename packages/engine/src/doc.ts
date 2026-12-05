@@ -376,7 +376,8 @@ export class ScreenplayDoc {
       const delta: { insert: string; attributes: Attributes }[] = [];
       for (const paragraph of script.paragraphs) {
         delta.push({ insert: "\n", attributes: paragraphAttributes(paragraph) });
-        for (const run of normalizeRuns(paragraph.runs)) delta.push(...textInserts(run.text, runAttributes(run)));
+        // One at a time: spreading a run's inserts as arguments overflowed the stack past about 125,000 soft returns.
+        for (const run of normalizeRuns(paragraph.runs)) for (const insert of textInserts(run.text, runAttributes(run))) delta.push(insert);
       }
       this.body.applyDelta(delta);
       captureScriptNotes(this);

@@ -1,6 +1,6 @@
 # Desktop app architecture
 
-The app is `apps/desktop`: Electron 44, React 19 and Vite 8, on the shared engine in `packages/engine`.
+The app is `apps/desktop`: Electron 45, React 19 and Vite 8, on the shared engine in `packages/engine`.
 
 ```bash
 npm install                      # at the repo root (npm workspaces)

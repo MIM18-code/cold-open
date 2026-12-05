@@ -212,7 +212,11 @@ export function fdxPositions(paragraphs: readonly Paragraph[]): Map<string, numb
   return positions;
 }
 
-/** The paragraph and offset (into its text, notes included) at a Final Draft character position, or undefined past the end of the script. */
+/**
+ * The paragraph and offset (into its text, notes included) at a Final Draft character position, or undefined past the
+ * end of the script. It walks from the start and stops at the paragraph; for many positions in one script, build a
+ * fdxPositionLookup once instead.
+ */
 export function fdxPositionAt(paragraphs: readonly Paragraph[], position: number): { paragraphId: string; offset: number } | undefined {
   let at = 0;
   for (const paragraph of paragraphs) {
@@ -225,12 +229,49 @@ export function fdxPositionAt(paragraphs: readonly Paragraph[], position: number
 }
 
 /**
+ * fdxPositionAt for many positions in the same paragraphs: it indexes them once, at the first lookup, then finds each
+ * position by binary search. The paragraphs must not change once the first position has been looked up.
+ */
+export function fdxPositionLookup(paragraphs: readonly Paragraph[]): (position: number) => { paragraphId: string; offset: number } | undefined {
+  const printing: Paragraph[] = [], starts: number[] = [], ends: number[] = [];
+  let indexed = false;
+  // The first paragraph whose end is at or after the position (ends only increase).
+  return (position) => {
+    // Indexed at the first lookup, so a caller with nothing to place pays nothing.
+    if (!indexed) {
+      indexed = true;
+      let at = 0;
+      for (const paragraph of paragraphs) {
+        if (NON_PRINTING.has(paragraph.type)) continue;
+        const length = fdxLength(paragraph);
+        printing.push(paragraph);
+        starts.push(at);
+        ends.push(at + length);
+        at += length + 1;
+      }
+    }
+    let low = 0, high = ends.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (position <= ends[middle]!) high = middle;
+      else low = middle + 1;
+    }
+    const paragraph = printing[low];
+    if (!paragraph) return undefined;
+    return { paragraphId: paragraph.id, offset: modelOffset(paragraph, Math.max(0, position - starts[low]!)) };
+  };
+}
+
+/**
  * Move Final Draft's deletion marks (DeletedTextLocation, a global Offset) into the paragraphs they fall in, with
  * an offset from the paragraph's start, where the app keeps its own marks: they follow their paragraph's text
  * through edits, and writeFdx counts them back out. A DeletedText element this cannot represent exactly (marks out
  * of order, past the end of the script, or with other attributes) is left as it is.
  */
 function anchorDeletions(script: Script): void {
+  const nodes = [...script.fdx!.before, ...script.fdx!.after].filter((n) => n.name === "DeletedText");
+  if (!nodes.length) return;
+  const positionAt = fdxPositionLookup(script.paragraphs);
   const placed = (node: XmlNode) => {
     const marks: { at: { paragraphId: string; offset: number }; revision: string }[] = [];
     let previous = -1;
@@ -239,17 +280,17 @@ function anchorDeletions(script: Script): void {
       const offset = Number(attr(child, "Offset"));
       const revision = attr(child, "RevisionID");
       const plain = child.name === DELETION_NODE && !child.children.length && child.attrs.length === 2 && revision !== undefined;
-      const at = plain && Number.isInteger(offset) && offset >= previous ? fdxPositionAt(script.paragraphs, offset) : undefined;
+      const at = plain && Number.isInteger(offset) && offset >= previous ? positionAt(offset) : undefined;
       if (!at) return null;
       previous = offset;
       marks.push({ at, revision: revision! });
     }
     return marks;
   };
-  for (const node of [...script.fdx!.before, ...script.fdx!.after].filter((n) => n.name === "DeletedText")) {
+  const byId = new Map(script.paragraphs.map((paragraph) => [paragraph.id, paragraph]));
+  for (const node of nodes) {
     const marks = placed(node);
     if (!marks) continue;
-    const byId = new Map(script.paragraphs.map((paragraph) => [paragraph.id, paragraph]));
     for (const { at, revision } of marks) {
       const paragraph = byId.get(at.paragraphId)!;
       const fdx = (paragraph.fdx ??= {});
@@ -261,10 +302,13 @@ function anchorDeletions(script: Script): void {
 
 /** Tie each LockedPage to the paragraph its Position falls in, so the lock follows the text through edits. */
 function annotateLocks(script: Script): void {
-  for (const locked of [...script.fdx!.before, ...script.fdx!.after].filter((node) => node.name === "LockedPages")) {
+  const nodes = [...script.fdx!.before, ...script.fdx!.after].filter((node) => node.name === "LockedPages");
+  if (!nodes.length) return;
+  const positionAt = fdxPositionLookup(script.paragraphs);
+  for (const locked of nodes) {
     for (const page of elementsOf(locked, "LockedPage")) {
       const position = Number.parseInt(attr(page, "Position") ?? "", 10);
-      const at = Number.isFinite(position) ? fdxPositionAt(script.paragraphs, position) : undefined;
+      const at = Number.isFinite(position) ? positionAt(position) : undefined;
       if (!at) continue;
       page.attrs = [...page.attrs, [LOCK_PARAGRAPH_ATTR, at.paragraphId], [LOCK_OFFSET_ATTR, String(at.offset)]];
     }

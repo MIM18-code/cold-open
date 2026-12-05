@@ -84,7 +84,8 @@ function readMarked(text: string): Run[] {
   const runs: Run[] = [];
   text.split("\n").forEach((line, i) => {
     if (i > 0) runs.push({ text: "\n" });
-    runs.push(...readLine(line));
+    // One at a time: spreading a long line's runs as arguments overflowed the stack past about 125,000 of them.
+    for (const run of readLine(line)) runs.push(run);
   });
   return mergeRuns(runs);
 }

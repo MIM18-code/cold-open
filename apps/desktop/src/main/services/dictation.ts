@@ -7,15 +7,9 @@ import {
 } from "../../shared/channels/dictation.ts";
 import type { ServiceContext } from "../context.ts";
 import { isAppPage } from "../renderer-url.ts";
+import { allowPermissionCheck, allowPermissionRequest, type PermissionDetails } from "../permissions.ts";
 import { chosenHelperProblem } from "../dictation/config.ts";
 import type { DictationRuntime } from "../dictation/runtime.ts";
-
-/**
- * Permissions other features use from the app's own page: copying an invite or a report goes through the async
- * clipboard, and the window may go full screen. The handlers below are the whole app's (they replace Electron's
- * allow-everything default), so they must grant these; anything not listed is denied.
- */
-const OWN_PAGE_PERMISSIONS: ReadonlySet<string> = new Set(["clipboard-sanitized-write", "clipboard-read", "fullscreen"]);
 
 /** The microphone is for the app's own page and nothing else: not another site, not a subframe, not the camera. */
 function allowOwnMicrophone(): void {
@@ -27,19 +21,10 @@ function applyMicrophonePolicy(): void {
   // Same rule as the window: a packaged app always shows its own file, whatever the launching program sets.
   const devUrl = app.isPackaged ? undefined : process.env.SCREENPLAY_DEV_URL;
   const isOwn = (url: string) => (devUrl ? url.startsWith(devUrl) : isAppPage(url));
-  const audioOnly = (types?: readonly string[]) => !types || types.every((type) => type === "audio");
-  // Only the window's own top frame: the same page shown in a subframe gets nothing, as the service bridge requires.
-  const topFrame = (details: { isMainFrame?: boolean }) => details.isMainFrame !== false;
-  session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) => {
-    if (!topFrame(details)) return callback(false);
-    if (permission === "media") return callback(isOwn(details.requestingUrl) && audioOnly((details as { mediaTypes?: string[] }).mediaTypes));
-    callback(OWN_PAGE_PERMISSIONS.has(permission) && isOwn(details.requestingUrl));
-  });
-  session.defaultSession.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) => {
-    if (!topFrame(details as { isMainFrame?: boolean })) return false;
-    const url = (details as { requestingUrl?: string }).requestingUrl ?? requestingOrigin;
-    return (permission === "media" || OWN_PAGE_PERMISSIONS.has(permission)) && isOwn(url);
-  });
+  session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) =>
+    callback(allowPermissionRequest(permission, details as PermissionDetails, isOwn)));
+  session.defaultSession.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) =>
+    allowPermissionCheck(permission, requestingOrigin, details as PermissionDetails, isOwn));
 }
 
 /** The renderer sends bytes; anything else is refused before it is copied into a buffer of that size. */

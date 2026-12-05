@@ -236,3 +236,37 @@ test("live anchors and review outcomes require the pairing token and bounded con
     assert.equal(code, 4401, "The LAN socket must refuse even the publisher key.");
   } finally { await server.stop(); }
 });
+
+test("a flooding address stays throttled while other addresses churn the rate table", () => {
+  const server = new PhoneServer(snapshot) as unknown as { limited(remote: string): boolean; rates: Map<string, unknown> };
+  const realNow = Date.now; let now = realNow();
+  Date.now = () => now;
+  try {
+    let blocked = 0;
+    for (let i = 0; i < 25; i++) if (server.limited("attacker")) blocked++;
+    assert.equal(blocked, 5);
+    for (let i = 0; i < 64; i++) server.limited("other-" + i);
+    assert.ok(server.rates.size <= 64);
+    assert.equal(server.limited("attacker"), true, "New addresses must not reset a throttled one.");
+    now += 1001;
+    assert.equal(server.limited("attacker"), false, "A throttle lasts one second.");
+    for (let i = 0; i < 64; i++) server.limited("later-" + i);
+    assert.ok(server.rates.size <= 64);
+  } finally { Date.now = realNow; }
+});
+
+test("a full table of flooding addresses never refuses a new address's first request", () => {
+  const server = new PhoneServer(snapshot) as unknown as { limited(remote: string): boolean; rates: Map<string, unknown> };
+  const realNow = Date.now; let now = realNow();
+  Date.now = () => now;
+  try {
+    for (let i = 0; i < 64; i++) {
+      for (let n = 0; n < 21; n++) server.limited("flood-" + i);
+      now += 1;
+    }
+    assert.equal(server.rates.size, 64);
+    assert.equal(server.limited("phone"), false, "An address that has sent nothing must get through.");
+    assert.ok(server.rates.size <= 64);
+    assert.equal(server.limited("flood-63"), true, "The flooder with the newest window stays throttled.");
+  } finally { Date.now = realNow; }
+});

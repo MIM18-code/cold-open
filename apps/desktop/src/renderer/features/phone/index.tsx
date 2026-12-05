@@ -95,6 +95,11 @@ function stopSharing() {
     publishers.get(oneOffRoom)?.();
     return desktop.invoke("phone:stop");
 }
+/** Asks before the pairing link stops working. False when the writer chose Keep. */
+async function confirmStopSharing(): Promise<boolean> {
+    const response = await messageBox({ type: "warning", message: "Stop sharing with the phone?", detail: "The pairing link stops working. Remembered iPhones stay connected. To remove one, use Revoke beside it.", buttons: ["Keep", "Stop sharing"], defaultId: 0, cancelId: 0 });
+    return response === 1;
+}
 
 function attachPublisher(invite: Invite) {
     if (publishers.has(invite.room)) return;
@@ -296,8 +301,7 @@ function PhonePanel() {
         }
     };
     const stop = async () => {
-        const response = await messageBox({ type: "warning", message: "Stop sharing with the phone?", detail: "The pairing link stops working. Remembered iPhones stay connected. To remove one, use Revoke beside it.", buttons: ["Keep", "Stop sharing"], defaultId: 0, cancelId: 0 });
-        if (response !== 1) return;
+        if (!await confirmStopSharing()) return;
         await run("phone:stop");
     };
     const revoke = async (device: { id: string; name: string }) => {
@@ -503,7 +507,7 @@ function SharingStatus() {
     }, []);
     return active ? <button className="reader-status-button" onClick={() => { app.setFocusMode(false); app.togglePanel("phone", true); }}>● Phone sharing active</button> : null;
 }
-const feature: Feature = { id: "phone", status: [{ id: "phone.sharing", order: 91, component: SharingStatus }], panels: [{ id: "phone", title: "Phone", side: "right", order: 80, component: PhonePanel }], commands: [{ id: "phone.open", label: "Phone Companion…", menu: "Tools", group: "listen", run: () => { app.setFocusMode(false); app.togglePanel("phone", true); } }, { id: "phone.stop", label: "Stop One-Off Phone Link", menu: "Tools", group: "listen", enabled: () => oneOffLink, run: () => stopSharing() }], activate(a) {
+const feature: Feature = { id: "phone", status: [{ id: "phone.sharing", order: 91, component: SharingStatus }], panels: [{ id: "phone", title: "Phone", side: "right", order: 80, component: PhonePanel }], commands: [{ id: "phone.open", label: "Phone Companion…", menu: "Tools", group: "listen", run: () => { app.setFocusMode(false); app.togglePanel("phone", true); } }, { id: "phone.stop", label: "Stop One-Off Phone Link", menu: "Tools", group: "listen", enabled: () => oneOffLink, run: async () => { if (await confirmStopSharing()) await stopSharing(); } }], activate(a) {
         const watch = () => {
             const session = a.session;
             let disposed = false, lastIdentity = "", resuming = false, queued = false, queuedForce = false, key = "", filing = false, again = false;

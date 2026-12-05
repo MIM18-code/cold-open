@@ -273,6 +273,27 @@ test("a sync folder replaced by a link reports one error and does not spin a ret
   await call(SYNC.folderStop, path, subscription);
 });
 
+test("a second window whose start fails does not keep the old sync alive after the first window stops", async () => {
+  const { ctx, makeSender } = fakeContext();
+  registerFolderSync(ctx);
+  const path = join(temp, "FailedJoin.screenplay");
+  const folder = path.replace(/\.screenplay$/, ".screenplay-sync");
+  const script = typing("Start.");
+  const a = makeSender(1);
+  const b = makeSender(2);
+  const c = makeSender(3);
+  const { subscription } = await a.call(SYNC.folderStart, path, script.state) as { subscription: string };
+  rmSync(folder, { recursive: true, force: true });
+  symlinkSync(join(temp, "missing-target"), folder);
+  await assert.rejects(b.call(SYNC.folderStart, path, script.state) as Promise<unknown>);
+  await a.call(SYNC.folderStop, path, subscription);
+
+  rmSync(folder, { force: true });
+  mkdirSync(folder);
+  const r = await c.call(SYNC.folderStart, path, script.state) as { subscription: string };
+  await c.call(SYNC.folderStop, path, r.subscription);
+});
+
 test("two spellings of the same file share one FolderSync instance and forward updates to each window's own path", async (t) => {
   const { ctx, makeSender } = fakeContext();
   registerFolderSync(ctx);

@@ -26,8 +26,16 @@ const FORCE_CHARS = /^[!@~=#>.]|^\[\[|^\/\*/;
 const isHeldBlank = (line: string) => /^ {2,}$/.test(line);
 const isBlank = (line: string | undefined) => line === undefined || (line.trim() === "" && !isHeldBlank(line));
 
+/**
+ * The text without a final dual-dialogue caret and the whitespace before it, or null when it does not end in one.
+ * Same result as replace(/\s*\^$/, ""), which rescanned a long run of spaces from every position.
+ */
+function stripCaret(text: string): string | null {
+  return text.endsWith("^") ? text.slice(0, -1).trimEnd() : null;
+}
+
 function isCharacterCue(text: string): boolean {
-  const name = text.replace(/\s*\^$/, "").replace(/\(.*$/, "").trim();
+  const name = (stripCaret(text) ?? text).replace(/\(.*$/, "").trim();
   return name.length > 0 && /\p{L}/u.test(name) && name === name.toUpperCase() && !FORCE_CHARS.test(text);
 }
 
@@ -151,8 +159,9 @@ export function parseFountain(source: string): Script {
     const forcedCharacter = trimmed.startsWith("@");
     if (!forcedAction && blankBefore() && (forcedCharacter || (isCharacterCue(trimmed) && !isBlank(lines[i + 1])))) {
       let cue = forcedCharacter ? trimmed.slice(1).trim() : trimmed;
-      const dual = /\s*\^$/.test(cue);
-      if (dual) cue = cue.replace(/\s*\^$/, "");
+      const stripped = stripCaret(cue);
+      const dual = stripped !== null;
+      if (dual) cue = stripped;
       const group: Paragraph[] = [push(state, "character", readInline(cue))];
       i++;
       let dialogue: string[] = [];
@@ -242,8 +251,9 @@ function markDual(paragraphs: Paragraph[], right: Paragraph[]): void {
 
 function trimRuns(runs: readonly Run[], mode: "both" | "end" = "both"): Run[] {
   const out = runs.map((run) => ({ ...run }));
-  if (mode === "both") while (out[0] && !(out[0].text = out[0].text.replace(/^\s+/, ""))) out.shift();
-  while (out.at(-1) && !(out.at(-1)!.text = out.at(-1)!.text.replace(/\s+$/, ""))) out.pop();
+  // trimStart and trimEnd strip the same characters as \s; an unanchored /\s+$/ rescanned long runs of spaces.
+  if (mode === "both") while (out[0] && !(out[0].text = out[0].text.trimStart())) out.shift();
+  while (out.at(-1) && !(out.at(-1)!.text = out.at(-1)!.text.trimEnd())) out.pop();
   return out;
 }
 

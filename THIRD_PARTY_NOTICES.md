@@ -13,7 +13,7 @@ The release includes a `licenses/` directory with the full upstream license and 
   swift-numerics, EventSource, yyjson, zstd), including the components they compile in themselves, such as MLX,
   metal-cpp, fmt and nlohmann/json inside MLX Swift, and FluidAudio's third-party model notices.
 
-Electron 44.11.3's MIT license is in `licenses/electron-LICENSE`. Its complete Chromium component notices are in
+Electron 45.6.1's MIT license is in `licenses/electron-LICENSE`. Its complete Chromium component notices are in
 `licenses/electron-LICENSES.chromium.html`. Native runtime source and modification information is in
 [docs/NATIVE_SOURCE.md](docs/NATIVE_SOURCE.md). The corresponding source archives accompany every binary release;
 keep them, and these notices, when redistributing a release.

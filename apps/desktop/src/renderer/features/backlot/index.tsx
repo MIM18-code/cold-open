@@ -1,5 +1,5 @@
 import { ProductionPanel } from "./production-panel.tsx";
-import { planGroups } from "./plan-text.ts";
+import { planGroups, productionReviewGroup } from "./plan-text.ts";
 import { currentPagination } from "../print/live.ts";
 import { currentRevisionSet, productionSnapshot, revisionLabel, revisionState, type BacklotBaseline, type ProductionSnapshot, writeFdx } from "@screenplay/engine";
 import { acceptProductionBaseline, sessionBaseline } from "./baseline.ts";
@@ -42,13 +42,15 @@ function Bridge({ close }: ModalProps) {
     {plan && <section><h3>Reviewed project revision {plan.revision}</h3><p>{plan.addedElements} added elements · {plan.removedElements} removed elements. The import uses merge mode to retain manual breakdown data.</p>
       {plan.unresolved.map(row => <label className="field" key={row.incomingNumber}><span>{row.incomingNumber} · {row.heading} ({row.reason})</span><select aria-label={`Match draft scene ${row.incomingNumber}`} value={(() => { const d = options.sceneDecisions.find(d => d.incomingNumber === row.incomingNumber); return d ? d.action === "new" ? "new" : `match:${d.sceneId}` : ""; })()} onChange={e => change({ ...options, sceneDecisions: [...options.sceneDecisions.filter(d => d.incomingNumber !== row.incomingNumber), ...(e.target.value ? [{ incomingNumber: row.incomingNumber, action: e.target.value === "new" ? "new" as const : "match" as const, ...(e.target.value.startsWith("match:") ? { sceneId: e.target.value.slice(6) } : {}) }] : [])] })}><option value="">Choose an identity</option>{row.candidates.map(c => <option key={c.sceneId} value={`match:${c.sceneId}`}>{c.number} · {c.heading}</option>)}<option value="new">Create a new scene</option></select></label>)}
       {((plan.plan.removed ?? []) as PlanRow[]).map(row => row.sceneId && <label key={row.sceneId}><input type="checkbox" checked={options.omitSceneIds.includes(row.sceneId)} onChange={e => change({ ...options, omitSceneIds: e.target.checked ? [...options.omitSceneIds, row.sceneId!] : options.omitSceneIds.filter(id => id !== row.sceneId) })}/>Explicitly omit missing scene {row.number} · {row.heading}</label>)}
+      {plan.productionReview && (() => { const review = productionReviewGroup(plan.productionReview); return review.rows.length ? <details open><summary>{review.title} · {review.rows.length}</summary><ul>{review.rows.map((row, i) => <li key={i}>{row}</li>)}</ul></details> : <p>{review.title}</p>; })()}
       {planGroups(plan.plan, options.castMode).map(group => <details key={group.key}><summary>{group.title} · {group.rows.length}</summary><ul>{group.rows.map((row, i) => <li key={i}>{row}</li>)}</ul></details>)}
       {dirty && <p role="status">Choices changed. Review the updated plan before applying.</p>}<button className="button primary" disabled={busy || dirty || !!plan.unresolved.length} onClick={() => run(async () => { if (app.session !== session || session.readOnly) throw new Error("Reopen the handoff in an editable document.");
+            // A refused apply used up the plan; the writer previews again rather than retrying it.
             const result = await desktop.invoke<{
             revision: number;
             project: string;
             baseline: BacklotBaseline;
-        } | null>("backlot:apply", plan.id); if (result) {
+        } | null>("backlot:apply", plan.id).catch(error => { setPlan(null); throw error; }); if (result) {
             await acceptProductionBaseline(session, result.baseline).catch(error => { throw new Error(`Backlot applied the handoff, but its baseline could not be saved: ${errorMessage(error)}`); });
             setDone(`Applied to ${result.project}, revision ${result.revision}. Review schedule impacts and Undo in Backlot.`);
             setPlan(null);

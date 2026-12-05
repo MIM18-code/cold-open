@@ -3,8 +3,9 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import {
-  ScreenplayDoc, addDeletionMark, deletionMarks, fdxOffset, fdxTitlePageNode, modelOffset, parseFdx, parseFountain, plainText, scenesOf,
-  serializeXml, writeFdx, type XmlNode,
+  LOCK_OFFSET_ATTR, LOCK_PARAGRAPH_ATTR, ScreenplayDoc, addDeletionMark, deletionMarks, fdxOffset, fdxPositionAt, fdxPositionLookup, fdxTitlePageNode, importedDeletionMarks, modelOffset,
+  parseFdx, parseFountain, plainText, scenesOf,
+  serializeXml, writeFdx, type Paragraph, type XmlNode,
 } from "../src/index.ts";
 import { canonical, canonicalFdx, firstDifference } from "./canonical.ts";
 import { parseXml } from "../src/xml.ts";
@@ -282,4 +283,130 @@ test("a numeric reference inside CDATA is literal text and survives import and s
   assert.equal(plainText(script.paragraphs[1]!.runs), "Bad  goes");
   const again = parseFdx(writeFdx(script));
   assert.equal(plainText(again.paragraphs[0]!.runs), "Literal &#0; stays");
+});
+
+// ----- Hostile scale: marks spread across a long script, and unclosed CDATA or comment starts -----------------
+// Each LockedPage and DeletedTextLocation used to walk the script from the start, and the CDATA and comment split
+// rescanned to the end of the file from every unclosed start, so crafted files took seconds to minutes to open.
+// The sizes are the smallest at which the old code missed these bounds several times over (6 to 18 seconds for the
+// marks, 10 seconds for the starts) while the new code stays under a fifth of them.
+
+const manyActions = (count: number) =>
+  Array.from({ length: count }, (_, i) => `<Paragraph Type="Action" id="a${i}"><Text>Line ${i}.</Text></Paragraph>`).join("\n");
+/** Final Draft positions of each "Line i." paragraph start: every paragraph's text plus one break. */
+const lineStarts = (count: number) => {
+  const starts: number[] = [];
+  for (let i = 0, at = 0; i < count; i++) { starts.push(at); at += `Line ${i}.`.length + 1; }
+  return starts;
+};
+const fdxWith = (content: string, extra: string) =>
+  `<?xml version="1.0" encoding="UTF-8" standalone="no" ?>\n<FinalDraft DocumentType="Script" Template="No" Version="5">\n<Content>\n${content}\n</Content>\n${extra}\n</FinalDraft>\n`;
+
+test("40,000 locked pages over 40,000 paragraphs import quickly and each lands on its paragraph", () => {
+  const count = 40_000, starts = lineStarts(count);
+  const locks = starts.map((at, i) => `<LockedPage Deleted="0" LevelIndex="0" LockLevel="0" PageNumber="${i + 1}" Position="${at + 2}"/>`).join("");
+  const started = performance.now();
+  const script = parseFdx(fdxWith(manyActions(count), `<LockedPages>${locks}</LockedPages>`));
+  const ms = performance.now() - started;
+  const pages = script.fdx!.after.find((node) => node.name === "LockedPages")!.children.filter((child) => typeof child !== "string");
+  assert.equal(pages.length, count);
+  for (const i of [0, 1, 19_999, count - 1]) {
+    const attrs = new Map((pages[i] as XmlNode).attrs);
+    assert.equal(attrs.get(LOCK_PARAGRAPH_ATTR), `a${i}`, `lock ${i}`);
+    assert.equal(attrs.get(LOCK_OFFSET_ATTR), "2", `lock ${i} offset`);
+  }
+  assert.ok(ms < 2000, `parseFdx took ${Math.round(ms)} ms`);
+});
+
+test("40,000 deletion marks over 40,000 paragraphs import quickly into their paragraphs", () => {
+  const count = 40_000, starts = lineStarts(count);
+  const marks = starts.map((at) => `<DeletedTextLocation Offset="${at + 1}" RevisionID="1"/>`).join("");
+  const started = performance.now();
+  const script = parseFdx(fdxWith(manyActions(count), `<DeletedText>${marks}</DeletedText>`));
+  const ms = performance.now() - started;
+  for (const i of [0, 1, 19_999, count - 1]) {
+    const mark = script.paragraphs[i]!.fdx?.after?.find((node) => node.name === "DeletedTextLocation");
+    assert.ok(mark, `mark ${i}`);
+  }
+  assert.ok(ms < 2000, `parseFdx took ${Math.round(ms)} ms`);
+});
+
+test("160,000 unclosed CDATA or comment starts after the root import quickly", () => {
+  // The comment starts sit inside an unclosed CDATA section, so the XML reader skips them as text and only the
+  // span split is measured.
+  for (const junk of ["<![CDATA[".repeat(160_000), `<![CDATA[${"<!--".repeat(160_000)}`]) {
+    const started = performance.now();
+    const warnings: string[] = [];
+    const script = parseFdx(fdxWith(manyActions(3), "") + junk, { warnings });
+    const ms = performance.now() - started;
+    assert.equal(script.paragraphs.length, 3);
+    assert.ok(warnings.some((warning) => warning.startsWith("Ignored")));
+    assert.ok(ms < 1000, `parseFdx took ${Math.round(ms)} ms`);
+  }
+});
+
+test("30,001 deletion marks left out of order in DeletedText are placed quickly by importedDeletionMarks", () => {
+  // The first offset is out of order, so import leaves the whole DeletedText node in place and every mark is placed
+  // when the revision views read it.
+  const count = 30_000, starts = lineStarts(count);
+  const marks = [`<DeletedTextLocation Offset="${starts[count - 1]! + 1}" RevisionID="1"/>`,
+    ...starts.map((at) => `<DeletedTextLocation Offset="${at + 1}" RevisionID="1"/>`)].join("");
+  const script = parseFdx(fdxWith(manyActions(count), `<DeletedText>${marks}</DeletedText>`));
+  assert.ok(script.fdx!.after.some((node) => node.name === "DeletedText"), "the node stays at the top level");
+  const started = performance.now();
+  const placed = importedDeletionMarks(script);
+  const ms = performance.now() - started;
+  assert.equal(placed.size, count);
+  assert.deepEqual(placed.get(`a${count - 1}`), [{ offset: 1, setId: "1" }, { offset: 1, setId: "1" }]);
+  assert.deepEqual(placed.get("a14999"), [{ offset: 1, setId: "1" }]);
+  assert.ok(ms < 1000, `importedDeletionMarks took ${Math.round(ms)} ms`);
+});
+
+test("fdxPositionAt agrees with a walk from the start at every position", () => {
+  const paragraphs: Paragraph[] = [
+    { id: "s", type: "section", runs: [{ text: "Act one" }] },
+    { id: "h", type: "sceneHeading", sceneId: "h", runs: [{ text: "INT. A - DAY" }] },
+    { id: "n", type: "action", runs: [{ text: "Mara " }, { text: "a note", note: true }, { text: "waits." }] },
+    { id: "e", type: "action", runs: [{ text: "" }] },
+    { id: "y", type: "synopsis", runs: [{ text: "She waits." }] },
+    { id: "c", type: "character", runs: [{ text: "MARA" }] },
+    { id: "d", type: "dialogue", runs: [{ text: "Hi." }, { text: "end note", note: true }] },
+  ];
+  const walk = (position: number) => {
+    let at = 0;
+    for (const paragraph of paragraphs) {
+      if (["section", "synopsis", "note"].includes(paragraph.type)) continue;
+      const length = paragraph.runs.filter((run) => !run.note).reduce((sum, run) => sum + run.text.length, 0);
+      if (position <= at + length) return { paragraphId: paragraph.id, offset: modelOffset(paragraph, Math.max(0, position - at)) };
+      at += length + 1;
+    }
+    return undefined;
+  };
+  const lookup = fdxPositionLookup(paragraphs);
+  for (const position of [...Array.from({ length: 43 }, (_, i) => i - 2), Number.NaN, Number.POSITIVE_INFINITY, 1.5]) {
+    assert.deepEqual(fdxPositionAt(paragraphs, position), walk(position), `position ${position}`);
+    assert.deepEqual(lookup(position), walk(position), `lookup at ${position}`);
+  }
+  assert.equal(fdxPositionAt([], 0), undefined);
+  assert.equal(fdxPositionLookup([])(0), undefined);
+});
+
+test("CDATA and comments keep character references literal, and only the spans that close count", () => {
+  const read = (body: string) => {
+    const warnings: string[] = [];
+    const root = parseXml(`<r>${body}</r>`, { warnings });
+    return { text: JSON.stringify(root.children), warnings };
+  };
+  // A comment protects its reference; the text around it is cleaned.
+  assert.deepEqual(read("<a>&#1;</a><!-- &#1; --><b>&#1;</b>").warnings, ["Removed 2 control characters that XML does not allow."]);
+  // An unclosed CDATA start does not stop a later comment from protecting its reference.
+  const unclosed: string[] = [];
+  parseXml("<r><a>&#1;</a></r><![CDATA[<!-- &#1; -->", { warnings: unclosed });
+  assert.equal(unclosed[0], "Removed 1 control character that XML does not allow.");
+  // A start of either kind inside a closed span is literal text.
+  assert.deepEqual(read("<a><![CDATA[ <!-- &#1; ]]>&#2;</a><!-- <![CDATA[ &#3; -->").warnings, ["Removed 1 control character that XML does not allow."]);
+  // Gaps between spans are cleaned, and the spans keep their text.
+  const mixed = read("<a>&#1;<![CDATA[&#1;]]>&#x2;<![CDATA[x]]>&#3;</a>");
+  assert.deepEqual(mixed.warnings, ["Removed 3 control characters that XML does not allow."]);
+  assert.match(mixed.text, /&#1;/);
 });

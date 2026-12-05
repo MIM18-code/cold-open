@@ -40,6 +40,8 @@ test("production publishes revision colors, omitted and A-scenes, locks and chan
   const snapshot = { title: "Script", revision: "r1", cues: [], production: result, paragraphs: [...doc.paragraphs()] };
   assert.deepEqual(validateSnapshot(snapshot), snapshot);
   assert.deepEqual(validateSnapshot({ title: "Old", revision: "r1", cues: [] }), { title: "Old", revision: "r1", cues: [] });
+  for (const run of [null, undefined])
+    assert.throws(() => validateSnapshot({ title: "t", revision: "r1", cues: [], paragraphs: [{ id: "a", type: "action", runs: [run] }] }), /Invalid phone script/);
   doc.ydoc.destroy();
 });
 

@@ -252,8 +252,14 @@ export function registerFolderSync(ctx: ServiceContext): void {
     let entry = entryFor(key);
     if (entry) {
       entry.subscribers.set(subscription, { contents, path });
-      await entry.started;
-      return { folder: entry.sync.folder, deviceId: entry.sync.deviceId, subscription, updates: await entry.sync.snapshot() };
+      try {
+        await entry.started;
+        return { folder: entry.sync.folder, deviceId: entry.sync.deviceId, subscription, updates: await entry.sync.snapshot() };
+      } catch (error) {
+        // The window never gets this subscription, so it can never stop it: drop it here.
+        void unsubscribe(entry.path, (id) => id === subscription);
+        throw error;
+      }
     }
     const sync: FolderSync = new FolderSync({
       folder: syncFolderFor(key),

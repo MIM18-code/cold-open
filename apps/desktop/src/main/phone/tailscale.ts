@@ -2,7 +2,6 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { access, chmod, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { networkInterfaces } from "node:os";
 import { openForRead } from "../safe-fs.ts";
 import type { PhoneTailscale } from "../../shared/channels/phone.ts";
 import { phoneTls, type PhoneTls } from "./tls.ts";
@@ -80,26 +79,19 @@ export async function tailscaleOwnAddress(exec: RunTail = run, trust: TrustTail 
   }
   return null;
 }
-export async function tailscaleNetwork(exec: RunTail = run, trust: TrustTail = trustTailscale, find: FindTail = installedTailscales): Promise<TailNetwork | null> {
-  let stopped = false;
+export async function tailscaleNetwork(exec: RunTail = run, trust: TrustTail = trustTailscale): Promise<TailNetwork | null> {
   for (const cli of await trustedClis(trust)) {
     try {
       const raw = await exec(cli, ["status", "--json"]);
       // A stopped Tailscale still reports its last address, which nothing can reach until it runs again.
-      if (JSON.parse(raw)?.BackendState !== "Running") { stopped = true; continue; }
+      if (JSON.parse(raw)?.BackendState !== "Running") continue;
       const status = tailStatus(raw);
       const address = status.address ?? (await exec(cli, ["ip", "-4"])).trim();
       if (tailAddress(address)) return { address, hostname: status.hostname, cli, tailscale: true,
         name: "Tailscale · works away from home" };
     } catch { /* The other supported installation may own the CLI. */ }
   }
-  if (stopped) return null;
-  // Other VPNs use the same address range. With no Tailscale on this Mac, such an address is not Tailscale's.
-  if (!(await find()).length) return null;
-  for (const rows of Object.values(networkInterfaces())) {
-    const ip = rows?.find(r => r.family === "IPv4" && tailAddress(r.address));
-    if (ip) return { address: ip.address, name: "Tailscale · works away from home", tailscale: true };
-  }
+  // An address with no CLI this app may run can never get HTTPS (tailscaleTls), so it is not offered.
   return null;
 }
 async function pem(path: string, limit: number) {

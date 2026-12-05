@@ -13,7 +13,7 @@ import type { EditorBridge } from "../../core/editor-bridge.ts";
 import { desktop, isDesktop, messageBox } from "../../core/platform.ts";
 import { DocumentSession } from "../../core/session.ts";
 import { FolderSyncClient, type FolderState } from "./folder.ts";
-import { colorFor, cursorOf, hostDocName, participantsFrom, remoteCursorsFrom, type Participant, type PresenceState } from "./presence.ts";
+import { backlotProductionsFrom, colorFor, cursorOf, hostDocName, participantsFrom, remoteCursorsFrom, type BacklotLiveProduction, type Participant, type PresenceState } from "./presence.ts";
 
 export type Mode = "idle" | "host" | "guest";
 
@@ -31,10 +31,13 @@ export interface CollabState {
   inviteRoute: "lan" | "remote" | "relay" | null;
   readOnly: boolean;
   folder: FolderState;
+  /** Backlot's production fields in this session's presence, one per project (advisory; see presence.ts). */
+  backlotProduction: BacklotLiveProduction[];
 }
 
 const IDLE: Omit<CollabState, "folder"> = {
   mode: "idle", status: "idle", participants: [], invite: null, readOnlyInvite: null, address: null, lan: true, tailscale: null, inviteRoute: null, readOnly: false,
+  backlotProduction: [],
 };
 
 /** How long Join waits to reach the session before it gives up. */
@@ -318,7 +321,10 @@ export class CollabController {
     if (this.live !== live) return;
     const states = live.awareness.getStates();
     const self = live.awareness.clientID;
-    this.set({ participants: participantsFrom(states, self) });
+    const production = backlotProductionsFrom(states);
+    // Carets move constantly; the production list keeps its identity until Backlot publishes a different one.
+    const same = JSON.stringify(production) === JSON.stringify(this.state.backlotProduction);
+    this.set({ participants: participantsFrom(states, self), ...(same ? {} : { backlotProduction: production }) });
     this.app.editor?.setRemoteCursors(remoteCursorsFrom(states, self));
     if (this.state.mode === "guest" && !this.namedFromHost) {
       const name = hostDocName(states, self);

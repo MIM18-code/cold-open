@@ -1,5 +1,5 @@
 {
-  "electron": "44.11.3",
+  "electron": "45.6.1",
   "packages": [
     {
       "kind": "npm",

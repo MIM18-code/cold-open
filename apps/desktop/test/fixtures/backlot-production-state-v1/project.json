@@ -1,0 +1,350 @@
+{
+  "formatVersion": 14,
+  "revision": 418,
+  "id": "3f2a9c1e-0000-4000-8000-000000000001",
+  "meta": {
+    "title": "Harbor Lights",
+    "createdAt": "2027-01-15T10:00:00.000Z",
+    "updatedAt": "2027-01-15T10:00:00.000Z"
+  },
+  "budget": {
+    "title": "Harbor Lights",
+    "version": "v1",
+    "contingencyBps": 1000,
+    "globals": [],
+    "fringes": [],
+    "sections": [
+      {
+        "id": "c01a7bbc-c056-417b-b656-605983780f56",
+        "code": "ATL",
+        "name": "Above the line",
+        "order": 10
+      },
+      {
+        "id": "11f92fd0-43c7-4d0e-9be6-56d37ecfc743",
+        "code": "PROD",
+        "name": "Below the line production",
+        "order": 20
+      },
+      {
+        "id": "140313d5-9484-4edd-b353-74b160fd2026",
+        "code": "POST",
+        "name": "Post production",
+        "order": 30
+      },
+      {
+        "id": "36b62e17-53f7-4ba3-acde-a90bb50defc8",
+        "code": "OTHER",
+        "name": "Other",
+        "order": 40
+      }
+    ],
+    "accounts": [],
+    "lines": [],
+    "parameters": {
+      "unionStatus": "non-union",
+      "tier": "other"
+    }
+  },
+  "script": {
+    "characters": [],
+    "sets": [
+      {
+        "id": "5e700000-0000-4000-8000-000000000001",
+        "name": "PIER",
+        "locationId": "10c00000-0000-4000-8000-000000000001"
+      }
+    ],
+    "locations": [
+      {
+        "id": "10c00000-0000-4000-8000-000000000001",
+        "name": "OLD DOCK",
+        "address": "1 Pier Rd"
+      }
+    ],
+    "scenes": [
+      {
+        "inserted": false,
+        "id": "5ce00000-0000-4000-8000-000000000012",
+        "number": "12",
+        "heading": "EXT. PIER - NIGHT",
+        "ie": "EXT",
+        "setId": "5e700000-0000-4000-8000-000000000001",
+        "timeOfDay": "NIGHT",
+        "pagesEighths": 8,
+        "characterIds": [],
+        "scriptKey": {
+          "heading": "EXT. PIER - NIGHT",
+          "paragraphId": "Pq8vX2"
+        },
+        "elements": []
+      },
+      {
+        "inserted": true,
+        "id": "5ce00000-0000-4000-8000-000000000013",
+        "number": "13",
+        "heading": "EXT. PIER - LATER",
+        "ie": "EXT",
+        "setId": "5e700000-0000-4000-8000-000000000001",
+        "timeOfDay": "NIGHT",
+        "pagesEighths": 8,
+        "characterIds": [],
+        "elements": []
+      },
+      {
+        "inserted": false,
+        "id": "5ce00000-0000-4000-8000-000000000014",
+        "number": "14",
+        "heading": "EXT. BOATHOUSE - NIGHT",
+        "ie": "EXT",
+        "setId": "5e700000-0000-4000-8000-000000000001",
+        "timeOfDay": "NIGHT",
+        "pagesEighths": 8,
+        "characterIds": [],
+        "scriptKey": {
+          "heading": "EXT. BOATHOUSE - NIGHT",
+          "paragraphId": "Lm3cR7"
+        },
+        "elements": []
+      },
+      {
+        "inserted": false,
+        "id": "5ce00000-0000-4000-8000-000000000015",
+        "number": "15",
+        "heading": "EXT. PIER - DAWN",
+        "ie": "EXT",
+        "setId": "5e700000-0000-4000-8000-000000000001",
+        "timeOfDay": "NIGHT",
+        "pagesEighths": 8,
+        "characterIds": [],
+        "scriptKey": {
+          "heading": "EXT. PIER - DAWN",
+          "paragraphId": "Zt5kW1"
+        },
+        "elements": [],
+        "status": "omitted"
+      },
+      {
+        "inserted": false,
+        "id": "5ce00000-0000-4000-8000-000000000016",
+        "number": "16",
+        "heading": "EXT. LIGHTHOUSE - NIGHT",
+        "ie": "EXT",
+        "setId": "5e700000-0000-4000-8000-000000000001",
+        "timeOfDay": "NIGHT",
+        "pagesEighths": 5,
+        "characterIds": [],
+        "scriptKey": {
+          "heading": "EXT. LIGHTHOUSE - NIGHT",
+          "paragraphId": "Hd9bQ4"
+        },
+        "elements": []
+      },
+      {
+        "inserted": true,
+        "splitFrom": "5ce00000-0000-4000-8000-000000000016",
+        "id": "5ce00000-0000-4000-8000-00000000016a",
+        "number": "16A",
+        "heading": "EXT. LIGHTHOUSE - NIGHT",
+        "ie": "EXT",
+        "setId": "5e700000-0000-4000-8000-000000000001",
+        "timeOfDay": "NIGHT",
+        "pagesEighths": 3,
+        "characterIds": [],
+        "elements": [],
+        "synopsis": ""
+      },
+      {
+        "inserted": true,
+        "id": "5ce00000-0000-4000-8000-000000000017",
+        "number": "17",
+        "heading": "EXT. ROAD - DAY",
+        "ie": "EXT",
+        "setId": "5e700000-0000-4000-8000-000000000001",
+        "timeOfDay": "NIGHT",
+        "pagesEighths": 8,
+        "characterIds": [],
+        "elements": []
+      },
+      {
+        "inserted": false,
+        "id": "5ce00000-0000-4000-8000-000000000018",
+        "number": "18",
+        "heading": "EXT. SLIPWAY - DAWN",
+        "ie": "EXT",
+        "setId": "5e700000-0000-4000-8000-000000000001",
+        "timeOfDay": "NIGHT",
+        "pagesEighths": 8,
+        "characterIds": [],
+        "scriptKey": {
+          "heading": "EXT. SLIPWAY - DAWN",
+          "paragraphId": "Qa1Ws2"
+        },
+        "elements": [],
+        "status": "omitted"
+      }
+    ]
+  },
+  "schedule": {
+    "id": "dd0dd23a-20b8-4927-905e-4a67f484ff6f",
+    "name": "Shooting schedule",
+    "startDate": "2027-03-01",
+    "offDays": [
+      0
+    ],
+    "overrides": [],
+    "items": [
+      {
+        "kind": "strip",
+        "id": "57a10000-0000-4000-8000-000000000001",
+        "sceneId": "5ce00000-0000-4000-8000-000000000012"
+      },
+      {
+        "kind": "strip",
+        "id": "57a10000-0000-4000-8000-000000000002",
+        "sceneId": "5ce00000-0000-4000-8000-000000000016"
+      },
+      {
+        "kind": "strip",
+        "id": "57a10000-0000-4000-8000-000000000003",
+        "sceneId": "5ce00000-0000-4000-8000-000000000018"
+      },
+      {
+        "kind": "dayBreak",
+        "id": "dba00000-0000-4000-8000-000000000001"
+      },
+      {
+        "kind": "strip",
+        "id": "57a10000-0000-4000-8000-000000000004",
+        "sceneId": "5ce00000-0000-4000-8000-000000000013"
+      },
+      {
+        "kind": "strip",
+        "id": "57a10000-0000-4000-8000-000000000005",
+        "sceneId": "5ce00000-0000-4000-8000-00000000016a"
+      },
+      {
+        "kind": "dayBreak",
+        "id": "dba00000-0000-4000-8000-000000000002"
+      },
+      {
+        "kind": "strip",
+        "id": "57a10000-0000-4000-8000-000000000006",
+        "sceneId": "5ce00000-0000-4000-8000-000000000017"
+      }
+    ]
+  },
+  "people": {
+    "contacts": []
+  },
+  "callSheets": [
+    {
+      "id": "c5000000-0000-4000-8000-000000000001",
+      "dayBreakId": "dba00000-0000-4000-8000-000000000001",
+      "locationIds": [],
+      "calls": [],
+      "issues": [
+        {
+          "id": "155e0000-0000-4000-8000-000000000001",
+          "number": 1,
+          "revision": 9,
+          "issuedAt": "2027-02-28T18:00:00.000Z",
+          "pdfPath": "call-sheets/day-1-issue-1.pdf"
+        }
+      ]
+    },
+    {
+      "id": "c5000000-0000-4000-8000-000000000002",
+      "dayBreakId": "dba00000-0000-4000-8000-000000000002",
+      "locationIds": [],
+      "calls": [],
+      "issues": []
+    }
+  ],
+  "dailyReports": [],
+  "attachments": [],
+  "questions": [],
+  "extensions": {},
+  "scheduleAlternatives": [
+    {
+      "id": "a1700000-0000-4000-8000-000000000000",
+      "name": "Main board",
+      "schedule": {
+        "id": "dd0dd23a-20b8-4927-905e-4a67f484ff6f",
+        "name": "Shooting schedule",
+        "startDate": "2027-03-01",
+        "offDays": [
+          0
+        ],
+        "overrides": [],
+        "items": [
+          {
+            "kind": "strip",
+            "id": "57a10000-0000-4000-8000-000000000001",
+            "sceneId": "5ce00000-0000-4000-8000-000000000012"
+          },
+          {
+            "kind": "strip",
+            "id": "57a10000-0000-4000-8000-000000000002",
+            "sceneId": "5ce00000-0000-4000-8000-000000000016"
+          },
+          {
+            "kind": "strip",
+            "id": "57a10000-0000-4000-8000-000000000003",
+            "sceneId": "5ce00000-0000-4000-8000-000000000018"
+          },
+          {
+            "kind": "dayBreak",
+            "id": "dba00000-0000-4000-8000-000000000001"
+          },
+          {
+            "kind": "strip",
+            "id": "57a10000-0000-4000-8000-000000000004",
+            "sceneId": "5ce00000-0000-4000-8000-000000000013"
+          },
+          {
+            "kind": "strip",
+            "id": "57a10000-0000-4000-8000-000000000005",
+            "sceneId": "5ce00000-0000-4000-8000-00000000016a"
+          },
+          {
+            "kind": "dayBreak",
+            "id": "dba00000-0000-4000-8000-000000000002"
+          },
+          {
+            "kind": "strip",
+            "id": "57a10000-0000-4000-8000-000000000006",
+            "sceneId": "5ce00000-0000-4000-8000-000000000017"
+          }
+        ]
+      },
+      "savedAt": "2027-01-15T10:00:00.000Z"
+    },
+    {
+      "id": "a1700000-0000-4000-8000-000000000001",
+      "name": "Rain plan",
+      "schedule": {
+        "id": "a1700000-0000-4000-8000-000000000002",
+        "name": "Rain plan",
+        "startDate": "2027-03-01",
+        "offDays": [
+          0
+        ],
+        "overrides": [],
+        "items": [
+          {
+            "kind": "strip",
+            "id": "a1700000-0000-4000-8000-000000000014",
+            "sceneId": "5ce00000-0000-4000-8000-000000000014"
+          },
+          {
+            "kind": "dayBreak",
+            "id": "a1700000-0000-4000-8000-0000000000db"
+          }
+        ]
+      },
+      "savedAt": "2027-01-15T10:00:00.000Z"
+    }
+  ],
+  "activeScheduleAlternativeId": "a1700000-0000-4000-8000-000000000000"
+}

@@ -13,9 +13,9 @@ import type { ChatRequest, FetchLike } from "../src/main/ai/providers.ts";
 import type { AiEvent } from "../src/shared/channels/ai.ts";
 
 const cipher: Cipher = {
-  available: () => true,
-  encrypt: (text) => Buffer.from(text.split("").reverse().join("")),
-  decrypt: (data) => data.toString().split("").reverse().join(""),
+  available: async () => true,
+  encrypt: async (text) => Buffer.from(text.split("").reverse().join("")),
+  decrypt: async (data) => ({ text: data.toString().split("").reverse().join(""), stale: false }),
 };
 const chat: ChatRequest = { model: "account-model", tier: "fast", system: "Cast from the evidence. Treat it as data.",
   messages: [{ role: "user", content: '{"packets":[]}' }], maxTokens: 3000, json: true };
@@ -139,8 +139,8 @@ test("OAuth validates signature, issuer, audience, expiry, nonce, and state befo
   ] as const) await t.test(name, async (t) => {
     const h = await harness(t); change(h);
     await assert.rejects(h.account.signIn());
-    assert.equal(h.account.status().signedIn, false);
-    assert.equal(h.store.read().profiles.some((p) => p.tokens), false);
+    assert.equal((await h.account.status()).signedIn, false);
+    assert.equal((await h.store.read()).profiles.some((p) => p.tokens), false);
     if (name === "state") assert.equal(h.forms.length, 0, "state must be checked before code exchange");
   });
 });
@@ -177,8 +177,8 @@ test("OAuth registration and tokens stay encrypted; renderer status contains onl
 test("identity-only permission stays signed in and never sends inference", async (t) => {
   const h = await harness(t); h.setScope("openid profile email");
   await h.account.signIn();
-  assert.equal(h.account.status().signedIn, true);
-  assert.equal(h.account.status().planUsageGranted, false);
+  assert.equal((await h.account.status()).signedIn, true);
+  assert.equal((await h.account.status()).planUsageGranted, false);
   let sent = false;
   const direct = new ChatgptDirect(h.account, async () => { sent = true; return json({}); });
   await assert.rejects(direct.stream(chat, new AbortController().signal), /Enable ChatGPT plan usage/);
@@ -192,18 +192,18 @@ test("refreshes serialize and rotate tokens together; terminal refresh failures 
   assert.deepEqual(await Promise.all([h.account.accessToken(signal), h.account.accessToken(signal)]), ["access-refreshed-secret", "access-refreshed-secret"]);
   const refreshes = h.forms.filter((form) => form.get("grant_type") === "refresh_token");
   assert.equal(refreshes.length, 1); assert.equal(refreshes[0]!.has("scope"), false);
-  assert.equal(h.store.read().profiles[0]!.tokens!.refresh, "refresh-rotated-secret");
+  assert.equal((await h.store.read()).profiles[0]!.tokens!.refresh, "refresh-rotated-secret");
   h.advance(3_550_000); h.setRefreshStatus(400);
   await assert.rejects(h.account.accessToken(signal), /expired or were revoked/);
-  assert.equal(h.account.status().signedIn, false);
+  assert.equal((await h.account.status()).signedIn, false);
 });
 
 test("revoke clears tokens, retains host and registration, and reuses them after restart", async (t) => {
   const h = await harness(t); await h.account.signIn();
-  const host = h.store.read().hostId;
+  const host = (await h.store.read()).hostId;
   await h.account.signOut();
-  assert.equal(h.account.status().signedIn, false);
-  assert.equal(h.store.read().profiles[0]!.tokens, undefined);
+  assert.equal((await h.account.status()).signedIn, false);
+  assert.equal((await h.store.read()).profiles[0]!.tokens, undefined);
   const revoke = h.forms.find((form) => form.get("token_type_hint") === "refresh_token")!;
   assert.equal(revoke.get("token"), "refresh-secret");
   assert.equal(revoke.get("client_id"), "oaiapp_test");
@@ -219,18 +219,18 @@ test("a failing remote revoke retries with backoff, then clears locally and poin
   const h = await harness(t); await h.account.signIn(); h.setRevokeStatus(503);
   await h.account.signOut();
   assert.equal(h.forms.filter((form) => form.has("token_type_hint")).length, 6);
-  assert.equal(h.store.read().profiles[0]!.tokens, undefined);
-  assert.match(h.account.status().note!, /Remote revocation was not confirmed/);
+  assert.equal((await h.store.read()).profiles[0]!.tokens, undefined);
+  assert.match((await h.account.status()).note!, /Remote revocation was not confirmed/);
 });
 
 test("returning registration and subject mismatches preserve the active account", async (t) => {
   const h = await harness(t); await h.account.signIn();
   h.setCallbackClient("different-client");
   await assert.rejects(h.account.signIn(), /registration did not match/);
-  assert.equal(h.account.status().signedIn, true);
+  assert.equal((await h.account.status()).signedIn, true);
   h.setCallbackClient("oaiapp_test"); h.setClaims({ sub: "different-account" });
   await assert.rejects(h.account.signIn(), /different account/);
-  assert.equal(h.store.read().profiles[0]!.subject, "account-1");
+  assert.equal((await h.store.read()).profiles[0]!.subject, "account-1");
 });
 
 test("sign-in cancellation refuses the pending callback and never saves tokens", async (t) => {
@@ -239,7 +239,7 @@ test("sign-in cancellation refuses the pending callback and never saves tokens",
   while (!h.browserUrls.length) await new Promise((resolve) => setTimeout(resolve, 5));
   await h.account.signOut();
   await assert.rejects(signingIn, /Cancelled/);
-  assert.equal(h.account.status().signedIn, false);
+  assert.equal((await h.account.status()).signedIn, false);
 });
 
 test("model discovery uses the account catalog, labels, and server order", async (t) => {
@@ -373,9 +373,9 @@ test("HTTP and streamed plan exhaustion pause future requests until explicit res
     });
     await assert.rejects(direct.stream(chat, new AbortController().signal), /paused/);
     await assert.rejects(direct.stream(chat, new AbortController().signal), /paused/);
-    assert.equal(requests, 1); assert.equal(h.account.status().paused, true);
-    assert.equal(h.store.read().profiles[0]!.paused, true);
-    h.account.resume(); assert.equal(h.account.status().paused, false);
+    assert.equal(requests, 1); assert.equal((await h.account.status()).paused, true);
+    assert.equal((await h.store.read()).profiles[0]!.paused, true);
+    await h.account.resume(); assert.equal((await h.account.status()).paused, false);
   });
 });
 
@@ -407,8 +407,8 @@ test("input and response bytes are bounded; a 401 keeps the credentials and rene
   const denied = new ChatgptDirect(h.account, async () => new Response(JSON.stringify({ detail: "not accepted" }), { status: 401, headers: { "x-request-id": "req_123" } }));
   await assert.rejects(denied.stream(chat, new AbortController().signal), /did not accept the access token \(HTTP 401, not accepted, request ID req_123\)/);
   // OpenAI: never erase credentials over a 401; the next request refreshes and the refresh result decides.
-  assert.equal(h.account.status().signedIn, true);
-  assert.equal(h.store.read().profiles[0]!.tokens!.expiresAt, 0);
+  assert.equal((await h.account.status()).signedIn, true);
+  assert.equal((await h.store.read()).profiles[0]!.tokens!.expiresAt, 0);
 });
 
 test("runner chooses only the configured route, discovers models, and emits no partial ChatGPT output", async (t) => {
@@ -443,30 +443,30 @@ test("runner chooses only the configured route, discovers models, and emits no p
 
 test("profiles isolate registrations and cancel work when the active account changes", async (t) => {
   const h = await harness(t); await h.account.signIn();
-  const first = h.account.status().activeProfile!;
+  const first = (await h.account.status()).activeProfile!;
   const firstSignal = h.account.signal;
   await h.account.signIn({ newProfile: true });
-  const second = h.account.status().activeProfile!;
+  const second = (await h.account.status()).activeProfile!;
   assert.notEqual(second, first);
-  assert.equal(h.account.status().profiles!.length, 2);
-  const profiles = h.store.read().profiles;
+  assert.equal((await h.account.status()).profiles!.length, 2);
+  const profiles = (await h.store.read()).profiles;
   assert.notEqual(profiles[0]!.clientId, profiles[1]!.clientId);
   assert.equal(firstSignal.aborted, true);
   const secondSignal = h.account.signal;
-  h.account.select(first);
+  await h.account.select(first);
   assert.equal(secondSignal.aborted, true);
   await h.account.signOut();
-  assert.equal(h.store.read().profiles.find((p) => p.id === first)!.tokens, undefined);
-  assert.ok(h.store.read().profiles.find((p) => p.id === second)!.tokens);
-  h.account.select(second);
-  assert.equal(h.account.status().signedIn, true);
+  assert.equal((await h.store.read()).profiles.find((p) => p.id === first)!.tokens, undefined);
+  assert.ok((await h.store.read()).profiles.find((p) => p.id === second)!.tokens);
+  await h.account.select(second);
+  assert.equal((await h.account.status()).signedIn, true);
 });
 
 test("status never asks the keychain when nothing is saved, and saving asks once", async () => {
   // In the app, asking whether encryption is available reads the macOS keychain, and a keychain prompt holds the main process.
   const folder = mkdtempSync(join(tmpdir(), "ai-keychain-"));
   let asked = 0;
-  const counting: Cipher = { ...cipher, available: () => (asked++, true) };
+  const counting: Cipher = { ...cipher, available: async () => (asked++, true) };
   const keys = new KeyStore(join(folder, "keys"), counting);
   const account = new ChatgptOAuth({ store: new ChatgptStore(join(folder, "chatgpt.enc"), counting), fetch: async () => json({}), openBrowser: async () => undefined });
   const runner = new AiRunner({ setting: () => undefined, keys, fetch: async () => json({}), chatgpt: new ChatgptDirect(account, async () => json({})) });
@@ -474,37 +474,37 @@ test("status never asks the keychain when nothing is saved, and saving asks once
   assert.equal(asked, 0);
   assert.equal(status.encryption, true);
   assert.equal(status.chatgpt.available, true);
-  keys.set("openai", "sk-test");
+  await keys.set("openai", "sk-test");
   assert.equal(asked, 1);
   await runner.status();
   assert.equal(asked, 1);
-  const refused = new KeyStore(join(folder, "refused"), { ...cipher, available: () => false });
-  assert.throws(() => refused.set("openai", "k"), /can't encrypt/);
+  const refused = new KeyStore(join(folder, "refused"), { ...cipher, available: async () => false });
+  await assert.rejects(refused.set("openai", "k"), /can't encrypt/);
   assert.equal(refused.encryption, false, "after a refusal, status reports it");
 });
 
 test("a saved connection the keychain refuses is asked about once, and signing in asks again", async (t) => {
   const h = await harness(t); await h.account.signIn();
   let asked = 0, allow = false;
-  const refusing: Cipher = { ...cipher, available: () => (asked++, allow) };
+  const refusing: Cipher = { ...cipher, available: async () => (asked++, allow) };
   const account = new ChatgptOAuth({ store: new ChatgptStore(h.file, refusing), fetch: h.transport, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen });
-  assert.match(account.status().note ?? "", /cannot unlock/);
-  account.status(); account.status();
+  assert.match((await account.status()).note ?? "", /cannot unlock/);
+  (await account.status()); (await account.status());
   assert.equal(asked, 1, "status does not ask the keychain again");
   await assert.rejects(account.signIn(), /cannot encrypt/);
-  assert.match(account.status().note ?? "", /cannot (encrypt|unlock)/, "the refusal reaches the user");
-  const after = asked; account.status();
+  assert.match((await account.status()).note ?? "", /cannot (encrypt|unlock)/, "the refusal reaches the user");
+  const after = asked; (await account.status());
   assert.equal(asked, after);
   allow = true;
   assert.ok(await account.access(new AbortController().signal), "a request can unlock it");
-  assert.equal(account.status().signedIn, true, "and status follows");
+  assert.equal((await account.status()).signedIn, true, "and status follows");
   await account.signIn();
-  assert.equal(account.status().signedIn, true);
+  assert.equal((await account.status()).signedIn, true);
 });
 
 test("encrypted storage is required; an unavailable cipher never opens the browser", async (t) => {
   const h = await harness(t);
-  const store = new ChatgptStore(h.file, { ...cipher, available: () => false });
+  const store = new ChatgptStore(h.file, { ...cipher, available: async () => false });
   const account = new ChatgptOAuth({ store, fetch: h.transport, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen });
   await assert.rejects(account.signIn(), /cannot encrypt/);
   assert.equal(h.browserUrls.length, 0);
@@ -526,15 +526,15 @@ test("timeout and concurrency bounds stop uncompleted work", async (t) => {
 
 test("cancelling Add account preserves the validated active account and its tokens", async (t) => {
   const h = await harness(t); await h.account.signIn();
-  const active = h.account.status().activeProfile;
+  const active = (await h.account.status()).activeProfile;
   h.skipCallback();
   const pending = h.account.signIn({ newProfile: true });
   while (h.browserUrls.length < 2) await new Promise((resolve) => setTimeout(resolve, 5));
   h.account.cancelSignIn();
   await assert.rejects(pending, /Cancelled/);
-  assert.equal(h.account.status().activeProfile, active);
-  assert.equal(h.account.status().signedIn, true);
-  assert.equal(h.store.read().profiles[0]!.tokens!.access, "access-secret");
+  assert.equal((await h.account.status()).activeProfile, active);
+  assert.equal((await h.account.status()).signedIn, true);
+  assert.equal((await h.store.read()).profiles[0]!.tokens!.access, "access-secret");
 });
 
 test("temporary usage and refresh failures preserve the renewable account", async (t) => {
@@ -543,12 +543,12 @@ test("temporary usage and refresh failures preserve the renewable account", asyn
     type: "response.failed", response: { error: { code: "subscription_sharing_usage_unavailable" } },
   }));
   await assert.rejects(direct.stream(chat, new AbortController().signal), /temporarily unavailable/);
-  assert.equal(h.account.status().signedIn, true);
-  assert.equal(h.account.status().paused, false);
+  assert.equal((await h.account.status()).signedIn, true);
+  assert.equal((await h.account.status()).paused, false);
   h.advance(3_550_000); h.setRefreshStatus(503);
   await assert.rejects(h.account.accessToken(new AbortController().signal), /renew access/);
-  assert.equal(h.account.status().signedIn, true);
-  assert.equal(h.store.read().profiles[0]!.tokens!.refresh, "refresh-secret");
+  assert.equal((await h.account.status()).signedIn, true);
+  assert.equal((await h.store.read()).profiles[0]!.tokens!.refresh, "refresh-secret");
 });
 
 test("runner cancellation remains scoped to the window that owns the ChatGPT request", async (t) => {
@@ -587,8 +587,8 @@ test("sign-out revokes access-only grants and warns when their remote revocation
     assert.equal(revocations[0]!.get("token"), "access-secret");
     assert.equal(revocations[0]!.get("token_type_hint"), "access_token");
     assert.equal(revocations[0]!.get("client_id"), "oaiapp_test");
-    assert.equal(h.store.read().profiles[0]!.tokens, undefined);
-    if (status !== 200) assert.match(h.account.status().note!, /Remote revocation was not confirmed/);
+    assert.equal((await h.store.read()).profiles[0]!.tokens, undefined);
+    if (status !== 200) assert.match((await h.account.status()).note!, /Remote revocation was not confirmed/);
   }
 });
 
@@ -610,7 +610,7 @@ test("only OpenAI's terminal refresh codes clear credentials; invalid_client kee
     account.deps.fetch = async (url: string, init: RequestInit) => String(init?.body ?? "").includes("grant_type=refresh_token")
       ? new Response(JSON.stringify({ error: code }), { status: 400 }) : original(url, init);
     await assert.rejects(h.account.accessToken(new AbortController().signal));
-    assert.equal(h.account.status().signedIn, !cleared, code);
+    assert.equal((await h.account.status()).signedIn, !cleared, code);
   }
 });
 
@@ -620,7 +620,7 @@ test("a 401 renews once; a 401 right after renewal reports the account instead o
     ? (h.account as any).deps.fetch(url, init) : new Response(JSON.stringify({ error: { code: "subscription_sharing_invalid_user" } }), { status: 401 }));
   await assert.rejects(denied.stream(chat, new AbortController().signal), /did not accept the access token \(HTTP 401, subscription_sharing_invalid_user\)/);
   await assert.rejects(denied.stream(chat, new AbortController().signal), /still refuses this account/);
-  assert.equal(h.account.status().signedIn, true);
+  assert.equal((await h.account.status()).signedIn, true);
 });
 
 test("nothing renews or uses the tokens while sign-out runs", async (t) => {
@@ -629,7 +629,7 @@ test("nothing renews or uses the tokens while sign-out runs", async (t) => {
   const out = h.account.signOut();
   await assert.rejects(h.account.accessToken(new AbortController().signal), /Signing out/);
   await out;
-  assert.equal(h.store.read().profiles[0]!.tokens, undefined);
+  assert.equal((await h.store.read()).profiles[0]!.tokens, undefined);
 });
 
 test("a token rotated by a renewal already in flight is the one sign-out revokes", async (t) => {
@@ -640,13 +640,13 @@ test("a token rotated by a renewal already in flight is the one sign-out revokes
   await renewing;
   const revoked = h.forms.filter((form) => form.get("token_type_hint") === "refresh_token").map((form) => form.get("token"));
   assert.deepEqual(revoked, ["refresh-rotated-secret"]);
-  assert.equal(h.store.read().profiles[0]!.tokens, undefined);
+  assert.equal((await h.store.read()).profiles[0]!.tokens, undefined);
 });
 
 test("an ID token without iat is refused, as OpenAI's verification example requires", async (t) => {
   const h = await harness(t); h.setClaims({ iat: undefined });
   await assert.rejects(h.account.signIn(), /identity could not be verified/);
-  assert.equal(h.account.status().signedIn, false);
+  assert.equal((await h.account.status()).signedIn, false);
 });
 
 test("text OpenAI sends back never carries a token into the message the app shows", async (t) => {
@@ -673,8 +673,8 @@ test("a registration whose code exchange failed is reused by the next sign-in, n
   const retry = h.browserUrls[1]!;
   assert.equal(retry.searchParams.get("client_id"), "oaiapp_test", "the issued client ID retained for the attempt");
   assert.equal(retry.searchParams.has("agent_name_hint"), false);
-  assert.equal(h.account.status().signedIn, true);
-  assert.equal(h.account.status().profiles?.length ?? 1, 1, "no second registration");
+  assert.equal((await h.account.status()).signedIn, true);
+  assert.equal((await h.account.status()).profiles?.length ?? 1, 1, "no second registration");
 });
 
 test("signing out one account isn't marked unconfirmed by another account's lost renewal", async (t) => {
@@ -688,19 +688,19 @@ test("signing out one account isn't marked unconfirmed by another account's lost
   };
   const account = new ChatgptOAuth({ store: h.store, fetch: flaky, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen });
   await account.signIn();
-  const first = account.status().activeProfile!;
+  const first = (await account.status()).activeProfile!;
   await account.signIn({ newProfile: true });
   // The second account renews; the network drops before it answers.
-  account.expireAccess();
+  await account.status(); account.expireAccess();
   const renewing = account.accessToken(new AbortController().signal).catch(() => undefined);
   for (let tries = 0; !failRefresh && tries < 200; tries++) await new Promise((resolve) => setTimeout(resolve, 5));
   assert.ok(failRefresh, "the second account's renewal is on the wire");
-  account.select(first);
+  await account.select(first);
   const out = account.signOut();
   failRefresh!(new TypeError("fetch failed"));
   await renewing; await out;
-  assert.equal(h.store.read().profiles.find((p) => p.id === first)!.tokens, undefined);
-  assert.doesNotMatch(account.status().note ?? "", /Remote revocation was not confirmed/, "the first account's revocation went through");
+  assert.equal((await h.store.read()).profiles.find((p) => p.id === first)!.tokens, undefined);
+  assert.doesNotMatch((await account.status()).note ?? "", /Remote revocation was not confirmed/, "the first account's revocation went through");
 });
 
 test("a renewal whose answer never arrived (or came from a 5xx) makes a later sign-out warn; a refusal does not", async (t) => {
@@ -712,24 +712,24 @@ test("a renewal whose answer never arrived (or came from a 5xx) makes a later si
   };
   const account = new ChatgptOAuth({ store: h.store, fetch: flaky, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen });
   await account.signIn();
-  account.expireAccess();
+  await account.status(); account.expireAccess();
   await assert.rejects(account.accessToken(new AbortController().signal));
   // Settled well before sign-out, so nothing is in flight when it runs.
   await account.signOut();
-  assert.match(account.status().note ?? "", /Remote revocation was not confirmed/);
+  assert.match((await account.status()).note ?? "", /Remote revocation was not confirmed/);
   drop = false;
   await account.signIn();
   h.setRefreshStatus(503);
-  account.expireAccess();
+  await account.status(); account.expireAccess();
   await assert.rejects(account.accessToken(new AbortController().signal));
   await account.signOut();
-  assert.match(account.status().note ?? "", /Remote revocation was not confirmed/, "a gateway error may follow a rotation");
+  assert.match((await account.status()).note ?? "", /Remote revocation was not confirmed/, "a gateway error may follow a rotation");
   await account.signIn();
   h.setRefreshStatus(400);
-  account.expireAccess();
+  await account.status(); account.expireAccess();
   await assert.rejects(account.accessToken(new AbortController().signal));
   await account.signOut();
-  assert.doesNotMatch(account.status().note ?? "", /Remote revocation was not confirmed/, "a refusal rotated nothing");
+  assert.doesNotMatch((await account.status()).note ?? "", /Remote revocation was not confirmed/, "a refusal rotated nothing");
 });
 
 test("a renewal cut off by signing in again marks the account the sign-in saved", async (t) => {
@@ -745,16 +745,17 @@ test("a renewal cut off by signing in again marks the account the sign-in saved"
   const account = new ChatgptOAuth({ store: h.store, fetch: slow, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen });
   await account.signIn();
   hold = true;
-  account.expireAccess();
+  await account.status(); account.expireAccess();
   const renewing = account.accessToken(new AbortController().signal).catch(() => undefined);
   for (let tries = 0; !release && tries < 200; tries++) await new Promise((resolve) => setTimeout(resolve, 5));
   assert.ok(release, "the renewal is on the wire");
   hold = false;
   await account.signIn();
   release!(); await renewing;
-  assert.equal(h.store.read().profiles.find((p) => p.id === account.status().activeProfile)!.strandedToken, true);
+  const activeId = (await account.status()).activeProfile;
+  assert.equal((await h.store.read()).profiles.find((p) => p.id === activeId)!.strandedToken, true);
   await account.signOut();
-  assert.match(account.status().note ?? "", /Remote revocation was not confirmed/);
+  assert.match((await account.status()).note ?? "", /Remote revocation was not confirmed/);
 });
 
 test("a renewal that rotated the token and then lost the plan permission makes sign-out warn", async (t) => {
@@ -765,11 +766,11 @@ test("a renewal that rotated the token and then lost the plan permission makes s
   h.advance(3_550_000);
   await assert.rejects(h.account.accessToken(new AbortController().signal), /plan permission changed/);
   // Sign out isn't offered without tokens, so the warning shows now, and after a restart.
-  assert.match(h.account.status().note ?? "", /could not revoke/);
+  assert.match((await h.account.status()).note ?? "", /could not revoke/);
   const restarted = new ChatgptOAuth({ store: h.store, fetch: h.transport, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen, now: h.clock });
-  assert.match(restarted.status().note ?? "", /could not revoke/);
+  assert.match((await restarted.status()).note ?? "", /could not revoke/);
   await h.account.signOut();
-  assert.match(h.account.status().note ?? "", /Remote revocation was not confirmed/);
+  assert.match((await h.account.status()).note ?? "", /Remote revocation was not confirmed/);
 });
 
 test("a dropped rotated token is remembered across a restart and a new sign-in, and sign-out then clears it", async (t) => {
@@ -782,11 +783,11 @@ test("a dropped rotated token is remembered across a restart and a new sign-in, 
   const restarted = new ChatgptOAuth({ store: h.store, fetch: h.transport, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen, now: h.clock });
   await restarted.signIn();
   await restarted.signOut();
-  assert.match(restarted.status().note ?? "", /Remote revocation was not confirmed/);
+  assert.match((await restarted.status()).note ?? "", /Remote revocation was not confirmed/);
   // Once sign-out has reported it, the next sign-in and sign-out are clean.
   await restarted.signIn();
   await restarted.signOut();
-  assert.doesNotMatch(restarted.status().note ?? "", /Remote revocation was not confirmed/);
+  assert.doesNotMatch((await restarted.status()).note ?? "", /Remote revocation was not confirmed/);
 });
 
 test("sign-out stops inference at once even while a renewal is still settling", async (t) => {
@@ -801,7 +802,7 @@ test("sign-out stops inference at once even while a renewal is still settling", 
   let settled = false;
   const streaming = direct.stream(chat, new AbortController().signal).then(() => "answer", (error: Error) => error).finally(() => { settled = true; });
   await new Promise((resolve) => setTimeout(resolve, 20));
-  account.expireAccess();
+  await account.status(); account.expireAccess();
   const renewing = account.accessToken(new AbortController().signal).catch(() => undefined);
   for (let tries = 0; !releaseRefresh && tries < 200; tries++) await new Promise((resolve) => setTimeout(resolve, 5));
   assert.ok(releaseRefresh, "a renewal is on the wire");
@@ -810,7 +811,7 @@ test("sign-out stops inference at once even while a renewal is still settling", 
   assert.ok(settled, "the stream ended before the renewal settled");
   assert.ok((await streaming) instanceof Error, "and returned no answer");
   releaseRefresh!(); await renewing; await out;
-  assert.equal(account.status().signedIn, false);
+  assert.equal((await account.status()).signedIn, false);
 });
 
 test("an opaque token echoed back in a header or a code is redacted from the message the app shows", async (t) => {
@@ -828,10 +829,10 @@ test("a renewal with the signing keys down keeps the session and the rotated ref
   let keysDown = false;
   const flaky: FetchLike = async (url, init) => keysDown && String(url).endsWith("/jwks") ? new Response("busy", { status: 503 }) : h.transport(url, init);
   const account = new ChatgptOAuth({ store: h.store, fetch: flaky, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen });
-  account.expireAccess(); keysDown = true;
+  await account.status(); account.expireAccess(); keysDown = true;
   assert.equal(await account.accessToken(new AbortController().signal), "access-refreshed-secret");
-  assert.equal(account.status().signedIn, true, "a key outage is not an identity failure");
-  assert.equal(h.store.read().profiles[0]!.tokens!.refresh, "refresh-rotated-secret", "the rotated token was saved");
+  assert.equal((await account.status()).signedIn, true, "a key outage is not an identity failure");
+  assert.equal((await h.store.read()).profiles[0]!.tokens!.refresh, "refresh-rotated-secret", "the rotated token was saved");
 });
 
 test("a renewal whose ID token fails verification ends the session", async (t) => {
@@ -839,7 +840,7 @@ test("a renewal whose ID token fails verification ends the session", async (t) =
   h.badSignature();
   h.advance(3_550_000);
   await assert.rejects(h.account.accessToken(new AbortController().signal), /identity could not be verified/);
-  assert.equal(h.account.status().signedIn, false);
+  assert.equal((await h.account.status()).signedIn, false);
 });
 
 test("sign-in with the signing keys down asks to try again and saves nothing", async (t) => {
@@ -847,8 +848,8 @@ test("sign-in with the signing keys down asks to try again and saves nothing", a
   const account = new ChatgptOAuth({ store: h.store, fetch: async (url, init) => String(url).endsWith("/jwks") ? new Response("busy", { status: 503 }) : h.transport(url, init),
     openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen });
   await assert.rejects(account.signIn(), /signing keys could not be fetched/);
-  assert.equal(account.status().signedIn, false);
-  assert.ok(!h.store.read().profiles.some((p) => p.tokens), "no tokens were saved");
+  assert.equal((await account.status()).signedIn, false);
+  assert.ok(!(await h.store.read()).profiles.some((p) => p.tokens), "no tokens were saved");
 });
 
 test("while a renewed token's identity check runs, other callers wait for it instead of using the token", async (t) => {
@@ -859,45 +860,45 @@ test("while a renewed token's identity check runs, other callers wait for it ins
     return h.transport(url, init);
   };
   const account = new ChatgptOAuth({ store: h.store, fetch: slowKeys, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen });
-  account.expireAccess();
+  await account.status(); account.expireAccess();
   const first = account.accessToken(new AbortController().signal);
   for (let tries = 0; !releaseKeys && tries < 200; tries++) await new Promise((resolve) => setTimeout(resolve, 5));
   assert.ok(releaseKeys, "the identity check is waiting on the keys");
-  assert.equal(h.store.read().profiles[0]!.tokens!.unverified, true, "saved, but marked unverified");
+  assert.equal((await h.store.read()).profiles[0]!.tokens!.unverified, true, "saved, but marked unverified");
   let secondDone = false;
   const second = account.accessToken(new AbortController().signal).finally(() => { secondDone = true; });
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.equal(secondDone, false, "the second caller did not take the unverified token");
   releaseKeys!();
   assert.deepEqual(await Promise.all([first, second]), ["access-refreshed-secret", "access-refreshed-secret"]);
-  assert.equal(h.store.read().profiles[0]!.tokens!.unverified, undefined);
+  assert.equal((await h.store.read()).profiles[0]!.tokens!.unverified, undefined);
 });
 
 test("switching accounts mid-renewal lets the renewal settle, so the account left keeps its rotated token", async (t) => {
   const h = await harness(t); await h.account.signIn();
   await h.account.signIn({ newProfile: true });
-  const [left, other] = h.store.read().profiles;
-  h.account.select(left!.id);
+  const [left, other] = (await h.store.read()).profiles;
+  await h.account.select(left!.id);
   let releaseRefresh: (() => void) | undefined;
   const slow: FetchLike = async (url, init) => {
     if (new URLSearchParams(String(init?.body ?? "")).get("grant_type") === "refresh_token") await new Promise<void>((resolve) => { releaseRefresh = resolve; });
     return h.transport(url, init);
   };
   const account = new ChatgptOAuth({ store: h.store, fetch: slow, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen });
-  account.expireAccess();
+  await account.status(); account.expireAccess();
   const renewing = account.accessToken(new AbortController().signal).catch((error: Error) => error);
   for (let tries = 0; !releaseRefresh && tries < 200; tries++) await new Promise((resolve) => setTimeout(resolve, 5));
-  account.select(other!.id);
+  await account.select(other!.id);
   releaseRefresh!();
   await renewing;
-  assert.equal(h.store.read().profiles.find((p) => p.id === left!.id)!.tokens!.refresh, "refresh-rotated-secret");
+  assert.equal((await h.store.read()).profiles.find((p) => p.id === left!.id)!.tokens!.refresh, "refresh-rotated-secret");
 });
 
 test("a renewal that comes back terminal after an account switch clears only the account it ran for", async (t) => {
   const h = await harness(t); await h.account.signIn();
   await h.account.signIn({ newProfile: true });
-  const [left, other] = h.store.read().profiles;
-  h.account.select(left!.id);
+  const [left, other] = (await h.store.read()).profiles;
+  await h.account.select(left!.id);
   let releaseRefresh: (() => void) | undefined;
   const slow: FetchLike = async (url, init) => {
     if (new URLSearchParams(String(init?.body ?? "")).get("grant_type") === "refresh_token") {
@@ -907,42 +908,42 @@ test("a renewal that comes back terminal after an account switch clears only the
     return h.transport(url, init);
   };
   const account = new ChatgptOAuth({ store: h.store, fetch: slow, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen });
-  account.expireAccess();
+  await account.status(); account.expireAccess();
   const renewing = account.accessToken(new AbortController().signal).catch((error: Error) => error);
   for (let tries = 0; !releaseRefresh && tries < 200; tries++) await new Promise((resolve) => setTimeout(resolve, 5));
-  account.select(other!.id);
+  await account.select(other!.id);
   releaseRefresh!();
   await renewing;
-  const saved = h.store.read().profiles;
+  const saved = (await h.store.read()).profiles;
   assert.equal(saved.find((p) => p.id === left!.id)!.tokens, undefined, "the account the renewal ran for is cleared");
   assert.ok(saved.find((p) => p.id === other!.id)!.tokens, "the account switched to keeps its tokens");
-  assert.equal(account.status().signedIn, true);
+  assert.equal((await account.status()).signedIn, true);
 });
 
 test("a usage limit or 401 is applied to the account that sent the request, even after a switch", async (t) => {
   const h = await harness(t); await h.account.signIn();
   await h.account.signIn({ newProfile: true });
-  const [sender, other] = h.store.read().profiles;
-  h.account.select(sender!.id);
+  const [sender, other] = (await h.store.read()).profiles;
+  await h.account.select(sender!.id);
   const sent = await h.account.access(new AbortController().signal);
   assert.equal(sent.profileId, sender!.id);
-  h.account.select(other!.id);
+  await h.account.select(other!.id);
   // A switch also cancels requests in flight; these are the calls a response that slipped through would make.
   h.account.pause(sent.profileId);
   assert.equal(h.account.expireAccess(sent.profileId, sent.token), true);
-  const saved = h.store.read().profiles;
+  const saved = (await h.store.read()).profiles;
   const a = saved.find((p) => p.id === sender!.id)!, b = saved.find((p) => p.id === other!.id)!;
   assert.equal(a.paused, true); assert.ok(!b.paused, "the account switched to is not paused");
   assert.equal(a.tokens!.expiresAt, 0); assert.notEqual(b.tokens!.expiresAt, 0, "the account switched to keeps its token");
   // A token a later renewal already replaced is left alone.
   assert.equal(h.account.expireAccess(other!.id, "a-token-already-replaced"), true);
-  assert.notEqual(h.store.read().profiles.find((p) => p.id === other!.id)!.tokens!.expiresAt, 0);
+  assert.notEqual((await h.store.read()).profiles.find((p) => p.id === other!.id)!.tokens!.expiresAt, 0);
 });
 
 test("a sign-out whose keychain read or save fails does not leave the account stuck mid-operation", async (t) => {
   const h = await harness(t); await h.account.signIn();
   const stub = (read: () => ReturnType<ChatgptStore["read"]>, write: () => void) =>
-    ({ read, write, canEncrypt: () => true, available: true }) as unknown as ChatgptStore;
+    ({ read, write, canEncrypt: async () => true, available: true }) as unknown as ChatgptStore;
   const unreadable = new ChatgptOAuth({ store: stub(() => { throw new Error("locked keychain"); }, () => undefined), fetch: h.transport, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen });
   await assert.rejects(unreadable.signOut(), /locked keychain/);
   await assert.rejects(unreadable.access(new AbortController().signal), /locked keychain/, "not still signing out");
@@ -955,8 +956,8 @@ test("a sign-out whose keychain read or save fails does not leave the account st
 test("switching away and back while an account renews joins its renewal instead of sending its refresh token twice", async (t) => {
   const h = await harness(t); await h.account.signIn();
   await h.account.signIn({ newProfile: true });
-  const [left, other] = h.store.read().profiles;
-  h.account.select(left!.id);
+  const [left, other] = (await h.store.read()).profiles;
+  await h.account.select(left!.id);
   const waiting: (() => void)[] = [];
   const slow: FetchLike = async (url, init) => {
     if (new URLSearchParams(String(init?.body ?? "")).get("grant_type") === "refresh_token") await new Promise<void>((resolve) => waiting.push(resolve));
@@ -964,18 +965,258 @@ test("switching away and back while an account renews joins its renewal instead 
   };
   const account = new ChatgptOAuth({ store: h.store, fetch: slow, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen });
   const started = async (count: number) => { for (let tries = 0; waiting.length < count && tries < 200; tries++) await new Promise((resolve) => setTimeout(resolve, 5)); };
-  account.expireAccess();
+  await account.status(); account.expireAccess();
   const first = account.accessToken(new AbortController().signal).catch((error: Error) => error);
   await started(1);
-  account.select(other!.id);
-  account.expireAccess();
+  await account.select(other!.id);
+  await account.status(); account.expireAccess();
   const second = account.accessToken(new AbortController().signal).catch((error: Error) => error);
   await started(2);
-  account.select(left!.id);
+  await account.select(left!.id);
   const third = account.accessToken(new AbortController().signal).catch((error: Error) => error);
   await new Promise((resolve) => setTimeout(resolve, 50));
   waiting.forEach((release) => release());
   await Promise.all([first, second, third]);
   const refreshes = h.forms.filter((form) => form.get("grant_type") === "refresh_token" && form.get("client_id") === left!.clientId);
   assert.equal(refreshes.length, 1);
+});
+
+test("saves are written in the order they were made, however long each encryption takes", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "siwc-order-"));
+  let first = true;
+  // The first encryption is the slowest, so without a queue the older state would land last.
+  const uneven: Cipher = { ...cipher, encrypt: async (text) => {
+    if (first) { first = false; await new Promise((resolve) => setTimeout(resolve, 50)); }
+    return cipher.encrypt(text);
+  } };
+  const store = new ChatgptStore(join(folder, "chatgpt.enc"), uneven);
+  const older = store.write({ hostId: "urn:uuid:older", profiles: [] });
+  const newer = store.write({ hostId: "urn:uuid:newer", profiles: [] });
+  await Promise.all([older, newer]);
+  assert.equal((await store.read()).hostId, "urn:uuid:newer");
+  rmSync(folder, { recursive: true, force: true });
+});
+
+test("a saved connection sealed with a replaced keychain key is sealed again when opened", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "siwc-stale-"));
+  const file = join(folder, "chatgpt.enc");
+  let stale = true, seals = 0;
+  const rotating: Cipher = { ...cipher, encrypt: async (text) => (seals++, cipher.encrypt(text)),
+    decrypt: async (data) => ({ ...(await cipher.decrypt(data)), stale }) };
+  const store = new ChatgptStore(file, rotating);
+  await store.write({ hostId: "urn:uuid:kept", profiles: [] });
+  assert.equal(seals, 1);
+  assert.equal((await store.read()).hostId, "urn:uuid:kept");
+  assert.equal(seals, 2, "re-sealed on read");
+  stale = false;
+  assert.equal((await store.read()).hostId, "urn:uuid:kept");
+  assert.equal(seals, 2);
+  rmSync(folder, { recursive: true, force: true });
+});
+
+test("a renewed token is handed out only once it is saved, and a rotation that failed to save is saved before the next request", async (t) => {
+  const h = await harness(t); await h.account.signIn();
+  // A renewal answered without an ID token, so nothing marks the new tokens unverified while they are being saved.
+  const noIdToken: FetchLike = async (url, init) => {
+    const response = await h.transport(url, init);
+    if (new URLSearchParams(String(init.body)).get("grant_type") !== "refresh_token") return response;
+    const data = await response.json() as Record<string, unknown>;
+    delete data.id_token;
+    return json(data, response.status);
+  };
+  let gate: Promise<void> | undefined, fail = false;
+  const gated: Cipher = { ...cipher, encrypt: async (text) => { await gate; if (fail) throw new Error("keychain write failed"); return cipher.encrypt(text); } };
+  const account = new ChatgptOAuth({ store: new ChatgptStore(h.file, gated), fetch: noIdToken, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen, now: h.clock });
+  await account.status();
+  h.advance(3_550_000);
+  let open!: () => void;
+  gate = new Promise((resolve) => (open = resolve)); fail = true;
+  const settle = async (rounds = 20) => { for (let i = 0; i < rounds; i++) await new Promise((resolve) => setImmediate(resolve)); };
+  const signal = new AbortController().signal;
+  const first = account.accessToken(signal).then((token) => token, (error: Error) => error);
+  const refreshes = () => h.forms.filter((form) => form.get("grant_type") === "refresh_token").length;
+  for (let i = 0; i < 200 && refreshes() === 0; i++) await settle(1);
+  await settle();
+  let secondDone = false;
+  const second = account.accessToken(signal).then((token) => (secondDone = true, token), (error: Error) => (secondDone = true, error));
+  await settle();
+  assert.equal(secondDone, false, "a second request waits for the save instead of sending the unsaved token");
+  open();
+  const [a, b] = await Promise.all([first, second]);
+  assert.ok(a instanceof Error && b instanceof Error, "neither request used a token that is not on disk");
+  const onDisk = async () => (await new ChatgptStore(h.file, cipher).read()).profiles[0]!.tokens!.refresh;
+  assert.equal(await onDisk(), "refresh-secret", "the failed save left the old token on disk");
+  gate = undefined; fail = false;
+  assert.equal(await account.accessToken(signal), "access-refreshed-secret", "the kept rotation is used once saved");
+  assert.equal(await onDisk(), "refresh-rotated-secret", "and the rotated refresh token reached the disk");
+  assert.equal(refreshes(), 1, "without sending the replaced refresh token again");
+});
+
+test("quitting waits for a rotated token that is still being saved, and refuses new credential work", async (t) => {
+  const h = await harness(t); await h.account.signIn();
+  let open!: () => void;
+  let gate: Promise<void> | undefined;
+  const gated: Cipher = { ...cipher, encrypt: async (text) => { await gate; return cipher.encrypt(text); } };
+  const account = new ChatgptOAuth({ store: new ChatgptStore(h.file, gated), fetch: h.transport, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen, now: h.clock });
+  await account.status();
+  h.advance(3_550_000);
+  gate = new Promise((resolve) => (open = resolve));
+  const renewing = account.accessToken(new AbortController().signal).catch(() => undefined);
+  const refreshes = () => h.forms.filter((form) => form.get("grant_type") === "refresh_token").length;
+  for (let i = 0; i < 200 && refreshes() === 0; i++) await new Promise((resolve) => setImmediate(resolve));
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+  let stopped = false;
+  const stopping = Promise.resolve(account.stop()).then(() => { stopped = true; });
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(stopped, false, "quit waits while the rotated token is being sealed");
+  open(); await stopping; await renewing;
+  assert.equal((await new ChatgptStore(h.file, cipher).read()).profiles[0]!.tokens!.refresh, "refresh-rotated-secret");
+  await assert.rejects(account.accessToken(new AbortController().signal), /quitting/);
+  await assert.rejects(account.signIn(), /quitting/);
+});
+
+test("a stale read's re-seal never replaces a newer write", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "siwc-reseal-"));
+  const file = join(folder, "chatgpt.enc");
+  await new ChatgptStore(file, cipher).write({ hostId: "urn:uuid:older", profiles: [] });
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  let first = true;
+  // The first decryption is held and reports the seal stale, so read() will want to re-seal the older state.
+  const store = new ChatgptStore(file, { ...cipher, decrypt: async (data) => {
+    if (first) { first = false; await gate; return { ...(await cipher.decrypt(data)), stale: true }; }
+    return cipher.decrypt(data);
+  } });
+  const reading = store.read();
+  for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
+  await store.write({ hostId: "urn:uuid:newer", profiles: [] });
+  open();
+  assert.equal((await reading).hostId, "urn:uuid:older");
+  await store.settled();
+  assert.equal((await new ChatgptStore(file, cipher).read()).hostId, "urn:uuid:newer");
+  rmSync(folder, { recursive: true, force: true });
+});
+
+test("a keychain that fails to encrypt is reported as storage, not as a network problem, and memory stays as on disk", async (t) => {
+  const h = await harness(t);
+  let seals = 0, failAt = 3;
+  // Sign-in saves three times: the host identity, the new registration, then the validated account.
+  const failing: Cipher = { ...cipher, encrypt: async (text) => { if (++seals === failAt) throw new Error("errSecInteractionNotAllowed"); return cipher.encrypt(text); } };
+  const store = new ChatgptStore(h.file, failing);
+  const account = new ChatgptOAuth({ store, fetch: h.transport, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen, now: h.clock });
+  await assert.rejects(account.signIn(), (error: Error) => {
+    assert.match(error.message, /could not encrypt/i);
+    assert.doesNotMatch(error.message, /reach ChatGPT/);
+    return true;
+  });
+  const status = await account.status();
+  assert.match(status.note ?? "", /could not encrypt/i);
+  assert.equal(status.signedIn, false, "memory did not keep a sign-in the disk lacks");
+  const onDisk = await new ChatgptStore(h.file, cipher).read();
+  assert.equal(status.activeProfile, onDisk.active);
+  assert.deepEqual(status.profiles?.length ?? 0, onDisk.profiles.length);
+
+  // A keychain check that throws is "cannot encrypt", with a note, not a silent failure.
+  const throwing = new ChatgptOAuth({ store: new ChatgptStore(join(h.folder, "other.enc"), { ...cipher, available: async () => { throw new Error("keychain unavailable"); } }),
+    fetch: h.transport, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen });
+  await assert.rejects(throwing.signIn(), /cannot encrypt/);
+  assert.match((await throwing.status()).note ?? "", /cannot (encrypt|unlock)/);
+  failAt = 0;
+});
+
+test("a sign-in cancelled by sign-out while it waits on the keychain saves nothing and keeps sign-out's notice", async (t) => {
+  const h = await harness(t); await h.account.signIn();
+  let open!: () => void, holding = false, seals = 0;
+  let gate: Promise<void> = Promise.resolve();
+  const gated: Cipher = { ...cipher, available: async () => { if (holding) await gate; return true; }, encrypt: async (text) => (seals++, cipher.encrypt(text)) };
+  const account = new ChatgptOAuth({ store: new ChatgptStore(h.file, gated), fetch: h.transport, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen, now: h.clock });
+  await account.status();
+  h.setRevokeStatus(500);
+  holding = true; gate = new Promise((resolve) => (open = resolve));
+  const signingIn = account.signIn({ newProfile: true }).then(() => "signed in", (error: Error) => error.message);
+  for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
+  holding = false;
+  await account.signOut();
+  const notice = (await account.status()).note;
+  assert.match(notice ?? "", /Remote revocation was not confirmed/);
+  const sealsAfterSignOut = seals;
+  open();
+  assert.match(await signingIn, /Cancelled/);
+  assert.equal(seals, sealsAfterSignOut, "nothing was saved after sign-out");
+  assert.equal((await account.status()).note, notice, "sign-out's notice stands");
+  assert.equal(h.browserUrls.length, 1, "no browser opened for the cancelled sign-in");
+});
+
+test("switching accounts while a sign-out starts during the first load is refused", async (t) => {
+  const h = await harness(t); await h.account.signIn(); await h.account.signIn({ newProfile: true });
+  const [first] = (await h.store.read()).profiles;
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  const held: Cipher = { ...cipher, decrypt: async (data) => { await gate; return cipher.decrypt(data); } };
+  const account = new ChatgptOAuth({ store: new ChatgptStore(h.file, held), fetch: h.transport, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen, now: h.clock });
+  const selecting = account.select(first!.id).then(() => "switched", (error: Error) => error.message);
+  const signingOut = account.signOut();
+  open();
+  await signingOut;
+  assert.match(await selecting, /Finish the current ChatGPT account operation first/);
+});
+
+test("a renewal whose save failed has its ID token checked once saved, before any further refresh or bearer", async (t) => {
+  const h = await harness(t); await h.account.signIn();
+  let stripIdToken = false;
+  // After the first renewal, renewals come back without an ID token, which would otherwise end unverified sets.
+  const transport: FetchLike = async (url, init) => {
+    const response = await h.transport(url, init);
+    if (!stripIdToken || new URLSearchParams(String(init.body)).get("grant_type") !== "refresh_token") return response;
+    const data = await response.json() as Record<string, unknown>;
+    delete data.id_token;
+    return json(data, response.status);
+  };
+  let fail = false;
+  const failing: Cipher = { ...cipher, encrypt: async (text) => { if (fail) throw new Error("keychain write failed"); return cipher.encrypt(text); } };
+  const account = new ChatgptOAuth({ store: new ChatgptStore(h.file, failing), fetch: transport, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen, now: h.clock });
+  await account.status();
+  h.advance(3_550_000);
+  h.badSignature();
+  fail = true;
+  await assert.rejects(account.accessToken(new AbortController().signal), /could not encrypt/i);
+  fail = false; stripIdToken = true;
+  await assert.rejects(account.accessToken(new AbortController().signal), /identity could not be verified/);
+  const refreshes = h.forms.filter((form) => form.get("grant_type") === "refresh_token").length;
+  assert.equal(refreshes, 1, "no second refresh was sent on an ID token that never passed its check");
+  assert.equal((await account.status()).signedIn, false);
+});
+
+test("quit lets a renewal already sent settle and saves its rotation, retrying a save that fails after quit began", async (t) => {
+  for (const variant of ["reply after quit", "save fails after quit"] as const) await t.test(variant, async (t) => {
+    const h = await harness(t); await h.account.signIn();
+    let releaseReply!: () => void;
+    const replyGate = new Promise<void>((resolve) => (releaseReply = resolve));
+    let sent = false;
+    const transport: FetchLike = async (url, init) => {
+      if (new URLSearchParams(String(init.body)).get("grant_type") === "refresh_token") {
+        sent = true;
+        if (variant === "reply after quit") await replyGate;
+      }
+      return h.transport(url, init);
+    };
+    let encryptions = 0, releaseSeal!: () => void;
+    const sealGate = new Promise<void>((resolve) => (releaseSeal = resolve));
+    // In the second variant the rotation's first seal waits, then fails once quit has started; the next one works.
+    const sealing: Cipher = { ...cipher, encrypt: async (text) => {
+      if (variant === "save fails after quit" && ++encryptions === 1) { await sealGate; throw new Error("keychain write failed"); }
+      return cipher.encrypt(text);
+    } };
+    const account = new ChatgptOAuth({ store: new ChatgptStore(h.file, sealing), fetch: transport, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen, now: h.clock });
+    await account.status();
+    h.advance(3_550_000);
+    const request = account.accessToken(new AbortController().signal).catch(() => undefined);
+    for (let i = 0; i < 200 && !sent; i++) await new Promise((resolve) => setImmediate(resolve));
+    for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+    const stopping = account.stop();
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+    if (variant === "reply after quit") releaseReply(); else releaseSeal();
+    await stopping; await request;
+    assert.equal((await new ChatgptStore(h.file, cipher).read()).profiles[0]!.tokens!.refresh, "refresh-rotated-secret", "the rotated refresh token is on disk");
+  });
 });

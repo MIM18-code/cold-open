@@ -14,9 +14,9 @@ test("production panel navigates scenes and advances only the successfully captu
       let captured: any;
       (globalThis as any).handoffOutcome = "cancel";
       ipcMain.handle("backlot:choose", () => ({ title: "Film", project: "/project.json", projectId: "project" }));
-      ipcMain.handle("backlot:production-state", () => ({ projectId: "project", scenes: [
+      ipcMain.handle("backlot:production-state", () => ({ source: "service", revision: 1, state: { projectId: "project", scenes: [
         { sceneId: "production-a", headingId: "h1", scheduled: true, issuedCallSheet: true },
-      ] }));
+      ] } }));
       ipcMain.handle("backlot:preview", (_event, _xml, _options, source) => {
         captured = source.current;
         return { id: "plan", revision: 1, plan: { unresolved: [] }, unresolved: [], addedElements: 0, removedElements: 0 };
@@ -53,6 +53,8 @@ test("production panel navigates scenes and advances only the successfully captu
     // Continue writing after capture. Success must retain these later changes in the panel.
     await page.evaluate(() => { const s = (window as any).__app.session; s.edit(() => s.doc.replaceText("h1", 0, 15, "INT. KITCHEN - NIGHT")); });
     await electronApp.evaluate(() => { (globalThis as any).handoffOutcome = "success"; });
+    // A refused apply used up its plan, so the writer previews the same captured draft again before applying.
+    await page.getByRole("button", { name: "Review revised choices" }).click();
     await page.getByRole("button", { name: "Apply reviewed import…" }).click();
     await expect(page.getByRole("status").filter({ hasText: "Applied to Film" })).toBeVisible();
     await page.locator(".modal-actions").getByRole("button", { name: "Close", exact: true }).click();

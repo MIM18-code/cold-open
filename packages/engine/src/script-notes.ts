@@ -4,7 +4,7 @@
  */
 import * as Y from "yjs";
 import type { ScreenplayDoc, TextPosition } from "./doc.ts";
-import { fdxOffset, fdxPositionAt, fdxPositions } from "./fdx.ts";
+import { fdxOffset, fdxPositionLookup, fdxPositions } from "./fdx.ts";
 import { plainText, type Script, type XmlNode } from "./model.ts";
 import { DEFAULT_EXTRAS } from "./revisions.ts";
 import { readOnce, storedFdx } from "./shapes.ts";
@@ -123,7 +123,7 @@ function rawScript(doc: ScreenplayDoc): Script {
 export function storedFdxWithNotes(doc: ScreenplayDoc): Script["fdx"] {
     return projectScriptNotes(doc, rawScript(doc)).fdx;
 }
-function rangeOf(script: Script, found: Found): {
+function rangeOf(positionAt: ReturnType<typeof fdxPositionLookup>, found: Found): {
     from: TextPosition;
     to: TextPosition;
 } | null {
@@ -139,7 +139,7 @@ function rangeOf(script: Script, found: Found): {
     const start = Number(match[1]), end = Number(match[2]);
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end)
         return null;
-    const from = fdxPositionAt(script.paragraphs, start), to = fdxPositionAt(script.paragraphs, end);
+    const from = positionAt(start), to = positionAt(end);
     return from && to ? { from, to } : null;
 }
 function point(doc: ScreenplayDoc, at: TextPosition, assoc: number): EndPoint {
@@ -152,12 +152,13 @@ function quote(doc: ScreenplayDoc, from: TextPosition, to: TextPosition): string
 export function captureScriptNotes(doc: ScreenplayDoc, preserveExisting = false): void {
     const script = rawScript(doc), notes = findNotes(script);
     const anchors: Anchors = preserveExisting ? { ...storedAnchors(doc) } : {};
+    const positionAt = fdxPositionLookup(script.paragraphs);
     for (const found of notes) {
         // Newly duplicated legacy notes need anchors; existing global ranges may be stale XML
         // after typing or insertion and must keep their relative positions.
         if (preserveExisting && anchors[found.key])
             continue;
-        const range = rangeOf(script, found);
+        const range = rangeOf(positionAt, found);
         if (!range || attr(found.node, ORPHAN_NOTE_ATTR))
             continue;
         const { from, to } = range;
