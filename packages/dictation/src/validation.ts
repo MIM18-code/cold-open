@@ -697,6 +697,9 @@ export function droppedSpeech(proposal: Proposal, transcript: string): Counter {
   return missing;
 }
 
+/** A pronoun used as a speech tag: "she says", "He said". */
+const PRONOUN_TAG = new RegExp(String.raw`(?<![\p{L}\p{N}'])(` + [...PRONOUN_CUES].join("|") + String.raw`)\s+(?:says|said)(?![\p{L}\p{N}'])`, "giu");
+
 /** Spoken words that formatting itself uses up: a heading's opener, the "says" of a cue, a format label, a hesitation. */
 const FORMAT_CUES = new Set(["says", "said", "say", "interior", "exterior", "int", "ext", "scene", "heading", "action", "dialogue",
   "parenthetical", "transition", "shot", "quote", "unquote", "um", "uh", "erm"]);
@@ -710,6 +713,13 @@ const FORMAT_CUES = new Set(["says", "said", "say", "interior", "exterior", "int
 export function omittedStoryWords(proposal: Proposal, transcript: string): string[] {
   const accounted = new Counter(words(proposal.elements.map((e) => e.text).join(" ")));
   accounted.update(words(proposal.omissions.filter(omissionIsCredited).map((o) => o.source_quote).join(" ")));
+  // "She says" under a cue that names her: that pronoun became the cue, so it is not a lost word. A quote that
+  // spells a name out with "says" has its speaker already, and a "she says" in it is part of the line.
+  for (const element of proposal.elements) {
+    if (element.type !== "character" || attributedSpeakers(element.source_quote).length) continue;
+    const tag = [...element.source_quote.matchAll(PRONOUN_TAG)].at(-1);
+    if (tag) accounted.update([tag[1]!.toLowerCase()]);
+  }
   return sorted(new Counter(words(transcript)).minus(accounted).keys().filter((word) => !FORMAT_CUES.has(word)));
 }
 
@@ -775,7 +785,14 @@ export function shortcutErrors(proposal: Proposal, transcript: string, { notesBl
   let position = 0;
   const source = normalized(transcript);
   for (const element of proposal.elements) {
-    const anchor = source.indexOf(normalized(element.source_quote), position);
+    const quote = normalized(element.source_quote);
+    let anchor = source.indexOf(quote, position);
+    // The prompt asks an inferred cue to quote the sentence that names the speaker along with the "she says". With a
+    // paragraph in between, that quote starts before the one just placed. It is in order when it reaches past it.
+    if (anchor < 0 && !notesBlock && element.type === "character" && quote) {
+      const back = source.lastIndexOf(quote, position);
+      if (back >= 0 && back + quote.length > position) anchor = position;
+    }
     if (anchor < 0) {
       errors.push("The formatter changed the order of the dictated scene.");
       break;

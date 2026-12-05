@@ -1,5 +1,5 @@
 // The pipeline with a fake speech engine and a fake formatter, plus settings and error messages.
-import { type Formatter, type Proposal, type SpeechEngine, type Transcript } from "@screenplay/dictation";
+import { omittedStoryWords, type Formatter, type Proposal, type SpeechEngine, type Transcript } from "@screenplay/dictation";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -208,7 +208,11 @@ test("a heading dictated without a time of day formats automatically, with the m
   assert.deepEqual(take.diagnostics.map((d) => d.code).sort(), ["model_warning", "uncertain"]);
   assert.equal(autoApplyHold(take), null);
   assert.deepEqual(withCheckNotes(take).elements.slice(0, 2).map((e) => [e.type, e.text]),
-    [["sceneHeading", "INT. MAYA'S BEDROOM"], ["note", "CHECK: Time of day not specified. The scene heading has no time of day."]]);
+    [["sceneHeading", "INT. MAYA'S BEDROOM"], ["note", "CHECK: Time of day not specified."]]);
+  // Of two model remarks on one point the fuller one stays. A remark about something else is a second point.
+  const notes = (warning: string) => withCheckNotes({ ...take, diagnostics: take.diagnostics.map((d) => d.code === "model_warning" ? { ...d, message: warning } : d) }).elements[1]!.text;
+  assert.equal(notes("The bedroom heading does not specify a time of day."), "CHECK: The bedroom heading does not specify a time of day.");
+  assert.equal(notes("Location not specified."), "CHECK: Time of day not specified. Location not specified.");
   // A doubt on the cue is a note too: the scene is formatted and the writer is told to check the speaker.
   const doubted: Proposal = { ...scene, warnings: [], elements: scene.elements.map((e) => ({ ...e, uncertainty: e.type === "character" ? "The speaker may be Maya." : "" })) };
   const guessed = await new DictationPipeline({ speech: () => fakeSpeech(spoken), formatter: () => fakeFormatter(doubted) })
@@ -272,6 +276,52 @@ test("a line with no speaker, or a speaker the model took from the scene, format
     { type: "dialogue", text: "No way.", source_quote: "No.", uncertainty: "" },
   ], omissions: [], warnings: [] });
   assert.notEqual(autoApplyHold(padded), null);
+});
+
+test("a cue the model inferred may quote the sentence that names the speaker, across a line in between", async () => {
+  // The prompt asks an inferred cue to quote the phrase supporting it. With an action between the name and "she says",
+  // that quote starts before the action just placed. It is still in order: it reaches the "she says".
+  const text = "Interior, Maya's bedroom, night. Maya sits on the bed with a book. A knock at the door. She says, come in. Tommy opens the door. Tommy says, we need to talk.";
+  const scene: Proposal = { elements: [
+    { type: "scene_heading", text: "INT. MAYA'S BEDROOM - NIGHT", source_quote: "Interior, Maya's bedroom, night.", uncertainty: "" },
+    { type: "action", text: "MAYA sits on the bed with a book.", source_quote: "Maya sits on the bed with a book.", uncertainty: "" },
+    { type: "action", text: "A knock at the door.", source_quote: "A knock at the door.", uncertainty: "" },
+    { type: "character", text: "MAYA", source_quote: "Maya sits on the bed with a book. A knock at the door. She says, come in.", uncertainty: "" },
+    { type: "dialogue", text: "Come in.", source_quote: "come in.", uncertainty: "" },
+    { type: "action", text: "TOMMY opens the door.", source_quote: "Tommy opens the door.", uncertainty: "" },
+    { type: "character", text: "TOMMY", source_quote: "Tommy says, we need to talk.", uncertainty: "" },
+    { type: "dialogue", text: "We need to talk.", source_quote: "we need to talk.", uncertainty: "" },
+  ], omissions: [], warnings: [] };
+  const run = (takeId: number, proposal: Proposal) => new DictationPipeline({ speech: () => fakeSpeech(text), formatter: () => fakeFormatter(proposal) })
+    .processText({ takeId, text, context: EMPTY_CONTEXT, extractCommands: false }, config);
+  const take = await run(30, scene);
+  assert.deepEqual(take.autoApplyErrors, []);
+  assert.equal(autoApplyHold(take), null);
+  assert.deepEqual(take.elements.map((e) => e.type), ["sceneHeading", "action", "action", "character", "dialogue", "action", "character", "dialogue"]);
+  // A cue whose quote ends before the line just placed is out of order, and so is dialogue moved ahead of its place.
+  const early = await run(31, { ...scene, elements: scene.elements.map((e, i) => i === 3 ? { ...e, source_quote: "Maya sits on the bed" } : e) });
+  assert.match(autoApplyHold(early) ?? "", /changed the order/);
+  const moved = await run(32, { ...scene, elements: [scene.elements[0]!, scene.elements[5]!, scene.elements[1]!, scene.elements[2]!, scene.elements[3]!, scene.elements[4]!, scene.elements[6]!, scene.elements[7]!] });
+  assert.match(autoApplyHold(moved) ?? "", /changed the order/);
+  // The pronoun a cue replaced is not a lost word. One dropped from a line still is.
+  const pair = "Maya glares at Tommy. He says, what? She says, you and I know what.";
+  const cues = (line: string): Proposal => ({ elements: [
+    { type: "action", text: "MAYA glares at TOMMY.", source_quote: "Maya glares at Tommy.", uncertainty: "" },
+    { type: "character", text: "TOMMY", source_quote: "Maya glares at Tommy. He says, what?", uncertainty: "" },
+    { type: "dialogue", text: "What?", source_quote: "what?", uncertainty: "" },
+    { type: "character", text: "MAYA", source_quote: "She says, you and I know what.", uncertainty: "" },
+    { type: "dialogue", text: line, source_quote: "you and I know what.", uncertainty: "" },
+  ], omissions: [], warnings: [] });
+  const both = (takeId: number, line: string) => new DictationPipeline({ speech: () => fakeSpeech(pair), formatter: () => fakeFormatter(cues(line)) })
+    .processText({ takeId, text: pair, context: EMPTY_CONTEXT, extractCommands: false }, config);
+  assert.deepEqual((await both(33, "You and I know what.")).autoApplyErrors, []);
+  assert.notEqual(autoApplyHold(await both(34, "You know what.")), null);
+  // A "she says" inside a line that already has its speaker is dialogue. It earns no credit, so a lost "she" still shows.
+  assert.deepEqual(omittedStoryWords({ elements: [
+    { type: "character", text: "MAYA", source_quote: "Maya says, she says no.", uncertainty: "" },
+    { type: "dialogue", text: "She says no.", source_quote: "she says no.", uncertainty: "" },
+    { type: "action", text: "Leaves.", source_quote: "She leaves.", uncertainty: "" },
+  ], omissions: [], warnings: [] }, "Maya says, she says no. She leaves."), ["she"]);
 });
 
 test("a formatting failure keeps the transcript and says what to do", async () => {

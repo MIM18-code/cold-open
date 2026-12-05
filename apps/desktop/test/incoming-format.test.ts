@@ -175,9 +175,9 @@ test("slips in the dictation are formatted and noted; a dropped line still waits
     { code: "model_warning", severity: "warning" as const, elementIndex: null, message: "The scene heading has no time of day." },
   ] });
   await until(() => h.controller.snapshot() === 0);
-  // The note is a line in the script, under the heading it is about, until the writer deletes it.
+  // The note is a line in the script, under the heading it is about, until the writer deletes it. It says the point once.
   assert.deepEqual(rows(h.s), [["action", "Keep this."], ["sceneHeading", "INT. MAYA'S BEDROOM"],
-    ["note", "CHECK: Time of day not specified. The scene heading has no time of day."], ["character", "MAYA"], ["dialogue", "No."], ["action", ""]]);
+    ["note", "CHECK: Time of day not specified."], ["character", "MAYA"], ["dialogue", "No."], ["action", ""]]);
   assert.deepEqual(h.notices, ["Formatted. 1 line is marked CHECK in the script. Delete each note when you've dealt with it. Undo restores what you dictated."]);
 
   // "She says" with two women in the scene: the model picks one and says it is unsure. The scene is still formatted.
@@ -195,15 +195,19 @@ test("slips in the dictation are formatted and noted; a dropped line still waits
   await until(() => nobody.requests.length === 1);
   nobody.requests[0]!.finish({ elements: [
     { type: "action" as const, text: "MAYA walks in.", uncertainty: "" },
-    { type: "character" as const, text: "UNKNOWN", uncertainty: "" }, { type: "dialogue" as const, text: "Get out of my house.", uncertainty: "It is not clear who says this." },
+    { type: "character" as const, text: "UNKNOWN", uncertainty: "No speaker is identified for this line." },
+    { type: "dialogue" as const, text: "Get out of my house.", uncertainty: "The last word may be \"mouse\"." },
     { type: "character" as const, text: "JUNE", uncertainty: "" }, line,
   ], diagnostics: [
     { code: "unknown_speaker", severity: "error" as const, elementIndex: 1, message: "This line has no speaker. Put the character's name in the cue." },
-    { code: "uncertain", severity: "warning" as const, elementIndex: 2, message: "It is not clear who says this." },
+    { code: "uncertain", severity: "warning" as const, elementIndex: 1, message: "No speaker is identified for this line." },
+    { code: "uncertain", severity: "warning" as const, elementIndex: 2, message: "The last word may be \"mouse\"." },
+    { code: "model_warning", severity: "warning" as const, elementIndex: null, message: "One line has no identified speaker." },
   ] });
   await until(() => nobody.controller.snapshot() === 0);
+  // The model's "no speaker" on the cue and on the take say what the app's note says. Its doubt about a word is a second point.
   assert.deepEqual(rows(nobody.s), [["action", "Keep this."], ["action", "MAYA walks in."],
-    ["note", "CHECK: This line has no speaker. Put the character's name in the cue. It is not clear who says this."],
+    ["note", "CHECK: This line has no speaker. Put the character's name in the cue. The last word may be \"mouse\"."],
     ["character", "UNKNOWN"], ["dialogue", "Get out of my house."], ["character", "JUNE"], ["dialogue", "No."], ["action", ""]]);
   assert.match(nobody.notices[0] ?? "", /^Formatted\. 1 line is marked CHECK/);
 

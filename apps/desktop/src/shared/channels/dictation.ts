@@ -230,22 +230,56 @@ export function autoApplySafe(take: TakeResult): boolean {
 
 export const CHECK_PREFIX = "CHECK: ";
 
+/** The model's own remarks. The other notes are the app's findings, in the app's words. */
+const MODEL_NOTES = new Set(["model_warning", "uncertain"]);
+/** Words of four letters or more that say a remark is a remark, not what it is about. Compared by their first five letters. */
+const GENERIC = new Set(["this", "that", "have", "does", "with", "here", "there", "line", "scene", "headi", "speci", "ident", "uncle", "missi"]);
+/** What a remark is about: its longer words, cut to five letters so "specify" and "specified" agree. */
+const subjects = (message: string): Set<string> =>
+  new Set((message.toLowerCase().match(/[\p{L}\p{N}']{4,}/gu) ?? []).map((w) => w.slice(0, 5)).filter((w) => !GENERIC.has(w)));
+/** Whether `remark` names nothing that `other` does not. "Location not specified" is not covered by a note about the time of day. */
+function covered(remark: string, other: string): boolean {
+  const mine = subjects(remark), theirs = subjects(other);
+  return mine.size > 0 && [...mine].every((w) => theirs.has(w));
+}
+
 /**
  * The take's elements with a note line beside each one that has something to check, for an automatic apply.
  * A note is a script element that never prints: it stays on the page until the writer deletes it. It goes above
  * the line it is about, above the cue when that line is speech, and below a scene heading so it stays in the
  * scene. A finding about the take as a whole goes on its first line.
+ *
+ * Each point is written once. The model often says in its own words what the app already says about a line
+ * ("No speaker is identified" beside "This line has no speaker"), and repeats a line's remark as a remark on the
+ * take. A model remark that names nothing another note does not is left out; of two model remarks on one point
+ * the fuller one is kept. Its doubt on a cue the app has already marked is left out too: a cue holds nothing but
+ * the speaker. A remark with a subject of its own is always kept.
  */
 export function withCheckNotes(take: TakeResult): { elements: ProposedElement[]; marked: number } {
-  const marks = new Map<number, string[]>();
-  for (const d of take.diagnostics) {
-    if (!NOTES.has(d.code) || QUIET.has(d.code)) continue;
+  const lineOf = (d: TakeDiagnostic): number => {
     let at = d.elementIndex !== null && take.elements[d.elementIndex] ? d.elementIndex : 0;
     while (at > 0 && (take.elements[at]!.type === "dialogue" || take.elements[at]!.type === "parenthetical")) at--;
-    // The same message on two lines marks both; said twice about one line, it is written once.
-    const messages = marks.get(at) ?? [];
-    if (!messages.includes(d.message)) marks.set(at, [...messages, d.message]);
+    return at;
+  };
+  const shown = take.diagnostics.filter((d) => NOTES.has(d.code) && !QUIET.has(d.code));
+  const appLines = new Set(shown.filter((d) => !MODEL_NOTES.has(d.code) && d.elementIndex !== null).map(lineOf));
+  const kept: { at: number; message: string; model: boolean }[] = [];
+  // Findings about a line first, so a remark on the whole take is compared with all of them.
+  for (const d of [...shown.filter((d) => d.elementIndex !== null), ...shown.filter((d) => d.elementIndex === null)]) {
+    const at = lineOf(d), model = MODEL_NOTES.has(d.code);
+    if (model && d.elementIndex !== null && take.elements[d.elementIndex]?.type === "character" && appLines.has(at)) continue;
+    if (kept.some((k) => k.at === at && k.message === d.message)) continue;
+    if (model) {
+      const near = kept.filter((k) => d.elementIndex === null || k.at === at);
+      if (near.some((k) => covered(d.message, k.message))) continue;
+      // The same point in fewer words, also from the model: this remark takes its place on that line.
+      const shorter = near.find((k) => k.model && covered(k.message, d.message));
+      if (shorter) { shorter.message = d.message; continue; }
+    }
+    kept.push({ at, message: d.message, model });
   }
+  const marks = new Map<number, string[]>();
+  for (const { at, message } of kept) marks.set(at, [...(marks.get(at) ?? []), message]);
   const elements = take.elements.flatMap((element, i) => {
     const messages = marks.get(i);
     if (!messages) return [element];
