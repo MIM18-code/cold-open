@@ -1,4 +1,4 @@
-import { DICTATION, type FormatTextRequest, type TakeContext, type TakeResult } from "../../../shared/channels/dictation.ts";
+import { DICTATION, formattedByText, type FormatTextRequest, type TakeContext, type TakeResult } from "../../../shared/channels/dictation.ts";
 import type { DesktopBridge } from "../../../shared/api.ts";
 import type { EditorBridge } from "../../core/editor-bridge.ts";
 import { errorMessage } from "../../core/errors.ts";
@@ -82,7 +82,8 @@ export class DraftFormatController {
       this.deps.editor()?.setSelection(caret);
       this.deps.editor()?.focus();
       this.set({ phase: "idle" });
-      this.deps.notify(`Formatted ${take.elements.length} screenplay ${take.elements.length === 1 ? "element" : "elements"}. Undo restores the rough draft.`);
+      const by = take.formattedBy ? ` (${formattedByText(take.formattedBy).replace(/^Formatted /, "")})` : "";
+      this.deps.notify(`Formatted ${take.elements.length} screenplay ${take.elements.length === 1 ? "element" : "elements"}${by}. Undo restores the rough draft.`);
       return true;
     } catch (error) {
       this.deps.notify(errorMessage(error), true);

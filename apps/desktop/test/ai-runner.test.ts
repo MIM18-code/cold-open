@@ -161,6 +161,21 @@ test("a model chosen in Settings wins, and the tier picks Anthropic's model", as
   await sink.finished;
 });
 
+test("a caller's last check runs after the key is unlocked, and a no there sends nothing", async () => {
+  // Dictation passes its "only a model on this Mac" setting: it can change while the key is being read.
+  const requests: string[] = [];
+  const keys = new KeyStore(join(folder(), "keys.json"), cipher);
+  await keys.set("openai", "sk-test-key-123");
+  const { runner } = runnerWith({ [AI_SETTINGS.provider]: "openai", [AI_SETTINGS.model("openai")]: "gpt-test" },
+    async (url) => { requests.push(url); return new Response(OPENAI_OK); }, keys);
+  let allowed = true;
+  const read = keys.get.bind(keys);
+  keys.get = async (provider) => { const key = await read(provider); allowed = false; return key; };
+  const { emit } = collect();
+  await assert.rejects(runner.start("dictation-formatter", request(), emit, () => allowed), (error: AiError) => error.code === "cancelled");
+  assert.deepEqual(requests.filter((url) => url.includes("/v1/responses")), []);
+});
+
 test("a provider without a key refuses to start", async () => {
   const { runner } = runnerWith({ "ai.provider": "openai" }, async () => new Response("{}"));
   await assert.rejects(runner.start("w1", request(), () => undefined), /No API key is set for OpenAI \(API key\)/);

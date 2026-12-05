@@ -5,6 +5,7 @@ import { desktop } from "../../core/platform.ts";
 import { inOtherTextField } from "../../core/keyboard.ts";
 import { buildTakeContext } from "../dictation/context.ts";
 import { ELEMENT_LABELS } from "../editor/rules.ts";
+import { formattedByText } from "../../../shared/channels/dictation.ts";
 import { formatAccelerator } from "../../shell/Shell.tsx";
 import { DraftFormatController } from "./controller.ts";
 import { hasSelection } from "./target.ts";
@@ -43,7 +44,7 @@ function FormatButton() {
   if (!editor) return null;
   return <div className="draft-format-toolbar" role="group" aria-label="Draft formatting">
     <button className="button draft-format-button" disabled={readOnly || state.phase !== "idle"}
-      title={`Format ${scope} (${formatAccelerator(app.commands.find((c)=>c.id==="draftFormat.run")?.accelerator ?? SHORTCUT)}). Uses your local dictation model; the original is preserved by Undo.`}
+      title={`Format ${scope} (${formatAccelerator(app.commands.find((c)=>c.id==="draftFormat.run")?.accelerator ?? SHORTCUT)}). Uses the formatting model chosen in Settings > Dictation; the original is preserved by Undo.`}
       onMouseDown={(event) => event.preventDefault()} onClick={() => void app.runCommand("draftFormat.run")}>
       <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h12M2 7h7M5 11h9M5 14h9" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
       {state.phase === "working" ? "Formatting…" : "Format Draft"}
@@ -65,7 +66,7 @@ function Review({ close }: ModalProps) {
   useEffect(() => () => { if (draftFormatter.snapshot().phase === "review") draftFormatter.cancel(); }, []);
   if (!state.take || !state.target) return <p>Your original draft has not been changed.</p>;
   return <div className="draft-format-review">
-    <p>This passage will be replaced in the main script as one undoable edit. Nothing else will be changed.</p>
+    <p>This passage will be replaced in the main script as one undoable edit. Nothing else will be changed.{state.take.formattedBy ? ` ${formattedByText(state.take.formattedBy)}.` : ""}</p>
     {!!state.warnings?.length && <div className="draft-format-warnings" role="status"><strong>Check these before applying</strong><ul>{state.warnings.map((w) => <li key={w}>{w}</li>)}</ul></div>}
     <div className="draft-format-columns">
       <section><h3>Original draft</h3><pre>{state.target.text}</pre></section>
@@ -84,10 +85,10 @@ function FormatSettings() {
     }} /> Automatically format incoming text from Wispr Flow and plain-text paste</span></label>
     <p>Incoming text gets its own paragraph and formats while you keep writing on the next line. Only that new passage can change. Uncertain results stay as dictated. Switching this off keeps pending text in the draft.</p>
     <p>A highlighted selection uses normal paste and manual Format Draft. Text copied within Cold Open keeps its existing screenplay formatting.</p>
-    <p>Without a selection, only the current paragraph is formatted. The local model configured under Dictation is used; no microphone is required and there is no cloud fallback.</p>
+    <p>Without a selection, only the current paragraph is formatted. The formatter chosen under Dictation is used: your selected AI model, or only a model on this Mac. No microphone is required.</p>
     <label className="field"><span><input type="checkbox" checked={review} onChange={(e) => setReview(e.target.checked)} /> Always preview manual Format Draft changes</span></label>
     <p>Uncertain results, wording changes and styled text always require review. Source edits, document switches and cancellation prevent a late result from replacing your work.</p>
-    <button className="button" onClick={() => app.openModal("workspace.settings", { section: "dictation" })}>Configure local formatter…</button>
+    <button className="button" onClick={() => app.openModal("workspace.settings", { section: "dictation" })}>Configure formatter…</button>
   </div>;
 }
 const feature: Feature = {

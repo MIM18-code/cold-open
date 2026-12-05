@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { HELPER_RELATIVE, readConfig, resolveHelperPath } from "../src/main/dictation/config.ts";
 import { explainError } from "../src/main/dictation/errors.ts";
 import { DictationPipeline, modelContext, plainDiagnostic } from "../src/main/dictation/pipeline.ts";
-import { EMPTY_CONTEXT, type ProgressStage, type TakeContext } from "../src/shared/channels/dictation.ts";
+import { autoApplySafe, EMPTY_CONTEXT, type ProgressStage, type TakeContext } from "../src/shared/channels/dictation.ts";
 import { encodeWav } from "../src/renderer/features/dictation/wav.ts";
 
 const lookup = { repoRoot: "/repo", exists: () => false };
@@ -143,6 +143,52 @@ test("bytes that are not a WAV file never reach the helper", async () => {
   const pipeline = new DictationPipeline({ speech: () => fakeSpeech(SPOKEN, log), formatter: () => fakeFormatter(proposal) });
   await assert.rejects(pipeline.processAudio({ takeId: 1, audio: new Uint8Array(500), context: EMPTY_CONTEXT }, config), /not a WAV/);
   assert.deepEqual(log, []);
+});
+
+test("a scene with a heading and several lines of dialogue is safe to apply without review", async () => {
+  // The real checks, on what the local model returns for an ordinary dictated scene: every cue word ("interior",
+  // four "says") is dropped as intended, which raises the omitted-words note. That note must not send the take to review.
+  const spoken = "Interior, Maya's bedroom, day. Maya sits on the couch. Tommy walks over. Tommy says, \"Maya, I'm going to get you.\" "
+    + "Maya says, \"I'm going to get you first.\" Then they both grab pillows. Tommy says, \"I got you.\" Maya says, \"I got you too.\"";
+  const scene: Proposal = {
+    elements: [
+      { type: "scene_heading", text: "INT. MAYA'S BEDROOM - DAY", source_quote: "Interior, Maya's bedroom, day.", uncertainty: "" },
+      { type: "action", text: "Maya sits on the couch.", source_quote: "Maya sits on the couch.", uncertainty: "" },
+      { type: "action", text: "Tommy walks over.", source_quote: "Tommy walks over.", uncertainty: "" },
+      { type: "character", text: "TOMMY", source_quote: "Tommy says,", uncertainty: "" },
+      { type: "dialogue", text: "Maya, I'm going to get you.", source_quote: "Maya, I'm going to get you.", uncertainty: "" },
+      { type: "character", text: "MAYA", source_quote: "Maya says,", uncertainty: "" },
+      { type: "dialogue", text: "I'm going to get you first.", source_quote: "I'm going to get you first.", uncertainty: "" },
+      { type: "action", text: "Then they both grab pillows.", source_quote: "Then they both grab pillows.", uncertainty: "" },
+      { type: "character", text: "TOMMY", source_quote: "Tommy says,", uncertainty: "" },
+      { type: "dialogue", text: "I got you.", source_quote: "I got you.", uncertainty: "" },
+      { type: "character", text: "MAYA", source_quote: "Maya says,", uncertainty: "" },
+      { type: "dialogue", text: "I got you too.", source_quote: "I got you too.", uncertainty: "" },
+    ],
+    omissions: [], warnings: [],
+  };
+  const pipeline = new DictationPipeline({ speech: () => fakeSpeech(spoken), formatter: () => fakeFormatter(scene) });
+  const take = await pipeline.processText({ takeId: 9, text: spoken, context: EMPTY_CONTEXT, extractCommands: false }, config);
+  assert.deepEqual(take.autoApplyErrors, []);
+  assert.deepEqual(take.diagnostics.map((d) => [d.code, d.severity]), [["omitted_words", "warning"]]);
+  assert.equal(autoApplySafe(take), true);
+  // A line the writer never said still stops it.
+  const invented: Proposal = { ...scene, elements: [...scene.elements, { type: "action", text: "A dog barks outside.", source_quote: "A dog barks outside.", uncertainty: "" }] };
+  const bad = await new DictationPipeline({ speech: () => fakeSpeech(spoken), formatter: () => fakeFormatter(invented) })
+    .processText({ takeId: 10, text: spoken, context: EMPTY_CONTEXT, extractCommands: false }, config);
+  assert.equal(autoApplySafe(bad), false);
+  // Dialogue made of words the word check forgives (pronouns, "and") was dropped: only the note shows it, and the
+  // take must still go to review.
+  const dropped = "Maya says, You and I. Forever.";
+  const lost = await new DictationPipeline({ speech: () => fakeSpeech(dropped), formatter: () => fakeFormatter({
+    elements: [
+      { type: "character", text: "MAYA", source_quote: "Maya says,", uncertainty: "" },
+      { type: "dialogue", text: "Forever.", source_quote: "Forever.", uncertainty: "" },
+    ], omissions: [], warnings: [],
+  }) }).processText({ takeId: 11, text: dropped, context: EMPTY_CONTEXT, extractCommands: false }, config);
+  assert.deepEqual(lost.diagnostics.map((d) => d.code), ["omitted_words"]);
+  assert.deepEqual(lost.autoApplyErrors, ["Some dictated words were omitted: and, i, you"]);
+  assert.equal(autoApplySafe(lost), false);
 });
 
 test("a formatting failure keeps the transcript and says what to do", async () => {

@@ -78,3 +78,4 @@
 .dictation-helper { display: grid; gap: 6px; justify-items: start; }
 .dictation-helper > .field { justify-self: stretch; }
 .dictation-helper-path { overflow-wrap: anywhere; font-size: var(--text-s); }
+.dictation-formatter .link-button { background: none; border: 0; padding: 0; color: var(--link); text-decoration: underline; cursor: pointer; font: inherit; }

@@ -1,5 +1,7 @@
 // Local model formatter: Ollama or an OpenAI-compatible server on loopback only,
 // no SDK credentials and no cloud fallback. Port of Writers Block's providers.py.
+// proposeTake is the model-independent part (prompt, parsing, one repair retry); the desktop app also runs it
+// through the writer's selected AI provider when the writer allows that, and this file never sends off loopback.
 
 import { readFileSync } from "node:fs";
 
@@ -201,29 +203,38 @@ export class LocalFormatter implements Formatter {
     return text;
   }
 
-  async format(transcript: string, context: Record<string, unknown>, signal?: AbortSignal): Promise<Proposal> {
-    const messages = buildMessages(transcript, context);
-    let lastError = "";
-    // One bounded retry for schema/source anchoring only; never an agent loop.
-    for (let attempt = 0; attempt < 2; attempt++) {
-      signal?.throwIfAborted();
-      const raw = await this.complete(messages, signal);
-      signal?.throwIfAborted();
-      try {
-        const proposal = dropUnanchoredOmissions(parseProposal(raw), transcript);
-        const errors = sourceErrors(proposal, transcript);
-        if (errors.length) throw new Error(errors.slice(0, 6).join(" "));
-        return proposal;
-      } catch (error) {
-        lastError = (error as Error).message;
-        if (attempt === 0) {
-          messages.push({ role: "assistant", content: raw.slice(0, 50000) },
-            { role: "user", content: "Repair only the invalid structure/source anchoring. "
-              + "Do not rewrite the screenplay. Return the entire JSON object. Validation: " + lastError.slice(0, 2000) });
-        }
+  format(transcript: string, context: Record<string, unknown>, signal?: AbortSignal): Promise<Proposal> {
+    return proposeTake((messages, s) => this.complete(messages, s), transcript, context, signal,
+      () => new ProviderError("The local model's draft didn't match what you said, so Cold Open didn't use it."));
+  }
+}
+
+/**
+ * The prompt, the answer's parsing and its source anchoring, for any model that can complete a chat: one bounded retry
+ * for schema/source anchoring only, never an agent loop. `mismatch` is the error the writer gets when both tries fail.
+ */
+export async function proposeTake(
+  complete: (messages: ChatMessage[], signal?: AbortSignal) => Promise<string>,
+  transcript: string, context: Record<string, unknown>, signal: AbortSignal | undefined, mismatch: () => Error,
+): Promise<Proposal> {
+  const messages = buildMessages(transcript, context);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    signal?.throwIfAborted();
+    const raw = await complete(messages, signal);
+    signal?.throwIfAborted();
+    try {
+      const proposal = dropUnanchoredOmissions(parseProposal(raw), transcript);
+      const errors = sourceErrors(proposal, transcript);
+      if (errors.length) throw new Error(errors.slice(0, 6).join(" "));
+      return proposal;
+    } catch (error) {
+      if (attempt === 0) {
+        messages.push({ role: "assistant", content: raw.slice(0, 50000) },
+          { role: "user", content: "Repair only the invalid structure/source anchoring. "
+            + "Do not rewrite the screenplay. Return the entire JSON object. Validation: " + (error as Error).message.slice(0, 2000) });
       }
     }
-    // lastError went to the model in the retry above; the writer gets the outcome in plain words.
-    throw new ProviderError("The local model's draft didn't match what you said, so Cold Open didn't use it.");
   }
+  // The validation message went to the model in the retry above; the writer gets the outcome in plain words.
+  throw mismatch();
 }

@@ -2,6 +2,10 @@
 import { SETTING_DEFAULTS } from "../../shared/channels/dictation.ts";
 import type { DictationConfig } from "./config.ts";
 
+/** The writer's selected AI provider could not format a take. Its message is already plain; none of the local
+ * server's advice (start Ollama, set up the local model) applies to it. */
+export class CloudFormatError extends Error {}
+
 export function helperMissingMessage(_path?: string): string {
   return "The speech helper is missing. Choose it in Settings > Dictation, or reinstall Cold Open.";
 }
@@ -28,6 +32,7 @@ export function modelMissingMessage(config: DictationConfig): string {
 
 export function diagnoseTake(error: unknown, config: DictationConfig): { error: string; needsFormatterSetup?: true } {
   const message = error instanceof Error ? error.message : String(error);
+  if (error instanceof CloudFormatError) return { error: message };
   if (/Speech helper could not start|ENOENT|EACCES/.test(message)) return { error: helperMissingMessage(config.helperPath) };
   if (/weights are not downloaded/i.test(message)) {
     return { error: `The ${config.engine} speech model is not ready yet. Open Settings > Dictation and choose Prepare engine, then try again.` };

@@ -683,6 +683,22 @@ export function droppedSpeech(proposal: Proposal, transcript: string): Counter {
   return missing;
 }
 
+/** Spoken words that formatting itself uses up: a heading's opener, the "says" of a cue, a format label, a hesitation. */
+const FORMAT_CUES = new Set(["says", "said", "say", "interior", "exterior", "int", "ext", "scene", "heading", "action", "dialogue",
+  "parenthetical", "transition", "shot", "quote", "unquote", "um", "uh", "erm"]);
+
+/**
+ * The words behind an `omitted_words` note that are not formatting cues. The note counts every spoken word absent
+ * from the result, cues included, so an ordinary scene raises it; this says whether anything else went with them.
+ * Pronouns and "and" count as story words here: CONTROL_WORDS forgives them for a resolved cue, which would hide a
+ * dropped "You and I."
+ */
+export function omittedStoryWords(proposal: Proposal, transcript: string): string[] {
+  const accounted = new Counter(words(proposal.elements.map((e) => e.text).join(" ")));
+  accounted.update(words(proposal.omissions.filter(omissionIsCredited).map((o) => o.source_quote).join(" ")));
+  return sorted(new Counter(words(transcript)).minus(accounted).keys().filter((word) => !FORMAT_CUES.has(word)));
+}
+
 /** Automatic delivery permits formatting controls, but not unsupported prose. */
 export function shortcutErrors(proposal: Proposal, transcript: string): string[] {
   const blocking = new Set(["uncertain", "new_words", "word_order", "source_changed", "model_warning", "cue_mismatch"]);

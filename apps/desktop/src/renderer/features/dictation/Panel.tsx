@@ -3,9 +3,11 @@
 import { ELEMENT_LAYOUT, type ElementType } from "@screenplay/engine";
 import { useMemo, useState, type KeyboardEvent } from "react";
 
-import { SETTING_DEFAULTS, SETTING_KEYS, type ProposedElement, type TakeResult } from "../../../shared/channels/dictation.ts";
+import { CHANNELS } from "../../../shared/api.ts";
+import { CHATGPT_USAGE_URL, PLAN_LIMIT_MESSAGE } from "../../../shared/channels/ai.ts";
+import { formattedByText, SETTING_DEFAULTS, SETTING_KEYS, type ProposedElement, type TakeResult } from "../../../shared/channels/dictation.ts";
 import { useScript, useSessionState, useSetting } from "../../core/hooks.ts";
-import { messageBox } from "../../core/platform.ts";
+import { desktop, messageBox } from "../../core/platform.ts";
 import { formatAccelerator } from "../../shell/Shell.tsx";
 import {
   acceptSuggestion, discardTake, formatText, ignoreSuggestion, insertTake, keepCommandsAsText, pushStart, pushStop, retryAudio, setEditing,
@@ -116,6 +118,8 @@ function Timings({ take }: { take: TakeResult }) {
     take.source === "audio" && take.audioSeconds ? `${take.audioSeconds.toFixed(1)} s of audio` : "",
     take.source === "audio" ? `transcribed in ${seconds(transcribeMs)}` : "",
     formatMs ? `formatted in ${seconds(formatMs)}` : "",
+    // Which model formatted it; a failed take names the provider in its error instead.
+    take.formattedBy && !take.error && take.elements.length ? formattedByText(take.formattedBy) : "",
   ].filter(Boolean);
   return parts.length ? <div className="dictation-hint">{parts.join(", ")}</div> : null;
 }
@@ -178,7 +182,9 @@ function Review() {
     <div className="dictation-review">
       <Transcript take={take} editing={editing} editText={editText} />
       <Timings take={take} />
-      {take.error ? <div className="dictation-error" role="alert">{take.error} Your transcript is kept. Edit it or format it again.</div> : null}
+      {take.error ? <div className="dictation-error" role="alert">{take.error} Your transcript is kept. Edit it or format it again.
+        {take.error.includes(PLAN_LIMIT_MESSAGE) ? <div className="dictation-row"><button className="button" onClick={() => void desktop.invoke(CHANNELS.openExternal, CHATGPT_USAGE_URL)}>Manage usage</button></div> : null}
+      </div> : null}
       {notes.length ? (
         <section className="dictation-block">
           <div className="dictation-label">Check before inserting</div>
@@ -212,7 +218,8 @@ function Review() {
           ) : null}
         </section>
       ) : null}
-      {!count && !suggestions.length && !take.error ? (
+      {/* A take whose formatting failed keeps its transcript for Re-format, and can still be discarded. */}
+      {!count && !suggestions.length ? (
         <div className="dictation-row"><button className="button" onClick={() => void discard()}>Discard</button></div>
       ) : null}
     </div>

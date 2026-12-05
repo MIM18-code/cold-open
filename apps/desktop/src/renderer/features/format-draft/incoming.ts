@@ -1,5 +1,5 @@
 import { isOmitted, pageLocks, plainText, sceneNumbersLocked } from "@screenplay/engine";
-import { DICTATION, type FormatTextRequest, type TakeResult } from "../../../shared/channels/dictation.ts";
+import { autoApplySafe, DICTATION, type FormatTextRequest, type TakeResult } from "../../../shared/channels/dictation.ts";
 import { errorMessage } from "../../core/errors.ts";
 import type { DraftFormatDeps } from "./controller.ts";
 import { nextFormatRequestId } from "./controller.ts";
@@ -78,9 +78,7 @@ export class IncomingFormatter {
         if (generation !== this.generation) return;
         this.activeId = undefined;
         if (!this.current(job)) continue;
-        const safe = take.autoApplyErrors?.length === 0 && !take.error && !take.needsFormatterSetup && !take.commands.length &&
-          !take.warnings.length && !take.diagnostics.length && !take.elements.some(e => e.uncertainty) && take.elements.length > 0;
-        if (!safe) {
+        if (!autoApplySafe(take)) {
           this.deps.notify(take.error ? `Incoming text kept. ${take.error}`
             : "Incoming text kept as dictated. Use Format Draft to review its formatting.", !!take.error);
           continue;

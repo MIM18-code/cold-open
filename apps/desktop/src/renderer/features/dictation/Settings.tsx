@@ -1,9 +1,11 @@
-// Settings > Dictation: the speech engine and helper, the local formatting model, and buttons to warm the
-// speech model and test the model server.
+// Settings > Dictation: the speech engine and helper, which model formats (the writer's selected AI model or only this
+// Mac), the local formatting model, and buttons to warm the speech model and test the model server.
 import { useEffect, useState } from "react";
 
+import { CHANNELS } from "../../../shared/api.ts";
+import { AI_CHANNELS, AI_SETTINGS, CHATGPT_USAGE_URL } from "../../../shared/channels/ai.ts";
 import {
-  DICTATION, SETTING_DEFAULTS, SETTING_KEYS, SPEECH_ENGINES, type CheckResult, type SpeechEngineName,
+  DICTATION, SETTING_DEFAULTS, SETTING_KEYS, SPEECH_ENGINES, type CheckResult, type FormattedBy, type FormatWith, type SpeechEngineName,
 } from "../../../shared/channels/dictation.ts";
 import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
@@ -65,6 +67,39 @@ function Results({ result }: { result: CheckResult }) {
   );
 }
 
+/** Which model formats, the choice that decides it, and what that means for where the text goes. */
+function FormatWithSetting() {
+  const [formatWith, setFormatWith] = useSetting<FormatWith>(SETTING_KEYS.formatWith, SETTING_DEFAULTS.formatWith);
+  const [aiProvider] = useSetting(AI_SETTINGS.provider, "");
+  const [current, setCurrent] = useState<FormattedBy | null>(null);
+  useEffect(() => {
+    const refresh = () => void desktop.invoke<FormattedBy>(DICTATION.formatter).then(setCurrent, () => setCurrent(null));
+    refresh();
+    // Signing in or out, or adding a key, changes the answer without changing a setting.
+    return desktop.on(AI_CHANNELS.statusChanged, refresh);
+  }, [formatWith, aiProvider]);
+  return (
+    <>
+      <label className="field">
+        <span>Format with</span>
+        <select value={formatWith} onChange={(event) => setFormatWith(event.target.value as FormatWith)}>
+          <option value="selected">My selected AI model</option>
+          <option value="local">Only a model on this Mac</option>
+        </select>
+        <small className="dictation-hint">With a cloud model selected in Settings &gt; AI, the text you dictate is sent to that provider to be formatted. Speech-to-text always runs on this Mac.</small>
+      </label>
+      {current ? (
+        <p className="dictation-hint dictation-formatter" role="status">
+          {current.where === "cloud" ? `Formatting uses ${current.name}.` : `Formatting uses ${current.model} on this Mac.`}
+          {current.where === "cloud" && current.provider === "chatgpt" ? (
+            <> Using ChatGPT plan. <button type="button" className="link-button" onClick={() => void desktop.invoke(CHANNELS.openExternal, CHATGPT_USAGE_URL)}>Manage usage</button></>
+          ) : null}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
 export function DictationSettings() {
   const [engine, setEngine] = useSetting<SpeechEngineName>(SETTING_KEYS.engine, SETTING_DEFAULTS.engine);
   const [mode, setMode] = useSetting(SETTING_KEYS.mode, SETTING_DEFAULTS.mode);
@@ -112,6 +147,7 @@ export function DictationSettings() {
       </div>
 
       <h3 className="dictation-heading">Formatting model</h3>
+      <FormatWithSetting />
       <button className="button" onClick={() => app.openModal("workspace.settings", { section: "modelManager" })}>Set up formatting on this Mac…</button>
       <label className="field">
         <span>Model server</span>

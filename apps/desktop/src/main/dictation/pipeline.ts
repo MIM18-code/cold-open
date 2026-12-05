@@ -1,13 +1,13 @@
-// One take, start to finish: WAV bytes to a temp file, the speech helper, then the local model formatter and
+// One take, start to finish: WAV bytes to a temp file, the speech helper, then the formatter (local, or the writer's AI provider) and
 // the checks in @screenplay/dictation. Spoken edit commands are pulled out first. The pipeline takes its
 // speech engine and formatter as arguments so tests can run it without the helper or a model server.
-import { type Formatter, MAX_TRANSCRIPT, type SpeechEngine, type Transcript, formatTake, shortcutErrors } from "@screenplay/dictation";
+import { type Formatter, MAX_TRANSCRIPT, type SpeechEngine, type Transcript, formatTake, omittedStoryWords, shortcutErrors } from "@screenplay/dictation";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  type FormatTextRequest, type ProcessAudioRequest, type ProgressStage, type ProposedElement, type TakeContext, type TakeResult,
+  type FormattedBy, type FormatTextRequest, type ProcessAudioRequest, type ProgressStage, type ProposedElement, type TakeContext, type TakeResult,
   parentheticalText, toEngineType,
 } from "../../shared/channels/dictation.ts";
 import { extractEditCommands } from "./commands.ts";
@@ -17,7 +17,8 @@ import { wavInfo } from "./wav-info.ts";
 
 export interface PipelineDeps {
   speech(config: DictationConfig): SpeechEngine;
-  formatter(config: DictationConfig): Formatter;
+  /** May decide asynchronously (is the writer's AI provider ready?). A `formattedBy` on it is reported with the take. */
+  formatter(config: DictationConfig): (Formatter & { formattedBy?: FormattedBy }) | Promise<Formatter & { formattedBy?: FormattedBy }>;
   now?: () => number;
 }
 
@@ -133,13 +134,22 @@ export class DictationPipeline {
     if (rest.trim()) {
       progress("formatting");
       const start = this.now();
+      let formatter: (Formatter & { formattedBy?: FormattedBy }) | undefined;
       try {
         if (rest.length > MAX_TRANSCRIPT) {
           throw new Error(`A take can hold ${MAX_TRANSCRIPT.toLocaleString("en-US")} characters; this one has ${rest.length.toLocaleString("en-US")}. Split it into smaller takes.`);
         }
-        const { proposal, diagnostics } = await formatTake(this.deps.formatter(config), rest, modelContext(request.context),
+        formatter = await this.deps.formatter(config);
+        const { proposal, diagnostics } = await formatTake(formatter, rest, modelContext(request.context),
           { cast: request.context.characters, introduced: request.context.introduced, signal });
         result.autoApplyErrors = [...new Set(shortcutErrors(proposal, rest).map(plainDiagnostic))];
+        // The omitted-words note alone does not stop an automatic apply (autoApplySafe), because cue words raise it.
+        // When anything other than a cue went missing with them, that does: pronouns and "and" included, which the
+        // check above forgives.
+        const lost = diagnostics.some((d) => d.code === "omitted_words") ? omittedStoryWords(proposal, rest) : [];
+        if (lost.length && !result.autoApplyErrors.some((e) => e.startsWith("Some dictated words were omitted"))) {
+          result.autoApplyErrors.push("Some dictated words were omitted: " + lost.join(", "));
+        }
         result.elements = proposal.elements.map((element): ProposedElement => ({
           type: toEngineType(element.type),
           text: element.type === "parenthetical" ? parentheticalText(element.text) : element.text,
@@ -150,6 +160,7 @@ export class DictationPipeline {
       } catch (error) {
         Object.assign(result, diagnoseTake(error, config));
       }
+      if (formatter?.formattedBy) result.formattedBy = { ...formatter.formattedBy };
       result.timings.formatMs = this.now() - start;
     }
     progress("done");

@@ -135,6 +135,34 @@ test("uncertain output or model failure keeps the original incoming text", async
   }
 });
 
+test("a note about dropped cue words does not stop automatic formatting; any other note does", async () => {
+  // What the checks say about a scene dictated with a heading and four "X says": the cue words went, as intended.
+  const note = { code: "omitted_words", severity: "warning" as const, elementIndex: null,
+    message: "5 spoken words are not in the result. Dictation cues such as 'interior' or 'says' are expected to go; compare the rest with your transcript. Missing: interior, says" };
+  const h = harness();
+  h.controller.accept("Interior, Maya's bedroom, day. Maya says, No.");
+  await until(() => h.requests.length === 1);
+  h.requests[0]!.finish({ diagnostics: [note] });
+  await until(() => h.controller.snapshot() === 0);
+  assert.deepEqual(rows(h.s), [["action", "Keep this."], ["character", "MAYA"], ["dialogue", "No."], ["action", ""]]);
+  assert.deepEqual(h.notices, []);
+
+  // A note that points at lost dialogue, and an error, each still send the take to review.
+  for (const other of [
+    { code: "correction_in_dialogue", severity: "warning" as const, elementIndex: 1, message: "A correction was removed from inside a line of dialogue." },
+    { code: "source_quote", severity: "error" as const, elementIndex: 0, message: "Line 1 isn't in what you said." },
+  ]) {
+    const stopped = harness();
+    stopped.controller.accept("Maya says, No.");
+    await until(() => stopped.requests.length === 1);
+    const before = structuredClone(stopped.s.script());
+    stopped.requests[0]!.finish({ diagnostics: [note, other] });
+    await until(() => stopped.controller.snapshot() === 0);
+    assert.deepEqual(stopped.s.script(), before);
+    assert.match(stopped.notices[0]!, /kept as dictated/);
+  }
+});
+
 test("explicit highlights use normal paste rather than expanding an automatic replacement", () => {
   const h = harness();
   h.select({ anchor: { paragraphId: "old", offset: 0 }, head: { paragraphId: "old", offset: 4 } });

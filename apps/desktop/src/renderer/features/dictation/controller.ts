@@ -1,6 +1,6 @@
 // Record into the main script. Selections, uncertain formatting and edit commands need review.
 import {
-  DICTATION, type FormatTextRequest, type MicStatus, type PrepareResult, type ProcessAudioRequest, type TakeContext, type TakeProgress,
+  autoApplySafe, DICTATION, formattedByText, type FormatTextRequest, type MicStatus, type PrepareResult, type ProcessAudioRequest, type TakeContext, type TakeProgress,
   type TakeResult,
 } from "../../../shared/channels/dictation.ts";
 import { app } from "../../core/app.ts";
@@ -16,7 +16,7 @@ import { transcribing } from "./transcribe.ts";
 const STAGES: Record<TakeProgress["stage"], string> = {
   saved: "Saved the recording",
   transcribing: "Transcribing",
-  formatting: "Formatting with the local model",
+  formatting: "Formatting",
   done: "Done",
 };
 const MIN_SECONDS = 0.4;
@@ -220,7 +220,7 @@ export async function formatText(text: string, extractCommands = true): Promise<
   const takeId = ++takeCounter;
   currentTake = takeId;
   app.togglePanel(PANEL, true);
-  store.set({ ...INITIAL_STATE, prepare: store.state.prepare, draft: store.state.draft, phase: "working", stage: "Formatting with the local model" });
+  store.set({ ...INITIAL_STATE, prepare: store.state.prepare, draft: store.state.draft, phase: "working", stage: "Formatting" });
   try {
     const request: FormatTextRequest = { takeId, text, context: deliveryContext(), extractCommands };
     const take = await desktop.invoke<TakeResult>(DICTATION.format, request);
@@ -247,9 +247,7 @@ function show(take: TakeResult, submittedDraft?: string): void {
     replacing: !!delivery?.replacement,
     selectedText: delivery?.replacement?.text ?? "",
   });
-  const safe = take.autoApplyErrors?.length === 0 && !take.error && !take.warnings.length && !take.commands.length &&
-    !take.diagnostics.length && !take.elements.some(e => e.uncertainty);
-  if (directDelivery && !delivery?.replacement && safe && take.elements.length) insertTake();
+  if (directDelivery && !delivery?.replacement && autoApplySafe(take)) insertTake();
   else app.togglePanel(PANEL, true);
   if (take.needsFormatterSetup) app.openModal("workspace.settings", { section: "modelManager" });
 }
@@ -270,7 +268,8 @@ export function insertTake(): void {
   } catch (error) {
     return app.toast(errorMessage(error), "error");
   }
-  app.toast(`Inserted ${take.elements.length} screenplay elements. Undo restores the previous draft.`, "success");
+  const by = take.formattedBy ? ` (${formattedByText(take.formattedBy).replace(/^Formatted /, "")})` : "";
+  app.toast(`Inserted ${take.elements.length} screenplay elements${by}. Undo restores the previous draft.`, "success");
   store.set({ inserted: true });
   settle();
 }

@@ -132,6 +132,8 @@ test("a recording goes through the helper and the model, is shown, and inserts o
   expect(await paragraphs(page)).toHaveLength(1);
 
   await page.getByRole("button", { name: "Insert 4 elements" }).click();
+  // The insertion notice says which model formatted the take.
+  await expect(page.locator(".toast", { hasText: "Inserted 4 screenplay elements (on this Mac)." })).toBeVisible();
   const after = await paragraphs(page);
   expect(after.map((p: any) => p.type)).toEqual(["sceneHeading", "sceneHeading", "action", "character", "dialogue"]);
   expect(after[1].text).toBe("INT. KITCHEN - NIGHT");
@@ -161,6 +163,8 @@ test("a typed transcript is formatted, and Discard drops it without touching the
   await page.getByLabel("Transcript to format").fill(SPOKEN);
   await page.getByRole("button", { name: "Format", exact: true }).click();
   await expect(page.locator(".dictation-el")).toHaveCount(4);
+  // No AI provider is set up in tests, so the model on this Mac formatted it, and the take says so.
+  await expect(page.locator(".dictation-review")).toContainText("Formatted on this Mac");
   await confirmNextPrompt(electronApp);
   await page.getByRole("button", { name: "Discard" }).click();
   await expect(page.locator(".dictation-el")).toHaveCount(0);
@@ -268,6 +272,11 @@ test("a missing helper and a missing model server are explained", async () => {
   await page.evaluate((text) => (window as any).__dictation.formatText(text), SPOKEN);
   await expect(page.locator(".dictation-error")).toContainText("Start Ollama");
   await expect(page.locator(".dictation-transcript")).toHaveText(SPOKEN);
+  // A take whose formatting failed can be discarded, after a confirmation, so the next take is not blocked.
+  await expect(page.getByRole("button", { name: "Edit transcript" })).toBeVisible();
+  await confirmNextPrompt(electronApp);
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
+  await expect(page.locator(".dictation-transcript")).toHaveCount(0);
 
   const check = await page.evaluate(() => (window as any).desktop.invoke("dictation:check"));
   expect(check.helper.ok).toBe(false);
@@ -281,6 +290,9 @@ test("Settings > Dictation prepares the engine and checks the model server", asy
   await configure(electronApp, page);
   await page.evaluate(() => (window as any).__app.openModal("workspace.settings"));
   await page.locator(".workspace-settings nav").getByText("Dictation").click();
+  await expect(page.getByLabel("Format with")).toHaveValue("selected");
+  await expect(page.getByText("With a cloud model selected in Settings > AI, the text you dictate is sent to that provider to be formatted.", { exact: false })).toBeVisible();
+  await expect(page.getByText("Formatting uses qwen3.5:4b on this Mac.")).toBeVisible();
   await page.getByRole("button", { name: "Prepare engine" }).click();
   await expect(page.getByRole("status").filter({ hasText: "Speech engine ready" })).toBeVisible();
   await page.getByRole("button", { name: "Check model server" }).click();

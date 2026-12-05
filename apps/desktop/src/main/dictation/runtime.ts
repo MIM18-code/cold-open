@@ -1,4 +1,5 @@
-// Wires the pipeline to the real speech helper and the local model server. The service loads this module on
+// Wires the pipeline to the real speech helper and the formatter: the local model server, or the writer's selected AI
+// provider through the app's AI runner (ai-formatter.ts). The service loads this module on
 // first use: @screenplay/dictation reads its prompt file when it loads, and a missing file should fail
 // dictation, not the whole app.
 import { LocalFormatter, SpeechHelper } from "@screenplay/dictation";
@@ -6,8 +7,9 @@ import { execFile } from "node:child_process";
 import { accessSync, constants, existsSync } from "node:fs";
 
 import type {
-  CheckResult, FormatTextRequest, HelperStatus, PrepareResult, ProcessAudioRequest, ServerStatus, TakeResult,
+  CheckResult, FormattedBy, FormatTextRequest, HelperStatus, PrepareResult, ProcessAudioRequest, ServerStatus, TakeResult,
 } from "../../shared/channels/dictation.ts";
+import { chooseFormatter, type FormatRunner } from "./ai-formatter.ts";
 import { type DictationConfig, type HelperLookup, helperPathProblem, readConfig, trustedHelper } from "./config.ts";
 import { explainError, helperMissingMessage, modelMissingMessage } from "./errors.ts";
 import { DictationPipeline, type Progress } from "./pipeline.ts";
@@ -16,6 +18,8 @@ export interface RuntimeOptions {
   /** Current settings, read on every request so a change applies to the next take. */
   settings(): Record<string, unknown>;
   lookup: HelperLookup;
+  /** The app's AI runner, for formatting with the writer's selected provider. Without it, formatting stays local. */
+  ai?: () => FormatRunner | undefined;
 }
 
 export function checkHelper(path: string): Promise<HelperStatus> {
@@ -60,7 +64,8 @@ export class DictationRuntime {
     this.options = options;
     this.pipeline = new DictationPipeline({
       speech: (config) => this.speech(config),
-      formatter: (config) => new LocalFormatter(config.formatter),
+      // The setting is read again before each cloud send: switching to this Mac only stops a take already under way.
+      formatter: (config) => chooseFormatter(config, this.options.ai?.(), () => this.config().formatWith !== "local"),
     });
   }
 
@@ -108,11 +113,18 @@ export class DictationRuntime {
     }
     const result: PrepareResult = { engine: config.engine, speechMs };
     try {
-      await new LocalFormatter(config.formatter).warm();
+      // Only the local model needs loading; a take formatted by the writer's AI provider never waits on it.
+      const formatter = await chooseFormatter(config, this.options.ai?.());
+      if (formatter.formattedBy.where === "local") await new LocalFormatter(config.formatter).warm();
     } catch (error) {
       result.modelWarning = explainError(error, config);
     }
     return result;
+  }
+
+  /** Which model the next take would be formatted with, for Settings. */
+  async formatter(): Promise<FormattedBy> {
+    return (await chooseFormatter(this.config(), this.options.ai?.())).formattedBy;
   }
 
   async check(): Promise<CheckResult> {

@@ -10,6 +10,7 @@ import { isAppPage } from "../renderer-url.ts";
 import { allowPermissionCheck, allowPermissionRequest, type PermissionDetails } from "../permissions.ts";
 import { chosenHelperProblem } from "../dictation/config.ts";
 import type { DictationRuntime } from "../dictation/runtime.ts";
+import { aiRunner } from "./ai.ts";
 
 /** The microphone is for the app's own page and nothing else: not another site, not a subframe, not the camera. */
 function allowOwnMicrophone(): void {
@@ -51,6 +52,7 @@ export function register(ctx: ServiceContext): void {
   const load = () => (runtime ??= import("../dictation/runtime.ts").then(({ DictationRuntime }) => new DictationRuntime({
     settings: () => ctx.settings.all(),
     lookup: { repoRoot: ctx.paths.repoRoot, env: process.env, resourcesPath: process.resourcesPath, packaged: app.isPackaged },
+    ai: aiRunner,
   })));
   ctx.onQuit(async () => (await runtime)?.close());
 
@@ -98,6 +100,7 @@ export function register(ctx: ServiceContext): void {
   ctx.handle(DICTATION.prepare, async () => (await load()).prepare());
   ctx.handle(DICTATION.check, async () => (await load()).check());
   ctx.handle(DICTATION.status, async () => (await load()).status());
+  ctx.handle(DICTATION.formatter, async () => (await load()).formatter());
   ctx.handle(DICTATION.micAccess, () => micStatus());
   // The main process runs the helper, so only the writer's pick in this native dialog chooses it. The choice is kept
   // in a grants.* setting, which pages cannot set.

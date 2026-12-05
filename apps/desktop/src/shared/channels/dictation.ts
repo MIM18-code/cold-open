@@ -3,6 +3,8 @@
 // processes import this file, so it must not touch Node or the DOM.
 import type { ElementType } from "@screenplay/engine";
 
+import type { ProviderId } from "./ai.ts";
+
 export const DICTATION = {
   /** renderer → main: WAV bytes in, a formatted take out. */
   process: "dictation:process",
@@ -24,6 +26,8 @@ export const DICTATION = {
   micAccess: "dictation:mic-access",
   /** main → renderer: progress of one take. */
   progress: "dictation:progress",
+  /** renderer → main: which model the next take would be formatted with (FormattedBy). */
+  formatter: "dictation:formatter",
 } as const;
 
 export type SpeechEngineName = "parakeet" | "apple" | "whisper";
@@ -44,6 +48,8 @@ export const SETTING_KEYS = {
   model: "dictation.model",
   localConfirmed: "dictation.localConfirmed",
   mode: "dictation.mode",
+  /** "selected": the AI model chosen in Settings > AI when it is ready, else the local formatter. "local": only this Mac. */
+  formatWith: "dictation.formatWith",
 } as const;
 
 /** The formatting model defaults match Writers Block's. */
@@ -56,7 +62,25 @@ export const SETTING_DEFAULTS = {
   model: "qwen3.5:4b",
   localConfirmed: true,
   mode: "toggle" as "toggle" | "push",
+  formatWith: "selected" as FormatWith,
 };
+
+export type FormatWith = "selected" | "local";
+
+/** Who formats a take: the writer's selected cloud provider, or the local formatter on this Mac. */
+export type FormattedBy =
+  | { where: "cloud"; provider: Exclude<ProviderId, "ollama">; name: string; model?: string }
+  | { where: "local"; model: string };
+
+/** Short provider names for "Formatted with …". */
+export const CLOUD_FORMATTER_NAMES: Record<Exclude<ProviderId, "ollama">, string> = {
+  chatgpt: "ChatGPT", anthropic: "Claude", google: "Gemini", openai: "OpenAI",
+};
+
+/** What a finished take says about its formatting. */
+export function formattedByText(by: FormattedBy): string {
+  return by.where === "cloud" ? `Formatted with ${by.name}` : "Formatted on this Mac";
+}
 
 /** The element names the formatter speaks. */
 export const DICTATION_TYPES = ["scene_heading", "action", "character", "dialogue", "parenthetical", "transition", "shot", "note"] as const;
@@ -166,6 +190,23 @@ export interface TakeResult {
   /** Set when the transcript is good but formatting failed. The transcript stays for another try. */
   error?: string;
   needsFormatterSetup?: true;
+  /** The model this take was sent to for formatting. Missing when nothing was formatted. */
+  formattedBy?: FormattedBy;
+}
+
+/**
+ * Whether a take may go into the script without the writer reviewing it first.
+ *
+ * Every note still sends a take to review, with one exception: `omitted_words`. It appears whenever four or more
+ * spoken words are absent from the result, and it counts the cue words the formatter is meant to drop ("interior",
+ * "says"), so any scene with a heading and a few lines of dialogue carries it. Stopping on it made automatic
+ * formatting give up on exactly those scenes. Words that really went missing are not lost by letting it through:
+ * the formatter's own list, `autoApplyErrors`, names them ("Some dictated words were omitted: ...") and must be empty.
+ */
+export function autoApplySafe(take: TakeResult): boolean {
+  return take.autoApplyErrors?.length === 0 && !take.error && !take.needsFormatterSetup && !take.commands.length &&
+    !take.warnings.length && take.diagnostics.every((d) => d.code === "omitted_words" && d.severity === "warning") &&
+    !take.elements.some((e) => e.uncertainty) && take.elements.length > 0;
 }
 
 export type ProgressStage = "saved" | "transcribing" | "formatting" | "done";

@@ -20,13 +20,13 @@ function LocalFeatures(){
   useEffect(()=>{void refresh();},[]);
   return <div className="local-features"><p>Writing, saving and ordinary exports work without an AI account. These optional tools run locally unless you explicitly choose a cloud provider for analysis.</p>
     <h3>Table-read voices</h3><VoicePacks/>
-    <h3>Draft formatting and dictation</h3><p>Format Draft uses the local formatting model configured under Dictation. Microphone access is needed only for recording, not for formatting pasted text.</p>
-    <button className="button" onClick={()=>app.openModal("workspace.settings",{section:"modelManager"})}>Download / manage formatting model</button><button className="button" onClick={()=>app.openModal("workspace.settings",{section:"dictation"})}>Configure local formatter and microphone</button>
+    <h3>Draft formatting and dictation</h3><p>Format Draft and dictation use your selected AI model when one is set up, otherwise the local formatting model. Choose Only a model on this Mac under Dictation to keep formatting local. Microphone access is needed only for recording, not for formatting pasted text.</p>
+    <button className="button" onClick={()=>app.openModal("workspace.settings",{section:"modelManager"})}>Download / manage formatting model</button><button className="button" onClick={()=>app.openModal("workspace.settings",{section:"dictation"})}>Configure formatter and microphone</button>
     <details><summary>Speech-helper diagnostic status</summary><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{speech?JSON.stringify(speech,null,2):"Not available"}</pre></details>
     <h3>Optional AI analysis</h3>{ai?<><p>Selected provider: {PROVIDER_LABELS[ai.active.provider]}</p><p>{ai.providers.find((p)=>p.provider===ai.active.provider)?.ready?"Provider reports ready. Individual requests can still fail or reach usage limits.":"This provider is not currently ready. Sign-in alone does not enable an unavailable integration."}</p></>:<p>Provider status unavailable.</p>}
     <button className="button" onClick={openAiSetup}>Set up AI…</button>
     {error&&<p role="alert">{error}</p>}<div className="preference-actions"><button className="button" onClick={()=>void refresh()}>Refresh readiness</button><button className="button" onClick={()=>void desktop.invoke(TABLE_READ.clearCache).then(()=>refresh(),(e)=>setError(errorMessage(e)))}>Clear generated speech cache</button></div>
-    <p>Clearing speech cache does not remove model weights. Nothing automatically switches from local to cloud.</p>
+    <p>Clearing speech cache does not remove model weights. Apart from formatting, which follows Format with under Dictation, nothing automatically switches from local to cloud.</p>
   </div>;
 }
 const feature:Feature={id:"local-features",commands:[{id:"localFeatures.open",label:"Local Features and Model Readiness…",menu:"Tools",group:"settings",run:(a)=>a.openModal("workspace.settings",{section:"localFeatures"})}],settings:[{id:"localFeatures",title:"Local features",order:20,component:LocalFeatures}]};

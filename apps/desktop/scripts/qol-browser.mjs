@@ -182,7 +182,7 @@ try {
   await page.keyboard.press("Escape"); check("all command-palette results are rendered and keyboard reachable");
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("button", { name: "Draft formatting", exact: true }).click();
-  await page.getByRole("button", { name: "Configure local formatter…" }).click();
+  await page.getByRole("button", { name: "Configure formatter…" }).click();
   assert.equal(await page.getByRole("button", { name: "Dictation", exact: true }).getAttribute("aria-current"), "page");
   await page.keyboard.press("Escape"); check("settings navigation and formatter setup deep-link work");
 

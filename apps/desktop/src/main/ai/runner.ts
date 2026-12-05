@@ -198,7 +198,11 @@ export class AiRunner {
     return key;
   }
 
-  async start(owner: string, request: AiRequest, emit: (event: AiEvent) => void): Promise<AiStarted> {
+  /**
+   * `allow`, when given, is asked once more at the last moment before anything leaves the Mac: the key and the model
+   * are awaited first, and what the caller checked before calling can have changed in that time.
+   */
+  async start(owner: string, request: AiRequest, emit: (event: AiEvent) => void, allow?: () => boolean): Promise<AiStarted> {
     if (!request || typeof request.id !== "string" || !request.id) throw new AiError("failed", "A request needs an ID.");
     if (typeof request.system !== "string") throw new AiError("failed", "A request needs instructions.");
     const tools = validateTools(request.tools);
@@ -226,6 +230,7 @@ export class AiRunner {
       if (request.backlot) system += await this.backlotSection();
       if (controller.signal.aborted) throw new AiError("cancelled", "Cancelled.");
       const chat = { model, tier, system, messages, maxTokens: clampTokens(request.maxTokens), json: !!request.json, ...(tools ? { tools } : {}) } as const;
+      if (allow && !allow()) throw new AiError("cancelled", "Cancelled.");
       void this.run(key, provider, chat, apiKey, request.id, emit, builtin !== model ? builtin : undefined);
       return { id: request.id, provider, model };
     } catch (error) {

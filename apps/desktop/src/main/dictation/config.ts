@@ -3,7 +3,7 @@ import type { FormatterSettings } from "@screenplay/dictation";
 import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
-import { SETTING_DEFAULTS, SETTING_KEYS, SPEECH_ENGINES, type SpeechEngineName } from "../../shared/channels/dictation.ts";
+import { type FormatWith, SETTING_DEFAULTS, SETTING_KEYS, SPEECH_ENGINES, type SpeechEngineName } from "../../shared/channels/dictation.ts";
 import { OWN_SIGNER, trustedProgram } from "../trusted-program.ts";
 import { helperMissingMessage } from "./errors.ts";
 
@@ -15,6 +15,8 @@ export interface DictationConfig {
   helperGranted: boolean;
   whisperModel: string;
   formatter: FormatterSettings;
+  /** "local" never sends a take off this Mac for formatting, whatever is selected in Settings > AI. */
+  formatWith: FormatWith;
 }
 
 export const HELPER_RELATIVE = "native/speech-helper/.build/release/speech-helper";
@@ -118,5 +120,6 @@ export function readConfig(values: Record<string, unknown>, lookup: HelperLookup
       // Qwen 3.5 spends seconds thinking before it answers; a labelling task does not need it.
       ollamaDisableThinking: true,
     },
+    formatWith: values[SETTING_KEYS.formatWith] === "local" ? "local" : SETTING_DEFAULTS.formatWith,
   };
 }

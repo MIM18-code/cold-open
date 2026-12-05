@@ -35,6 +35,10 @@ const keychainCipher: Cipher = {
   },
 };
 
+let shared: AiRunner | undefined;
+/** The runner, once this service has registered. Dictation formats through it when the writer allows that. */
+export const aiRunner = (): AiRunner | undefined => shared;
+
 export function register(ctx: ServiceContext): void {
   const keys = new KeyStore(join(ctx.paths.userData, "ai-keys.json"), process.env.SCREENPLAY_E2E && !app.isPackaged ? testCipher : keychainCipher);
   const fetchFn = (url: string, init: RequestInit) => fetch(url, init);
@@ -45,6 +49,7 @@ export function register(ctx: ServiceContext): void {
   const runner = new AiRunner({ setting: (key) => ctx.settings.get(key) as never, keys, fetch: fetchFn,
     chatgpt: new ChatgptDirect(account, fetchFn),
     onStatusChange: () => ctx.broadcast(AI_CHANNELS.statusChanged) });
+  shared = runner;
   // Quit waits for credential writes still in flight (a rotated refresh token, a key being saved); context.ts bounds it.
   ctx.onQuit(() => Promise.all([account.stop(), keys.close()]));
 
