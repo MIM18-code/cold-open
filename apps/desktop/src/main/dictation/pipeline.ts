@@ -1,7 +1,7 @@
 // One take, start to finish: WAV bytes to a temp file, the speech helper, then the formatter (local, or the writer's AI provider) and
 // the checks in @screenplay/dictation. Spoken edit commands are pulled out first. The pipeline takes its
 // speech engine and formatter as arguments so tests can run it without the helper or a model server.
-import { type Formatter, MAX_TRANSCRIPT, type SpeechEngine, type Transcript, formatTake, omittedStoryWords, shortcutErrors } from "@screenplay/dictation";
+import { type Formatter, MAX_TRANSCRIPT, type SpeechEngine, type Transcript, formatTake, omittedStoryWords, shortcutErrors, unspokenCues } from "@screenplay/dictation";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -157,6 +157,10 @@ export class DictationPipeline {
         }));
         result.warnings = proposal.warnings.map(plainDiagnostic);
         result.diagnostics = diagnostics.map((d) => ({ code: d.code, severity: d.severity, message: plainDiagnostic(d.message), elementIndex: d.element_index }));
+        for (const index of unspokenCues(proposal, rest)) {
+          result.diagnostics.push({ code: "guessed_speaker", severity: "warning", elementIndex: index,
+            message: `You didn't name the speaker here. Check that ${proposal.elements[index]!.text} is right.` });
+        }
       } catch (error) {
         Object.assign(result, diagnoseTake(error, config));
       }
@@ -171,6 +175,7 @@ export class DictationPipeline {
 /** The source checks speak to the model in its own field names; a writer sees what they mean, wherever they show. */
 export function plainDiagnostic(message: string): string {
   return message
+    .replace("Choose the speaker before committing or exporting.", "This line has no speaker. Put the character's name in the cue.")
     .replace(/Element (\d+): source_quote must be an exact substring of current_transcript\./g,
       "Line $1 isn't in what you said. Check it against the transcript.")
     .replace(/Omission (\d+): source_quote is not in current_transcript\./g,

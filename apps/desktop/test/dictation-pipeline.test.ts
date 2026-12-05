@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { HELPER_RELATIVE, readConfig, resolveHelperPath } from "../src/main/dictation/config.ts";
 import { explainError } from "../src/main/dictation/errors.ts";
 import { DictationPipeline, modelContext, plainDiagnostic } from "../src/main/dictation/pipeline.ts";
-import { autoApplyHold, autoApplyNotes, autoApplySafe, EMPTY_CONTEXT, type ProgressStage, type TakeContext } from "../src/shared/channels/dictation.ts";
+import { autoApplyHold, autoApplySafe, EMPTY_CONTEXT, withCheckNotes, type ProgressStage, type TakeContext } from "../src/shared/channels/dictation.ts";
 import { encodeWav } from "../src/renderer/features/dictation/wav.ts";
 
 const lookup = { repoRoot: "/repo", exists: () => false };
@@ -207,18 +207,71 @@ test("a heading dictated without a time of day formats automatically, with the m
   assert.deepEqual(take.autoApplyErrors, []);
   assert.deepEqual(take.diagnostics.map((d) => d.code).sort(), ["model_warning", "uncertain"]);
   assert.equal(autoApplyHold(take), null);
-  assert.deepEqual(autoApplyNotes(take), ["Time of day not specified.", "The scene heading has no time of day."]);
+  assert.deepEqual(withCheckNotes(take).elements.slice(0, 2).map((e) => [e.type, e.text]),
+    [["sceneHeading", "INT. MAYA'S BEDROOM"], ["note", "CHECK: Time of day not specified. The scene heading has no time of day."]]);
   // A doubt on the cue is a note too: the scene is formatted and the writer is told to check the speaker.
   const doubted: Proposal = { ...scene, warnings: [], elements: scene.elements.map((e) => ({ ...e, uncertainty: e.type === "character" ? "The speaker may be Maya." : "" })) };
   const guessed = await new DictationPipeline({ speech: () => fakeSpeech(spoken), formatter: () => fakeFormatter(doubted) })
     .processText({ takeId: 13, text: spoken, context: EMPTY_CONTEXT, extractCommands: false }, config);
   assert.equal(autoApplyHold(guessed), null);
-  assert.deepEqual(autoApplyNotes(guessed), ["The speaker may be Maya."]);
+  assert.deepEqual(withCheckNotes(guessed).elements.map((e) => e.type), ["sceneHeading", "action", "note", "character", "dialogue"]);
   // A cue that contradicts the spoken name is the checks' finding, not the model's doubt. It holds the take.
   const swapped: Proposal = { ...scene, warnings: [], elements: scene.elements.map((e) => ({ ...e, uncertainty: "", text: e.type === "character" ? "MAYA" : e.text })) };
   const held = await new DictationPipeline({ speech: () => fakeSpeech(spoken), formatter: () => fakeFormatter(swapped) })
     .processText({ takeId: 14, text: spoken, context: EMPTY_CONTEXT, extractCommands: false }, config);
   assert.match(autoApplyHold(held) ?? "", /does not match the spoken attribution/);
+});
+
+test("a line with no speaker, or a speaker the model took from the scene, formats automatically and is marked", async () => {
+  const run = (takeId: number, text: string, scene: Proposal) => new DictationPipeline({ speech: () => fakeSpeech(text), formatter: () => fakeFormatter(scene) })
+    .processText({ takeId, text, context: EMPTY_CONTEXT, extractCommands: false }, config);
+  // Nobody was named: the formatter is told to write UNKNOWN. The word never spoken is not "added words" here.
+  const spoken = "Maya walks in. Says, get out of my house.";
+  const nobody: Proposal = { elements: [
+    { type: "action", text: "MAYA walks in.", source_quote: "Maya walks in.", uncertainty: "" },
+    { type: "character", text: "UNKNOWN", source_quote: "Says,", uncertainty: "" },
+    { type: "dialogue", text: "Get out of my house.", source_quote: "get out of my house.", uncertainty: "" },
+  ], omissions: [], warnings: [] };
+  const take = await run(20, spoken, nobody);
+  assert.deepEqual(take.autoApplyErrors, []);
+  assert.equal(autoApplyHold(take), null);
+  const marked = withCheckNotes(take);
+  assert.equal(marked.marked, 1);
+  assert.deepEqual(marked.elements.map((e) => [e.type, e.text]), [["action", "MAYA walks in."],
+    ["note", "CHECK: This line has no speaker. Put the character's name in the cue."], ["character", "UNKNOWN"], ["dialogue", "Get out of my house."]]);
+  // Two lines with no speaker get a mark each, though the message is the same.
+  const twice = await run(25, `${spoken} June says, why? Says, because.`, { ...nobody, elements: [...nobody.elements,
+    { type: "character", text: "JUNE", source_quote: "June says,", uncertainty: "" },
+    { type: "dialogue", text: "Why?", source_quote: "why?", uncertainty: "" },
+    { type: "character", text: "UNKNOWN", source_quote: "Says,", uncertainty: "" },
+    { type: "dialogue", text: "Because.", source_quote: "because.", uncertainty: "" }] });
+  assert.equal(autoApplyHold(twice), null);
+  assert.equal(withCheckNotes(twice).marked, 2);
+  assert.deepEqual(withCheckNotes(twice).elements.map((e) => e.type),
+    ["action", "note", "character", "dialogue", "character", "dialogue", "note", "character", "dialogue"]);
+  // A cue with no text at all is not a stand-in. That take still waits.
+  const blank = await run(21, spoken, { ...nobody, elements: nobody.elements.map((e) => e.type === "character" ? { ...e, text: "" } : e) });
+  assert.notEqual(autoApplyHold(blank), null);
+  // "She says": the model names the woman in the scene. The name was never spoken in this take, so the line is marked.
+  const she = await run(22, "She says, No.", { elements: [
+    { type: "character", text: "MAYA", source_quote: "She says,", uncertainty: "" },
+    { type: "dialogue", text: "No.", source_quote: "No.", uncertainty: "" },
+  ], omissions: [], warnings: [] });
+  assert.deepEqual(she.autoApplyErrors, []);
+  assert.equal(autoApplyHold(she), null);
+  assert.deepEqual(withCheckNotes(she).elements.map((e) => [e.type, e.text]),
+    [["note", "CHECK: You didn't name the speaker here. Check that MAYA is right."], ["character", "MAYA"], ["dialogue", "No."]]);
+  // A name that was spoken needs no mark, and words added to the line itself still hold the take.
+  const named = await run(23, "Maya says, No.", { elements: [
+    { type: "character", text: "MAYA", source_quote: "Maya says,", uncertainty: "" },
+    { type: "dialogue", text: "No.", source_quote: "No.", uncertainty: "" },
+  ], omissions: [], warnings: [] });
+  assert.equal(withCheckNotes(named).marked, 0);
+  const padded = await run(24, "She says, No.", { elements: [
+    { type: "character", text: "MAYA", source_quote: "She says,", uncertainty: "" },
+    { type: "dialogue", text: "No way.", source_quote: "No.", uncertainty: "" },
+  ], omissions: [], warnings: [] });
+  assert.notEqual(autoApplyHold(padded), null);
 });
 
 test("a formatting failure keeps the transcript and says what to do", async () => {

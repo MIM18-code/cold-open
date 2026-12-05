@@ -1,6 +1,6 @@
 // Record into the main script. Selections, uncertain formatting and edit commands need review.
 import {
-  autoApplyNotes, autoApplySafe, DICTATION, formattedByText, type FormatTextRequest, type MicStatus, type PrepareResult, type ProcessAudioRequest, type TakeContext, type TakeProgress,
+  autoApplySafe, checkNotice, DICTATION, withCheckNotes, formattedByText, type FormatTextRequest, type MicStatus, type PrepareResult, type ProcessAudioRequest, type TakeContext, type TakeProgress,
   type TakeResult,
 } from "../../../shared/channels/dictation.ts";
 import { app } from "../../core/app.ts";
@@ -247,7 +247,7 @@ function show(take: TakeResult, submittedDraft?: string): void {
     replacing: !!delivery?.replacement,
     selectedText: delivery?.replacement?.text ?? "",
   });
-  if (directDelivery && !delivery?.replacement && autoApplySafe(take)) insertTake();
+  if (directDelivery && !delivery?.replacement && autoApplySafe(take)) insert(true);
   else app.togglePanel(PANEL, true);
   if (take.needsFormatterSetup) app.openModal("workspace.settings", { section: "modelManager" });
 }
@@ -257,20 +257,26 @@ function settle(): void {
   if (!unresolved()) store.set({ ...INITIAL_STATE, prepare: store.state.prepare, draft: store.state.draft });
 }
 
+/** The Insert button: the writer has read the take's notes in the panel, so the script gets the elements alone. */
 export function insertTake(): void {
+  insert(false);
+}
+
+/** `unreviewed`: the take goes in without the panel, so each note is left on its line in the script. */
+function insert(unreviewed: boolean): void {
   const { take, inserted } = store.state;
   if (!take?.elements.length || inserted) return;
   if (!delivery) return;
+  const { elements, marked } = unreviewed ? withCheckNotes(take) : { elements: take.elements, marked: 0 };
   try {
-    const caret = deliverElements(app.session, delivery, take.elements);
+    const caret = deliverElements(app.session, delivery, elements);
     app.editor?.setSelection(caret);
     app.editor?.focus();
   } catch (error) {
     return app.toast(errorMessage(error), "error");
   }
   const by = take.formattedBy ? ` (${formattedByText(take.formattedBy).replace(/^Formatted /, "")})` : "";
-  const notes = autoApplyNotes(take);
-  app.toast(`Inserted ${take.elements.length} screenplay elements${by}. Undo restores the previous draft.${notes.length ? ` Check: ${notes.join(" ")}` : ""}`, "success");
+  app.toast(`Inserted ${take.elements.length} screenplay elements${by}. Undo restores the previous draft.${marked ? ` ${checkNotice(marked)}` : ""}`, "success");
   store.set({ inserted: true });
   settle();
 }

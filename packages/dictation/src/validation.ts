@@ -82,6 +82,20 @@ export function cueKey(text: string): string {
   return strip(cue, " \t.,:;-!?'\"*");
 }
 
+/**
+ * Cues that name someone the take never mentions: the model took the speaker from the scene around it.
+ * Returns the indexes of those character elements. Stand-in cues (UNKNOWN) and pronoun cues have their own notes.
+ */
+export function unspokenCues(proposal: Proposal, transcript: string): number[] {
+  const spoken = new Set(controlTokens(transcript));
+  return proposal.elements.flatMap((element, i) => {
+    if (element.type !== "character") return [];
+    const cue = cueKey(element.text);
+    if (!cue || UNRESOLVED_CUES.has(cue) || PRONOUN_CUES.has(cue)) return [];
+    return controlTokens(cue).some((word) => !spoken.has(word)) ? [i] : [];
+  });
+}
+
 /** An omission note the model cannot anchor is dropped, not fatal. */
 export function dropUnanchoredOmissions(proposal: Proposal, transcript: string): Proposal {
   const haystack = normalized(transcript);
@@ -706,8 +720,12 @@ export function omittedStoryWords(proposal: Proposal, transcript: string): strin
  */
 export function shortcutErrors(proposal: Proposal, transcript: string, { notesBlock = true } = {}): string[] {
   const blocking = new Set(["new_words", "word_order", "source_changed", "cue_mismatch", ...(notesBlock ? ["uncertain", "model_warning"] : [])]);
+  // With notesBlock off, a cue the writer never spoke is a note, not damage: 'UNKNOWN' over a line with no
+  // speaker, or a name the model took from the scene for "she says". An empty cue still holds the take.
+  const standIn = (index: number | null) => !notesBlock && index !== null && !!cueKey(proposal.elements[index]?.text ?? "");
   const errors = audit(proposal, transcript)
-    .filter((d) => d.severity === "error" || blocking.has(d.code)).map((d) => d.message);
+    .filter((d) => (d.severity === "error" || blocking.has(d.code)) && !(d.code === "unknown_speaker" && standIn(d.element_index)))
+    .map((d) => d.message);
   let speaker: string[] = [];
   for (const element of proposal.elements) {
     if (element.type === "character") {
@@ -749,7 +767,7 @@ export function shortcutErrors(proposal: Proposal, transcript: string, { notesBl
     }
   }
   const original = new Counter(controlTokens(transcript));
-  const output = new Counter(controlTokens(proposal.elements.map((e) => e.text).join(" ")));
+  const output = new Counter(controlTokens(proposal.elements.filter((e) => notesBlock || e.type !== "character").map((e) => e.text).join(" ")));
   const added = output.keys().filter((key) => original.get(key) === 0);
   if (added.length) errors.push("The formatter added unsupported words: " + sorted(added).join(", "));
   const body = new Counter(controlTokens(proposal.elements.filter((e) => FIDELITY_TYPES.has(e.type)).map((e) => e.text).join(" ")));

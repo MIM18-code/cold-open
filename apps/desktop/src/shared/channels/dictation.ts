@@ -197,19 +197,23 @@ export interface TakeResult {
 /**
  * Findings that never stop an automatic apply. They are about the writer's dictation or the model's own doubts,
  * not about damage to the words: a missing time of day, a pronoun where a name belongs, a doubt about a speaker,
- * a correction phrase left on the page. Any code that is not listed here holds the take.
+ * a correction phrase left on the page, a line with no speaker (the cue reads UNKNOWN until the writer names
+ * one), a speaker the model took from the scene. Any code that is not listed here holds the take.
  */
-const NOTES = new Set(["omitted_words", "removed_from_quote", "model_warning", "uncertain", "pronoun_speaker", "correction_unapplied"]);
+const NOTES = new Set(["omitted_words", "removed_from_quote", "model_warning", "uncertain", "pronoun_speaker", "correction_unapplied",
+  "unknown_speaker", "guessed_speaker"]);
 /** Notes with nothing for the writer to do: they count the cue words the formatter is meant to drop. */
 const QUIET = new Set(["omitted_words", "removed_from_quote"]);
+/** Notes of error severity. Review still stops on them; an automatic apply marks the line and goes on. */
+const MARKED_ERRORS = new Set(["unknown_speaker"]);
 
 /**
  * Why a take waits for the writer to review it, or null when it may go into the script directly.
  *
  * A take is held only when the result is unusable or the model may have damaged what was said: lost, added or
- * reordered words (`autoApplyErrors`, which must be empty), a dropped line or a mangled correction, a cue that
- * contradicts the spoken name, a line with no speaker. A slip in the dictation itself is never a reason to hold.
- * The scene is formatted and `autoApplyNotes` says what to check.
+ * reordered words (`autoApplyErrors`, which must be empty and is where a cue with no text at all is caught),
+ * a dropped line or a mangled correction, a cue that contradicts the spoken name. A slip in the dictation
+ * itself is never a reason to hold. The scene is formatted and `withCheckNotes` marks what to check.
  */
 export function autoApplyHold(take: TakeResult): string | null {
   if (take.error) return take.error;
@@ -217,16 +221,44 @@ export function autoApplyHold(take: TakeResult): string | null {
   if (take.commands.length) return "It contains an editing command.";
   if (!take.autoApplyErrors || !take.elements.length) return "Nothing was formatted.";
   if (take.autoApplyErrors.length) return take.autoApplyErrors[0]!;
-  return take.diagnostics.find((d) => d.severity !== "warning" || !NOTES.has(d.code))?.message ?? null;
+  return take.diagnostics.find((d) => !NOTES.has(d.code) || (d.severity !== "warning" && !MARKED_ERRORS.has(d.code)))?.message ?? null;
 }
 
 export function autoApplySafe(take: TakeResult): boolean {
   return autoApplyHold(take) === null;
 }
 
-/** What to tell the writer after an automatic apply: each thing to check, once. */
-export function autoApplyNotes(take: TakeResult): string[] {
-  return [...new Set(take.diagnostics.filter((d) => NOTES.has(d.code) && !QUIET.has(d.code)).map((d) => d.message))].slice(0, 3);
+export const CHECK_PREFIX = "CHECK: ";
+
+/**
+ * The take's elements with a note line beside each one that has something to check, for an automatic apply.
+ * A note is a script element that never prints: it stays on the page until the writer deletes it. It goes above
+ * the line it is about, above the cue when that line is speech, and below a scene heading so it stays in the
+ * scene. A finding about the take as a whole goes on its first line.
+ */
+export function withCheckNotes(take: TakeResult): { elements: ProposedElement[]; marked: number } {
+  const marks = new Map<number, string[]>();
+  for (const d of take.diagnostics) {
+    if (!NOTES.has(d.code) || QUIET.has(d.code)) continue;
+    let at = d.elementIndex !== null && take.elements[d.elementIndex] ? d.elementIndex : 0;
+    while (at > 0 && (take.elements[at]!.type === "dialogue" || take.elements[at]!.type === "parenthetical")) at--;
+    // The same message on two lines marks both; said twice about one line, it is written once.
+    const messages = marks.get(at) ?? [];
+    if (!messages.includes(d.message)) marks.set(at, [...messages, d.message]);
+  }
+  const elements = take.elements.flatMap((element, i) => {
+    const messages = marks.get(i);
+    if (!messages) return [element];
+    const note: ProposedElement = { type: "note", text: CHECK_PREFIX + messages.join(" "), uncertainty: "" };
+    return element.type === "sceneHeading" ? [element, note] : [note, element];
+  });
+  return { elements, marked: marks.size };
+}
+
+/** What an automatic apply tells the writer about its notes. Empty when there is nothing to check. */
+export function checkNotice(marked: number): string {
+  if (!marked) return "";
+  return `${marked === 1 ? "1 line is" : `${marked} lines are`} marked CHECK in the script. Delete each note when you've dealt with it.`;
 }
 
 export type ProgressStage = "saved" | "transcribing" | "formatting" | "done";
