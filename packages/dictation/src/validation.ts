@@ -39,7 +39,7 @@ const diagnostic = (code: string, severity: "warning" | "error", message: string
   ({ code, severity, message, element_index });
 
 /** Accept a complete JSON object, optionally fenced. Never salvage fragments. */
-export function parseProposal(raw: string): Proposal {
+export function parseProposal(raw: string, options?: { fillBlankCue?: boolean }): Proposal {
   let text = strip(raw);
   // Some local chat templates emit this wrapper in content rather than metadata.
   if (text.startsWith("<think>")) {
@@ -58,7 +58,7 @@ export function parseProposal(raw: string): Proposal {
   } catch (error) {
     throw new ValidationError("The model did not return valid JSON: " + String(error));
   }
-  return parseProposalObject(data);
+  return parseProposalObject(data, options);
 }
 
 const WORD = new RegExp(ALNUM + "+(?:'" + ALNUM + "+)*", "gu");
@@ -503,7 +503,7 @@ export function reorderTrailingParentheticals(input: Element[]): Element[] {
 }
 
 /** JO / I, I don't know. / JO / I don't know. is one line, not two. */
-export function mergeSplitLines(elements: Element[], transcript: string): Element[] {
+export function mergeSplitLines(elements: Element[], transcript: string, { mergeUnresolved = true } = {}): Element[] {
   const haystack = normalized(transcript);
   const out: Element[] = [];
   for (const element of elements) {
@@ -513,8 +513,10 @@ export function mergeSplitLines(elements: Element[], transcript: string): Elemen
       out.push(element);
       continue;
     }
+    const repeatedCue = out.length >= 3 ? cueKey(at(1).text) : "";
     if (element.type === "dialogue" && out.length >= 3 && at(1).type === "character"
-      && at(2).type === "dialogue" && at(3).type === "character" && at(1).text === at(3).text) {
+      && at(2).type === "dialogue" && at(3).type === "character" && at(1).text === at(3).text
+      && (mergeUnresolved || (!!repeatedCue && !UNRESOLVED_CUES.has(repeatedCue)))) {
       const first = at(2), second = element, cue = at(1);
       const firstQuote = normalized(first.source_quote);
       const start = haystack.indexOf(firstQuote);
@@ -578,7 +580,7 @@ function dropEmptyCues(proposal: Proposal): void {
 }
 
 /** Deterministic repairs of shapes small models get wrong in known ways. */
-export function normalizeProposal(input: Proposal, transcript = ""): Proposal {
+export function normalizeProposal(input: Proposal, transcript = "", { mergeUnresolved = true } = {}): Proposal {
   const proposal = copyProposal(input);
   setElements(proposal, proposal.elements.flatMap(splitBuriedHeading));
   const cast = [...new Set(proposal.elements
@@ -587,7 +589,7 @@ export function normalizeProposal(input: Proposal, transcript = ""): Proposal {
     .filter((cue) => cue && !UNRESOLVED_CUES.has(cue) && !PRONOUN_CUES.has(cue)))];
   setElements(proposal, proposal.elements.flatMap((e) => splitBuriedLine(e, cast)));
   setElements(proposal, reorderTrailingParentheticals(proposal.elements));
-  if (transcript) setElements(proposal, mergeSplitLines(proposal.elements, transcript));
+  if (transcript) setElements(proposal, mergeSplitLines(proposal.elements, transcript, { mergeUnresolved }));
   dropEmptyCues(proposal);
   for (const element of proposal.elements) {
     if (element.type === "scene_heading") {
@@ -676,10 +678,15 @@ function withoutCorrections(quote: string, omissions: Omission[]): string {
   return quote;
 }
 
+/** Whether a character cue is a stand-in placeholder rather than a real spoken name. */
+const isUnresolvedCue = (e: Element): boolean => e.type === "character" && (!cueKey(e.text) || UNRESOLVED_CUES.has(cueKey(e.text)));
+
 /** Dictated words the scene does not account for, ignoring dictation controls. */
-export function droppedSpeech(proposal: Proposal, transcript: string): Counter {
+export function droppedSpeech(proposal: Proposal, transcript: string, { skipUnresolvedCues = false } = {}): Counter {
   const original = new Counter(controlTokens(transcript));
-  const output = new Counter(controlTokens(proposal.elements.map((e) => e.text).join(" ")));
+  const output = new Counter(controlTokens(proposal.elements
+    .filter((e) => !skipUnresolvedCues || !isUnresolvedCue(e))
+    .map((e) => e.text).join(" ")));
   const consumed = new Counter();
   for (const element of proposal.elements) {
     if (element.type !== "scene_heading") continue;
@@ -711,7 +718,7 @@ const FORMAT_CUES = new Set(["says", "said", "say", "interior", "exterior", "int
  * dropped "You and I."
  */
 export function omittedStoryWords(proposal: Proposal, transcript: string): string[] {
-  const accounted = new Counter(words(proposal.elements.map((e) => e.text).join(" ")));
+  const accounted = new Counter(words(proposal.elements.filter((e) => !isUnresolvedCue(e)).map((e) => e.text).join(" ")));
   accounted.update(words(proposal.omissions.filter(omissionIsCredited).map((o) => o.source_quote).join(" ")));
   // "She says" under a cue that names her: that pronoun became the cue, so it is not a lost word. A quote that
   // spells a name out with "says" has its speaker already, and a "she says" in it is part of the line.
@@ -799,7 +806,7 @@ export function shortcutErrors(proposal: Proposal, transcript: string, { notesBl
     }
     position = anchor;
   }
-  const missing = droppedSpeech(proposal, transcript);
+  const missing = droppedSpeech(proposal, transcript, { skipUnresolvedCues: !notesBlock });
   if (missing.size) errors.push("Some dictated words were omitted: " + sorted(missing.keys()).join(", "));
   return errors;
 }

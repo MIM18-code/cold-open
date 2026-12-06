@@ -69,24 +69,50 @@ export function paginateForPrint(script: Script, settings: PrintSettings, locks:
   return paginate(script, printOptions(script, settings, locks));
 }
 
-/** The settings that change where pages break, as a cache key. */
-function paginationKey(settings: PrintSettings): string {
-  return JSON.stringify([settings.paper, settings.autoContinueds ?? null, settings.dialogueBreaks ?? null]);
+/** The settings and locked pages that change where pages break, as a cache key. */
+export function paginationKey(settings: PrintSettings, locks: readonly PageLock[] | null = null): string {
+  const base = `${settings.paper}|${settings.autoContinueds ?? ""}|${settings.dialogueBreaks ?? ""}`;
+  if (!locks?.length) return base;
+  return `${base}|${JSON.stringify(locks.map((lock) => [
+    lock.number,
+    lock.paragraphId,
+    lock.offset,
+    lock.paragraphIds?.length ? lock.paragraphIds : null,
+    lock.level ?? 0,
+  ]))}`;
 }
 
 const shared = new WeakMap<Script, { key: string; pagination: Pagination }>();
 
 /**
- * paginateForPrint, computed once per script object and printing settings. The app's views pass the open
- * document's script (session.script() returns one object per document version) and its page locks, so the
- * editor's page breaks, the status bar, the preview, the navigator and the reports all read the same pages.
- * Locks are read only when the pagination has to be computed; they belong to the same document version.
+ * Seed a precomputed pagination (for example from the background worker) into the shared cache
+ * for the exact script object, printing settings and locked pages it was computed from.
  */
-export function sharedPagination(script: Script, settings: PrintSettings, locks: () => readonly PageLock[] | null): Pagination {
-  const key = paginationKey(settings);
+export function seedSharedPagination(
+  script: Script,
+  settings: PrintSettings,
+  locks: readonly PageLock[] | null,
+  pagination: Pagination,
+): void {
+  shared.set(script, { key: paginationKey(settings, locks), pagination });
+}
+
+/**
+ * paginateForPrint, computed once per script object, printing settings and locked pages. The app's views
+ * pass the open document's script (session.script() returns one object per document version) and its page
+ * locks, so the editor's page breaks, the status bar, the preview, the navigator and the reports all read
+ * the same pages.
+ */
+export function sharedPagination(
+  script: Script,
+  settings: PrintSettings,
+  locks: readonly PageLock[] | null | (() => readonly PageLock[] | null) = null,
+): Pagination {
+  const resolvedLocks = typeof locks === "function" ? locks() : locks;
+  const key = paginationKey(settings, resolvedLocks);
   const cached = shared.get(script);
   if (cached?.key === key) return cached.pagination;
-  const pagination = paginateForPrint(script, settings, locks());
+  const pagination = paginateForPrint(script, settings, resolvedLocks);
   shared.set(script, { key, pagination });
   return pagination;
 }

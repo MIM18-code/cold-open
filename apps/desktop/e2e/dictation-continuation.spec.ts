@@ -238,3 +238,39 @@ test("a silent recording reveals its error, and Stop still works after switching
     await run.page.evaluate(() => (window as any).__silentContext.close());
   } finally { await close(run.electronApp, run.page); }
 });
+
+test("a direct take ending on a flagged scene heading lands the caret on a fresh action line instead of the CHECK note", async () => {
+  const run = await launch();
+  try {
+    await stubDictation(run);
+    await seed(run);
+    await run.electronApp.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler("dictation:process");
+      ipcMain.handle("dictation:process", (_event, request) => ({
+        takeId: request.takeId, source: "audio", transcript: "Interior, Maya's bedroom.",
+        elements: [{ type: "sceneHeading", text: "INT. MAYA'S BEDROOM", uncertainty: "Time of day not specified." }],
+        autoApplyErrors: [],
+        diagnostics: [{ code: "uncertain", severity: "warning", elementIndex: 0, message: "Time of day not specified." }],
+        warnings: [], commands: [], timings: { transcribeMs: 1, formatMs: 1, totalMs: 2 },
+      }));
+    });
+    await run.page.evaluate(() => (window as any).__dictation.processAudio(new Uint8Array(), true, true));
+    await expect.poll(() => run.page.evaluate(() => (window as any).__app.session.script().paragraphs.map((p: any) => [p.type, p.runs.map((r: any) => r.text).join("")])))
+      .toEqual([
+        ["action", "Earlier text stays."],
+        ["action", "The script ends here."],
+        ["sceneHeading", "INT. MAYA'S BEDROOM"],
+        ["note", "CHECK: Time of day not specified."],
+        ["action", ""],
+      ]);
+    await run.page.keyboard.insertText("Maya enters.");
+    expect(await run.page.evaluate(() => (window as any).__app.session.script().paragraphs.map((p: any) => [p.type, p.runs.map((r: any) => r.text).join("")])))
+      .toEqual([
+        ["action", "Earlier text stays."],
+        ["action", "The script ends here."],
+        ["sceneHeading", "INT. MAYA'S BEDROOM"],
+        ["note", "CHECK: Time of day not specified."],
+        ["action", "Maya enters."],
+      ]);
+  } finally { await close(run.electronApp, run.page); }
+});

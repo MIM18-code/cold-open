@@ -1,15 +1,21 @@
 import { isOmitted, pageLocks, plainText, sceneNumbersLocked } from "@screenplay/engine";
 import { autoApplyHold, checkNotice, DICTATION, withCheckNotes, type FormatTextRequest, type TakeResult } from "../../../shared/channels/dictation.ts";
+import type { Selection } from "../../core/editor-bridge.ts";
 import { errorMessage } from "../../core/errors.ts";
+import type { DocumentSession } from "../../core/session.ts";
 import type { DraftFormatDeps } from "./controller.ts";
 import { nextFormatRequestId } from "./controller.ts";
-import { applyDraftFormatting, captureDraftTarget, hasSelection, MAX_DRAFT_CHARS, targetIsCurrent, type DraftTarget } from "./target.ts";
+import { applyDraftFormatting, captureDraftTarget, hasSelection, MAX_DRAFT_CHARS, sameDraftTarget, targetIsCurrent, type DraftTarget } from "./target.ts";
 
 export const AUTO_INCOMING = "draftFormat.autoIncoming";
 export const AUTO_INCOMING_DEFAULT = false;
 
-type IncomingDeps = Pick<DraftFormatDeps, "session" | "editor" | "context" | "invoke" | "notify"> & { enabled(): boolean };
-type Job = { session: ReturnType<IncomingDeps["session"]>; target: DraftTarget; readyAt: number };
+type IncomingDeps = Pick<DraftFormatDeps, "session" | "editor" | "context" | "invoke" | "notify"> & {
+  enabled(): boolean;
+  settleDelayMs?: number;
+};
+type Job = { session: DocumentSession; target: DraftTarget; continuationId?: string; readyAt: number };
+type HeldTake = { session: DocumentSession; target: DraftTarget; continuationId?: string; take: TakeResult };
 
 /** Each paste owns a new paragraph. Later takes and typing never enter its replacement range. */
 export class IncomingFormatter {
@@ -18,6 +24,7 @@ export class IncomingFormatter {
   private generation = 0;
   private activeId: number | undefined;
   private pending = 0;
+  private held: HeldTake | null = null;
   private readonly listeners = new Set<() => void>();
 
   constructor(deps: IncomingDeps) { this.deps = deps; }
@@ -25,9 +32,40 @@ export class IncomingFormatter {
   subscribe = (listener: () => void): (() => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   private setPending(count: number): void { this.pending = count; for (const listener of this.listeners) listener(); }
 
+  clearHeld(target?: DraftTarget): void {
+    if (!target || (this.held && sameDraftTarget(this.held.target, target))) this.held = null;
+  }
+
+  heldContinuation(session: DocumentSession, selection: Selection | null, caret: string | null): DraftTarget | null {
+    const held = this.held;
+    if (!held || !held.continuationId || hasSelection(selection)) return null;
+    if (!this.deps.enabled() || held.session !== session || !targetIsCurrent(session, held.target)) {
+      this.held = null;
+      return null;
+    }
+    const caretId = selection?.head.paragraphId ?? caret;
+    if (caretId !== held.continuationId) return null;
+    const continuation = session.script().paragraphs.find((p) => p.id === caretId);
+    if (!continuation || continuation.type !== "action" || plainText(continuation.runs).length > 0) return null;
+    return held.target;
+  }
+
+  takeHeld(session: DocumentSession, target: DraftTarget): TakeResult | null {
+    const held = this.held;
+    if (!held) return null;
+    if (!this.deps.enabled() || held.session !== session || !targetIsCurrent(session, held.target)) {
+      this.held = null;
+      return null;
+    }
+    if (!sameDraftTarget(held.target, target)) return null;
+    this.held = null;
+    return held.take;
+  }
+
   cancel(): void {
     this.generation++;
     this.queue = [];
+    this.held = null;
     if (this.activeId !== undefined) void this.deps.invoke(DICTATION.cancelFormat, this.activeId).catch(() => undefined);
     this.activeId = undefined;
     this.setPending(0);
@@ -38,6 +76,7 @@ export class IncomingFormatter {
     const session = this.deps.session(), editor = this.deps.editor();
     const selection = editor?.getSelection();
     if (!editor || !selection || hasSelection(selection) || session.readOnly) return false;
+    if (this.held && (this.held.session !== session || !targetIsCurrent(session, this.held.target))) this.held = null;
     const at = selection.head;
     const paragraph = session.script().paragraphs.find(p => p.id === at.paragraphId);
     if (!paragraph || pageLocks(session.doc)?.length || sceneNumbersLocked(session.doc) || paragraph.dual || paragraph.sceneNumber ||
@@ -52,7 +91,7 @@ export class IncomingFormatter {
       const to = { paragraphId: ids[0]!, offset: normalized.length };
       const target = captureDraftTarget(session, { anchor: from, head: to }, null);
       // Let dictation apps finish confirming their clipboard insertion before the text changes shape.
-      this.queue.push({ session, target, readyAt: Date.now() + 750 });
+      this.queue.push({ session, target, continuationId: ids[1], readyAt: Date.now() + (this.deps.settleDelayMs ?? 750) });
       const wasIdle = this.pending === 0;
       this.setPending(this.pending + 1);
       if (wasIdle) void this.drain(this.generation);
@@ -80,14 +119,20 @@ export class IncomingFormatter {
         if (!this.current(job)) continue;
         const hold = autoApplyHold(take);
         if (hold !== null) {
+          if (!take.error && !take.needsFormatterSetup && take.elements.length > 0) {
+            this.held = { session: job.session, target: job.target, continuationId: job.continuationId, take };
+          }
+          const reason = hold.replace(/\.$/, "")
+            .replace(/\bthe dictated scene\b/g, "the scene")
+            .replace(/\bdictated (words|location|occurrences)\b/g, "original $1");
           this.deps.notify(take.error ? `Incoming text kept. ${take.error}`
-            : `Incoming text kept as dictated: ${hold.replace(/\.$/, "")}. Use Format Draft to review it.`, !!take.error);
+            : `Incoming text kept unchanged: ${reason}. Use Format Draft to review it.`, !!take.error);
           continue;
         }
         // The editor carries its current caret through this change. Formatting never steals focus.
         const { elements, marked } = withCheckNotes(take);
         applyDraftFormatting(job.session, job.target, elements);
-        if (marked) this.deps.notify(`Formatted. ${checkNotice(marked)} Undo restores what you dictated.`);
+        if (marked) this.deps.notify(`Formatted. ${checkNotice(marked)} Undo restores the original text.`);
       } catch (error) {
         if (generation !== this.generation) return;
         this.deps.notify(`Incoming text kept. ${errorMessage(error)}`, true);

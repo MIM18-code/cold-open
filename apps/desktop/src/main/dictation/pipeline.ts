@@ -1,7 +1,7 @@
 // One take, start to finish: WAV bytes to a temp file, the speech helper, then the formatter (local, or the writer's AI provider) and
 // the checks in @screenplay/dictation. Spoken edit commands are pulled out first. The pipeline takes its
 // speech engine and formatter as arguments so tests can run it without the helper or a model server.
-import { type Formatter, MAX_TRANSCRIPT, type SpeechEngine, type Transcript, formatTake, omittedStoryWords, shortcutErrors, unspokenCues } from "@screenplay/dictation";
+import { type Formatter, MAX_TRANSCRIPT, type SpeechEngine, type Transcript, cueKey, formatTake, omittedStoryWords, shortcutErrors, unspokenCues } from "@screenplay/dictation";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -141,7 +141,15 @@ export class DictationPipeline {
         }
         formatter = await this.deps.formatter(config);
         const { proposal, diagnostics } = await formatTake(formatter, rest, modelContext(request.context),
-          { cast: request.context.characters, introduced: request.context.introduced, signal });
+          { cast: request.context.characters, introduced: request.context.introduced, signal, mergeUnresolved: false });
+        // A character cue with no speaker name ("", "?", "(V.O.)") becomes a visible UNKNOWN stand-in so it formats
+        // with its unknown_speaker CHECK note instead of holding the take. A cue with no dialogue still holds via empty_speech.
+        for (const element of proposal.elements) {
+          if (element.type === "character" && !cueKey(element.text)) {
+            const ext = /\s*(\([^)]*\))\s*$/u.exec(element.text)?.[1];
+            element.text = ext ? `UNKNOWN ${ext}` : "UNKNOWN";
+          }
+        }
         result.autoApplyErrors = [...new Set(shortcutErrors(proposal, rest, { notesBlock: false }).map(plainDiagnostic))];
         // The omitted-words note alone does not stop an automatic apply (autoApplySafe), because cue words raise it.
         // When anything other than a cue went missing with them, that does: pronouns and "and" included, which the

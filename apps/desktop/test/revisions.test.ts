@@ -1,14 +1,18 @@
 // Revision Mode, locked scene numbers and revision marks in the editor, on synthetic scripts.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
+import { build } from "esbuild";
 
+import * as engine from "@screenplay/engine";
 import {
   ScreenplayDoc, deletionMarks, lockPages, moveScene, newRevisionSet, omitScene, pageLocks, paginate, parseFdx, plainText, revisedRanges,
-  revisionState, setSceneNumbersLocked, updateRevisionState, writeFdx, type Paragraph,
+  revisionState, setSceneNumbersLocked, unlockPages, updateRevisionState, writeFdx, type Paragraph, type RevisionState,
 } from "@screenplay/engine";
 import * as Y from "yjs";
 
-import { DocumentSession } from "../src/renderer/core/session.ts";
+import { DocumentSession, LOCAL_ORIGIN } from "../src/renderer/core/session.ts";
 import { revisionDecorations, revisionStyles } from "../src/renderer/features/revisions/marks.ts";
 import { trackSession } from "../src/renderer/features/revisions/tracking.ts";
 
@@ -486,5 +490,327 @@ test("Return or a paste before an interior locked page, as the first edit after 
     s.edit(() => edit(s.doc));
     assert.equal(startsWith(s.doc), before);
     stop();
+  }
+});
+
+test("revision state and page lock snapshots stay referentially stable across body typing and update immediately on meta changes", async () => {
+  const mocks: Record<string, string> = {
+    react: `
+      export const useMemo = (fn) => fn();
+      export const useState = (init) => [typeof init === "function" ? init() : init, () => {}];
+      export const useSyncExternalStore = (subscribe, getSnapshot) => globalThis.fixture.useSyncExternalStore(subscribe, getSnapshot);
+    `,
+    "react/jsx-runtime": `export const jsx = (type, props) => ({ type, props }); export const jsxs = jsx; export const Fragment = "fragment";`,
+    "app.ts": "export const app = globalThis.fixture.app;",
+    "hooks.ts": `
+      export const useSession = () => globalThis.fixture.session;
+      export const useSessionState = () => ({ readOnly: false });
+      export const useScript = () => globalThis.fixture.session.script();
+    `,
+    "options.ts": "export const paginateForPrint = () => { throw new Error('unused'); }; export const readPrintSettings = () => ({});",
+  };
+  const result = await build({
+    entryPoints: [fileURLToPath(new URL("../src/renderer/features/revisions/index.tsx", import.meta.url))],
+    bundle: true, write: false, format: "cjs", platform: "node", jsx: "automatic",
+    packages: "external", loader: { ".css": "empty" },
+    plugins: [{ name: "revisions-meta-mocks", setup(plugin) {
+      plugin.onResolve({ filter: /^react(?:\/jsx-runtime)?$|\/core\/(hooks|app)\.ts$|\/print\/options\.ts$/ }, (args) => ({
+        path: args.path.startsWith("react") ? args.path : args.path.split("/").at(-1)!, namespace: "mock",
+      }));
+      plugin.onLoad({ filter: /.*/, namespace: "mock" }, (args) => ({ contents: mocks[args.path]! }));
+    } }],
+  });
+
+  const calls = { revisionState: 0, pageLocks: 0 };
+  const countedEngine = {
+    ...engine,
+    revisionState: (doc: ScreenplayDoc) => { calls.revisionState++; return engine.revisionState(doc); },
+    pageLocks: (doc: ScreenplayDoc) => { calls.pageLocks++; return engine.pageLocks(doc); },
+  };
+
+  const s = session(script());
+  const stopTracking = trackSession(s);
+  const subscriptions: { subscribe: (fn: () => void) => () => void; getSnapshot: () => unknown; unsub?: () => void; notifications: number }[] = [];
+  const fixture = {
+    app: { openModal: () => undefined },
+    session: s,
+    useSyncExternalStore: (subscribe: (fn: () => void) => () => void, getSnapshot: () => unknown) => {
+      const entry = { subscribe, getSnapshot, notifications: 0, unsub: undefined as (() => void) | undefined };
+      entry.unsub = subscribe(() => { entry.notifications++; });
+      subscriptions.push(entry);
+      return getSnapshot();
+    },
+  };
+
+  const mod = {
+    exports: {} as {
+      default: { status: { id: string; component: () => unknown }[] };
+      revisionStateStore: (doc: ScreenplayDoc) => { subscribe(onChange: () => void): () => void; getSnapshot(): RevisionState };
+      pageLockedStore: (doc: ScreenplayDoc) => { subscribe(onChange: () => void): () => void; getSnapshot(): boolean };
+    },
+  };
+  runInNewContext(result.outputFiles[0]!.text, {
+    module: mod, exports: mod.exports, fixture, setTimeout, clearTimeout,
+    require: (name: string) => {
+      if (name === "@screenplay/engine") return countedEngine;
+      if (name === "yjs") return Y;
+      throw new Error(`Unexpected require: ${name}`);
+    },
+  });
+
+  try {
+    const revStore = mod.exports.revisionStateStore(s.doc);
+    const lockStore = mod.exports.pageLockedStore(s.doc);
+    let revNotifications = 0, lockNotifications = 0;
+    const offRev = revStore.subscribe(() => { revNotifications++; });
+    const offLock = lockStore.subscribe(() => { lockNotifications++; });
+
+    // Also render RevisionStatus once so its hooks (useRevisionState + usePageLocked) subscribe through useSyncExternalStore.
+    const statusComponent = mod.exports.default.status.find((item) => item.id === "revisions")!.component;
+    assert.equal(statusComponent(), null);
+    assert.equal(subscriptions.length, 2);
+
+    const initialRev = revStore.getSnapshot();
+    const initialLocked = lockStore.getSnapshot();
+    assert.equal(initialRev.tracking, false);
+    assert.equal(initialLocked, false);
+
+    // Ordinary body typing and unrelated meta edits trigger zero recomputation and zero notifications.
+    calls.revisionState = 0;
+    calls.pageLocks = 0;
+    for (let i = 0; i < 10; i++) s.edit(() => s.doc.insertText("a1", 0, "x"));
+    s.edit(() => s.doc.deleteText("a1", 0, 5));
+    s.doc.meta.set("titlePage", [{ key: "Title", values: ["Draft"] }]);
+    assert.equal(calls.revisionState, 0);
+    assert.equal(calls.pageLocks, 0);
+    assert.equal(revNotifications, 0);
+    assert.equal(lockNotifications, 0);
+    assert.equal(subscriptions[0]!.notifications, 0);
+    assert.equal(subscriptions[1]!.notifications, 0);
+    assert.equal(revStore.getSnapshot(), initialRev);
+    assert.equal(lockStore.getSnapshot(), initialLocked);
+
+    // Turning on Revision Mode + adding a set updates revisionState immediately without touching pageLocks.
+    startTracking(s);
+    assert.equal(revNotifications, 1);
+    assert.equal(subscriptions[0]!.notifications, 1);
+    assert.equal(lockNotifications, 0);
+    assert.equal(calls.pageLocks, 0);
+    const trackingRev = revStore.getSnapshot();
+    assert.notEqual(trackingRev, initialRev);
+    assert.equal(trackingRev.tracking, true);
+    assert.equal(trackingRev.sets.length, 1);
+
+    // Typing while Revision Mode is active (which marks runs in body) still keeps the revision state snapshot stable.
+    calls.revisionState = 0;
+    revNotifications = 0;
+    s.edit(() => s.doc.insertText("a1", 0, "Revised. "));
+    assert.equal(calls.revisionState, 0);
+    assert.equal(revNotifications, 0);
+    assert.equal(revStore.getSnapshot(), trackingRev);
+
+    // Adding a second revision set and toggling showMarks both notify immediately.
+    s.doc.ydoc.transact(() => updateRevisionState(s.doc, (state) => {
+      const pink = newRevisionSet(state, { date: "11/02/26" });
+      return { sets: [...state.sets, pink], currentSetId: pink.id };
+    }), "revisions-settings");
+    assert.equal(revNotifications, 1);
+    assert.equal(revStore.getSnapshot().sets.length, 2);
+    assert.equal(revStore.getSnapshot().currentSetId, "2");
+
+    s.doc.ydoc.transact(() => updateRevisionState(s.doc, () => ({ showMarks: false })), "revisions-settings");
+    assert.equal(revNotifications, 2);
+    assert.equal(revStore.getSnapshot().showMarks, false);
+
+    // Locking pages updates pageLocked immediately without recomputing revisionState.
+    calls.revisionState = 0;
+    revNotifications = 0;
+    s.doc.ydoc.transact(() => lockPages(s.doc, paginate(s.doc.toScript())), "revisions-settings");
+    assert.equal(lockNotifications, 1);
+    assert.equal(subscriptions[1]!.notifications, 1);
+    assert.equal(lockStore.getSnapshot(), true);
+    assert.equal(revNotifications, 0);
+    assert.equal(calls.revisionState, 0);
+
+    // Body typing while pages are locked triggers zero pageLocks recomputation or notifications.
+    calls.pageLocks = 0;
+    lockNotifications = 0;
+    s.edit(() => s.doc.insertText("a2", 0, "More text. "));
+    assert.equal(calls.pageLocks, 0);
+    assert.equal(lockNotifications, 0);
+    assert.equal(lockStore.getSnapshot(), true);
+
+    // Unlocking pages updates pageLocked immediately back to false.
+    s.doc.ydoc.transact(() => unlockPages(s.doc), "revisions-settings");
+    assert.equal(lockNotifications, 1);
+    assert.equal(lockStore.getSnapshot(), false);
+
+    // Unsubscribing detaches the meta observer; later reads still see fresh state.
+    offRev();
+    offLock();
+    for (const sub of subscriptions) sub.unsub?.();
+    s.doc.ydoc.transact(() => updateRevisionState(s.doc, () => ({ tracking: false })), "revisions-settings");
+    assert.equal(revStore.getSnapshot().tracking, false);
+  } finally {
+    for (const sub of subscriptions) sub.unsub?.();
+    stopTracking();
+    s.destroy();
+  }
+});
+
+test("idle revisions activation skips body scans and timers during ordinary typing, while tracking, remote marks, and imported FDX marks still redraw", async () => {
+  const mocks: Record<string, string> = {
+    react: `
+      export const useMemo = (fn) => fn();
+      export const useState = (init) => [typeof init === "function" ? init() : init, () => {}];
+      export const useSyncExternalStore = (_subscribe, getSnapshot) => getSnapshot();
+    `,
+    "react/jsx-runtime": `export const jsx = (type, props) => ({ type, props }); export const jsxs = jsx; export const Fragment = "fragment";`,
+    "app.ts": "export const app = globalThis.fixture.app;",
+    "hooks.ts": `
+      export const useSession = () => globalThis.fixture.app.session;
+      export const useSessionState = () => ({ readOnly: false });
+      export const useScript = () => globalThis.fixture.app.session.script();
+    `,
+    "options.ts": "export const paginateForPrint = () => { throw new Error('unused'); }; export const readPrintSettings = () => ({});",
+    "session.ts": "export const LOCAL_ORIGIN = globalThis.fixture.LOCAL_ORIGIN;",
+  };
+  const result = await build({
+    entryPoints: [fileURLToPath(new URL("../src/renderer/features/revisions/index.tsx", import.meta.url))],
+    bundle: true, write: false, format: "cjs", platform: "node", jsx: "automatic",
+    packages: "external", loader: { ".css": "empty" },
+    plugins: [{ name: "revisions-idle-mocks", setup(plugin) {
+      plugin.onResolve({ filter: /^react(?:\/jsx-runtime)?$|\/core\/(hooks|app|session)\.ts$|\/print\/options\.ts$/ }, (args) => ({
+        path: args.path.startsWith("react") ? args.path : args.path.split("/").at(-1)!, namespace: "mock",
+      }));
+      plugin.onLoad({ filter: /.*/, namespace: "mock" }, (args) => ({ contents: mocks[args.path]! }));
+    } }],
+  });
+
+  const s = session(script());
+  const sessionListeners = new Set<(next: DocumentSession) => void>();
+  const appListeners = new Set<() => void>();
+  const decorationCalls: { source: string; decorations: unknown[] }[] = [];
+  const timers = new Map<number, () => void>();
+  let nextTimerId = 1;
+  let scheduledTimers = 0;
+  const flushTimers = () => {
+    const callbacks = [...timers.values()];
+    timers.clear();
+    for (const cb of callbacks) cb();
+  };
+  const fakeApp = {
+    session: s,
+    editor: { setDecorations: (source: string, decorations: unknown[]) => { decorationCalls.push({ source, decorations }); } },
+    onSession: (listener: (next: DocumentSession) => void) => { sessionListeners.add(listener); return () => sessionListeners.delete(listener); },
+    subscribe: (listener: () => void) => { appListeners.add(listener); return () => appListeners.delete(listener); },
+    switchSession(next: DocumentSession) {
+      fakeApp.session = next;
+      for (const listener of sessionListeners) listener(next);
+    },
+  };
+  const fakeStyle = { dataset: {} as Record<string, string>, textContent: "", remove() {} };
+  const mod = {
+    exports: {} as { default: { activate: (a: typeof fakeApp) => () => void } },
+  };
+  runInNewContext(result.outputFiles[0]!.text, {
+    module: mod, exports: mod.exports, fixture: { app: fakeApp, LOCAL_ORIGIN },
+    document: { createElement: () => fakeStyle, head: { append() {} } },
+    setTimeout: (fn: () => void) => { scheduledTimers++; const id = nextTimerId++; timers.set(id, fn); return id; },
+    clearTimeout: (id: number) => { timers.delete(id); },
+    require: (name: string) => {
+      if (name === "@screenplay/engine") return engine;
+      if (name === "yjs") return Y;
+      throw new Error(`Unexpected require: ${name}`);
+    },
+  });
+
+  const stop = mod.exports.default.activate(fakeApp);
+  try {
+    // Count paragraph reads after initial activation: ordinary typing must trigger 0 paragraph scans and 0 timers.
+    let paragraphReads = 0;
+    const origParagraphs = s.doc.paragraphs.bind(s.doc);
+    s.doc.paragraphs = () => (paragraphReads++, origParagraphs());
+    scheduledTimers = 0;
+    decorationCalls.length = 0;
+
+    for (let i = 0; i < 8; i++) s.edit(() => s.doc.insertText("a1", 0, "x"));
+    assert.equal(scheduledTimers, 0, "ordinary typing schedules no revision redraw timer");
+    assert.equal(paragraphReads, 0, "ordinary typing runs neither startMarks nor trackSession paragraph scans");
+    assert.equal(decorationCalls.length, 0);
+
+    // Turning on Revision Mode wakes both tracking and mark redraws.
+    startTracking(s);
+    flushTimers();
+    s.edit(() => s.doc.insertText("a1", 0, "Revised "));
+    assert.ok(scheduledTimers > 0);
+    flushTimers();
+    assert.ok(decorationCalls.length > 0 && decorationCalls.at(-1)!.decorations.length > 0);
+
+    // Turning off Revision Mode and clearing marks (including a deletion mark) returns both marks and tracking to idle.
+    s.edit(() => engine.clearRevisionMarks(s.doc, null));
+    s.edit(() => s.doc.deleteText("a2", 0, 1));
+    assert.ok(deletionMarks(s.doc.paragraph("a2")).length > 0);
+    s.doc.ydoc.transact(() => updateRevisionState(s.doc, () => ({ tracking: false })), "revisions-settings");
+    s.edit(() => engine.clearRevisionMarks(s.doc, null));
+    flushTimers();
+    assert.equal(decorationCalls.at(-1)!.decorations.length, 0);
+    scheduledTimers = 0;
+    paragraphReads = 0;
+    s.edit(() => s.doc.insertText("a1", 0, "Plain "));
+    assert.equal(scheduledTimers, 0);
+    assert.equal(paragraphReads, 0, "clearing the last deletion mark returns trackSession to idle");
+
+    // A local rich paste carrying a deletion mark into an idle draft wakes both redraw and deletion-mark tracking.
+    scheduledTimers = 0;
+    const [pastedId] = s.edit(() => s.doc.insertParagraphsAt({ paragraphId: "a1", offset: 0 }, [{
+      id: "", type: "action", runs: [{ text: "abcdef" }],
+      fdx: { after: [{ name: "DeletedTextLocation", attrs: [["Offset", "3"], ["RevisionID", "1"]], children: [] }] },
+    }]));
+    assert.ok(scheduledTimers > 0, "pasting a deletion mark schedules a redraw");
+    flushTimers();
+    assert.ok(decorationCalls.at(-1)!.decorations.length > 0);
+    s.edit(() => s.doc.insertText(pastedId!, 0, "++"));
+    assert.deepEqual(deletionMarks(s.doc.paragraph(pastedId!)), [{ offset: 5, setId: "1" }]);
+    s.edit(() => engine.clearRevisionMarks(s.doc, null));
+    flushTimers();
+
+    // A local rich paste carrying a revised run wakes startMarks too.
+    scheduledTimers = 0;
+    s.edit(() => s.doc.insertFormatted("a1", 0, "Pasted ", { "fdx:RevisionID": "1" }));
+    assert.ok(scheduledTimers > 0, "pasting a revised run schedules a redraw");
+    flushTimers();
+    assert.ok(decorationCalls.at(-1)!.decorations.length > 0);
+    s.edit(() => engine.clearRevisionMarks(s.doc, null));
+    flushTimers();
+
+    // A remote edit that brings revision marks into an idle document still schedules a redraw.
+    scheduledTimers = 0;
+    s.doc.ydoc.transact(() => {
+      const start = s.doc.range("a2").start;
+      s.doc.insertText("a2", 0, "Remote ");
+      engine.markInserted(s.doc, start, "Remote ", "1");
+    }, "remote");
+    assert.ok(scheduledTimers > 0);
+    flushTimers();
+    assert.ok(decorationCalls.at(-1)!.decorations.length > 0);
+
+    // Imported FDX marks render on session open, keep updating on edits, and redraw when fdxDeletedText changes.
+    const fdxSession = new DocumentSession(ScreenplayDoc.fromScript(parseFdx(FDX)), { format: "fdx" });
+    decorationCalls.length = 0;
+    fakeApp.switchSession(fdxSession);
+    assert.ok(decorationCalls.length > 0 && decorationCalls.at(-1)!.decorations.length > 0);
+    scheduledTimers = 0;
+    fdxSession.edit(() => fdxSession.doc.insertText("A", 0, "Prefix "));
+    assert.ok(scheduledTimers > 0);
+    flushTimers();
+    assert.ok(decorationCalls.at(-1)!.decorations.length > 0);
+    scheduledTimers = 0;
+    fdxSession.doc.ydoc.transact(() => fdxSession.doc.meta.set("fdxDeletedText", null), "revisions-settings");
+    assert.ok(scheduledTimers > 0, "clearing fdxDeletedText schedules a redraw");
+    fdxSession.destroy();
+  } finally {
+    stop();
+    s.destroy();
   }
 });

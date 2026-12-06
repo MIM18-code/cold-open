@@ -1,0 +1,3 @@
+.voice-design-share { display: flex; align-items: center; gap: 8px; margin: 4px 0 12px; }
+.voice-design-audition { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+.voice-design-audition audio { flex: 1; min-width: 0; height: 36px; }

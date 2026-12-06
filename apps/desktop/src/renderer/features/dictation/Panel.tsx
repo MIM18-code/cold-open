@@ -65,7 +65,7 @@ function Capture() {
           : push ? `Hold the button while you talk. ${formatAccelerator(SHORTCUT)} also starts and stops.`
             : `Press ${formatAccelerator(SHORTCUT)} to start and stop. Talk the scene in order; no commands needed.`}
       </div>
-      <p className="dictation-hint">Dictation continues at the end of your script. Highlight text first to replace it with a reviewed take. For Wispr Flow, choose Continue at end, dictate into the page, then press {formatAccelerator("CmdOrCtrl+Shift+Enter")} to format.</p>
+      <p className="dictation-hint">Dictation continues at the end of your script. Highlight text first to replace it with a reviewed take. For Wispr Flow, choose Continue at end, dictate into the page, and turn on Auto-format or press {formatAccelerator("CmdOrCtrl+Shift+Enter")} to format.</p>
     </section>
   );
 }

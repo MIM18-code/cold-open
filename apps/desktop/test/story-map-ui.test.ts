@@ -41,7 +41,7 @@ before(async () => {
     "shared.tsx": "export const EditableText = () => null; export const ReadOnlyNotice = () => null;",
   };
   const result = await build({
-    entryPoints: [fileURLToPath(new URL("../src/renderer/features/story-map/index.tsx", import.meta.url))],
+    entryPoints: [fileURLToPath(new URL("../src/renderer/features/story-map/view.tsx", import.meta.url))],
     bundle: true, write: false, format: "cjs", platform: "node", jsx: "automatic",
     packages: "external", loader: { ".css": "empty" },
     plugins: [{ name: "component-hooks", setup(plugin) {
@@ -70,7 +70,7 @@ function fixture() {
   let cursor = 0;
   let slots: unknown[] = [];
   const componentSlots = new Map<Component, unknown[]>();
-  const module = { exports: {} as { default: { views: [{ component: Component }] } } };
+  const module = { exports: {} as { StoryMapView: Component } };
   runInNewContext(javascript, {
     module, exports: module.exports, fixture,
     hooks: { useState(initial: unknown) {
@@ -89,7 +89,7 @@ function fixture() {
     slots = componentSlots.get(component)!;
     return component(props);
   };
-  const view = () => render(module.exports.default.views[0].component);
+  const view = () => render(module.exports.StoryMapView);
   return { doc, point, session, render, view };
 }
 

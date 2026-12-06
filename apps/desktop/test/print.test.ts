@@ -1,14 +1,19 @@
 // Print, PDF and title page logic, on synthetic scripts.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
+import { build } from "esbuild";
 
+import * as engine from "@screenplay/engine";
 import {
-  NO_REVISIONS, ScreenplayDoc, linesPerPage, lockPages, markInserted, newRevisionSet, parseFdx, parseFountain, writeFdx, writeFountain, type Script,
+  NO_REVISIONS, ScreenplayDoc, linesPerPage, lockPages, markInserted, newRevisionSet, parseFdx, parseFountain, unlockPages, writeFdx, writeFountain, type PageLock, type Pagination, type Script,
 } from "@screenplay/engine";
 import { PDFDocument, PDFRawStream, decodePDFRawStream } from "pdf-lib";
 
+import { DocumentSession } from "../src/renderer/core/session.ts";
 import { structureOf } from "../src/renderer/features/navigator/structure-model.ts";
-import { paginateForPrint, printOptions, readPrintSettings, sharedPagination } from "../src/renderer/features/print/options.ts";
+import { paginateForPrint, paginationKey, printOptions, readPrintSettings, seedSharedPagination, sharedPagination } from "../src/renderer/features/print/options.ts";
 import { drawPages, pageAt, pageBreaks, pageSvg, printDocument } from "../src/renderer/features/print/pages.ts";
 import { buildPdf, describeUnprintable, pageList, pdfCharacters, unprintable } from "../src/renderer/features/print/pdf.ts";
 import {
@@ -258,30 +263,295 @@ function paperScript(): Script {
   return { titlePage: [], paragraphs };
 }
 
-test("the views share one pagination per script and printing settings, with the paper and locks applied", () => {
+test("the views share one pagination per script, printing settings and locks, with the paper and locks applied", () => {
   const script = paperScript();
   const a4 = readPrintSettings({ "print.paper": "a4" });
   const letter = readPrintSettings({});
-  let reads = 0;
-  const noLocks = () => (reads++, null);
-  const shared = sharedPagination(script, a4, noLocks);
-  assert.equal(sharedPagination(script, a4, noLocks), shared, "the same object for the same script and settings");
-  assert.equal(sharedPagination(script, readPrintSettings({ "print.paper": "a4", "print.header": "Blue" }), noLocks), shared,
+  const shared = sharedPagination(script, a4, () => null);
+  assert.equal(sharedPagination(script, a4, () => null), shared, "the same object for the same script, settings and locks");
+  assert.equal(sharedPagination(script, a4, () => []), shared, "empty lock array matches null locks");
+  assert.equal(sharedPagination(script, readPrintSettings({ "print.paper": "a4", "print.header": "Blue" }), () => null), shared,
     "settings that don't move page breaks share it");
-  assert.equal(reads, 1, "locks are read only when paginating");
   // Print puts scene 2 on page 1 of A4; the navigator, cards, outline and reports must say so too.
   assert.equal(paginateForPrint(script, a4).positions.get("h2")!.page, 0);
   assert.equal(structureOf(script, shared).summaries[1]!.page, "1");
   assert.equal(structureOf(script).summaries[1]!.page, "2", "the default layout is US Letter");
-  const onLetter = sharedPagination(script, letter, noLocks);
+  const onLetter = sharedPagination(script, letter, () => null);
   assert.notEqual(onLetter, shared);
   assert.equal(structureOf(script, onLetter).summaries[1]!.page, "2");
-  // Locked pages keep their numbers in the shared pagination too.
+  // Locked pages keep their numbers in the shared pagination, and changing locks on the same Script invalidates it.
   const doc = ScreenplayDoc.fromScript(longScript());
   const locks = lockPages(doc, paginateForPrint(doc.toScript(), letter));
   doc.insertText("a5", 0, `${sentences(60)} `);
-  const numbers = sharedPagination(doc.toScript(), letter, () => locks).pages.map((page) => page.number);
-  assert.ok(numbers.includes("2A"));
+  const revisedScript = doc.toScript();
+  const locked = sharedPagination(revisedScript, letter, () => locks);
+  assert.ok(locked.pages.some((page) => page.number === "2A"));
+  // A fresh array with identical lock values still hits the cache.
+  assert.equal(sharedPagination(revisedScript, letter, () => locks.map((lock) => ({ ...lock }))), locked);
+  // Unlocking (null locks) on the SAME Script object invalidates the cache and recomputes without A-pages.
+  const unlocked = sharedPagination(revisedScript, letter, () => null);
+  assert.notEqual(unlocked, locked);
+  assert.ok(!unlocked.pages.some((page) => page.number === "2A"));
+  // Relocking with modified lock data on the SAME Script object also invalidates the cache.
+  const relocked = sharedPagination(revisedScript, letter, () => locks);
+  assert.notEqual(relocked, unlocked);
+  assert.ok(relocked.pages.some((page) => page.number === "2A"));
+  const shiftedLocks: PageLock[] = locks.map((lock, index) => (index === 1 ? { ...lock, number: "2B" } : lock));
+  const shifted = sharedPagination(revisedScript, letter, () => shiftedLocks);
+  assert.notEqual(shifted, relocked);
+  assert.ok(shifted.pages.some((page) => page.number === "2B"));
+});
+
+test("seedSharedPagination populates the shared cache and invalidates on settings or lock changes", () => {
+  const script = paperScript();
+  const letter = readPrintSettings({});
+  const a4 = readPrintSettings({ "print.paper": "a4" });
+  const noBreaks = readPrintSettings({ "print.dialogueBreaks": false });
+  const noAuto = readPrintSettings({ "print.autoContinueds": false });
+
+  // Seed a distinct Pagination object (sentinel) so we can prove sharedPagination returns it without recomputing.
+  const seeded = paginateForPrint(script, letter);
+  seedSharedPagination(script, letter, null, seeded);
+  assert.equal(sharedPagination(script, letter, null), seeded);
+  assert.equal(sharedPagination(script, readPrintSettings({ "print.header": "Draft", "print.sceneNumbers": "none" }), []), seeded,
+    "non-paginating setting changes still hit the seeded entry");
+
+  // Changing any paginating setting invalidates the seeded entry.
+  assert.notEqual(sharedPagination(script, a4, null), seeded);
+  seedSharedPagination(script, letter, null, seeded);
+  assert.notEqual(sharedPagination(script, noBreaks, null), seeded);
+  seedSharedPagination(script, letter, null, seeded);
+  assert.notEqual(sharedPagination(script, noAuto, null), seeded);
+
+  // Changing locks on the same Script invalidates the seeded entry.
+  seedSharedPagination(script, letter, null, seeded);
+  const fakeLocks: PageLock[] = [{ number: "1", paragraphId: "h1", offset: 0, level: 0 }];
+  assert.notEqual(paginationKey(letter, null), paginationKey(letter, fakeLocks));
+  const withLocks = sharedPagination(script, letter, fakeLocks);
+  assert.notEqual(withLocks, seeded);
+
+  // Seeding with locks returns the exact seeded object for matching locks and misses when unlocked.
+  seedSharedPagination(script, letter, fakeLocks, withLocks);
+  assert.equal(sharedPagination(script, letter, () => fakeLocks.map((lock) => ({ ...lock }))), withLocks);
+  assert.notEqual(sharedPagination(script, letter, null), withLocks);
+});
+
+test("startLivePagination seeds worker results into sharedPagination without main-thread recomputation, and rejects stale results", async () => {
+  const result = await build({
+    entryPoints: [fileURLToPath(new URL("../src/renderer/features/print/live.ts", import.meta.url))],
+    bundle: true,
+    write: false,
+    format: "cjs",
+    platform: "node",
+    packages: "external",
+    plugins: [{
+      name: "print-live-test-mocks",
+      setup(plugin) {
+        plugin.onResolve({ filter: /pagination\.worker\.ts\?worker$/ }, () => ({ path: "worker", namespace: "mock" }));
+        plugin.onResolve({ filter: /^react$|\/core\/(app|hooks)\.ts$/ }, (args) => ({
+          path: args.path === "react" ? "react" : args.path.split("/").at(-1)!,
+          namespace: "mock",
+        }));
+        plugin.onLoad({ filter: /.*/, namespace: "mock" }, (args) => {
+          const map: Record<string, string> = {
+            worker: "export default class MockPaginationWorker { constructor() { return globalThis.__createWorker(); } }",
+            react: "export const useMemo = (fn) => fn(); export const useSyncExternalStore = (_sub, snap) => snap();",
+            "app.ts": "export const app = globalThis.__app;",
+            "hooks.ts": "export const useApp = (select) => select(globalThis.__app);",
+          };
+          return { contents: map[args.path]! };
+        });
+      },
+    }],
+  });
+
+  type WorkerRequest = { id: number; script: Script; settings: ReturnType<typeof readPrintSettings>; locks: PageLock[] | null };
+  type WorkerResponse = { id: number; pagination?: Omit<Pagination, "positions"> & { positions: [string, { page: number; line: number }][] }; error?: string };
+
+  const posted: WorkerRequest[] = [];
+  let workerInstance: {
+    onmessage: ((event: { data: WorkerResponse }) => void) | null;
+    onerror: ((event: { message: string }) => void) | null;
+    postMessage: (msg: WorkerRequest) => void;
+    terminate: () => void;
+  } | null = null;
+
+  let paginateCalls = 0;
+  const trackedEngine = {
+    ...engine,
+    paginate(...args: Parameters<typeof engine.paginate>) {
+      paginateCalls++;
+      return engine.paginate(...args);
+    },
+  };
+
+  const timers = new Map<number, () => void>();
+  let nextTimerId = 1;
+  const flushTimers = () => {
+    const callbacks = [...timers.values()];
+    timers.clear();
+    for (const cb of callbacks) cb();
+  };
+
+  const session = new DocumentSession(ScreenplayDoc.fromScript(longScript()));
+  const appListeners = new Set<() => void>();
+  const sessionListeners = new Set<(s: DocumentSession) => void>();
+  const appliedBreaks: unknown[] = [];
+  const app = {
+    session,
+    settings: {} as Record<string, unknown>,
+    editor: { setPageBreaks: (breaks: unknown) => { appliedBreaks.push(breaks); } },
+    subscribe: (listener: () => void) => { appListeners.add(listener); return () => appListeners.delete(listener); },
+    onSession: (listener: (s: DocumentSession) => void) => { sessionListeners.add(listener); return () => sessionListeners.delete(listener); },
+    emitSettings: (patch: Record<string, unknown>) => {
+      app.settings = { ...app.settings, ...patch };
+      for (const listener of appListeners) listener();
+    },
+  };
+
+  const moduleExports: { exports: Record<string, any> } = { exports: {} };
+  runInNewContext(result.outputFiles[0]!.text, {
+    module: moduleExports,
+    exports: moduleExports.exports,
+    require: (id: string) => {
+      if (id === "@screenplay/engine") return trackedEngine;
+      throw new Error(`Unexpected require: ${id}`);
+    },
+    console,
+    Worker: class {},
+    location: { protocol: "http:" },
+    setTimeout: (fn: () => void) => { const id = nextTimerId++; timers.set(id, fn); return id; },
+    clearTimeout: (id: number) => { timers.delete(id); },
+    __app: app,
+    __createWorker: () => {
+      workerInstance = {
+        onmessage: null,
+        onerror: null,
+        postMessage: (msg: WorkerRequest) => { posted.push(msg); },
+        terminate: () => {},
+      };
+      return workerInstance;
+    },
+  });
+
+  const { startLivePagination, currentPagination, latestPagination } = moduleExports.exports as {
+    startLivePagination: (a: typeof app) => () => void;
+    currentPagination: (a: typeof app, script?: Script) => Pagination;
+    latestPagination: () => Pagination | null;
+  };
+
+  const replyFromWorker = (req: WorkerRequest) => {
+    // Compute with the real engine (outside trackedEngine so main-thread paginateCalls stays untouched).
+    const computed = engine.paginate(req.script, printOptions(req.script, req.settings, req.locks));
+    workerInstance!.onmessage!({
+      data: { id: req.id, pagination: { ...computed, positions: [...computed.positions] } },
+    });
+  };
+
+  const stop = startLivePagination(app);
+  try {
+    assert.equal(paginateCalls, 1, "initial startLivePagination paginates synchronously once");
+    paginateCalls = 0;
+
+    // 1. Edit document -> background worker runs -> reply seeds sharedPagination cache.
+    session.edit(() => session.doc.insertText("a1", 0, "Added text. "));
+    flushTimers();
+    assert.equal(posted.length, 1);
+    assert.equal(paginateCalls, 0, "background worker run does not paginate on main thread");
+
+    const firstReq = posted[0]!;
+    replyFromWorker(firstReq);
+    const fromWorker = latestPagination()!;
+    assert.ok(fromWorker);
+    assert.equal(paginateCalls, 0);
+
+    // Secondary views / exports calling currentPagination reuse the exact worker result with 0 recomputations.
+    assert.equal(currentPagination(app), fromWorker, "currentPagination returns the exact worker-seeded Pagination");
+    assert.equal(currentPagination(app, session.script()), fromWorker);
+    assert.equal(paginateCalls, 0, "no synchronous re-pagination after worker seeded cache");
+
+    // Non-paginating setting change does not invalidate the cached pagination.
+    app.settings = { ...app.settings, "print.header": "Blue Revision" };
+    assert.equal(currentPagination(app), fromWorker);
+    assert.equal(paginateCalls, 0);
+
+    // 2. Paginating setting change invalidates the cache.
+    app.emitSettings({ "print.paper": "a4" });
+    const a4Now = currentPagination(app);
+    assert.notEqual(a4Now, fromWorker);
+    assert.equal(paginateCalls, 1, "changing paper size invalidates the seeded cache and recomputes");
+    assert.equal(linesPerPage(a4Now.layout.page), 58);
+
+    // Worker finishes for A4 -> seeds A4 result.
+    paginateCalls = 0;
+    flushTimers();
+    assert.equal(posted.length, 2);
+    replyFromWorker(posted[1]!);
+    const a4Worker = latestPagination()!;
+    assert.equal(currentPagination(app), a4Worker);
+    assert.equal(paginateCalls, 0);
+
+    // 3. Stale worker reply (requestId superseded by an edit) must NOT seed cache or overwrite latestPagination.
+    session.edit(() => session.doc.insertText("a2", 0, "Edit 1. "));
+    flushTimers();
+    const supersededReq = posted[2]!;
+    // Another edit arrives before supersededReq finishes.
+    session.edit(() => session.doc.insertText("a2", 0, "Edit 2. "));
+    const beforeStale = latestPagination();
+    replyFromWorker(supersededReq);
+    assert.equal(latestPagination(), beforeStale, "superseded worker reply is ignored");
+    // And currentPagination must compute fresh for Edit 2 rather than returning a stale result.
+    paginateCalls = 0;
+    const freshEdit2 = currentPagination(app);
+    assert.equal(paginateCalls, 1);
+    assert.notEqual(freshEdit2, beforeStale);
+
+    // 4. Stale locks/settings even with matching requestId must NEVER seed cache or apply.
+    app.emitSettings({ "print.paper": "letter" });
+    flushTimers();
+    const mismatchReq = posted[3]!;
+    // Mutate settings silently (without firing subscribe/requestId) so only the paginationKey guard catches it.
+    app.settings = { ...app.settings, "print.dialogueBreaks": false };
+    const beforeMismatch = latestPagination();
+    replyFromWorker(mismatchReq);
+    assert.equal(latestPagination(), beforeMismatch, "mismatched settings reply is rejected");
+    paginateCalls = 0;
+    const afterMismatch = currentPagination(app);
+    assert.equal(paginateCalls, 1, "rejected worker reply did not seed stale settings into cache");
+    assert.notEqual(afterMismatch, beforeMismatch);
+
+    // Reset settings cleanly and test page lock seeding + lock invalidation on the SAME Script object.
+    app.emitSettings({ "print.paper": "letter", "print.dialogueBreaks": true });
+    flushTimers();
+    replyFromWorker(posted[4]!);
+
+    // Lock pages and insert long text so page 2A appears, then let the worker compute with locks.
+    session.edit(() => {
+      const locks = lockPages(session.doc, paginateForPrint(session.script(), readPrintSettings(app.settings)));
+      assert.ok(locks.length >= 2);
+      session.doc.insertText("a5", 0, `${sentences(60)} `);
+    });
+    flushTimers();
+    const lockedReq = posted[5]!;
+    assert.ok(lockedReq.locks && lockedReq.locks.length >= 2);
+    paginateCalls = 0;
+    replyFromWorker(lockedReq);
+    const lockedFromWorker = latestPagination()!;
+    assert.ok(lockedFromWorker.pages.some((page) => page.number === "2A"));
+    const lockedScript = session.script();
+    assert.equal(currentPagination(app, lockedScript), lockedFromWorker, "worker-seeded locked pagination hits cache");
+    assert.equal(paginateCalls, 0);
+
+    // Unlock pages: even if a view still passes the SAME Script object reference, cache MUST miss and recompute unlocked!
+    session.edit(() => unlockPages(session.doc));
+    paginateCalls = 0;
+    const unlockedSameScript = currentPagination(app, lockedScript);
+    assert.equal(paginateCalls, 1, "unlocking invalidates cached pagination even for the same Script object");
+    assert.notEqual(unlockedSameScript, lockedFromWorker);
+    assert.ok(!unlockedSameScript.pages.some((page) => page.number === "2A"));
+  } finally {
+    stop();
+  }
 });
 
 test("PDF export finds characters the built-in Courier can't print, and where they are", async () => {

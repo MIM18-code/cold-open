@@ -4,7 +4,7 @@ import { normalizeCharacterName, type CastBinding, type ScreenplayDoc, type Scri
 import * as Y from "yjs";
 
 import { isReadEngine } from "../../../shared/channels/table-read.ts";
-import { castForScript, parseCast, type CastState } from "./casting.ts";
+import { castForScript, parseCast, type CastState } from "./cast-parse.ts";
 
 export const LEGACY_CAST_KEY = "tableRead.cast.v1";
 const FIELD_PREFIX = "tableRead.cast.v3.character.";

@@ -37,6 +37,7 @@ function proseCorpus(seed: number, count: number, words: readonly string[] = WOR
 }
 
 const WIDTHS = Array.from({ length: 61 }, (_, i) => i + 1);
+const HEAVY = process.env.SCREENPLAY_HEAVY_TESTS === "1";
 
 // What breaks graphemes in odd places: wide characters that join (Hangul jamo, a tone mark, emoji joined by a
 // zero-width joiner), marks that join what is before them, characters that join what is after them (U+0600),
@@ -73,7 +74,7 @@ function wideCorpus(seed: number, count: number, prefixed: number): string[] {
 test("columns worked out a stretch at a time are the columns of the whole text, whatever the stretch", (t) => {
   const next = random(50);
   let checked = 0, wide = 0;
-  for (const text of wideCorpus(51, 1500, 15)) {
+  for (const text of wideCorpus(51, HEAVY ? 1500 : 200, HEAVY ? 15 : 5)) {
     const { cols, edges } = oldColumns(text);
     const label = JSON.stringify(text);
     for (const stretch of [1, 2, 7, undefined]) {
@@ -96,7 +97,7 @@ test("columns worked out a stretch at a time are the columns of the whole text, 
     if (WIDE.test(text)) wide++;
   }
   t.diagnostic(`${checked} readings of ${checked / 4} strings, ${wide} of them with a wide character`);
-  assert.ok(checked > 25_000 && wide > 5000, `checked ${checked}, wide ${wide}`);
+  assert.ok(checked > (HEAVY ? 25_000 : 2500) && wide > (HEAVY ? 5000 : 500), `checked ${checked}, wide ${wide}`);
 });
 
 test("a check that stops early reads no more of a long text than it needs", () => {
@@ -114,7 +115,7 @@ test("a check that stops early reads no more of a long text than it needs", () =
 test("with wide characters a line holds at most its columns and a hanging hyphen, or its first grapheme and one, and only spaces and returns fall between lines", (t) => {
   const next = random(52);
   let checked = 0, full = 0, hung = 0;
-  for (const text of wideCorpus(53, 11_000, 10)) {
+  for (const text of wideCorpus(53, HEAVY ? 11_000 : 1100, HEAVY ? 10 : 5)) {
     if (!WIDE.test(text)) continue;
     const first = WIDTHS[Math.floor(next() * (next() < 0.2 ? 3 : 61))]!, width = WIDTHS[Math.floor(next() * (next() < 0.2 ? 3 : 61))]!;
     const lines = wrapLines(text, first, width);
@@ -141,7 +142,7 @@ test("with wide characters a line holds at most its columns and a hanging hyphen
   }
   // The bound is met, so it is no wider than it has to be.
   t.diagnostic(`${checked} strings with a wide character; ${hung} lines past their width, ${full} of them at the bound`);
-  assert.ok(checked > 30_000 && full > 100 && hung > 1000, `checked ${checked}, at the bound ${full}, past the width ${hung}`);
+  assert.ok(checked > (HEAVY ? 30_000 : 3000) && full > (HEAVY ? 100 : 10) && hung > (HEAVY ? 1000 : 100), `checked ${checked}, at the bound ${full}, past the width ${hung}`);
 });
 
 test("the count is two columns for a wide grapheme or an emoji, one for any other, none for one that starts with a space or return or is cut short", () => {
@@ -172,7 +173,7 @@ test("the count is two columns for a wide grapheme or an emoji, one for any othe
 test("the first part of a text wraps to at least the lines its counted columns need, wherever the part ends", (t) => {
   const next = random(54);
   let checked = 0, texts = 0, wideParts = 0, narrowParts = 0, tight = 0;
-  wideCorpus(55, 10_000, 0).forEach((text, n) => {
+  wideCorpus(55, HEAVY ? 10_000 : 1000, 0).forEach((text, n) => {
     const first = WIDTHS[Math.floor(next() * (next() < 0.2 ? 3 : 61))]!, width = WIDTHS[Math.floor(next() * (next() < 0.2 ? 3 : 61))]!;
     const room = lineRoom(Math.max(first, width, 1), true);
     const stretch = [1, 2, 7, undefined][n % 4];
@@ -201,6 +202,6 @@ test("the first part of a text wraps to at least the lines its counted columns n
     texts++;
   });
   t.diagnostic(`${texts} strings, ${checked} first parts (${wideParts} with a wide character, ${narrowParts} without); for ${tight} of them one line fewer would not hold the count`);
-  assert.ok(texts > 30_000 && checked > 100_000 && wideParts > 50_000 && narrowParts > 15_000 && tight > 10_000,
+  assert.ok(texts > (HEAVY ? 30_000 : 3000) && checked > (HEAVY ? 100_000 : 10_000) && wideParts > (HEAVY ? 50_000 : 5000) && narrowParts > (HEAVY ? 15_000 : 1500) && tight > (HEAVY ? 10_000 : 1000),
     `texts ${texts}, parts ${checked} (${wideParts} with a wide character, ${narrowParts} without), ${tight} where one line fewer would not hold the count`);
 });

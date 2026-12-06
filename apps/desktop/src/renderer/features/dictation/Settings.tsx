@@ -71,13 +71,19 @@ function Results({ result }: { result: CheckResult }) {
 function FormatWithSetting() {
   const [formatWith, setFormatWith] = useSetting<FormatWith>(SETTING_KEYS.formatWith, SETTING_DEFAULTS.formatWith);
   const [aiProvider] = useSetting(AI_SETTINGS.provider, "");
+  const [localModel] = useSetting(SETTING_KEYS.model, SETTING_DEFAULTS.model);
   const [current, setCurrent] = useState<FormattedBy | null>(null);
   useEffect(() => {
-    const refresh = () => void desktop.invoke<FormattedBy>(DICTATION.formatter).then(setCurrent, () => setCurrent(null));
+    let active = true;
+    const refresh = () => void desktop.invoke<FormattedBy>(DICTATION.formatter).then(
+      (next) => { if (active) setCurrent(next); },
+      () => { if (active) setCurrent(null); },
+    );
     refresh();
     // Signing in or out, or adding a key, changes the answer without changing a setting.
-    return desktop.on(AI_CHANNELS.statusChanged, refresh);
-  }, [formatWith, aiProvider]);
+    const off = desktop.on(AI_CHANNELS.statusChanged, refresh);
+    return () => { active = false; off(); };
+  }, [formatWith, aiProvider, localModel]);
   return (
     <>
       <label className="field">
@@ -86,7 +92,7 @@ function FormatWithSetting() {
           <option value="selected">My selected AI model</option>
           <option value="local">Only a model on this Mac</option>
         </select>
-        <small className="dictation-hint">With a cloud model selected in Settings &gt; AI, the text you dictate is sent to that provider to be formatted. Speech-to-text always runs on this Mac.</small>
+        <small className="dictation-hint">With &quot;My selected AI model&quot; chosen and a ready cloud provider in Settings &gt; AI, the text you dictate is sent to that provider to be formatted. This applies to Dictate, Format Draft, Auto-format, and iPhone dictation. Pick &quot;Only a model on this Mac&quot; to keep formatting local. Speech-to-text stays on-device (on this Mac, or on your iPhone before it sends text here for formatting).</small>
       </label>
       {current ? (
         <p className="dictation-hint dictation-formatter" role="status">

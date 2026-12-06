@@ -5,6 +5,7 @@ import { DICTATION, EMPTY_CONTEXT, type TakeResult } from "../src/shared/channel
 import type { DesktopBridge } from "../src/shared/api.ts";
 import type { EditorBridge, NewParagraph, Position, Selection } from "../src/renderer/core/editor-bridge.ts";
 import { DocumentSession } from "../src/renderer/core/session.ts";
+import { DraftFormatController } from "../src/renderer/features/format-draft/controller.ts";
 import { IncomingFormatter } from "../src/renderer/features/format-draft/incoming.ts";
 
 const rows = (s: DocumentSession) => s.script().paragraphs.map(p => [p.type, plainText(p.runs)]);
@@ -16,13 +17,17 @@ async function until(check: () => boolean): Promise<void> {
   }
 }
 function harness() {
-  const s = new DocumentSession(ScreenplayDoc.fromScript({ titlePage: [], paragraphs: [{ id: "old", type: "action", runs: [{ text: "Keep this." }] }] }));
+  let s = new DocumentSession(ScreenplayDoc.fromScript({ titlePage: [], paragraphs: [{ id: "old", type: "action", runs: [{ text: "Keep this." }] }] }));
   let selection: Selection = { anchor: { paragraphId: "old", offset: 10 }, head: { paragraphId: "old", offset: 10 } };
   let enabled = true;
+  let reviews = 0;
   const requests: { text: string; finish(extra?: Partial<TakeResult>): void }[] = [];
   const channels: string[] = [], notices: string[] = [];
   const editor = {
     getSelection: () => selection,
+    currentParagraphId: () => selection.head.paragraphId,
+    setSelection(at: Position) { selection = { anchor: at, head: at }; },
+    focus() {},
     insertParagraphs(list: NewParagraph[], at: Position) {
       let ids: string[] = [];
       s.edit(() => { ids = s.doc.insertParagraphsAt(at, list.map(p => ({ id: "", type: p.type, runs: [{ text: p.text ?? "" }] }))); });
@@ -31,20 +36,32 @@ function harness() {
       return ids;
     },
   } as unknown as EditorBridge;
+  const invoke = (async (channel: string, request: any) => {
+    channels.push(channel);
+    if (channel === DICTATION.cancelFormat) return;
+    assert.equal(request.extractCommands, false);
+    return new Promise<TakeResult>(resolve => requests.push({ text: request.text, finish: (extra = {}) => resolve({
+      takeId: request.takeId, source: "text", transcript: request.text,
+      elements: [{ type: "character", text: "MAYA", uncertainty: "" }, { type: "dialogue", text: "No.", uncertainty: "" }],
+      diagnostics: [], warnings: [], autoApplyErrors: [], commands: [], timings: { transcribeMs: 0, formatMs: 1, totalMs: 1 }, ...extra,
+    }) }));
+  }) as DesktopBridge["invoke"];
   const controller = new IncomingFormatter({
-    session: () => s, editor: () => editor, context: () => EMPTY_CONTEXT, enabled: () => enabled, notify: m => notices.push(m),
-    invoke: (async (channel: string, request: any) => {
-      channels.push(channel);
-      if (channel === DICTATION.cancelFormat) return;
-      assert.equal(request.extractCommands, false);
-      return new Promise<TakeResult>(resolve => requests.push({ text: request.text, finish: (extra = {}) => resolve({
-        takeId: request.takeId, source: "text", transcript: request.text,
-        elements: [{ type: "character", text: "MAYA", uncertainty: "" }, { type: "dialogue", text: "No.", uncertainty: "" }],
-        diagnostics: [], warnings: [], autoApplyErrors: [], commands: [], timings: { transcribeMs: 0, formatMs: 1, totalMs: 1 }, ...extra,
-      }) }));
-    }) as DesktopBridge["invoke"],
+    session: () => s, editor: () => editor, context: () => EMPTY_CONTEXT, enabled: () => enabled, notify: m => notices.push(m), settleDelayMs: 0, invoke,
   });
-  return { s, controller, requests, channels, notices, selection: () => selection, select: (value: Selection) => { selection = value; },
+  const draft = new DraftFormatController({
+    session: () => s, editor: () => editor, context: () => EMPTY_CONTEXT, invoke,
+    alwaysReview: () => false, offerFormatterSetup: () => notices.push("formatter setup"),
+    review: () => { reviews++; }, notify: m => notices.push(m),
+    takeHeld: (session, target) => controller.takeHeld(session, target),
+    heldContinuation: (session, selection, caret) => controller.heldContinuation(session, selection, caret),
+    clearHeld: (target) => controller.clearHeld(target),
+  });
+  return { get s() { return s; }, controller, draft, requests, channels, notices,
+    reviews: () => reviews,
+    selection: () => selection, select: (value: Selection) => { selection = value; },
+    setEnabled: (value: boolean) => { enabled = value; },
+    swap: () => { s = new DocumentSession(ScreenplayDoc.fromScript({ titlePage: [], paragraphs: [{ id: "other", type: "action", runs: [{ text: "Other." }] }] })); },
     disable: () => { enabled = false; controller.cancel(); } };
 }
 
@@ -131,7 +148,7 @@ test("uncertain output or model failure keeps the original incoming text", async
     h.requests[0]!.finish(extra);
     await until(() => h.controller.snapshot() === 0);
     assert.deepEqual(h.s.script(), before);
-    assert.match(h.notices[0]!, "error" in extra ? /Local model unavailable/ : /kept as dictated/);
+    assert.match(h.notices[0]!, "error" in extra ? /Local model unavailable/ : /kept unchanged/);
   }
 });
 
@@ -159,7 +176,7 @@ test("a note about dropped cue words does not stop automatic formatting; any oth
     stopped.requests[0]!.finish({ diagnostics: [note, other] });
     await until(() => stopped.controller.snapshot() === 0);
     assert.deepEqual(stopped.s.script(), before);
-    assert.match(stopped.notices[0]!, /kept as dictated/);
+    assert.match(stopped.notices[0]!, /kept unchanged/);
   }
 });
 
@@ -178,7 +195,7 @@ test("slips in the dictation are formatted and noted; a dropped line still waits
   // The note is a line in the script, under the heading it is about, until the writer deletes it. It says the point once.
   assert.deepEqual(rows(h.s), [["action", "Keep this."], ["sceneHeading", "INT. MAYA'S BEDROOM"],
     ["note", "CHECK: Time of day not specified."], ["character", "MAYA"], ["dialogue", "No."], ["action", ""]]);
-  assert.deepEqual(h.notices, ["Formatted. 1 line is marked CHECK in the script. Delete each note when you've dealt with it. Undo restores what you dictated."]);
+  assert.deepEqual(h.notices, ["Formatted. 1 line is marked CHECK in the script. Delete each note when you've dealt with it. Undo restores the original text."]);
 
   // "She says" with two women in the scene: the model picks one and says it is unsure. The scene is still formatted.
   const guessed = harness();
@@ -219,7 +236,15 @@ test("slips in the dictation are formatted and noted; a dropped line still waits
   stopped.requests[0]!.finish({ diagnostics: [{ code: "missing_speech", severity: "warning" as const, elementIndex: null, message: "A line of dialogue may have been dropped." }] });
   await until(() => stopped.controller.snapshot() === 0);
   assert.deepEqual(stopped.s.script(), before);
-  assert.deepEqual(stopped.notices, ["Incoming text kept as dictated: A line of dialogue may have been dropped. Use Format Draft to review it."]);
+  assert.deepEqual(stopped.notices, ["Incoming text kept unchanged: A line of dialogue may have been dropped. Use Format Draft to review it."]);
+
+  // A held pasted passage never calls itself a "dictated scene" in the notice.
+  const reordered = harness();
+  reordered.controller.accept("Maya says, No.");
+  await until(() => reordered.requests.length === 1);
+  reordered.requests[0]!.finish({ autoApplyErrors: ["The formatter changed the order of the dictated scene."] });
+  await until(() => reordered.controller.snapshot() === 0);
+  assert.deepEqual(reordered.notices, ["Incoming text kept unchanged: The formatter changed the order of the scene. Use Format Draft to review it."]);
 });
 
 test("explicit highlights use normal paste rather than expanding an automatic replacement", () => {
@@ -227,4 +252,204 @@ test("explicit highlights use normal paste rather than expanding an automatic re
   h.select({ anchor: { paragraphId: "old", offset: 0 }, head: { paragraphId: "old", offset: 4 } });
   assert.equal(h.controller.accept("New text."), false);
   assert.deepEqual(rows(h.s), [["action", "Keep this."]]);
+});
+
+test("Format Draft reuses a held incoming take for review without calling the model again", async () => {
+  for (const extra of [
+    { autoApplyErrors: ["Wording changed"] },
+    { diagnostics: [{ code: "missing_speech", severity: "warning" as const, elementIndex: null, message: "A line of dialogue may have been dropped." }] },
+  ]) {
+    const h = harness();
+    h.controller.accept("Maya says, No.");
+    await until(() => h.requests.length === 1);
+    h.requests[0]!.finish(extra);
+    await until(() => h.controller.snapshot() === 0);
+    const heldId = h.s.script().paragraphs[1]!.id;
+    h.select({ anchor: { paragraphId: heldId, offset: 0 }, head: { paragraphId: heldId, offset: 0 } });
+    await h.draft.format();
+    assert.equal(h.requests.length, 1);
+    assert.equal(h.reviews(), 1);
+    assert.equal(h.draft.snapshot().phase, "review");
+    assert.ok((h.draft.snapshot().warnings?.length ?? 0) > 0);
+    assert.equal(h.draft.apply(), true);
+    assert.deepEqual(rows(h.s), [["action", "Keep this."], ["character", "MAYA"], ["dialogue", "No."], ["action", ""]]);
+  }
+});
+
+test("held cache matches an explicit full selection, ignores partial selections, and keeps only the latest held take", async () => {
+  const h = harness();
+  h.controller.accept("Maya says, First.");
+  await until(() => h.requests.length === 1);
+  h.requests[0]!.finish({ autoApplyErrors: ["Wording changed"] });
+  await until(() => h.controller.snapshot() === 0);
+  const firstId = h.s.script().paragraphs[1]!.id;
+
+  h.controller.accept("Maya says, Second.");
+  await until(() => h.requests.length === 2);
+  h.requests[1]!.finish({ autoApplyErrors: ["Wording changed"],
+    elements: [{ type: "character", text: "MAYA", uncertainty: "" }, { type: "dialogue", text: "Second.", uncertainty: "" }] });
+  await until(() => h.controller.snapshot() === 0);
+  const secondId = h.s.script().paragraphs[2]!.id;
+
+  // Partial selection inside the held paragraph does not reuse the whole-paragraph take.
+  h.select({ anchor: { paragraphId: secondId, offset: 0 }, head: { paragraphId: secondId, offset: 4 } });
+  const partial = h.draft.format();
+  await until(() => h.requests.length === 3);
+  h.draft.cancel();
+  h.requests[2]!.finish();
+  await partial;
+
+  // Older held take was evicted when the newer take was held.
+  h.select({ anchor: { paragraphId: firstId, offset: 0 }, head: { paragraphId: firstId, offset: 0 } });
+  const older = h.draft.format();
+  await until(() => h.requests.length === 4);
+  h.draft.cancel();
+  h.requests[3]!.finish();
+  await older;
+
+  // Exact full-paragraph selection reuses the newest held take.
+  h.select({ anchor: { paragraphId: secondId, offset: 0 }, head: { paragraphId: secondId, offset: "Maya says, Second.".length } });
+  await h.draft.format();
+  assert.equal(h.requests.length, 4);
+  assert.equal(h.reviews(), 1);
+  assert.equal(h.draft.snapshot().take?.elements[1]?.text, "Second.");
+});
+
+test("held cache invalidates on discard, edit, cancel, disabling Auto-format, document switch, and non-reviewable holds", async () => {
+  // Discarding review ("Keep original" -> draft.cancel()) clears the cache so a retry calls the model.
+  {
+    const h = harness();
+    h.controller.accept("Maya says, No.");
+    await until(() => h.requests.length === 1);
+    h.requests[0]!.finish({ autoApplyErrors: ["Wording changed"] });
+    await until(() => h.controller.snapshot() === 0);
+    const heldId = h.s.script().paragraphs[1]!.id;
+    h.select({ anchor: { paragraphId: heldId, offset: 0 }, head: { paragraphId: heldId, offset: 0 } });
+    await h.draft.format();
+    assert.equal(h.requests.length, 1);
+    h.draft.cancel();
+    const retry = h.draft.format();
+    await until(() => h.requests.length === 2);
+    h.requests[1]!.finish();
+    await retry;
+    assert.deepEqual(rows(h.s), [["action", "Keep this."], ["character", "MAYA"], ["dialogue", "No."], ["action", ""]]);
+  }
+
+  // Editing the held paragraph invalidates the cache.
+  {
+    const h = harness();
+    h.controller.accept("Maya says, No.");
+    await until(() => h.requests.length === 1);
+    h.requests[0]!.finish({ autoApplyErrors: ["Wording changed"] });
+    await until(() => h.controller.snapshot() === 0);
+    const heldId = h.s.script().paragraphs[1]!.id;
+    h.s.edit(() => h.s.doc.insertText(heldId, 0, "Wait. "));
+    h.select({ anchor: { paragraphId: heldId, offset: 0 }, head: { paragraphId: heldId, offset: 0 } });
+    const done = h.draft.format();
+    await until(() => h.requests.length === 2);
+    h.requests[1]!.finish();
+    await done;
+  }
+
+  // Disabling Auto-format or cancelling incomingFormatter invalidates the cache even if re-enabled later.
+  for (const mode of ["disable", "cancel", "toggleSetting"] as const) {
+    const h = harness();
+    h.controller.accept("Maya says, No.");
+    await until(() => h.requests.length === 1);
+    h.requests[0]!.finish({ autoApplyErrors: ["Wording changed"] });
+    await until(() => h.controller.snapshot() === 0);
+    const heldId = h.s.script().paragraphs[1]!.id;
+    if (mode === "disable") { h.disable(); h.setEnabled(true); }
+    else if (mode === "cancel") h.controller.cancel();
+    else h.setEnabled(false);
+    h.select({ anchor: { paragraphId: heldId, offset: 0 }, head: { paragraphId: heldId, offset: 0 } });
+    const done = h.draft.format();
+    await until(() => h.requests.length === 2);
+    h.requests[1]!.finish();
+    await done;
+  }
+
+  // Document switch invalidates the cached take.
+  {
+    const h = harness();
+    h.controller.accept("Maya says, No.");
+    await until(() => h.requests.length === 1);
+    h.requests[0]!.finish({ autoApplyErrors: ["Wording changed"] });
+    await until(() => h.controller.snapshot() === 0);
+    h.swap();
+    h.select({ anchor: { paragraphId: "other", offset: 0 }, head: { paragraphId: "other", offset: 0 } });
+    const done = h.draft.format();
+    await until(() => h.requests.length === 2);
+    h.requests[1]!.finish();
+    await done;
+  }
+
+  // Errors, setup-needed takes, and empty elements are never cached.
+  for (const extra of [
+    { error: "Local model unavailable" },
+    { needsFormatterSetup: true as const },
+    { elements: [], autoApplyErrors: ["Nothing formatted"] },
+  ]) {
+    const h = harness();
+    h.controller.accept("Maya says, No.");
+    await until(() => h.requests.length === 1);
+    h.requests[0]!.finish(extra);
+    await until(() => h.controller.snapshot() === 0);
+    const heldId = h.s.script().paragraphs[1]!.id;
+    h.select({ anchor: { paragraphId: heldId, offset: 0 }, head: { paragraphId: heldId, offset: 0 } });
+    const done = h.draft.format();
+    await until(() => h.requests.length === 2);
+    h.requests[1]!.finish();
+    await done;
+  }
+});
+
+test("Format Draft from the untouched continuation paragraph opens the held take; typing there or manual warnings keep existing behavior", async () => {
+  // Leaving the caret on the blank continuation paragraph after a held take opens review directly without a second call.
+  {
+    const h = harness();
+    h.controller.accept("Maya says, No.");
+    await until(() => h.requests.length === 1);
+    h.requests[0]!.finish({ autoApplyErrors: ["Wording changed"] });
+    await until(() => h.controller.snapshot() === 0);
+    // Caret is still on the blank continuation paragraph inserted by accept().
+    assert.equal(h.selection().head.paragraphId, h.s.script().paragraphs[2]!.id);
+    await h.draft.format();
+    assert.equal(h.requests.length, 1);
+    assert.equal(h.reviews(), 1);
+    assert.equal(h.draft.snapshot().phase, "review");
+    assert.equal(h.draft.apply(), true);
+    assert.deepEqual(rows(h.s), [["action", "Keep this."], ["character", "MAYA"], ["dialogue", "No."], ["action", ""]]);
+  }
+
+  // Typing into the continuation paragraph formats that new paragraph instead of reusing the older held take.
+  {
+    const h = harness();
+    h.controller.accept("Maya says, No.");
+    await until(() => h.requests.length === 1);
+    h.requests[0]!.finish({ autoApplyErrors: ["Wording changed"] });
+    await until(() => h.controller.snapshot() === 0);
+    const contId = h.s.script().paragraphs[2]!.id;
+    h.s.edit(() => h.s.doc.insertText(contId, 0, "New draft line."));
+    const done = h.draft.format();
+    await until(() => h.requests.length === 2);
+    assert.equal(h.requests[1]!.text, "New draft line.");
+    h.requests[1]!.finish();
+    await done;
+    assert.equal(h.reviews(), 0);
+  }
+
+  // Fresh manual Format Draft with a warning-severity diagnostic still applies directly (autoApplyHold only applies to cached takes).
+  {
+    const h = harness();
+    h.select({ anchor: { paragraphId: "old", offset: 0 }, head: { paragraphId: "old", offset: 0 } });
+    const done = h.draft.format();
+    await until(() => h.requests.length === 1);
+    h.requests[0]!.finish({
+      diagnostics: [{ code: "missing_speech", severity: "warning", elementIndex: null, message: "A line of dialogue may have been dropped." }],
+    });
+    await done;
+    assert.equal(h.reviews(), 0);
+    assert.equal(h.draft.snapshot().phase, "idle");
+  }
 });

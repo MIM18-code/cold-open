@@ -1,5 +1,5 @@
 // The pipeline with a fake speech engine and a fake formatter, plus settings and error messages.
-import { omittedStoryWords, type Formatter, type Proposal, type SpeechEngine, type Transcript } from "@screenplay/dictation";
+import { omittedStoryWords, proposeTake, type Formatter, type Proposal, type SpeechEngine, type Transcript } from "@screenplay/dictation";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +10,7 @@ import { HELPER_RELATIVE, readConfig, resolveHelperPath } from "../src/main/dict
 import { explainError } from "../src/main/dictation/errors.ts";
 import { DictationPipeline, modelContext, plainDiagnostic } from "../src/main/dictation/pipeline.ts";
 import { autoApplyHold, autoApplySafe, EMPTY_CONTEXT, withCheckNotes, type ProgressStage, type TakeContext } from "../src/shared/channels/dictation.ts";
+import { prepareMessage } from "../src/renderer/features/dictation/store.ts";
 import { encodeWav } from "../src/renderer/features/dictation/wav.ts";
 
 const lookup = { repoRoot: "/repo", exists: () => false };
@@ -253,9 +254,62 @@ test("a line with no speaker, or a speaker the model took from the scene, format
   assert.equal(withCheckNotes(twice).marked, 2);
   assert.deepEqual(withCheckNotes(twice).elements.map((e) => e.type),
     ["action", "note", "character", "dialogue", "character", "dialogue", "note", "character", "dialogue"]);
-  // A cue with no text at all is not a stand-in. That take still waits.
-  const blank = await run(21, spoken, { ...nobody, elements: nobody.elements.map((e) => e.type === "character" ? { ...e, text: "" } : e) });
-  assert.notEqual(autoApplyHold(blank), null);
+  // Two speakerless lines back to back stay separate (UNKNOWN is not one known speaker) and each gets its own CHECK note.
+  const backToBack = await run(26, `${spoken} Says, right now.`, { ...nobody, elements: [...nobody.elements,
+    { type: "character", text: "UNKNOWN", source_quote: "Says,", uncertainty: "" },
+    { type: "dialogue", text: "Right now.", source_quote: "right now.", uncertainty: "" }] });
+  assert.deepEqual(backToBack.autoApplyErrors, []);
+  assert.equal(autoApplyHold(backToBack), null);
+  assert.equal(withCheckNotes(backToBack).marked, 2);
+  assert.deepEqual(withCheckNotes(backToBack).elements.map((e) => [e.type, e.text]), [
+    ["action", "MAYA walks in."],
+    ["note", "CHECK: This line has no speaker. Put the character's name in the cue."],
+    ["character", "UNKNOWN"], ["dialogue", "Get out of my house."],
+    ["note", "CHECK: This line has no speaker. Put the character's name in the cue."],
+    ["character", "UNKNOWN"], ["dialogue", "Right now."],
+  ]);
+  // A cue with no speaker name ("", "   ", "?", "(V.O.)") becomes UNKNOWN with a CHECK note through the real parser too.
+  for (const [id, rawCue, expected] of [[21, "", "UNKNOWN"], [27, "   ", "UNKNOWN"], [28, "?", "UNKNOWN"], [29, "(V.O.)", "UNKNOWN (V.O.)"]] as const) {
+    const rawJson = JSON.stringify({ ...nobody, elements: nobody.elements.map((e) => e.type === "character" ? { ...e, text: rawCue } : e) });
+    const blank = await new DictationPipeline({
+      speech: () => fakeSpeech(spoken),
+      formatter: () => ({ format: (t, c, s) => proposeTake(async () => rawJson, t, c, s, () => new Error("mismatch")) }),
+    }).processText({ takeId: id, text: spoken, context: EMPTY_CONTEXT, extractCommands: false }, config);
+    assert.deepEqual(blank.autoApplyErrors, []);
+    assert.equal(autoApplyHold(blank), null);
+    assert.equal(blank.elements[1]!.text, expected);
+    assert.equal(withCheckNotes(blank).marked, 1);
+  }
+  // A synthesized UNKNOWN cue cannot mask a dropped "unknown" word in the script text.
+  const masked = await run(37, "The answer is unknown. Says, go.", { elements: [
+    { type: "action", text: "The answer is.", source_quote: "The answer is", uncertainty: "" },
+    { type: "character", text: "?", source_quote: "Says,", uncertainty: "" },
+    { type: "dialogue", text: "Go.", source_quote: "go.", uncertainty: "" },
+  ], omissions: [], warnings: [] });
+  assert.notEqual(autoApplyHold(masked), null);
+  assert.match(autoApplyHold(masked) ?? "", /unknown/);
+  // A cue with no dialogue after it still holds the take (empty_speech).
+  const dangling = await run(38, spoken, { elements: [
+    { type: "action", text: "MAYA walks in.", source_quote: "Maya walks in.", uncertainty: "" },
+    { type: "character", text: "UNKNOWN", source_quote: "Says,", uncertainty: "No dialogue followed." },
+  ], omissions: [], warnings: [] });
+  assert.notEqual(autoApplyHold(dangling), null);
+  // A routine model remark about removing dictation filler needs no CHECK note; a remark with another concern stays.
+  const withFiller = await run(35, spoken, { ...nobody, warnings: ["Removed the writer's dictation filler: Um, Uh."] });
+  assert.equal(withCheckNotes(withFiller).marked, 1);
+  assert.doesNotMatch(withCheckNotes(withFiller).elements.map((e) => e.text).join("\n"), /filler/i);
+  for (const [id, warning] of [
+    [36, "Unclear whether 'um' is dictation filler or dialogue."],
+    [39, "Removed the writer's dictation filler: um, but check whether the next line is Maya's."],
+    [40, `Removed filler: ${Array(40).fill("hmm").join(", ")}, but check the speaker.`],
+  ] as const) {
+    const started = performance.now();
+    const withConcern = await run(id, spoken, { ...nobody, warnings: [warning] });
+    const checked = withCheckNotes(withConcern);
+    assert.ok(performance.now() - started < 200, "filler check stays linear on long repeated lists");
+    assert.equal(checked.marked, 2);
+    assert.match(checked.elements[0]!.text, /um|hmm/);
+  }
   // "She says": the model names the woman in the scene. The name was never spoken in this take, so the line is marked.
   const she = await run(22, "She says, No.", { elements: [
     { type: "character", text: "MAYA", source_quote: "She says,", uncertainty: "" },
@@ -462,4 +516,19 @@ test("source checks reach the writer in plain words, keeping the line number", (
   // A model can echo the repair prompt into its own warnings.
   assert.equal(plainDiagnostic("Fixed: Element 1: source_quote must be an exact substring of current_transcript."),
     "Fixed: Line 1 isn't in what you said. Check it against the transcript.");
+});
+
+test("prepareMessage reports the active cloud provider instead of claiming a local model loaded", () => {
+  assert.equal(
+    prepareMessage({ engine: "parakeet", speechMs: 500, formattedBy: { where: "cloud", provider: "chatgpt", name: "ChatGPT" } }),
+    "Speech engine ready in 0.5 seconds. Formatting uses ChatGPT.",
+  );
+  assert.equal(
+    prepareMessage({ engine: "parakeet", speechMs: 500, formattedBy: { where: "local", model: "qwen3.5:4b" } }),
+    "Speech engine ready in 0.5 seconds. The formatting model is loaded.",
+  );
+  assert.equal(
+    prepareMessage({ engine: "parakeet", speechMs: 500, modelWarning: "Start Ollama" }),
+    "Speech engine ready in 0.5 seconds. The formatting model is not ready: Start Ollama",
+  );
 });

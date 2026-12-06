@@ -28,6 +28,7 @@ interface Element {
 }
 interface TestApi {
   reader: { panels: [{ component: Component }] };
+  ReaderPanel: Component;
   RestoreReview: Component;
   VoiceDesign: Component;
   VoicePacks: Component;
@@ -69,6 +70,7 @@ before(async () => {
     stdin: {
       contents: `
         export { default as reader, getReader } from "./src/renderer/features/table-read/index.tsx";
+        export { ReaderPanel } from "./src/renderer/features/table-read/panel.tsx";
         export { RestoreReview } from "./src/renderer/features/table-read/persistence.tsx";
         export { VoiceDesign } from "./src/renderer/features/table-read/voice-design.tsx";
         export { VoicePacks } from "./src/renderer/features/local-features/voice-packs.tsx";
@@ -215,7 +217,7 @@ for (const bundle of [false, true]) {
 
 test("locking an automatic voice persists the resolved voices for every shown engine", async () => {
   const f = fixture();
-  const component = f.api.reader.panels[0].component;
+  const component = f.api.ReaderPanel;
   f.render(component);
   await new Promise((resolve) => setTimeout(resolve, 0));
   const maya = find(f.render(component), (e) => e.props.binding?.id === "m1");
@@ -250,7 +252,7 @@ test("Resume reads the latest passage after playback advances in the same sessio
   t.after(() => player.close());
   const key = `tableRead.resume:${f.session.path}`;
   f.storage.set(key, JSON.stringify({ paragraphId: "md", offset: 0 }));
-  const component = f.api.reader.panels[0].component;
+  const component = f.api.ReaderPanel;
   const render = () => f.render(component);
   const resume = () => find(render(), (e) => e.props.children === "Resume saved passage").props.onClick!();
   render();

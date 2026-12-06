@@ -32,15 +32,38 @@ export class BreakdownStore {
   private session = app.session;
   private headingId?: string;
   private timer?: ReturnType<typeof setTimeout>;
+  private drawn = false;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   getVersion = () => this.revision;
+  private isOpen = () => app.ui.rightPanel === "breakdown";
+  private isActive = () => this.isOpen() || showTags();
+  private onSelection = () => { if (this.isOpen()) this.followCaret(); };
   private emit() { this.revision++; for (const listener of this.listeners) listener(); }
   private draw = () => {
-    app.editor?.setDecorations("breakdown", breakdownHighlights(this.session.script(), showTags(), app.ui.rightPanel === "breakdown" ? this.rows : []));
+    const editor = app.editor;
+    if (!editor) { this.drawn = false; return; }
+    if (!this.isActive()) {
+      if (this.drawn) {
+        editor.setDecorations("breakdown", []);
+        this.drawn = false;
+      }
+      return;
+    }
+    const marks = breakdownHighlights(this.session.script(), showTags(), this.isOpen() ? this.rows : []);
+    if (marks.length || this.drawn) {
+      editor.setDecorations("breakdown", marks);
+      this.drawn = marks.length > 0;
+    }
   };
   private refresh = () => {
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => { this.followCaret(); this.draw(); }, 150);
+    if (!this.isActive()) { this.timer = undefined; return; }
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      if (!this.isActive()) return;
+      if (this.isOpen()) this.followCaret(false);
+      this.draw();
+    }, 150);
   };
   private reviewRows(script: Script, suggestions: BreakdownSuggestion[]): ReviewSuggestion[] {
     const scenes = scenesOf(script.paragraphs);
@@ -61,14 +84,15 @@ export class BreakdownStore {
     this.rows = [...cast, ...this.rows.filter(row => row.source !== "script")];
     this.emit();
   }
-  private followCaret = () => {
+  private followCaret = (redraw = true) => {
     const scenes = scenesOf(this.session.script().paragraphs), id = app.editor?.currentParagraphId();
     const index = id ? scenes.findIndex(s => s.paragraphIds.includes(id)) : scenes.length ? 0 : -1;
     const headingId = scenes[index]?.headingId;
     if (headingId === this.headingId && index === this.sceneIndex) { this.reconcileCast(); return; }
     this.sceneIndex = index; this.headingId = headingId;
     if (!this.all) { this.cancel(); this.casts(); }
-    this.emit(); this.draw();
+    this.emit();
+    if (redraw) this.draw();
   };
   cancel = () => {
     cancelAiRetry(this);
@@ -160,35 +184,85 @@ export class BreakdownStore {
 
   start() {
     let editor: EditorBridge | null = null, offSelection: (() => void) | undefined;
-    let open = false, settings: unknown, statusToken = 0;
-    const watch = () => this.session.onChange(this.refresh);
-    let offChange = watch();
+    let offChange: (() => void) | undefined;
+    let open = false, tags = false, settings: unknown, statusToken = 0;
+    const refreshStatus = () => {
+      const token = ++statusToken;
+      void desktop.invoke<AiStatus>(AI_CHANNELS.status).then(status => {
+        if (token === statusToken) { this.provider = preferredProvider(status); this.emit(); }
+      }, () => undefined);
+    };
+    const syncSubscriptions = () => {
+      if (this.isActive()) {
+        if (!offChange) offChange = this.session.onChange(this.refresh);
+      } else {
+        clearTimeout(this.timer); this.timer = undefined;
+        offChange?.(); offChange = undefined;
+      }
+      if (this.isOpen() && editor) {
+        if (!offSelection) offSelection = editor.onSelectionChange(this.onSelection);
+      } else {
+        offSelection?.(); offSelection = undefined;
+      }
+    };
     const offSession = app.onSession(session => {
-      this.cancel(); offChange(); this.session = session; this.all = false; this.rows = []; this.headingId = undefined; this.sceneIndex = -1;
-      offChange = watch(); this.followCaret(); this.casts(); this.draw(); this.emit();
+      clearTimeout(this.timer); this.timer = undefined;
+      offChange?.(); offChange = undefined;
+      if (this.isOpen()) this.cancel();
+      else { cancelAiRetry(this); this.token++; this.run?.cancel(); this.run = undefined; this.busy = false; this.progress = ""; }
+      this.session = session; this.all = false; this.rows = []; this.headingId = undefined; this.sceneIndex = -1;
+      this.error = ""; this.message = ""; this.resultProvider = undefined;
+      syncSubscriptions();
+      if (this.isOpen()) { this.followCaret(false); this.emit(); }
+      this.draw();
     });
     const changed = () => {
+      let needsFollow = false, needsDraw = false;
       if (app.editor !== editor) {
-        editor?.setDecorations("breakdown", []); offSelection?.(); editor = app.editor;
-        offSelection = editor?.onSelectionChange(this.followCaret); this.followCaret(); this.draw();
+        if (this.drawn) { editor?.setDecorations("breakdown", []); this.drawn = false; }
+        offSelection?.(); offSelection = undefined;
+        editor = app.editor;
+        if (this.isOpen()) needsFollow = true;
+        if (this.isActive()) needsDraw = true;
       }
-      const nextOpen = app.ui.rightPanel === "breakdown";
-      if (open !== nextOpen) {
+      const nextOpen = this.isOpen(), nextTags = showTags();
+      const openChanged = open !== nextOpen, tagsChanged = tags !== nextTags;
+      if (openChanged) {
         open = nextOpen;
-        if (open) { this.all = false; this.followCaret(); this.casts(); this.emit(); }
-        else this.cancel();
-        this.draw();
+        if (open) {
+          this.all = false; this.headingId = undefined; this.sceneIndex = -1; this.rows = [];
+          this.error = ""; this.message = ""; this.resultProvider = undefined;
+          needsFollow = true;
+          refreshStatus();
+        } else {
+          this.cancel();
+          this.headingId = undefined; this.sceneIndex = -1;
+        }
+        needsDraw = true;
+      }
+      if (tagsChanged) {
+        tags = nextTags;
+        needsDraw = true;
       }
       if (settings !== app.settings) {
-        settings = app.settings; this.draw();
-        const token = ++statusToken;
-        void desktop.invoke<AiStatus>(AI_CHANNELS.status).then(status => {
-          if (token === statusToken) { this.provider = preferredProvider(status); this.emit(); }
-        }, () => undefined);
+        settings = app.settings;
+        if (open && !openChanged) refreshStatus();
       }
+      syncSubscriptions();
+      if (needsFollow) {
+        this.followCaret(false);
+        if (openChanged) this.emit();
+      }
+      if (needsDraw) this.draw();
     };
     const offApp = app.subscribe(changed);
     changed();
-    return () => { statusToken++; this.cancel(); clearTimeout(this.timer); offApp(); offSession(); offChange(); offSelection?.(); editor?.setDecorations("breakdown", []); };
+    return () => {
+      statusToken++;
+      this.cancel();
+      clearTimeout(this.timer); this.timer = undefined;
+      offApp(); offSession(); offChange?.(); offSelection?.();
+      if (this.drawn) { editor?.setDecorations("breakdown", []); this.drawn = false; }
+    };
   }
 }

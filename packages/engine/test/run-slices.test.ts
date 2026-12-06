@@ -28,10 +28,13 @@ function randomRuns(next: () => number, most: number): Run[] {
   return Array.from({ length: Math.floor(next() * (most + 1)) }, () => ({ ...pick(MARKS), text: pick(TEXTS) }));
 }
 
+const HEAVY = process.env.SCREENPLAY_HEAVY_TESTS === "1";
+
 test("sliceRuns gives the old loop's runs for every stretch of generated runs", () => {
   const next = random(51);
   let checked = 0;
-  for (let round = 0; round < 3000; round++) {
+  const rounds = HEAVY ? 3000 : 400;
+  for (let round = 0; round < rounds; round++) {
     const runs = randomRuns(next, round % 10 === 0 ? 1500 : 12);
     const starts = runStarts(runs);
     const length = starts.at(-1)!;
@@ -54,13 +57,13 @@ test("sliceRuns gives the old loop's runs for every stretch of generated runs", 
       check(0, length);
     }
   }
-  assert.ok(checked > 500_000, `checked ${checked}`);
+  assert.ok(checked > (HEAVY ? 500_000 : 60_000), `checked ${checked}`);
 });
 
 test("sliceRuns reads a fractional, infinite or NaN end of a stretch the way the old loop did", () => {
   const next = random(52);
   const odd = [0.5, 2.5, -0.5, -3, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1e9];
-  for (let round = 0; round < 500; round++) {
+  for (let round = 0; round < (HEAVY ? 500 : 100); round++) {
     const runs = randomRuns(next, 12);
     const starts = runStarts(runs);
     for (const from of [...odd, 0, 3]) {

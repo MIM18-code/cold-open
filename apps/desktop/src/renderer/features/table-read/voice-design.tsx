@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
+import "./voice-design.css";
 import { TABLE_READ, type DesignedAudition, type ReadVoice, type ReaderStatus } from "../../../shared/channels/table-read.ts";
 import { app, type ModalProps } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { desktop, messageBox } from "../../core/platform.ts";
-import { castForScript } from "./casting.ts";
+import { castForScript } from "./cast-parse.ts";
 import { readStoredCast, storedCharacter, writeCast } from "./cast-store.ts";
 import { memoryWarning, VOICES_CHANGED } from "./voice-setup.ts";
 

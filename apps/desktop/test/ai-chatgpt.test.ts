@@ -940,6 +940,21 @@ test("a usage limit or 401 is applied to the account that sent the request, even
   assert.notEqual((await h.store.read()).profiles.find((p) => p.id === other!.id)!.tokens!.expiresAt, 0);
 });
 
+test("pausing the active ChatGPT account notifies status listeners once", async (t) => {
+  const h = await harness(t);
+  let changes = 0;
+  const account = new ChatgptOAuth({ store: h.store, fetch: h.transport, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen, onStatusChange: () => { changes++; } });
+  t.after(() => account.stop());
+  await account.signIn();
+  await account.signIn({ newProfile: true });
+  const [first, active] = (await h.store.read()).profiles;
+  account.pause(first!.id);
+  assert.equal(changes, 0, "pausing an inactive account does not change active status");
+  account.pause(active!.id);
+  account.pause(active!.id);
+  assert.equal(changes, 1, "pausing the active account notifies once");
+});
+
 test("a sign-out whose keychain read or save fails does not leave the account stuck mid-operation", async (t) => {
   const h = await harness(t); await h.account.signIn();
   const stub = (read: () => ReturnType<ChatgptStore["read"]>, write: () => void) =>

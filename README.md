@@ -15,7 +15,7 @@ What's in it:
 - Templates for features, one-hour drama, half-hour single-camera, multi-camera and stage plays.
 - Story Map and Structure Points, reports, cross-script search, compare and history.
 - Live co-writing over the local network or a relay, with presence and conflict notices.
-- Dictation that formats screenplay elements as you speak, using the Parakeet speech model included in the Mac app. You can also dictate into the editor with Wispr Flow and choose Format Draft. Screenplay formatting uses a separate local writing model.
+- Dictation that formats screenplay elements as you speak, using the Parakeet speech model included in the Mac app. You can also dictate into the editor with Wispr Flow or paste rough text, with optional Auto-format or manual Format Draft. Screenplay formatting uses your selected AI model when one is set up, or a local writing model on this Mac (configurable under Settings > Dictation).
 - Table reads with local voices (Phonon, Kokoro and others, downloaded on request), casting from the script.
 - Optional AI: proofreading suggestions, questions about the script, casting help and sentence completion. It runs
   on a local model through Ollama, or on ChatGPT (Sign in with ChatGPT) or your own Anthropic, OpenAI or Google key.

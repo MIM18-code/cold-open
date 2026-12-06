@@ -223,7 +223,7 @@ export async function proposeTake(
     const raw = await complete(messages, signal);
     signal?.throwIfAborted();
     try {
-      const proposal = dropUnanchoredOmissions(parseProposal(raw), transcript);
+      const proposal = dropUnanchoredOmissions(parseProposal(raw, { fillBlankCue: true }), transcript);
       const errors = sourceErrors(proposal, transcript);
       if (errors.length) throw new Error(errors.slice(0, 6).join(" "));
       return proposal;

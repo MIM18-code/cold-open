@@ -1,9 +1,12 @@
 // PDF export with pdf-lib: the standard Courier fonts at 12 points, every item at its exact position. Character
 // spacing brings Courier's 7.2-point advance to the pagination's pitch, so lines end where pagination put them.
-import { PDFDocument, StandardFonts, rgb, setCharacterSpacing, type PDFFont, type PDFPage } from "pdf-lib";
+import type { PDFFont, PDFPage, RGB } from "pdf-lib";
 import type { PageLayout } from "@screenplay/engine";
 
 import { COURIER_ADVANCE, FONT_SIZE, POINTS, pitch, type PageDrawing, type TextItem } from "./pages.ts";
+
+let pdfLibPromise: Promise<typeof import("pdf-lib")> | undefined;
+const loadPdfLib = () => (pdfLibPromise ??= import("pdf-lib"));
 
 export interface PdfInfo {
   title: string;
@@ -36,7 +39,10 @@ let courierSet: Promise<ReadonlySet<number>> | undefined;
 
 /** The code points the PDF's built-in Courier can print. */
 export function pdfCharacters(): Promise<ReadonlySet<number>> {
-  courierSet ??= PDFDocument.create().then(async (doc) => new Set((await doc.embedFont(StandardFonts.Courier)).getCharacterSet()));
+  courierSet ??= loadPdfLib().then(async ({ PDFDocument, StandardFonts }) => {
+    const doc = await PDFDocument.create();
+    return new Set((await doc.embedFont(StandardFonts.Courier)).getCharacterSet());
+  });
   return courierSet;
 }
 
@@ -86,18 +92,19 @@ export function describeUnprintable(missing: readonly Unprintable[]): string {
   return and(missing.length > 6 ? [...shown, `${missing.length - 6} more`] : shown);
 }
 
-function draw(page: PDFPage, item: TextItem, fonts: Fonts, clean: (text: string) => string, height: number, step: number): void {
+function draw(page: PDFPage, item: TextItem, fonts: Fonts, clean: (text: string) => string, height: number, step: number, black: RGB): void {
   const font = item.bold && item.italic ? fonts.boldItalic : item.bold ? fonts.bold : item.italic ? fonts.italic : fonts.regular;
   const text = clean(item.text);
   const y = height - item.y;
-  page.drawText(text, { x: item.x, y, size: FONT_SIZE, font, color: rgb(0, 0, 0) });
+  page.drawText(text, { x: item.x, y, size: FONT_SIZE, font, color: black });
   if (item.underline) {
     const width = text.length * step - (step - COURIER_ADVANCE);
-    page.drawLine({ start: { x: item.x, y: y - 1.5 }, end: { x: item.x + width, y: y - 1.5 }, thickness: 0.6, color: rgb(0, 0, 0) });
+    page.drawLine({ start: { x: item.x, y: y - 1.5 }, end: { x: item.x + width, y: y - 1.5 }, thickness: 0.6, color: black });
   }
 }
 
 export async function buildPdf(drawings: readonly PageDrawing[], layout: PageLayout, info: PdfInfo): Promise<Uint8Array> {
+  const { PDFDocument, StandardFonts, rgb, setCharacterSpacing } = await loadPdfLib();
   const doc = await PDFDocument.create();
   doc.setTitle(info.title);
   if (info.author) doc.setAuthor(info.author);
@@ -110,6 +117,7 @@ export async function buildPdf(drawings: readonly PageDrawing[], layout: PageLay
     boldItalic: await doc.embedFont(StandardFonts.CourierBoldOblique),
   };
   const clean = encodable(fonts.regular);
+  const black = rgb(0, 0, 0);
   const width = layout.width * POINTS, height = layout.height * POINTS;
   const step = pitch(layout);
   for (const drawing of drawings) {
@@ -120,7 +128,7 @@ export async function buildPdf(drawings: readonly PageDrawing[], layout: PageLay
       page.drawRectangle({ x: 0, y: 0, width, height, color: rgb(r, g, b) });
     }
     page.pushOperators(setCharacterSpacing(step - COURIER_ADVANCE));
-    for (const item of drawing.items) draw(page, item, fonts, clean, height, step);
+    for (const item of drawing.items) draw(page, item, fonts, clean, height, step, black);
   }
   return doc.save();
 }

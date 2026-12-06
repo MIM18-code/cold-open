@@ -150,6 +150,41 @@ test("uncertain formatting keeps the words on the page without interrupting typi
   } finally { await close(run.electronApp, run.page); }
 });
 
+test("held incoming formatting opens directly in Format Draft review without re-running the model", async () => {
+  const run = await launch();
+  try {
+    await setup(run);
+    await enable(run.page);
+    await run.electronApp.evaluate(() => { (globalThis as any).__unsafeIncoming = true; });
+    await paste(run.page, FIRST);
+    await ready(run.page);
+    expect(await run.electronApp.evaluate(() => (globalThis as any).__incomingRequests.length)).toBe(1);
+
+    // With the caret still on the untouched continuation line, Format Draft opens review immediately with no second request.
+    await run.page.getByRole("button", { name: /Format Draft/ }).click();
+    const dialog = run.page.locator('[role="dialog"]');
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText("Wording changed");
+    await expect(dialog).toContainText("Keep the light on.");
+    expect(await run.electronApp.evaluate(() => (globalThis as any).__incomingRequests.length)).toBe(1);
+
+    // Discarding review clears the cache; putting the caret in the held passage and running Format Draft invokes the model.
+    await dialog.getByRole("button", { name: "Keep original" }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(await rows(run.page)).toEqual([["action", "Earlier writing."], ["action", FIRST], ["action", ""]]);
+    await run.page.evaluate(() => {
+      const a = (window as any).__app;
+      a.editor.setSelection({ paragraphId: a.session.script().paragraphs[1].id, offset: 0 });
+    });
+    await run.page.getByRole("button", { name: /Format Draft/ }).click();
+    await expect(dialog).toBeVisible();
+    expect(await run.electronApp.evaluate(() => (globalThis as any).__incomingRequests.length)).toBe(2);
+    await dialog.getByRole("button", { name: "Apply formatting" }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(await rows(run.page)).toEqual([["action", "Earlier writing."], ["character", "LENA"], ["dialogue", "Keep the light on."], ["action", ""]]);
+  } finally { await close(run.electronApp, run.page); }
+});
+
 test("highlighted text and screenplay clipboard content retain normal paste behavior", async () => {
   const run = await launch();
   try {
@@ -210,5 +245,53 @@ test("formatter failures keep the transcript and explain the missing setup", asy
     await ready(run.page);
     expect(await rows(run.page)).toEqual([["action", "Earlier writing."], ["action", FIRST], ["action", ""]]);
     await expect(run.page.getByText("Incoming text kept. Start the local formatter.", { exact: true })).toBeVisible();
+  } finally { await close(run.electronApp, run.page); }
+});
+
+test("dictation slips format with CHECK notes and count toast while filler remarks stay silent", async () => {
+  const run = await launch();
+  try {
+    await setup(run);
+    await run.electronApp.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler("dictation:format");
+      ipcMain.handle("dictation:format", async (_event, request) => ({
+        takeId: request.takeId, source: "text", transcript: request.text,
+        elements: [
+          { type: "sceneHeading", text: "INT. MAYA'S BEDROOM", uncertainty: "Time of day not specified." },
+          { type: "character", text: "UNKNOWN", uncertainty: "" },
+          { type: "dialogue", text: "Get out.", uncertainty: "" },
+          { type: "character", text: "UNKNOWN", uncertainty: "" },
+          { type: "dialogue", text: "Right now.", uncertainty: "" },
+        ],
+        autoApplyErrors: [],
+        diagnostics: [
+          { code: "uncertain", severity: "warning", elementIndex: 0, message: "Time of day not specified." },
+          { code: "unknown_speaker", severity: "error", elementIndex: 1, message: "This line has no speaker. Put the character's name in the cue." },
+          { code: "unknown_speaker", severity: "error", elementIndex: 3, message: "This line has no speaker. Put the character's name in the cue." },
+          { code: "model_warning", severity: "warning", elementIndex: null, message: "Removed the writer's dictation filler: Um, Uh." },
+        ],
+        warnings: ["Removed the writer's dictation filler: Um, Uh."],
+        commands: [], timings: { transcribeMs: 0, formatMs: 1, totalMs: 1 },
+      }));
+    });
+    await enable(run.page);
+    const passage = "Um, interior Maya's bedroom. Says, get out. Says, right now.";
+    await paste(run.page, passage);
+    await ready(run.page);
+    expect(await rows(run.page)).toEqual([
+      ["action", "Earlier writing."],
+      ["sceneHeading", "INT. MAYA'S BEDROOM"],
+      ["note", "CHECK: Time of day not specified."],
+      ["note", "CHECK: This line has no speaker. Put the character's name in the cue."],
+      ["character", "UNKNOWN"],
+      ["dialogue", "Get out."],
+      ["note", "CHECK: This line has no speaker. Put the character's name in the cue."],
+      ["character", "UNKNOWN"],
+      ["dialogue", "Right now."],
+      ["action", ""],
+    ]);
+    await expect(run.page.getByText("Formatted. 3 lines are marked CHECK in the script. Delete each note when you've dealt with it. Undo restores the original text.", { exact: true })).toBeVisible();
+    await run.page.keyboard.press("Meta+z");
+    expect(await rows(run.page)).toEqual([["action", "Earlier writing."], ["action", passage], ["action", ""]]);
   } finally { await close(run.electronApp, run.page); }
 });

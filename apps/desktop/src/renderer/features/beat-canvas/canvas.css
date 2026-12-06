@@ -8,11 +8,3 @@
 .beat-spatial-card label { display:block; margin:8px 0; }
 .beat-spatial-card input,.beat-spatial-card select { max-width:100%; }
 .beat-move-handle { display:block; width:100%; text-align:left; padding:8px; font-weight:650; cursor:grab; touch-action:none; border:1px solid var(--line); border-radius:5px; }
-.roadmap-dialog { display:grid; gap:12px; }
-.roadmap-grid { display:flex; gap:12px; flex-wrap:wrap; }
-.roadmap-grid label { display:grid; gap:4px; }
-.roadmap-grid input[type=number] { width:100px; }
-.roadmap-preview { max-height:38vh; overflow:auto; padding:12px; border:1px solid var(--line); border-radius:6px; }
-.roadmap-preview article { border-bottom:1px solid var(--line); padding:10px 0; }
-.roadmap-preview pre { white-space:pre-wrap; overflow-wrap:anywhere; }
-.roadmap-check { display:flex; align-items:start; gap:8px; margin:6px 0; overflow-wrap:anywhere; }

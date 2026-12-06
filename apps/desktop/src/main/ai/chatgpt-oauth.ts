@@ -223,6 +223,7 @@ interface OAuthDeps {
   issuer?: string;
   now?: () => number;
   listen?: typeof loopback;
+  onStatusChange?: () => void;
 }
 
 export class ChatgptOAuth {
@@ -485,7 +486,14 @@ export class ChatgptOAuth {
   private strand(id: string): void { const profile = this.profile(id); if (profile) { profile.strandedToken = true; this.persist(); } }
   private profile(id?: string): Profile | undefined { return id ? this.state?.profiles.find((p) => p.id === id) : this.active(); }
 
-  pause(profileId?: string): void { const profile = this.profile(profileId); if (profile) { profile.paused = true; this.persist(); } }
+  pause(profileId?: string): void {
+    const profile = this.profile(profileId);
+    if (!profile) return;
+    const wasPaused = !!profile.paused;
+    profile.paused = true;
+    this.persist();
+    if (!wasPaused && profile === this.active()) this.deps.onStatusChange?.();
+  }
   async resume(): Promise<void> {
     this.refuseIfStopped();
     await this.load();

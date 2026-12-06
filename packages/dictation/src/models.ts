@@ -95,11 +95,15 @@ function field(data: Record<string, unknown>, key: string, fallback: unknown): u
   return key in data ? data[key] : fallback;
 }
 
-export function parseElement(raw: unknown): Element {
+export function parseElement(raw: unknown, { fillBlankCue = false } = {}): Element {
   const data = object(raw, "element", ["type", "text", "source_quote", "uncertainty"]);
   if (!ELEMENT_TYPES.includes(data.type as ElementType)) throw new ValidationError("Unknown element type.");
-  const text = cleanText(str(data.text, "text", { min: 1, max: 8000 }));
-  if (!text) throw new ValidationError("An element cannot be empty.");
+  const min = fillBlankCue && data.type === "character" ? 0 : 1;
+  let text = cleanText(str(data.text, "text", { min, max: 8000 }));
+  if (!text) {
+    if (fillBlankCue && data.type === "character") text = "UNKNOWN";
+    else throw new ValidationError("An element cannot be empty.");
+  }
   return {
     type: data.type as ElementType,
     text,
@@ -115,10 +119,10 @@ export function parseOmission(raw: unknown): Omission {
 }
 
 /** Validate untrusted model output into a Proposal, with the limits models.py enforces. */
-export function parseProposalObject(raw: unknown): Proposal {
+export function parseProposalObject(raw: unknown, options?: { fillBlankCue?: boolean }): Proposal {
   const data = object(raw, "proposal", ["elements", "omissions", "warnings"]);
   return {
-    elements: list(data.elements, "elements", { min: 1, max: MAX_ELEMENTS }).map(parseElement),
+    elements: list(data.elements, "elements", { min: 1, max: MAX_ELEMENTS }).map((item) => parseElement(item, options)),
     omissions: list(field(data, "omissions", []), "omissions", { max: 100 }).map(parseOmission),
     warnings: list(field(data, "warnings", []), "warnings", { max: 50 }).map((w) => str(w, "warning")),
   };

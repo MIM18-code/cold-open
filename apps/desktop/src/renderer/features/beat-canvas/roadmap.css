@@ -1,0 +1,8 @@
+.roadmap-dialog { display:grid; gap:12px; }
+.roadmap-grid { display:flex; gap:12px; flex-wrap:wrap; }
+.roadmap-grid label { display:grid; gap:4px; }
+.roadmap-grid input[type=number] { width:100px; }
+.roadmap-preview { max-height:38vh; overflow:auto; padding:12px; border:1px solid var(--line); border-radius:6px; }
+.roadmap-preview article { border-bottom:1px solid var(--line); padding:10px 0; }
+.roadmap-preview pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+.roadmap-check { display:flex; align-items:start; gap:8px; margin:6px 0; overflow-wrap:anywhere; }

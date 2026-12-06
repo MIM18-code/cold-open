@@ -1,6 +1,7 @@
 // Controls for keeping a table read beside an FDX or Fountain file, and for moving one between writers as a
 // single portable bundle. The review dialog is shared by sidecars and bundles: the writer chooses each destination.
 import { useState } from "react";
+import "./restore.css";
 
 import { CHANNELS, type OpenedFile } from "../../../shared/api.ts";
 import { TABLE_READ, type ShareableReference } from "../../../shared/channels/table-read.ts";

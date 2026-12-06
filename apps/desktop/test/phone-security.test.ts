@@ -145,7 +145,8 @@ test("the phone is sent presence again only when something it reads has changed"
   try {
     await client.whenSynced();
     for (let i = 0; i < 80 && !client.awareness.getStates().has(host.ydoc.clientID); i++) await delay(5);
-    await delay(50);
+    // Let the initial connect-forced presence throttle window (200 ms) settle so it cannot fire mid-check under load.
+    await delay(260);
     const before = received;
     // A co-writer's own cursor moving, or the selection's far end moving, changes nothing the phone reads.
     cursor = { anchor: at(1), head: at(3) };

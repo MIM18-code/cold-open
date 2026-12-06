@@ -268,8 +268,12 @@ function insert(unreviewed: boolean): void {
   if (!take?.elements.length || inserted) return;
   if (!delivery) return;
   const { elements, marked } = unreviewed ? withCheckNotes(take) : { elements: take.elements, marked: 0 };
+  // A flagged scene heading puts its CHECK note below the heading. When a take ends there, add a fresh action
+  // paragraph after the note so the caret lands ready to write instead of inside the note.
+  const trailingNote = unreviewed && marked > 0 && elements.at(-1) !== take.elements.at(-1);
+  const delivered = trailingNote ? [...elements, { type: "action" as const, text: "", uncertainty: "" }] : elements;
   try {
-    const caret = deliverElements(app.session, delivery, elements);
+    const caret = deliverElements(app.session, delivery, delivered);
     app.editor?.setSelection(caret);
     app.editor?.focus();
   } catch (error) {

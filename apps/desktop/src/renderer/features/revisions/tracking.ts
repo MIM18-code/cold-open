@@ -19,7 +19,7 @@ import {
   keepOmittedScenes, markInserted, numberAddedScenes, plainText, reanchorPageLocks, restoreOmittedScenes, revisionState, sceneNumbersLocked,
   type Paragraph, type ScreenplayDoc,
 } from "@screenplay/engine";
-import type * as Y from "yjs";
+import * as Y from "yjs";
 
 import { LOCAL_ORIGIN, type DocumentSession } from "../../core/session.ts";
 
@@ -192,17 +192,57 @@ function returned(paragraphs: readonly Paragraph[]): boolean {
   return omitted.size > 0 && paragraphs.some((p) => p.type === "sceneHeading" && p.sceneNumber && omitted.has(p.sceneNumber) && !isOmitted(p));
 }
 
+const TRACKING_META_KEYS = ["revisions", "sceneNumbersLocked", "pageLocks", "fdx"] as const;
+
+/** Whether a transaction inserted any revision run attribute or deletion mark into `doc.body`, in O(edit size). */
+export function transactionAddsRevision(doc: ScreenplayDoc, transaction: Y.Transaction): boolean {
+  for (const [client, end] of transaction.afterState) {
+    const start = transaction.beforeState.get(client) ?? 0;
+    if (end <= start) continue;
+    const structs = doc.ydoc.store.clients.get(client);
+    if (!structs?.length) continue;
+    for (let i = Y.findIndexSS(structs, start); i < structs.length; i++) {
+      const struct = structs[i]!;
+      if (struct.id.clock >= end) break;
+      if (!(struct instanceof Y.Item) || struct.parent !== doc.body || !(struct.content instanceof Y.ContentFormat)) continue;
+      const { key, value } = struct.content;
+      if (key === REVISION_ATTR && typeof value === "string" && value !== "0") return true;
+      if (key === "fdx" && value && typeof value === "object" && "after" in value && Array.isArray((value as { after?: unknown }).after)
+        && (value as { after: { name?: unknown }[] }).after.some((node) => node?.name === DELETION_NODE)) return true;
+    }
+  }
+  return false;
+}
+
 /** Start following a session's edits. Returns a function that stops. */
 export function trackSession(session: DocumentSession): () => void {
   const doc = session.doc;
   // The paragraphs as they were before the edit being observed, to find scenes it removed.
-  let snapshot: readonly Paragraph[] = doc.paragraphs();
+  let snapshot: readonly Paragraph[] = [];
+  let active = false;
   // This tracker's own follow-up transactions: only the text they insert is marked.
   const own = new WeakSet<Y.Transaction>();
   // A-numbers given out while this document was open. A scene numbered and removed in the same sitting was never
   // on a printed page, so it leaves no OMITTED placeholder.
   const assigned = new Set<string>();
+  const needsTracking = (): boolean =>
+    revisionState(doc).tracking
+    || sceneNumbersLocked(doc)
+    || !!doc.meta.get("pageLocks")
+    || fdxLocksNeedAnchors(doc)
+    || hasDeletionMarks(doc.paragraphs());
+  const sync = (): void => {
+    const need = needsTracking();
+    if (need === active) return;
+    active = need;
+    snapshot = need ? doc.paragraphs() : [];
+  };
   const observer = (event: Y.YTextEvent, transaction: Y.Transaction) => {
+    if (!active) {
+      // Non-local body edits (remote sync, Undo) or rich pastes carrying revision metadata can wake an idle doc.
+      if (transaction.origin !== LOCAL_ORIGIN || transactionAddsRevision(doc, transaction)) sync();
+      return;
+    }
     const before = snapshot;
     snapshot = doc.paragraphs();
     // Undo brings deleted text back as new characters; a locked page anchored to that text moves onto them, in
@@ -218,8 +258,17 @@ export function trackSession(session: DocumentSession): () => void {
     const locked = sceneNumbersLocked(doc);
     // Pages an FDX file locked inside a paragraph get anchored to their text on the first edit.
     const anchorLocks = !own.has(transaction) && fdxLocksNeedAnchors(doc);
+    const sleepIfIdle = (paragraphs: readonly Paragraph[]): void => {
+      if (!set && !locked && !anchorLocks && !doc.meta.get("pageLocks") && !hasDeletionMarks(paragraphs)) {
+        active = false;
+        snapshot = [];
+      }
+    };
     // Nothing to follow (most scripts): skip the event's delta, which Yjs works out by walking the whole text.
-    if (!set && !locked && !anchorLocks && !hasDeletionMarks(before)) return;
+    if (!set && !locked && !anchorLocks && !hasDeletionMarks(before)) {
+      sleepIfIdle(snapshot);
+      return;
+    }
     const edits = editsOf(event.delta);
     const inserted = set ? edits.filter((edit) => edit.insert !== undefined && edit.revision !== set.id) : [];
     if (own.has(transaction)) {
@@ -236,7 +285,10 @@ export function trackSession(session: DocumentSession): () => void {
     const restore = locked && returned(snapshot);
     const unnumbered = locked && snapshot.some((p) => p.type === "sceneHeading" && p.sceneNumber === undefined && text(p))
       && snapshot.some((p) => p.sceneNumber !== undefined);
-    if (!marks.size && !inserted.length && !deleted.length && !omitted && !restore && !unnumbered && !anchorLocks) return;
+    if (!marks.size && !inserted.length && !deleted.length && !omitted && !restore && !unnumbered && !anchorLocks) {
+      sleepIfIdle(snapshot);
+      return;
+    }
     follow(() => {
       // First, while the body is as the edit left it.
       if (anchorLocks) anchorFdxLocks(doc, before, (index) => mapIndex(event.delta, index), (index) => deletedAt(event.delta, index));
@@ -258,6 +310,7 @@ export function trackSession(session: DocumentSession): () => void {
       }
     });
     snapshot = doc.paragraphs();
+    sleepIfIdle(snapshot);
 
     function markAll(list: readonly BodyEdit[]): void {
       for (const { index, insert } of list) markInserted(doc, index, insert!, set!.id);
@@ -279,9 +332,15 @@ export function trackSession(session: DocumentSession): () => void {
     return capture(transaction);
   };
   undo.captureTransaction = joinEdit;
+  const onMeta = (event: Y.YMapEvent<unknown>): void => {
+    if (TRACKING_META_KEYS.some((key) => event.keysChanged.has(key))) sync();
+  };
+  sync();
   doc.body.observe(observer);
+  doc.meta.observe(onMeta);
   return () => {
     doc.body.unobserve(observer);
+    doc.meta.unobserve(onMeta);
     if (undo.captureTransaction === joinEdit) undo.captureTransaction = capture;
   };
 }

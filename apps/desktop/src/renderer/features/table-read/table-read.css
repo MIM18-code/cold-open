@@ -206,32 +206,9 @@
   flex-wrap: wrap;
 }
 
-.reader-cast-review {
-  max-height: 50vh;
-  overflow: auto;
-}
-
-.reader-cast-review article {
-  padding: 12px 0;
-  border-bottom: 1px solid var(--line);
-}
-
-.reader-cast-review p {
-  color: var(--ink-2);
-  line-height: 1.5;
-}
-
 .table-read-speaking {
   background: color-mix(in srgb,var(--accent) 12%,transparent);
   box-shadow: -3px 0 var(--accent);
-}
-
-.reader-status-button {
-  border: 0;
-  background: none;
-  color: var(--ink-2);
-  font-size: 11px;
-  cursor: pointer;
 }
 
 .table-reader select,.table-reader input[type="search"] {
@@ -297,13 +274,6 @@
 .table-reader .field {
   margin-bottom: 0;
 }
-
-.voice-design-share { display: flex; align-items: center; gap: 8px; margin: 4px 0 12px; }
-.voice-design-audition { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
-.voice-design-audition audio { flex: 1; min-width: 0; height: 36px; }
-.voice-pack-state { font-weight: normal; font-size: 0.85em; color: var(--ink-2); margin-left: 6px; }
-.voice-pack-meta { color: var(--ink-2); }
-.voice-pack-license { background: none; border: 0; padding: 0; color: var(--link); text-decoration: underline; cursor: pointer; font: inherit; }
 
 .reader-accent {
   display: flex;

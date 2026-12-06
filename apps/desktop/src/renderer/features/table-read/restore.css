@@ -1,0 +1,14 @@
+.reader-cast-review {
+  max-height: 50vh;
+  overflow: auto;
+}
+
+.reader-cast-review article {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.reader-cast-review p {
+  color: var(--ink-2);
+  line-height: 1.5;
+}

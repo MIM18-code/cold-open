@@ -1,0 +1,10 @@
+.reports-sides-list { max-height: 46vh; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); box-shadow: var(--shadow-1); }
+.reports-sides-row { display: grid; grid-template-columns: 24px 48px 1fr auto; gap: 8px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--line); font-size: var(--text-s); }
+.reports-sides-row:last-child { border-bottom: 0; }
+.reports-sides-row:hover { background: var(--bg-hover); }
+.reports-sides-row .num { color: var(--ink-3); font-variant-numeric: tabular-nums; font-size: var(--text-xs); }
+.reports-sides-row .len { color: var(--ink-3); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.reports-sides-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: var(--text-s); }
+.reports-sides-bar .spacer { flex: 1; }
+.reports-sides-bar .field { margin: 0; display: flex; align-items: center; gap: 6px; }
+.reports-sides-bar .field select { width: auto; font-size: var(--text-s); padding-right: 22px; }

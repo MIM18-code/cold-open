@@ -95,9 +95,12 @@ const OPTIONS: PaginationOptions[] = [
   { breakAtSentences: false },
 ];
 
+const HEAVY = process.env.SCREENPLAY_HEAVY_TESTS === "1";
+
 test("locking an unedited pagination reproduces it exactly, on random scripts", () => {
   let pages = 0;
-  for (let seed = 1; seed <= 60; seed++) {
+  const seeds = HEAVY ? 60 : 20;
+  for (let seed = 1; seed <= seeds; seed++) {
     const script = randomScript(seed);
     for (const options of OPTIONS) {
       const free = paginate(script, options);
@@ -107,7 +110,7 @@ test("locking an unedited pagination reproduces it exactly, on random scripts", 
       pages += free.pages.length;
     }
   }
-  assert.ok(pages > 1000, `a fair amount of pages (${pages})`);
+  assert.ok(pages > (HEAVY ? 1000 : 300), `a fair amount of pages (${pages})`);
 });
 
 test("relocking an unedited locked pagination keeps it too", () => {

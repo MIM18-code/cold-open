@@ -21,6 +21,9 @@ export const draftFormatter = new DraftFormatController({
   offerFormatterSetup: () => app.openModal("workspace.settings", { section: "modelManager" }),
   review: () => app.openModal("format-draft.review"),
   notify: (message, error) => app.toast(message, error ? "error" : "success"),
+  takeHeld: (session, target) => incomingFormatter.takeHeld(session, target),
+  heldContinuation: (session, selection, caret) => incomingFormatter.heldContinuation(session, selection, caret),
+  clearHeld: (target) => incomingFormatter.clearHeld(target),
 });
 export const incomingFormatter = new IncomingFormatter({
   session: () => app.session, editor: () => app.editor,
@@ -83,11 +86,11 @@ function FormatSettings() {
       if (!e.target.checked) incomingFormatter.cancel();
       setAutomatic(e.target.checked);
     }} /> Automatically format incoming text from Wispr Flow and plain-text paste</span></label>
-    <p>Incoming text gets its own paragraph and formats while you keep writing on the next line. Only that new passage can change. Uncertain results stay as dictated. Switching this off keeps pending text in the draft.</p>
+    <p>Incoming text gets its own paragraph and formats while you keep writing on the next line. Only that new passage can change. Minor dictation slips still format and add a non-printing CHECK note beside each line to review. Only an unavailable formatter or damage to the words leaves the passage unchanged. When a held result is ready, Format Draft opens it for review without running the model again; after a formatter failure, select the passage and run Format Draft once the formatter is ready. Switching this off keeps pending text in the draft.</p>
     <p>A highlighted selection uses normal paste and manual Format Draft. Text copied within Cold Open keeps its existing screenplay formatting.</p>
     <p>Without a selection, only the current paragraph is formatted. The formatter chosen under Dictation is used: your selected AI model, or only a model on this Mac. No microphone is required.</p>
     <label className="field"><span><input type="checkbox" checked={review} onChange={(e) => setReview(e.target.checked)} /> Always preview manual Format Draft changes</span></label>
-    <p>Uncertain results, wording changes and styled text always require review. Source edits, document switches and cancellation prevent a late result from replacing your work.</p>
+    <p>Manual Format Draft always previews uncertain results, wording changes, styled text, and held Auto-format takes. Source edits, document switches and cancellation prevent a late result from replacing your work.</p>
     <button className="button" onClick={() => app.openModal("workspace.settings", { section: "dictation" })}>Configure formatter…</button>
   </div>;
 }
@@ -104,7 +107,10 @@ const feature: Feature = {
     let editor = a.editor;
     let offPaste = editor?.onPlainTextPaste(incomingFormatter.accept);
     const appState = a.subscribe(() => {
-      if (!a.setting(AUTO_INCOMING, AUTO_INCOMING_DEFAULT) && incomingFormatter.snapshot()) incomingFormatter.cancel();
+      if (!a.setting(AUTO_INCOMING, AUTO_INCOMING_DEFAULT)) {
+        incomingFormatter.clearHeld();
+        if (incomingFormatter.snapshot()) incomingFormatter.cancel();
+      }
       if (a.editor === editor) return;
       offPaste?.();
       incomingFormatter.cancel();

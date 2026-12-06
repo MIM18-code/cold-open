@@ -30,7 +30,7 @@ function ToolbarButton() {
   return (
     <div className="dictation-toolbar-group" role="group" aria-label="Dictation">
     <button className="button" disabled={!editor || readOnly || recording || busy} onMouseDown={event => event.preventDefault()}
-      title="Move to the end of the script for typing or Wispr Flow. Format dictated text with Format Draft."
+      title="Move to the end of the script for typing or Wispr Flow. Turn on Auto-format or use Format Draft to format it."
       onClick={controller.continueAtEnd}>Continue at end</button>
     <button className={`button dictation-toolbar ${recording ? "on" : ""}`} aria-pressed={recording} disabled={busy || (!recording && (readOnly || !editor))}
       title={`${recording ? "Stop" : selected ? "Dictate over selected text with review" : "Dictate at end of script"} (${formatAccelerator(SHORTCUT)})`}

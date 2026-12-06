@@ -7,13 +7,14 @@ import {
   updateRevisionState, type Paragraph, type RevisionSet, type RevisionState, type Scene, type ScreenplayDoc,
 } from "@screenplay/engine";
 import { useMemo, useState, useSyncExternalStore } from "react";
+import type * as Y from "yjs";
 
 import { app, type App, type Feature, type ModalProps } from "../../core/app.ts";
 import { useSession, useSessionState } from "../../core/hooks.ts";
-import type { DocumentSession } from "../../core/session.ts";
+import { LOCAL_ORIGIN, type DocumentSession } from "../../core/session.ts";
 import { paginateForPrint, readPrintSettings } from "../print/options.ts";
 import { revisionDecorations, revisionStyles } from "./marks.ts";
-import { trackSession } from "./tracking.ts";
+import { trackSession, transactionAddsRevision } from "./tracking.ts";
 import "./revisions.css";
 import { StructuralMoveConflicts, StructuralMoveStatus } from "./move-conflicts.tsx";
 import { SceneNumberConflicts, SceneNumberStatus } from "./conflicts.tsx";
@@ -21,15 +22,103 @@ import { SceneNumberConflicts, SceneNumberStatus } from "./conflicts.tsx";
 const SOURCE = "revisions";
 const DELAY = 150;
 
-/** The open document's revision state, re-read on every document change. */
+export interface MetaStore<T> {
+  subscribe(onChange: () => void): () => void;
+  getSnapshot(): T;
+}
+
+function sameRevisionState(a: RevisionState, b: RevisionState): boolean {
+  if (a === b) return true;
+  if (a.tracking !== b.tracking || a.showMarks !== b.showMarks || a.currentSetId !== b.currentSetId || a.sets.length !== b.sets.length) return false;
+  return a.sets.every((set, i) => {
+    const other = b.sets[i]!;
+    return set.id === other.id && set.name === other.name && set.color === other.color
+      && set.mark === other.mark && set.date === other.date && set.style === other.style && set.textColor === other.textColor;
+  });
+}
+
+function createDocMetaStore<T>(
+  doc: ScreenplayDoc,
+  keys: readonly string[],
+  read: (doc: ScreenplayDoc) => T,
+  same: (a: T, b: T) => boolean,
+): MetaStore<T> {
+  const listeners = new Set<() => void>();
+  let observing = false;
+  let hasSnapshot = false;
+  let snapshot!: T;
+
+  const refresh = (): boolean => {
+    const next = read(doc);
+    if (hasSnapshot && same(snapshot, next)) return false;
+    snapshot = next;
+    hasSnapshot = true;
+    return true;
+  };
+
+  const onMeta = (event: Y.YMapEvent<unknown>) => {
+    if (!keys.some((key) => event.keysChanged.has(key))) return;
+    if (refresh()) {
+      for (const listener of [...listeners]) listener();
+    }
+  };
+
+  const subscribe = (onChange: () => void) => {
+    listeners.add(onChange);
+    if (!observing) {
+      observing = true;
+      refresh();
+      doc.meta.observe(onMeta);
+    }
+    return () => {
+      listeners.delete(onChange);
+      if (listeners.size === 0 && observing) {
+        doc.meta.unobserve(onMeta);
+        observing = false;
+      }
+    };
+  };
+
+  const getSnapshot = (): T => {
+    if (!observing) refresh();
+    return snapshot;
+  };
+
+  return { subscribe, getSnapshot };
+}
+
+const revisionStores = new WeakMap<ScreenplayDoc, MetaStore<RevisionState>>();
+const pageLockStores = new WeakMap<ScreenplayDoc, MetaStore<boolean>>();
+
+export function revisionStateStore(doc: ScreenplayDoc): MetaStore<RevisionState> {
+  let store = revisionStores.get(doc);
+  if (!store) {
+    store = createDocMetaStore(doc, ["revisions", "fdx"], revisionState, sameRevisionState);
+    revisionStores.set(doc, store);
+  }
+  return store;
+}
+
+export function pageLockedStore(doc: ScreenplayDoc): MetaStore<boolean> {
+  let store = pageLockStores.get(doc);
+  if (!store) {
+    store = createDocMetaStore(doc, ["pageLocks", "fdx"], (d) => !!pageLocks(d)?.length, Object.is);
+    pageLockStores.set(doc, store);
+  }
+  return store;
+}
+
+/** The open document's revision state, updated only when revision metadata changes. */
 function useRevisionState(): RevisionState {
   const session = useSession();
-  return useSyncExternalStore((onChange) => session.onChange(onChange), () => revisionState(session.doc));
+  const store = revisionStateStore(session.doc);
+  return useSyncExternalStore(store.subscribe, store.getSnapshot);
 }
 
 function usePageLocked(): boolean {
   const session = useSession();
-  return useSyncExternalStore((onChange) => session.onChange(onChange), () => !!pageLocks(session.doc)?.length);
+  const store = pageLockedStore(session.doc);
+  return useSyncExternalStore(store.subscribe, store.getSnapshot);
 }
 
 /**
@@ -236,15 +325,22 @@ function startMarks(target: App): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let editor = target.editor;
   let css = "";
+  let lastState: RevisionState | undefined;
   let drawn = false;
+  let state = revisionState(target.session.doc);
+  let attachedSession = target.session;
   const draw = () => {
     clearTimeout(timer);
     const doc = target.session.doc;
-    const state = revisionState(doc);
-    const next = revisionStyles(state);
-    if (next !== css) style.textContent = css = next;
-    const script = { paragraphs: doc.paragraphs() as Paragraph[], fdx: fdxExtras(doc) };
-    const decorations = revisionDecorations(script, state);
+    state = revisionState(doc);
+    if (state !== lastState) {
+      lastState = state;
+      const next = revisionStyles(state);
+      if (next !== css) style.textContent = css = next;
+    }
+    const decorations = state.showMarks
+      ? revisionDecorations({ paragraphs: doc.paragraphs() as Paragraph[], fdx: fdxExtras(doc) }, state)
+      : [];
     // A script with no revisions (most of them) never touches the editor's decorations.
     if (decorations.length || drawn) target.editor?.setDecorations(SOURCE, decorations);
     drawn = decorations.length > 0;
@@ -253,12 +349,33 @@ function startMarks(target: App): () => void {
     clearTimeout(timer);
     timer = setTimeout(draw, DELAY);
   };
-  let offChange = target.session.onChange(schedule);
+  const onMeta = (event: Y.YMapEvent<unknown>) => {
+    if (!event.keysChanged.has("revisions") && !event.keysChanged.has("fdx") && !event.keysChanged.has("fdxDeletedText")) return;
+    state = revisionState(attachedSession.doc);
+    schedule();
+  };
+  const onUpdate = (_u: Uint8Array, origin: unknown, _d: Y.Doc, transaction: Y.Transaction) => {
+    if (!(transaction.changed as Map<unknown, unknown>).has(attachedSession.doc.body)) return;
+    if (origin === LOCAL_ORIGIN && !drawn && !(state.showMarks && state.tracking)
+      && !transactionAddsRevision(attachedSession.doc, transaction)) return;
+    schedule();
+  };
+  const attach = (session: DocumentSession) => {
+    attachedSession = session;
+    state = revisionState(session.doc);
+    session.doc.meta.observe(onMeta);
+    session.doc.ydoc.on("update", onUpdate);
+    return () => {
+      session.doc.meta.unobserve(onMeta);
+      session.doc.ydoc.off("update", onUpdate);
+    };
+  };
+  let offDoc = attach(target.session);
   let offTracking = trackSession(target.session);
   const offSession = target.onSession((session: DocumentSession) => {
-    offChange();
+    offDoc();
     offTracking();
-    offChange = session.onChange(schedule);
+    offDoc = attach(session);
     offTracking = trackSession(session);
     draw();
   });
@@ -271,7 +388,7 @@ function startMarks(target: App): () => void {
   draw();
   return () => {
     clearTimeout(timer);
-    offChange();
+    offDoc();
     offTracking();
     offSession();
     offApp();

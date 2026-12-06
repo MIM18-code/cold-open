@@ -90,6 +90,7 @@ function oldWrapLines(text: string, firstWidth: number, width: number): [number,
 // ----- Tests -----------------------------------------------------------------------------------------------
 
 const WIDTHS = [1, 2, 3, 5, 10, 29, 35, 61];
+const HEAVY = process.env.SCREENPLAY_HEAVY_TESTS === "1";
 
 // Soft returns after hyphens and after trailing spaces are where the loop consumes a return without wrapping to it.
 const BREAKS = ["-\n", "-\n\n", " \n", "  \n", "   \n\n", "\n", "\n\n", "--\n", "- \n", "x-\n", "word-\n", " -\n"];
@@ -97,9 +98,9 @@ const WORDS = ["lorem", "ipsum", "dolor", "a", "x", "supercalifragilistic", "re-
 
 test("wrap gives the same lines as the old loop on generated paragraphs at every width", () => {
   const paragraphs = [
-    ...corpus(11, 1000, 10),
-    ...corpus(12, 1000, 10, [...BREAKS, ...WORDS, " ", "  ", "-", "\n"], 80, 12),
-    ...corpus(13, 400, 5, [...BREAKS, ...WORDS, ...TOKENS], 200, 8),
+    ...corpus(11, HEAVY ? 1000 : 150, HEAVY ? 10 : 4),
+    ...corpus(12, HEAVY ? 1000 : 150, HEAVY ? 10 : 4, [...BREAKS, ...WORDS, " ", "  ", "-", "\n"], 80, 12),
+    ...corpus(13, HEAVY ? 400 : 80, HEAVY ? 5 : 2, [...BREAKS, ...WORDS, ...TOKENS], 200, 8),
   ];
   let checked = 0;
   for (const text of paragraphs) {
@@ -109,12 +110,12 @@ test("wrap gives the same lines as the old loop on generated paragraphs at every
       checked++;
     }
   }
-  assert.ok(checked > 50_000, `checked ${checked}`);
+  assert.ok(checked > (HEAVY ? 50_000 : 5000), `checked ${checked}`);
 });
 
 test("wrap gives the same lines as the old loop on long paragraphs with few returns", () => {
   const next = random(14);
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < (HEAVY ? 40 : 8); i++) {
     let text = "";
     while (text.length < 5000) text += next() < 0.002 ? BREAKS[Math.floor(next() * BREAKS.length)]! : WORDS[Math.floor(next() * WORDS.length)]! + (next() < 0.8 ? " " : "");
     for (const width of WIDTHS) assert.deepEqual(wrap(text, width), oldWrapLines(text, width, width));

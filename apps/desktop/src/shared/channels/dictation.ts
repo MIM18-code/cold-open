@@ -232,6 +232,22 @@ export const CHECK_PREFIX = "CHECK: ";
 
 /** The model's own remarks. The other notes are the app's findings, in the app's words. */
 const MODEL_NOTES = new Set(["model_warning", "uncertain"]);
+/** A model warning that only reports routine dictation-filler removal needs no CHECK note in the script. */
+const FILLER_PREFIX = /^(?:removed|discarded|omitted|stripped|dropped)\s+(?:the\s+writer['’]s\s+|stray\s+)?(?:dictation\s+)?filler(?:\s+words?)?(.*)$/i;
+const FILLER_TAIL = /\s+from\s+(?:the\s+)?(?:narration|transcript|scene|start|beginning)$/i;
+const FILLER_WORD = /^(?:um+|uh+|erm+|er|ah+|hm+|haha+|heh+|(?:stray\s+)?laughter)$/i;
+
+function isFillerRemark(message: string): boolean {
+  const match = FILLER_PREFIX.exec(message.trim().replace(/[.!?]$/, ""));
+  if (!match) return false;
+  let rest = match[1]!.trim().replace(FILLER_TAIL, "").trim();
+  if (!rest) return true;
+  if (rest.startsWith(":")) rest = rest.slice(1).trim();
+  else if (rest.startsWith("(") && rest.endsWith(")")) rest = rest.slice(1, -1).trim();
+  if (!rest) return false;
+  return rest.split(/\s*(?:,\s*(?:and\s+)?|\band\b)\s*/i)
+    .every((item) => FILLER_WORD.test(item.replace(/^['"“‘]+|['"”’]+$/g, "")));
+}
 /** Words of four letters or more that say a remark is a remark, not what it is about. Compared by their first five letters. */
 const GENERIC = new Set(["this", "that", "have", "does", "with", "here", "there", "line", "scene", "headi", "speci", "ident", "uncle", "missi"]);
 /** What a remark is about: its longer words, cut to five letters so "specify" and "specified" agree. */
@@ -261,7 +277,8 @@ export function withCheckNotes(take: TakeResult): { elements: ProposedElement[];
     while (at > 0 && (take.elements[at]!.type === "dialogue" || take.elements[at]!.type === "parenthetical")) at--;
     return at;
   };
-  const shown = take.diagnostics.filter((d) => NOTES.has(d.code) && !QUIET.has(d.code));
+  const shown = take.diagnostics.filter((d) => NOTES.has(d.code) && !QUIET.has(d.code)
+    && !(d.code === "model_warning" && isFillerRemark(d.message)));
   const appLines = new Set(shown.filter((d) => !MODEL_NOTES.has(d.code) && d.elementIndex !== null).map(lineOf));
   const kept: { at: number; message: string; model: boolean }[] = [];
   // Findings about a line first, so a remark on the whole take is compared with all of them.
@@ -306,6 +323,8 @@ export interface PrepareResult {
   engine: SpeechEngineName;
   /** Time to load the speech model. About 17 seconds the first time on a machine, then under a second. */
   speechMs: number;
+  /** Which formatter is active when preparing finished. */
+  formattedBy?: FormattedBy;
   /** Set when the formatting model could not be warmed; speech is still ready. */
   modelWarning?: string;
 }

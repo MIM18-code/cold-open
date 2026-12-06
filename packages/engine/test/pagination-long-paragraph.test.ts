@@ -114,24 +114,16 @@ function intact(script: Script, pagination: Pagination, options: PaginationOptio
   assert.ok(/^[ \n]*$/.test(text.slice(at)), "text lost at the end");
 }
 
-/** The quickest of three runs, in milliseconds. */
-function time(script: Script, options: PaginationOptions = {}): number {
-  let best = Infinity;
-  for (let k = 0; k < 3; k++) {
-    const started = performance.now();
-    paginate(script, options);
-    best = Math.min(best, performance.now() - started);
-  }
-  return best;
-}
+const HEAVY = process.env.SCREENPLAY_HEAVY_TESTS === "1";
+const TIMED_RUNS = HEAVY ? 3 : 2;
 
 /**
- * The quickest of three runs of each of two scripts, taken turn about: these take seconds, and timed one after the
+ * The quickest of `TIMED_RUNS` runs of each of two scripts, taken turn about: timed one after the
  * other a busy spell on the machine would fall on one of them alone.
  */
 function timeBoth(a: Script, b: Script, options: PaginationOptions = {}): [number, number] {
   let bestA = Infinity, bestB = Infinity;
-  for (let k = 0; k < 3; k++) {
+  for (let k = 0; k < TIMED_RUNS; k++) {
     let started = performance.now();
     paginate(a, options);
     bestA = Math.min(bestA, performance.now() - started);
@@ -142,15 +134,15 @@ function timeBoth(a: Script, b: Script, options: PaginationOptions = {}): [numbe
   return [bestA, bestB];
 }
 
-const CASES: [string, (chars: number) => Script, PaginationOptions][] = [
-  ["a speech", (chars) => speech(chars), {}],
-  ["a speech with scene continueds", (chars) => speech(chars), { sceneContinueds: true }],
-  ["an action paragraph", (chars) => action(chars), {}],
-  ["a speech broken at any line", (chars) => speech(chars), { breakAtSentences: false }],
-  ["an action paragraph with no sentence ends", (chars) => action(chars, 1, false), {}],
+const CASES: [string, (chars: number) => Script, PaginationOptions, number][] = [
+  ["a speech", (chars) => speech(chars), {}, HEAVY ? 600_000 : 250_000],
+  ["a speech with scene continueds", (chars) => speech(chars), { sceneContinueds: true }, HEAVY ? 600_000 : 250_000],
+  ["an action paragraph", (chars) => action(chars), {}, HEAVY ? 600_000 : 250_000],
+  ["a speech broken at any line", (chars) => speech(chars), { breakAtSentences: false }, HEAVY ? 600_000 : 250_000],
+  ["an action paragraph with no sentence ends", (chars) => action(chars, 1, false), {}, 600_000],
 ];
 
-for (const [name, make, options] of CASES) {
+for (const [name, make, options, smallChars] of CASES) {
   test(`${name} of 150,000 characters paginates whole, and twice the length takes about twice the time`, () => {
     const script = make(150_000);
     const pagination = paginate(script, options);
@@ -158,9 +150,10 @@ for (const [name, make, options] of CASES) {
     intact(script, pagination, options);
     // Large enough that the time is the paragraph's and not the clock's grain. The old code took four times as long
     // for twice the length at a tenth of this size, and never finished at this one.
-    time(make(100_000), options);
-    const small = time(make(600_000), options), large = time(make(1_200_000), options);
-    assert.ok(large < 3 * small + 50, `600,000 characters: ${small.toFixed(0)} ms; 1,200,000: ${large.toFixed(0)} ms`);
+    const largeChars = smallChars * 2;
+    paginate(make(HEAVY ? 100_000 : 50_000), options);
+    const [small, large] = timeBoth(make(smallChars), make(largeChars), options);
+    assert.ok(large < 3 * small + 50, `${smallChars} characters: ${small.toFixed(0)} ms; ${largeChars}: ${large.toFixed(0)} ms`);
   });
 }
 
@@ -176,22 +169,22 @@ test("a speech of 150,000 characters with every page locked paginates as it did 
 });
 
 const WIDE_CASES: [string, (chars: number) => Script, PaginationOptions, number][] = [
-  ["an action paragraph of English and wide words", (chars) => actionOf(wideRuns(chars, "mixed")), {}, 40_000],
-  ["a speech of English and wide words", (chars) => speechOf(wideRuns(chars, "mixed")), {}, 40_000],
-  ["a speech of English and wide words with scene continueds", (chars) => speechOf(wideRuns(chars, "mixed")), { sceneContinueds: true }, 40_000],
-  ["an action paragraph of wide words", (chars) => actionOf(wideRuns(chars, "wide")), {}, 40_000],
-  ["a speech of wide words broken at any line", (chars) => speechOf(wideRuns(chars, "wide")), { breakAtSentences: false }, 40_000],
-  ["a speech of English that ends in one wide character", (chars) => speechOf(wideRuns(chars, "tail")), {}, 300_000],
+  ["an action paragraph of English and wide words", (chars) => actionOf(wideRuns(chars, "mixed")), {}, HEAVY ? 40_000 : 20_000],
+  ["a speech of English and wide words", (chars) => speechOf(wideRuns(chars, "mixed")), {}, HEAVY ? 40_000 : 20_000],
+  ["a speech of English and wide words with scene continueds", (chars) => speechOf(wideRuns(chars, "mixed")), { sceneContinueds: true }, HEAVY ? 40_000 : 20_000],
+  ["an action paragraph of wide words", (chars) => actionOf(wideRuns(chars, "wide")), {}, HEAVY ? 40_000 : 20_000],
+  ["a speech of wide words broken at any line", (chars) => speechOf(wideRuns(chars, "wide")), { breakAtSentences: false }, HEAVY ? 40_000 : 20_000],
+  ["a speech of English that ends in one wide character", (chars) => speechOf(wideRuns(chars, "tail")), {}, HEAVY ? 300_000 : 120_000],
 ];
 
 for (const [name, make, options, size] of WIDE_CASES) {
   test(`${name} paginates whole, and twice the length takes about twice the time`, () => {
     const script = make(size);
     const pagination = paginate(script, options);
-    assert.ok(pagination.pages.length > 12, `pages: ${pagination.pages.length}`);
+    assert.ok(pagination.pages.length > (HEAVY ? 12 : 4), `pages: ${pagination.pages.length}`);
     intact(script, pagination, options);
     // The old code took eight times as long for twice the length, and minutes at the smaller of these sizes.
-    time(make(size / 4), options);
+    paginate(make(size / 4), options);
     const [small, large] = timeBoth(make(size), make(2 * size), options);
     assert.ok(large < 3 * small + 50, `${size} characters: ${small.toFixed(0)} ms; ${2 * size}: ${large.toFixed(0)} ms`);
   });

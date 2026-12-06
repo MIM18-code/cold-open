@@ -11,12 +11,12 @@ export interface FormattedTake {
 
 export async function formatTake(
   formatter: Formatter, transcript: string, context: Record<string, unknown>,
-  { cast = [], introduced = [], signal }: { cast?: string[]; introduced?: string[]; signal?: AbortSignal } = {},
+  { cast = [], introduced = [], signal, mergeUnresolved = true }: { cast?: string[]; introduced?: string[]; signal?: AbortSignal; mergeUnresolved?: boolean } = {},
 ): Promise<FormattedTake> {
   signal?.throwIfAborted();
   let proposal = await formatter.format(transcript, context, signal);
   signal?.throwIfAborted();
-  proposal = normalizeProposal(proposal, transcript);
+  proposal = normalizeProposal(proposal, transcript, { mergeUnresolved });
   proposal = capitalizeIntroductions(proposal, cast, introduced);
   return { proposal, diagnostics: audit(proposal, transcript) };
 }

@@ -106,6 +106,7 @@ function proseCorpus(seed: number, count: number, words: readonly string[] = WOR
 }
 
 const WIDTHS = Array.from({ length: 61 }, (_, i) => i + 1);
+const HEAVY = process.env.SCREENPLAY_HEAVY_TESTS === "1";
 
 test("wrapLines gives the old loop's ranges for generated strings at widths 1 to 61", () => {
   const next = random(31);
@@ -115,24 +116,27 @@ test("wrapLines gives the old loop's ranges for generated strings at widths 1 to
     if (JSON.stringify(got) !== JSON.stringify(want)) assert.deepEqual(got, want, `${JSON.stringify(text)} first ${first} width ${width}`);
     checked++;
   };
-  // Every width, with the first line the same, wider and narrower, on a few hundred strings.
-  for (const text of [...proseCorpus(32, 300), ...corpus(33, 300, 0)]) {
+  // Every width, with the first line the same, wider and narrower.
+  const allWidthCount = HEAVY ? 300 : 40;
+  for (const text of [...proseCorpus(32, allWidthCount), ...corpus(33, allWidthCount, 0)]) {
     for (const width of WIDTHS) {
       check(text, width, width);
       check(text, WIDTHS[Math.floor(next() * 61)]!, width);
     }
   }
   // Three pairs of widths on many more strings, and on every prefix of some of them.
-  for (const text of [...proseCorpus(34, 20_000), ...corpus(35, 20_000, 150)]) {
+  const broadCount = HEAVY ? 20_000 : 2000;
+  for (const text of [...proseCorpus(34, broadCount), ...corpus(35, broadCount, HEAVY ? 150 : 25)]) {
     for (let k = 0; k < 3; k++) check(text, WIDTHS[Math.floor(next() * 61)]!, WIDTHS[Math.floor(next() * 61)]!);
   }
-  assert.ok(checked > 200_000, `checked ${checked}`);
+  assert.ok(checked > (HEAVY ? 200_000 : 20_000), `checked ${checked}`);
   assert.deepEqual(wrap("one two three", 7), oldWrapLines("one two three", 7, 7));
 });
 
 test("wrapLines reads a zero, negative, fractional, infinite or NaN width the way the old loop did", () => {
   const odd = [0, -1, -0.5, 0.5, 1.5, 34.9, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN];
-  for (const text of [...proseCorpus(36, 200), ...corpus(37, 200, 0)]) {
+  const count = HEAVY ? 200 : 30;
+  for (const text of [...proseCorpus(36, count), ...corpus(37, count, 0)]) {
     for (const first of odd) {
       for (const width of [...odd, 10]) {
         assert.deepEqual(wrapLines(text, first, width), oldWrapLines(text, first, width), `${JSON.stringify(text)} first ${first} width ${width}`);
@@ -144,7 +148,8 @@ test("wrapLines reads a zero, negative, fractional, infinite or NaN width the wa
 test("asked for some lines, the wrapper gives the first of all the lines and says whether there are that many", () => {
   const next = random(38);
   let checked = 0;
-  for (const text of [...proseCorpus(39, 8000), ...corpus(40, 8000, 50)]) {
+  const count = HEAVY ? 8000 : 800;
+  for (const text of [...proseCorpus(39, count), ...corpus(40, count, HEAVY ? 50 : 10)]) {
     const first = WIDTHS[Math.floor(next() * 61)]!, width = WIDTHS[Math.floor(next() * 61)]!;
     const all = oldWrapLines(text, first, width);
     const label = `${JSON.stringify(text)} first ${first} width ${width}`;
@@ -177,13 +182,14 @@ test("asked for some lines, the wrapper gives the first of all the lines and say
     assert.equal(odd.more(0.5), true, label);
     assert.deepEqual(odd.lines, all.slice(0, odd.lines.length), label);
   }
-  assert.ok(checked > 50_000, `checked ${checked}`);
+  assert.ok(checked > (HEAVY ? 50_000 : 5000), `checked ${checked}`);
 });
 
 test("an offset is added to every range, and text the caller has searched for a wide character wraps the same without the search", () => {
   const next = random(41);
   let narrow = 0, wide = 0;
-  for (const text of [...proseCorpus(42, 10_000), ...corpus(43, 10_000, 0)]) {
+  const count = HEAVY ? 10_000 : 1000;
+  for (const text of [...proseCorpus(42, count), ...corpus(43, count, 0)]) {
     const first = WIDTHS[Math.floor(next() * 61)]!, width = WIDTHS[Math.floor(next() * 61)]!, offset = Math.floor(next() * 5000);
     const want = oldWrapLines(text, first, width).map(([from, to]) => [from + offset, to + offset]);
     const shifted = wrapping(text, first, width, offset);
@@ -195,7 +201,7 @@ test("an offset is added to every range, and text the caller has searched for a 
     if (WIDE.test(text)) wide++;
     else narrow++;
   }
-  assert.ok(narrow > 5000 && wide > 5000, `narrow ${narrow}, wide ${wide}`);
+  assert.ok(narrow > (HEAVY ? 5000 : 500) && wide > (HEAVY ? 5000 : 500), `narrow ${narrow}, wide ${wide}`);
 });
 
 test("the wrapper's wide characters are main's, at every range's edges and for every code unit", () => {
@@ -225,7 +231,8 @@ test("without wide characters a line holds at most its width and one more, and o
   const next = random(44);
   const narrowWords = WORDS.filter((word) => !OLD_WIDE.test(word));
   let checked = 0;
-  for (const text of [...proseCorpus(45, 30_000, narrowWords), ...corpus(46, 30_000, 100)]) {
+  const narrowCount = HEAVY ? 30_000 : 3000;
+  for (const text of [...proseCorpus(45, narrowCount, narrowWords), ...corpus(46, narrowCount, HEAVY ? 100 : 20)]) {
     if (OLD_WIDE.test(text)) continue;
     const first = WIDTHS[Math.floor(next() * 61)]!, width = WIDTHS[Math.floor(next() * 61)]!;
     const lines = wrapLines(text, first, width);
@@ -242,5 +249,5 @@ test("without wide characters a line holds at most its width and one more, and o
     assert.ok(lines.length >= solid / (Math.max(first, width) + 1), `${label}: ${lines.length} lines for ${solid} characters`);
     checked++;
   }
-  assert.ok(checked > 30_000, `checked ${checked}`);
+  assert.ok(checked > (HEAVY ? 30_000 : 3000), `checked ${checked}`);
 });

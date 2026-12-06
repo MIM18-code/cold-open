@@ -45,6 +45,7 @@ export function register(ctx: ServiceContext): void {
   const account = new ChatgptOAuth({
     store: new ChatgptStore(join(ctx.paths.userData, "chatgpt.enc"), process.env.SCREENPLAY_E2E && !app.isPackaged ? testCipher : keychainCipher),
     fetch: fetchFn, openBrowser: (url) => shell.openExternal(url),
+    onStatusChange: () => ctx.broadcast(AI_CHANNELS.statusChanged),
   });
   const runner = new AiRunner({ setting: (key) => ctx.settings.get(key) as never, keys, fetch: fetchFn,
     chatgpt: new ChatgptDirect(account, fetchFn),
@@ -104,14 +105,16 @@ export function register(ctx: ServiceContext): void {
       || (options.newProfile !== undefined && typeof options.newProfile !== "boolean")
       || (options.consent !== undefined && typeof options.consent !== "boolean"))) throw new Error("Invalid ChatGPT sign-in options.");
     void account.signIn({ profileId: options?.profileId as string | undefined,
-      newProfile: options?.newProfile === true, consent: options?.consent === true }).catch(() => undefined);
+      newProfile: options?.newProfile === true, consent: options?.consent === true })
+      .catch(() => undefined)
+      .finally(() => ctx.broadcast(AI_CHANNELS.statusChanged));
     return account.status();
   });
-  ctx.handle(AI_CHANNELS.chatgptLogout, async () => { await account.signOut(); return account.status(); });
+  ctx.handle(AI_CHANNELS.chatgptLogout, async () => { await account.signOut(); ctx.broadcast(AI_CHANNELS.statusChanged); return account.status(); });
   ctx.handle(AI_CHANNELS.chatgptCancelLogin, () => { account.cancelSignIn(); return account.status(); });
   ctx.handle(AI_CHANNELS.chatgptSelect, async (_event, id: unknown) => {
     if (typeof id !== "string") throw new Error("Choose a ChatGPT connection.");
-    await account.select(id); return account.status();
+    await account.select(id); ctx.broadcast(AI_CHANNELS.statusChanged); return account.status();
   });
-  ctx.handle(AI_CHANNELS.chatgptResume, async () => { await account.resume(); return account.status(); });
+  ctx.handle(AI_CHANNELS.chatgptResume, async () => { await account.resume(); ctx.broadcast(AI_CHANNELS.statusChanged); return account.status(); });
 }

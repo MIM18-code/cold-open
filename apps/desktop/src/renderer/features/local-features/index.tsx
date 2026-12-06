@@ -18,7 +18,7 @@ function LocalFeatures(){
     const errors=results.filter((x):x is PromiseRejectedResult=>x.status==="rejected");if(errors.length)setError(errors.map((x)=>errorMessage(x.reason)).join(" · "));
   };
   useEffect(()=>{void refresh();},[]);
-  return <div className="local-features"><p>Writing, saving and ordinary exports work without an AI account. These optional tools run locally unless you explicitly choose a cloud provider for analysis.</p>
+  return <div className="local-features"><p>Writing, saving and ordinary exports work without an AI account. These optional tools run locally unless you choose a cloud provider in Settings &gt; AI.</p>
     <h3>Table-read voices</h3><VoicePacks/>
     <h3>Draft formatting and dictation</h3><p>Format Draft and dictation use your selected AI model when one is set up, otherwise the local formatting model. Choose Only a model on this Mac under Dictation to keep formatting local. Microphone access is needed only for recording, not for formatting pasted text.</p>
     <button className="button" onClick={()=>app.openModal("workspace.settings",{section:"modelManager"})}>Download / manage formatting model</button><button className="button" onClick={()=>app.openModal("workspace.settings",{section:"dictation"})}>Configure formatter and microphone</button>

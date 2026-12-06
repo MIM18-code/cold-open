@@ -64,6 +64,18 @@ export function captureDraftTarget(session: DocumentSession, selection: Selectio
     warnings: styled ? ["Formatting replaces the selected text's inline styling. Surrounding text and its styling stay unchanged."] : [] };
 }
 
+export function sameDraftTarget(a: DraftTarget, b: DraftTarget): boolean {
+  return a.sessionId === b.sessionId
+    && a.from.paragraphId === b.from.paragraphId
+    && a.from.offset === b.from.offset
+    && a.to.paragraphId === b.to.paragraphId
+    && a.to.offset === b.to.offset
+    && a.text === b.text
+    && a.fingerprint === b.fingerprint
+    && a.paragraphIds.length === b.paragraphIds.length
+    && a.paragraphIds.every((id, i) => id === b.paragraphIds[i]);
+}
+
 export function targetIsCurrent(session: DocumentSession, target: DraftTarget): boolean {
   if (session.id !== target.sessionId || session.readOnly) return false;
   if (pageLocks(session.doc)?.length || sceneNumbersLocked(session.doc)) return false;

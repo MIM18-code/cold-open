@@ -115,6 +115,7 @@ export class DictationRuntime {
     try {
       // Only the local model needs loading; a take formatted by the writer's AI provider never waits on it.
       const formatter = await chooseFormatter(config, this.options.ai?.());
+      result.formattedBy = formatter.formattedBy;
       if (formatter.formattedBy.where === "local") await new LocalFormatter(config.formatter).warm();
     } catch (error) {
       result.modelWarning = explainError(error, config);
