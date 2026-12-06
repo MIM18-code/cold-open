@@ -9,6 +9,7 @@ import { AI_SETTINGS, type AiEvent, type AiRequest } from "../src/shared/channel
 import type { Handler, ServiceContext } from "../src/main/context.ts";
 import { summarizeBacklot } from "../src/main/ai/backlot.ts";
 import { type Cipher, KeyStore } from "../src/main/ai/keys.ts";
+import type { DirectProvider } from "../src/main/ai/chatgpt-direct.ts";
 import type { AiError } from "../src/main/ai/providers.ts";
 import { AiRunner } from "../src/main/ai/runner.ts";
 import { register as registerSettings } from "../src/main/services/settings.ts";
@@ -652,4 +653,83 @@ test("a saved key entry that is empty, or opens to an empty key, is an unlock er
     await assert.rejects(keys.get("anthropic"), /Could not unlock the saved API key/, name);
     assert.equal(keys.locked("anthropic"), true, name);
   }
+});
+
+function directChatgpt(catalog: readonly string[]) {
+  const sent: { model: string; tier: string }[] = [];
+  const chatgpt: DirectProvider = {
+    status: async () => ({ available: true, signedIn: true, planUsageGranted: true, pending: false }),
+    models: async () => catalog.map((id) => ({ id, label: id })),
+    stream: async (chat) => { sent.push({ model: chat.model, tier: chat.tier }); return "ok"; },
+  };
+  return { chatgpt, sent };
+}
+
+test("ChatGPT Automatic picks newest Luna for fast tier, top model for smart tier, and falls back when no Luna is listed", async () => {
+  const keys = new KeyStore(join(folder(), "keys.json"), cipher);
+  const full = directChatgpt(["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.6-luna"]);
+  const settings: Record<string, unknown> = { [AI_SETTINGS.provider]: "chatgpt" };
+  let fetchCalls = 0;
+  const runner = new AiRunner({
+    setting: (key) => settings[key] as never,
+    keys,
+    fetch: async () => { fetchCalls++; return new Response("{}"); },
+    chatgpt: full.chatgpt,
+  });
+
+  // status() for a cloud provider does not ping Ollama.
+  const status = await runner.status();
+  assert.equal(status.providers.find((p) => p.provider === "chatgpt")?.ready, true);
+  assert.equal(fetchCalls, 0);
+
+  // models() reports the automatic fast and smart picks from the live catalog.
+  const listed = await runner.models("chatgpt");
+  assert.deepEqual(listed.automatic, { fast: "gpt-6-luna", smart: "gpt-6.2-sol" });
+
+  // Automatic fast picks newest Luna; automatic smart keeps the top model.
+  const fastSink = collect();
+  const fastStarted = await runner.start("w", request({ id: "fast-auto", tier: "fast" }), fastSink.emit);
+  const fastEnd = await fastSink.finished;
+  assert.equal(fastStarted.model, "gpt-6-luna");
+  assert.equal(fastEnd.type, "done");
+  assert.equal((fastEnd as { model?: string }).model, "gpt-6-luna");
+
+  const smartSink = collect();
+  const smartStarted = await runner.start("w", request({ id: "smart-auto", tier: "smart" }), smartSink.emit);
+  await smartSink.finished;
+  assert.equal(smartStarted.model, "gpt-6.2-sol");
+  assert.deepEqual(full.sent, [{ model: "gpt-6-luna", tier: "fast" }, { model: "gpt-6.2-sol", tier: "smart" }]);
+
+  // Explicit user choice in Settings > AI wins for both tiers.
+  settings[AI_SETTINGS.model("chatgpt")] = "gpt-6.1-terra";
+  const chosenFast = collect();
+  assert.equal((await runner.start("w", request({ id: "chosen-fast", tier: "fast" }), chosenFast.emit)).model, "gpt-6.1-terra");
+  await chosenFast.finished;
+  const chosenSmart = collect();
+  assert.equal((await runner.start("w", request({ id: "chosen-smart", tier: "smart" }), chosenSmart.emit)).model, "gpt-6.1-terra");
+  await chosenSmart.finished;
+
+  // Version comparison picks newer Luna regardless of catalog order, and never invents an unlisted Luna.
+  const reversed = new AiRunner({
+    setting: (key) => ({ [AI_SETTINGS.provider]: "chatgpt" } as Record<string, unknown>)[key] as never,
+    keys, fetch: async () => new Response("{}"),
+    chatgpt: directChatgpt(["gpt-6.2-sol", "gpt-5.6-luna", "gpt-6-luna"]).chatgpt,
+  });
+  assert.equal(await reversed.model("chatgpt", "fast", new AbortController().signal), "gpt-6-luna");
+
+  const olderOnly = new AiRunner({
+    setting: (key) => ({ [AI_SETTINGS.provider]: "chatgpt" } as Record<string, unknown>)[key] as never,
+    keys, fetch: async () => new Response("{}"),
+    chatgpt: directChatgpt(["gpt-6.2-sol", "gpt-5.6-luna"]).chatgpt,
+  });
+  assert.equal(await olderOnly.model("chatgpt", "fast", new AbortController().signal), "gpt-5.6-luna");
+
+  // Falls back to models[0] when no Luna model is in the catalog.
+  const noLuna = directChatgpt(["gpt-6.2-sol", "gpt-6.1-terra"]);
+  const fallbackRunner = new AiRunner({
+    setting: (key) => ({ [AI_SETTINGS.provider]: "chatgpt" } as Record<string, unknown>)[key] as never,
+    keys, fetch: async () => new Response("{}"), chatgpt: noLuna.chatgpt,
+  });
+  assert.equal(await fallbackRunner.model("chatgpt", "fast", new AbortController().signal), "gpt-6.2-sol");
+  assert.deepEqual((await fallbackRunner.models("chatgpt")).automatic, { fast: "gpt-6.2-sol", smart: "gpt-6.2-sol" });
 });

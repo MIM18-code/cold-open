@@ -6,6 +6,9 @@ import { afterEach, beforeEach, test } from "node:test";
 
 import { AI_SETTINGS, PROVIDERS, type AiErrorCode, type AiEvent, type AiRequest, type AiStatus, type ProviderId } from "../src/shared/channels/ai.ts";
 import { autoApplySafe, EMPTY_CONTEXT, formattedByText, SETTING_KEYS } from "../src/shared/channels/dictation.ts";
+import type { DirectProvider } from "../src/main/ai/chatgpt-direct.ts";
+import type { KeyStore } from "../src/main/ai/keys.ts";
+import { AiRunner } from "../src/main/ai/runner.ts";
 import { AiFormatter, chooseFormatter, FORMAT_OWNER, type FormatRunner } from "../src/main/dictation/ai-formatter.ts";
 import { readConfig } from "../src/main/dictation/config.ts";
 import { DictationPipeline } from "../src/main/dictation/pipeline.ts";
@@ -259,5 +262,30 @@ test("switching to only this Mac during a take stops the cloud send, before the 
   const second = await take(during, late);
   assert.equal(second.error, message);
   assert.equal(late.starts.length, 1);
+  assert.equal(localCalls, 0);
+});
+
+test("ChatGPT Automatic formats dictation on the newest Luna fast model without pinging Ollama", async () => {
+  const sentModels: string[] = [];
+  let ollamaPings = 0;
+  const chatgpt: DirectProvider = {
+    status: async () => ({ available: true, signedIn: true, planUsageGranted: true, pending: false }),
+    models: async () => ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.6-luna"].map((id) => ({ id, label: id })),
+    stream: async (chat) => {
+      sentModels.push(chat.model);
+      return JSON.stringify(proposal);
+    },
+  };
+  const runner = new AiRunner({
+    setting: (key) => (key === AI_SETTINGS.provider ? "chatgpt" : undefined) as never,
+    keys: { encryption: true, has: () => false, locked: () => false } as unknown as KeyStore,
+    fetch: async () => { ollamaPings++; return new Response("{}"); },
+    chatgpt,
+  });
+  const take = await pipelineWith(runner).processText({ takeId: 23, text: SPOKEN, context: EMPTY_CONTEXT, extractCommands: false }, readConfig({}, lookup));
+  assert.equal(take.error, undefined);
+  assert.deepEqual(sentModels, ["gpt-6-luna"]);
+  assert.deepEqual(take.formattedBy, { where: "cloud", provider: "chatgpt", name: "ChatGPT", model: "gpt-6-luna" });
+  assert.equal(ollamaPings, 0);
   assert.equal(localCalls, 0);
 });

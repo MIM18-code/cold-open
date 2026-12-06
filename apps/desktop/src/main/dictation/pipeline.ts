@@ -1,7 +1,10 @@
 // One take, start to finish: WAV bytes to a temp file, the speech helper, then the formatter (local, or the writer's AI provider) and
 // the checks in @screenplay/dictation. Spoken edit commands are pulled out first. The pipeline takes its
 // speech engine and formatter as arguments so tests can run it without the helper or a model server.
-import { type Formatter, MAX_TRANSCRIPT, type SpeechEngine, type Transcript, cueKey, formatTake, omittedStoryWords, shortcutErrors, unspokenCues } from "@screenplay/dictation";
+import {
+  type Diagnostic, type Element, type Formatter, MAX_TRANSCRIPT, type Proposal, type SpeechEngine, type Transcript,
+  cueKey, formatTake, normalizedSpokenHeading, omittedStoryWords, shortcutErrors, unspokenCues,
+} from "@screenplay/dictation";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -140,7 +143,7 @@ export class DictationPipeline {
           throw new Error(`A take can hold ${MAX_TRANSCRIPT.toLocaleString("en-US")} characters; this one has ${rest.length.toLocaleString("en-US")}. Split it into smaller takes.`);
         }
         formatter = await this.deps.formatter(config);
-        const { proposal, diagnostics } = await formatTake(formatter, rest, modelContext(request.context),
+        const { proposal, diagnostics: rawDiagnostics } = await formatTake(formatter, rest, modelContext(request.context),
           { cast: request.context.characters, introduced: request.context.introduced, signal, mergeUnresolved: false });
         // A character cue with no speaker name ("", "?", "(V.O.)") becomes a visible UNKNOWN stand-in so it formats
         // with its unknown_speaker CHECK note instead of holding the take. A cue with no dialogue still holds via empty_speech.
@@ -150,6 +153,7 @@ export class DictationPipeline {
             element.text = ext ? `UNKNOWN ${ext}` : "UNKNOWN";
           }
         }
+        const diagnostics = inferMissingHeadingTimes(proposal, rawDiagnostics, request.context.currentHeading, rest);
         result.autoApplyErrors = [...new Set(shortcutErrors(proposal, rest, { notesBlock: false }).map(plainDiagnostic))];
         // The omitted-words note alone does not stop an automatic apply (autoApplySafe), because cue words raise it.
         // When anything other than a cue went missing with them, that does: pronouns and "and" included, which the
@@ -178,6 +182,112 @@ export class DictationPipeline {
     progress("done");
     return result;
   }
+}
+
+const HEADING_TIME_RE = /\s+-\s+(DAY|NIGHT|MORNING|EVENING|AFTERNOON|DAWN|DUSK|LATER|CONTINUOUS)\s*$/i;
+const TIME_CUES: readonly [RegExp, string][] = [
+  [/\b(?:night|midnight|darkness|moonlight|stars|bedtime|asleep)\b/i, "NIGHT"],
+  [/\b(?:dawn|sunrise)\b/i, "DAWN"],
+  [/\b(?:morning|breakfast)\b/i, "MORNING"],
+  [/\b(?:dusk|sunset)\b/i, "DUSK"],
+  [/\b(?:evening|dinner)\b/i, "EVENING"],
+  [/\bafternoon\b/i, "AFTERNOON"],
+];
+const MISSING_TIME_MENTION = /\btime\s+of\s+day\b/i;
+const MISSING_TIME_ABSENT = /\b(?:no|not|missing|omits?|omitted|omitting|absent|unspecified|without|lacks?|lacking|never|doesn't|didn't|wasn't|unclear)\b/i;
+const MISSING_TIME_OTHER_CONCERN = /\b(?:and|but|also|however|location|place|setting|interior|exterior|speaker|character|dialogue|action|pronoun|contradict|correction|filler|order)\b/i;
+
+function extractHeadingTime(heading: string): string | null {
+  const match = HEADING_TIME_RE.exec(heading.trim());
+  return match ? match[1]!.toUpperCase() : null;
+}
+
+function inferTimeFromText(text: string): string {
+  for (const [pattern, time] of TIME_CUES) {
+    if (pattern.test(text)) return time;
+  }
+  return "DAY";
+}
+
+function isMissingTimeRemark(message: string): boolean {
+  const trimmed = message.trim().replaceAll("’", "'").replace(/[.!?]+$/u, "");
+  if (!trimmed || /[;!?]|(?<!\b(?:INT|EXT))\.\s/i.test(trimmed)) return false;
+  return MISSING_TIME_MENTION.test(trimmed) && MISSING_TIME_ABSENT.test(trimmed) && !MISSING_TIME_OTHER_CONCERN.test(trimmed);
+}
+
+function sceneTextForHeading(elements: Element[], headingIndex: number, transcript: string): string {
+  const headingCount = elements.filter((e) => e.type === "scene_heading").length;
+  if (headingCount <= 1) return transcript;
+  const start = elements.slice(0, headingIndex).some((e) => e.type === "scene_heading") ? headingIndex : 0;
+  let end = elements.length;
+  for (let j = headingIndex + 1; j < elements.length; j++) {
+    if (elements[j]!.type === "scene_heading") {
+      end = j;
+      break;
+    }
+  }
+  return elements.slice(start, end).map((e) => e.source_quote).join(" ");
+}
+
+/**
+ * Fill in missing scene heading times of day from the active scene heading, earlier headings in the take,
+ * clear time cues in the scene text, or DAY by default. Strips diagnostics and warnings that only flagged
+ * the resolved missing time of day.
+ */
+function inferMissingHeadingTimes(
+  proposal: Proposal, diagnostics: Diagnostic[], currentHeading: string, transcript: string,
+): Diagnostic[] {
+  let lastTime = extractHeadingTime(currentHeading);
+  const inferredIndices = new Set<number>();
+  proposal.elements.forEach((element, index) => {
+    if (element.type !== "scene_heading") return;
+    const spoken = normalizedSpokenHeading(element.source_quote);
+    const spokenTime = spoken ? extractHeadingTime(spoken) : null;
+    if (spoken && spokenTime) {
+      if (!extractHeadingTime(element.text)) element.text = spoken;
+      lastTime = spokenTime;
+      return;
+    }
+    if (spoken && !spoken.includes(" - ")) {
+      const inferred = lastTime ?? inferTimeFromText(sceneTextForHeading(proposal.elements, index, transcript));
+      const existing = extractHeadingTime(element.text);
+      const base = (existing ? element.text.trim().replace(HEADING_TIME_RE, "") : element.text.trim()).replace(/[\s,;:-]+$/u, "");
+      if (base && !base.includes(" - ")) {
+        element.text = `${base} - ${inferred}`;
+        lastTime = inferred;
+        inferredIndices.add(index);
+        if (element.uncertainty && isMissingTimeRemark(element.uncertainty)) {
+          element.uncertainty = "";
+        }
+        return;
+      }
+    }
+    const explicit = extractHeadingTime(element.text);
+    if (explicit) {
+      lastTime = explicit;
+      return;
+    }
+    const base = element.text.trim().replace(/[\s,;:-]+$/u, "");
+    if (!base || base.includes(" - ")) return;
+    const inferred = lastTime ?? inferTimeFromText(sceneTextForHeading(proposal.elements, index, transcript));
+    element.text = `${base} - ${inferred}`;
+    lastTime = inferred;
+    inferredIndices.add(index);
+    if (element.uncertainty && isMissingTimeRemark(element.uncertainty)) {
+      element.uncertainty = "";
+    }
+  });
+  if (!inferredIndices.size) return diagnostics;
+  proposal.warnings = proposal.warnings.filter((w) => !isMissingTimeRemark(w));
+  return diagnostics.filter((d) => {
+    if (d.code === "uncertain" && d.element_index !== null && inferredIndices.has(d.element_index) && isMissingTimeRemark(d.message)) {
+      return false;
+    }
+    if (d.code === "model_warning" && isMissingTimeRemark(d.message)) {
+      return false;
+    }
+    return true;
+  });
 }
 
 /** The source checks speak to the model in its own field names; a writer sees what they mean, wherever they show. */

@@ -12,7 +12,7 @@ import type { LocalAiSetup } from "../../shared/channels/ai.ts";
 import type { DirectProvider } from "./chatgpt-direct.ts";
 import { isKeyedProvider, KeyUnlockError, type KeyStore } from "./keys.ts";
 import {
-  AiError, DEFAULT_MODELS, type FetchLike, type HttpProvider, listModels, newestModel, pickOllamaModel, streamChat, toolChat,
+  AiError, DEFAULT_MODELS, MODEL_LINES, type FetchLike, type HttpProvider, listModels, newestModel, pickOllamaModel, streamChat, toolChat,
 } from "./providers.ts";
 import { validateMessages, validateTools } from "./tool-calls.ts";
 
@@ -74,6 +74,27 @@ function refusedRequest(error: unknown): boolean {
   // A 5xx that says "overloaded" is classified as a limit, but it is the model's trouble, not the account's.
   if (error.status >= 500) return true;
   return error.code !== "unauthorized" && error.code !== "rate-limited" && error.status !== 408;
+}
+
+/** Picks the ChatGPT model for a tier from the account's live catalog: newest fast Luna model for "fast", else the top model. */
+function pickChatgptModel(tier: AiTier, ids: readonly string[]): string | undefined {
+  if (tier !== "fast") return ids[0];
+  const line = MODEL_LINES.openai.fast;
+  let best: string | undefined;
+  let bestMajor = -1;
+  let bestMinor = -1;
+  for (const id of ids) {
+    const match = id.match(line);
+    if (!match) continue;
+    const major = Number(match[1]);
+    const minor = Number(match[2] ?? 0);
+    if (major > bestMajor || (major === bestMajor && minor > bestMinor)) {
+      best = id;
+      bestMajor = major;
+      bestMinor = minor;
+    }
+  }
+  return best ?? ids[0];
 }
 
 export class AiRunner {
@@ -165,7 +186,7 @@ export class AiRunner {
     if (provider === "chatgpt") {
       const models = await this.direct().models(signal);
       if (chosen && !models.some((model) => model.id === chosen)) throw new AiError("not-configured", "The chosen ChatGPT model is no longer available. Choose a model in Settings > AI.");
-      const model = chosen ?? models[0]?.id;
+      const model = chosen ?? pickChatgptModel(tier, models.map((m) => m.id));
       if (!model) throw new AiError("not-configured", "This ChatGPT account has no available models.");
       return model;
     }
@@ -321,13 +342,14 @@ export class AiRunner {
 
   private probe: { key: string; at: number; value?: LocalAiSetup; pending?: Promise<LocalAiSetup> } | undefined;
   /** The local model's readiness, checked at most every 5 s per endpoint and model, and once at a time. With `cached`,
-   * returns the last answer (or undefined) without waiting and refreshes in the background. */
+   * returns the last answer (or undefined) without probing Ollama. */
   localReadiness(): Promise<LocalAiSetup>;
   localReadiness(cached: true): LocalAiSetup | undefined;
   /** `fresh` is the setup sheet's check: it always probes, so a retry after setup reads what the sheet just saw. */
   localReadiness(cached: "fresh"): Promise<LocalAiSetup>;
   localReadiness(cached: boolean | "fresh" = false): Promise<LocalAiSetup> | LocalAiSetup | undefined {
     const selected = this.chosenModel("ollama"), key = `${this.endpoint()}\0${selected ?? ""}`;
+    if (cached === true) return this.probe?.key === key ? this.probe.value : undefined;
     if (this.probe?.key !== key) this.probe = { key, at: 0 };
     const probe = this.probe;
     if (!probe.pending && (cached === "fresh" || Date.now() - probe.at > 5000)) {
@@ -335,7 +357,6 @@ export class AiRunner {
         .then((value) => (probe.value = value, probe.at = Date.now(), value)).finally(() => { probe.pending = undefined; });
       probe.pending.catch(() => undefined);
     }
-    if (cached === true) return probe.value;
     return probe.pending ?? Promise.resolve(probe.value!);
   }
 
@@ -362,7 +383,10 @@ export class AiRunner {
     try {
       if (provider === "chatgpt") {
         const entries = await this.direct().models(controller.signal);
-        return { models: entries.map((model) => model.id), entries };
+        const ids = entries.map((model) => model.id);
+        const fast = pickChatgptModel("fast", ids);
+        const smart = pickChatgptModel("smart", ids);
+        return { models: ids, entries, ...(fast && smart ? { automatic: { fast, smart } } : {}) };
       }
       const apiKey = await this.keyFor(provider);
       const listed = await listModels(provider, { ollamaEndpoint: this.endpoint(), ...(apiKey ? { apiKey } : {}) }, this.deps.fetch, controller.signal);

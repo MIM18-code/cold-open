@@ -52,7 +52,12 @@ const feature: Feature = {
     { id: "tableRead.restore", title: "Attach table-read data", width: 620, component: RestoreReviewLoader },
   ],
   commands: [
-    { id: "tableRead.open", label: "Table Read…", menu: "Tools", group: "listen", accelerator: "CmdOrCtrl+Shift+L", run: () => { app.setFocusMode(false); app.setView("script"); app.togglePanel("tableRead", true); } },
+    { id: "tableRead.open", label: "Table Read…", menu: "Tools", group: "listen", accelerator: "CmdOrCtrl+Shift+L", run: () => {
+      if (app.ui.rightPanel === "tableRead" && !app.ui.focusMode) { app.togglePanel("tableRead"); return; }
+      app.setFocusMode(false);
+      app.setView("script");
+      app.togglePanel("tableRead", true);
+    } },
     { id: "tableRead.stop", label: "Stop Table Read", menu: "Tools", group: "listen", run: () => getReader().stop() },
     { id: "tableRead.toggle", label: "Pause / Resume Table Read", menu: "Tools", group: "listen", accelerator: "CmdOrCtrl+Shift+Space", enabled: () => getReader().active, run: () => { const p = getReader(); p.state === "paused" ? p.resume() : p.pause(); } },
   ],

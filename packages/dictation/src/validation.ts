@@ -704,8 +704,11 @@ export function droppedSpeech(proposal: Proposal, transcript: string, { skipUnre
   return missing;
 }
 
-/** A pronoun used as a speech tag: "she says", "He said". */
-const PRONOUN_TAG = new RegExp(String.raw`(?<![\p{L}\p{N}'])(` + [...PRONOUN_CUES].join("|") + String.raw`)\s+(?:says|said)(?![\p{L}\p{N}'])`, "giu");
+/** A pronoun used as a speech tag: "she says", "He said", "They say". */
+const PRONOUN_TAG = new RegExp(String.raw`(?<![\p{L}\p{N}'])(` + [...PRONOUN_CUES].join("|") + String.raw`)\s+(?:says|said|say)(?![\p{L}\p{N}'])`, "giu");
+const LEADING_CUE_AND = new RegExp(
+  String.raw`^\s*and\s+(?:(?:` + [...PRONOUN_CUES].join("|") + String.raw`)\s+)?(?:says|said|say)` + B_END, "iu",
+);
 
 /** Spoken words that formatting itself uses up: a heading's opener, the "says" of a cue, a format label, a hesitation. */
 const FORMAT_CUES = new Set(["says", "said", "say", "interior", "exterior", "int", "ext", "scene", "heading", "action", "dialogue",
@@ -717,17 +720,87 @@ const FORMAT_CUES = new Set(["says", "said", "say", "interior", "exterior", "int
  * Pronouns and "and" count as story words here: CONTROL_WORDS forgives them for a resolved cue, which would hide a
  * dropped "You and I."
  */
+function isNamedCueAttribution(element: Element): boolean {
+  if (element.type !== "character") return false;
+  const cue = cueKey(element.text);
+  return !!cue && !UNRESOLVED_CUES.has(cue) && !PRONOUN_CUES.has(cue)
+    && attributedSpeakers(element.source_quote).some((name) => cueMatchesAttribution(cue, castKey(name)));
+}
+
 export function omittedStoryWords(proposal: Proposal, transcript: string): string[] {
   const accounted = new Counter(words(proposal.elements.filter((e) => !isUnresolvedCue(e)).map((e) => e.text).join(" ")));
   accounted.update(words(proposal.omissions.filter(omissionIsCredited).map((o) => o.source_quote).join(" ")));
   // "She says" under a cue that names her: that pronoun became the cue, so it is not a lost word. A quote that
   // spells a name out with "says" has its speaker already, and a "she says" in it is part of the line.
+  let speakerQuotedNamed = false;
   for (const element of proposal.elements) {
-    if (element.type !== "character" || attributedSpeakers(element.source_quote).length) continue;
-    const tag = [...element.source_quote.matchAll(PRONOUN_TAG)].at(-1);
-    if (tag) accounted.update([tag[1]!.toLowerCase()]);
+    if (element.type === "character") {
+      speakerQuotedNamed = isNamedCueAttribution(element);
+      if (attributedSpeakers(element.source_quote).length) continue;
+      const tag = [...element.source_quote.matchAll(PRONOUN_TAG)].at(-1);
+      if (tag) accounted.update([tag[1]!.toLowerCase()]);
+      if (LEADING_CUE_AND.test(element.source_quote)) accounted.update(["and"]);
+      continue;
+    }
+    if (element.type === "dialogue") {
+      if (speakerQuotedNamed) continue;
+      // Only credit internal sentence-start speech tags that were actually stripped from the dialogue text.
+      const stripped = element.source_quote.replace(INTERNAL_SPEECH_TAG, "");
+      if (stripped !== element.source_quote) {
+        const diff = new Counter(words(element.source_quote)).minus(new Counter(words(element.text)));
+        const tagWords = new Counter([...element.source_quote.matchAll(INTERNAL_SPEECH_TAG)].flatMap((m) => words(m[0])));
+        for (const word of tagWords.keys()) {
+          const used = Math.min(tagWords.get(word), diff.get(word));
+          for (let k = 0; k < used; k++) accounted.update([word]);
+        }
+      }
+      continue;
+    }
+    if (element.type !== "parenthetical") speakerQuotedNamed = false;
   }
   return sorted(new Counter(words(transcript)).minus(accounted).keys().filter((word) => !FORMAT_CUES.has(word)));
+}
+
+const DICTATION_FILLERS = new Set(["um", "uh", "erm"]);
+const LEADING_FILLER = /^(?:(?:um|uh|erm)[\s,;:-]+)+/iu;
+const HEADING_PREFIX_COMMA = /^(interior|exterior|int\.?|ext\.?)[,;:-]+\s+/iu;
+const BARE_SPEECH_TAG = new RegExp(String.raw`^\s*(?:and\s+)?(?:says|said|say)` + B_END + String.raw`\s*[,:-]\s*`, "iu");
+const PRONOUN_SPEECH_TAG = new RegExp(String.raw`^\s*(?:and\s+)?(?:he|she|they|someone|somebody)\s+(?:says|said|say)` + B_END + String.raw`\s*[,:-]\s*`, "iu");
+const INTERNAL_SPEECH_TAG = new RegExp(
+  String.raw`(?<=[.!?]\s+)(?:and\s+)?(?:(?:he|she|they|someone|somebody)\s+)?(?:says|said|say)` + B_END + String.raw`\s*[,:-]\s*`,
+  "giu",
+);
+const INFERRED_HEADING_TIME = new RegExp(String.raw`^(.+) - ` + TIME_OF_DAY + "$", "u");
+
+/** Normalize a dictated heading, allowing leading dictation fillers or a comma after Interior/Exterior. */
+export function normalizedSpokenHeading(quote: string): string | null {
+  const direct = spokenHeading(quote);
+  if (direct) return direct;
+  const cleaned = strip(quote).replace(LEADING_FILLER, "").replace(HEADING_PREFIX_COMMA, "$1 ");
+  return spokenHeading(cleaned);
+}
+
+/** True when `written` equals `source` after dropping any subset of dictation fillers (`um`, `uh`, `erm`). */
+function matchesWithoutFillers(source: string[], written: string[]): boolean {
+  let j = 0;
+  for (const token of source) {
+    if (j < written.length && token === written[j]) j++;
+    else if (!DICTATION_FILLERS.has(token)) return false;
+  }
+  return j === written.length;
+}
+
+/**
+ * When a dictated heading omitted the time of day, return the spoken base heading if `element.text`
+ * only appended ` - <TIME_OF_DAY>`. Otherwise null.
+ */
+function inferredHeadingBase(element: Element): string | null {
+  if (element.type !== "scene_heading") return null;
+  const heading = normalizedSpokenHeading(element.source_quote);
+  if (!heading || heading.includes(" - ")) return null;
+  const match = INFERRED_HEADING_TIME.exec(strip(element.text).toUpperCase());
+  if (!match) return null;
+  return arraysEqual(controlTokens(match[1]!), controlTokens(heading)) ? heading : null;
 }
 
 /** Automatic delivery permits formatting controls, but not unsupported prose. */
@@ -744,12 +817,18 @@ export function shortcutErrors(proposal: Proposal, transcript: string, { notesBl
     .filter((d) => (d.severity === "error" || blocking.has(d.code)) && !(d.code === "unknown_speaker" && standIn(d.element_index)))
     .map((d) => d.message);
   let speaker: string[] = [];
+  let speakerQuotedNamed = false;
   for (const element of proposal.elements) {
     if (element.type === "character") {
       speaker = controlTokens(element.text);
+      speakerQuotedNamed = isNamedCueAttribution(element);
       continue;
     }
-    if (!["action", "dialogue", "parenthetical", "transition", "shot"].includes(element.type)) continue;
+    if (!["action", "dialogue", "parenthetical", "transition", "shot"].includes(element.type)) {
+      speaker = [];
+      speakerQuotedNamed = false;
+      continue;
+    }
     let sources = [element.source_quote];
     const trimmed = withoutCorrections(element.source_quote, proposal.omissions);
     if (trimmed !== element.source_quote) sources.push(trimmed);
@@ -770,21 +849,42 @@ export function shortcutErrors(proposal: Proposal, transcript: string, { notesBl
         const rest = quoted.slice(speaker.length);
         candidates.push(["says", "said", "say"].includes(rest[0]!) && rest.length ? rest.slice(1) : rest);
       }
+      if (!notesBlock && element.type === "dialogue" && !speakerQuotedNamed) {
+        const bases = [source];
+        for (const tag of [BARE_SPEECH_TAG, PRONOUN_SPEECH_TAG]) {
+          const stripped = source.replace(tag, "");
+          if (stripped !== source) {
+            candidates.push(controlTokens(stripped));
+            bases.push(stripped);
+          }
+        }
+        for (const base of bases) {
+          const stripped = base.replace(INTERNAL_SPEECH_TAG, "");
+          if (stripped !== base) candidates.push(controlTokens(stripped));
+        }
+      }
     }
     const written = controlTokens(element.text);
-    if (!candidates.some((candidate) => arraysEqual(candidate, written))) {
+    const matches = !notesBlock && element.type === "action"
+      ? (candidate: string[]) => arraysEqual(candidate, written) || matchesWithoutFillers(candidate, written)
+      : (candidate: string[]) => arraysEqual(candidate, written);
+    if (!candidates.some(matches)) {
       errors.push("The formatter changed words inside a screenplay paragraph.");
     }
   }
   for (const element of proposal.elements) {
     if (element.type !== "scene_heading") continue;
-    const heading = spokenHeading(element.source_quote);
+    const heading = notesBlock ? spokenHeading(element.source_quote) : normalizedSpokenHeading(element.source_quote);
+    if (!notesBlock && inferredHeadingBase(element)) continue;
     if (heading && !arraysEqual(controlTokens(element.text), controlTokens(heading))) {
       errors.push("The heading differs from its dictated location or time.");
     }
   }
   const original = new Counter(controlTokens(transcript));
-  const output = new Counter(controlTokens(proposal.elements.filter((e) => notesBlock || e.type !== "character").map((e) => e.text).join(" ")));
+  const output = new Counter(controlTokens(proposal.elements
+    .filter((e) => notesBlock || e.type !== "character")
+    .map((e) => (!notesBlock ? inferredHeadingBase(e) : null) ?? e.text)
+    .join(" ")));
   const added = output.keys().filter((key) => original.get(key) === 0);
   if (added.length) errors.push("The formatter added unsupported words: " + sorted(added).join(", "));
   const body = new Counter(controlTokens(proposal.elements.filter((e) => FIDELITY_TYPES.has(e.type)).map((e) => e.text).join(" ")));

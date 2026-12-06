@@ -248,7 +248,7 @@ test("formatter failures keep the transcript and explain the missing setup", asy
   } finally { await close(run.electronApp, run.page); }
 });
 
-test("dictation slips format with CHECK notes and count toast while filler remarks stay silent", async () => {
+test("dictation slips format cleanly without CHECK notes or toast and keep Undo intact", async () => {
   const run = await launch();
   try {
     await setup(run);
@@ -281,16 +281,13 @@ test("dictation slips format with CHECK notes and count toast while filler remar
     expect(await rows(run.page)).toEqual([
       ["action", "Earlier writing."],
       ["sceneHeading", "INT. MAYA'S BEDROOM"],
-      ["note", "CHECK: Time of day not specified."],
-      ["note", "CHECK: This line has no speaker. Put the character's name in the cue."],
       ["character", "UNKNOWN"],
       ["dialogue", "Get out."],
-      ["note", "CHECK: This line has no speaker. Put the character's name in the cue."],
       ["character", "UNKNOWN"],
       ["dialogue", "Right now."],
       ["action", ""],
     ]);
-    await expect(run.page.getByText("Formatted. 3 lines are marked CHECK in the script. Delete each note when you've dealt with it. Undo restores the original text.", { exact: true })).toBeVisible();
+    await expect(run.page.getByText(/marked CHECK/)).toHaveCount(0);
     await run.page.keyboard.press("Meta+z");
     expect(await rows(run.page)).toEqual([["action", "Earlier writing."], ["action", passage], ["action", ""]]);
   } finally { await close(run.electronApp, run.page); }

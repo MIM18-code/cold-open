@@ -291,7 +291,7 @@ test("Settings > Dictation prepares the engine and checks the model server", asy
   await page.evaluate(() => (window as any).__app.openModal("workspace.settings"));
   await page.locator(".workspace-settings nav").getByText("Dictation").click();
   await expect(page.getByLabel("Format with")).toHaveValue("selected");
-  await expect(page.getByText("With a cloud model selected in Settings > AI, the text you dictate is sent to that provider to be formatted.", { exact: false })).toBeVisible();
+  await expect(page.getByText('With "My selected AI model" chosen and a ready cloud provider in Settings > AI, the text you dictate is sent to that provider to be formatted.', { exact: false })).toBeVisible();
   await expect(page.getByText("Formatting uses qwen3.5:4b on this Mac.")).toBeVisible();
   const modelField = page.getByLabel("Model", { exact: true });
   await modelField.fill("qwen3.5:9b");

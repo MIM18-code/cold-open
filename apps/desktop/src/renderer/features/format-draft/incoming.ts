@@ -1,5 +1,5 @@
 import { isOmitted, pageLocks, plainText, sceneNumbersLocked } from "@screenplay/engine";
-import { autoApplyHold, checkNotice, DICTATION, withCheckNotes, type FormatTextRequest, type TakeResult } from "../../../shared/channels/dictation.ts";
+import { autoApplyHold, DICTATION, type FormatTextRequest, type TakeResult } from "../../../shared/channels/dictation.ts";
 import type { Selection } from "../../core/editor-bridge.ts";
 import { errorMessage } from "../../core/errors.ts";
 import type { DocumentSession } from "../../core/session.ts";
@@ -91,7 +91,7 @@ export class IncomingFormatter {
       const to = { paragraphId: ids[0]!, offset: normalized.length };
       const target = captureDraftTarget(session, { anchor: from, head: to }, null);
       // Let dictation apps finish confirming their clipboard insertion before the text changes shape.
-      this.queue.push({ session, target, continuationId: ids[1], readyAt: Date.now() + (this.deps.settleDelayMs ?? 750) });
+      this.queue.push({ session, target, continuationId: ids[1], readyAt: Date.now() + (this.deps.settleDelayMs ?? 250) });
       const wasIdle = this.pending === 0;
       this.setPending(this.pending + 1);
       if (wasIdle) void this.drain(this.generation);
@@ -130,9 +130,7 @@ export class IncomingFormatter {
           continue;
         }
         // The editor carries its current caret through this change. Formatting never steals focus.
-        const { elements, marked } = withCheckNotes(take);
-        applyDraftFormatting(job.session, job.target, elements);
-        if (marked) this.deps.notify(`Formatted. ${checkNotice(marked)} Undo restores the original text.`);
+        applyDraftFormatting(job.session, job.target, take.elements);
       } catch (error) {
         if (generation !== this.generation) return;
         this.deps.notify(`Incoming text kept. ${errorMessage(error)}`, true);

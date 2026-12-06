@@ -92,6 +92,7 @@ export function buildMessages(transcript: string, context: Record<string, unknow
 // names its window, and only two sizes exist: Ollama rebuilds the runner when it changes.
 export const CONTEXT_WINDOW = 16384;
 export const CONTEXT_CEILING = 32768;
+export const OLLAMA_KEEP_ALIVE = "30m";
 
 export function contextWindow(messages: ChatMessage[], outputTokens: number): number {
   const characters = messages.reduce((sum, m) => sum + Array.from(m.content).length, 0);
@@ -146,10 +147,26 @@ export class LocalFormatter implements Formatter {
     }
   }
 
-  /** Ask Ollama to load the model now, with no prompt, so the take formats warm. */
-  async warm(): Promise<boolean> {
+  /** Ask Ollama to load the model and prefill the system prompt into KV cache so the first take formats warm. */
+  async warm(signal?: AbortSignal): Promise<boolean> {
     if (this.settings.provider !== "ollama" || localModelError(this.settings)) return false;
-    await this.request("/api/generate", { model: this.settings.model, keep_alive: "5m", options: { num_ctx: CONTEXT_WINDOW } });
+    const payload: Record<string, unknown> = {
+      model: this.settings.model,
+      messages: [{ role: "system", content: PROMPT }, { role: "user", content: "" }],
+      stream: false,
+      keep_alive: OLLAMA_KEEP_ALIVE,
+      options: { temperature: 0, num_predict: 1, num_ctx: CONTEXT_WINDOW },
+    };
+    if (this.settings.ollamaDisableThinking) payload.think = false;
+    try {
+      await this.request("/api/chat", payload, signal);
+    } catch (error) {
+      // Older Ollama builds or strict chat templates can reject the prefill request with HTTP 400; fall back to loading weights.
+      if (!(error instanceof ProviderError) || !error.message.includes("HTTP 400")) throw error;
+      await this.request("/api/generate", {
+        model: this.settings.model, keep_alive: OLLAMA_KEEP_ALIVE, options: { num_ctx: CONTEXT_WINDOW },
+      }, signal);
+    }
     return true;
   }
 
@@ -170,12 +187,22 @@ export class LocalFormatter implements Formatter {
     let text: unknown;
     if (s.provider === "ollama") {
       const payload: Record<string, unknown> = {
-        model: s.model, messages, stream: false, keep_alive: "30m",
+        model: s.model, messages, stream: false, keep_alive: OLLAMA_KEEP_ALIVE,
         options: { temperature: 0, num_predict: s.maxOutputTokens, num_ctx: contextWindow(messages, s.maxOutputTokens) },
       };
       if (s.outputMode !== "prompt") payload.format = s.outputMode === "schema" ? generationSchema() : "json";
       if (s.ollamaDisableThinking) payload.think = false;
-      const data = await this.request("/api/chat", payload, signal);
+      let data: any;
+      try {
+        data = await this.request("/api/chat", payload, signal);
+      } catch (error) {
+        if (payload.think === false && error instanceof ProviderError && /HTTP 400.*does not support thinking/i.test(error.message)) {
+          delete payload.think;
+          data = await this.request("/api/chat", payload, signal);
+        } else {
+          throw error;
+        }
+      }
       if (data.done_reason === "length" || data.done === false) {
         throw new ProviderError("Generation was truncated. Dictate a shorter take or raise the output limit.");
       }

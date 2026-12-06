@@ -180,8 +180,8 @@ test("a note about dropped cue words does not stop automatic formatting; any oth
   }
 });
 
-test("slips in the dictation are formatted and noted; a dropped line still waits, and the notice says why", async () => {
-  // The writer never said a time of day. The model formats the scene and says so twice: on the heading and as a warning.
+test("slips in the dictation format cleanly without CHECK notes; a dropped line still waits, and the notice says why", async () => {
+  // The writer never said a time of day. The model formats the scene directly without inserting CHECK notes or toasts.
   const heading = { type: "sceneHeading" as const, text: "INT. MAYA'S BEDROOM", uncertainty: "Time of day not specified." };
   const cue = { type: "character" as const, text: "MAYA", uncertainty: "" }, line = { type: "dialogue" as const, text: "No.", uncertainty: "" };
   const h = harness();
@@ -192,21 +192,21 @@ test("slips in the dictation are formatted and noted; a dropped line still waits
     { code: "model_warning", severity: "warning" as const, elementIndex: null, message: "The scene heading has no time of day." },
   ] });
   await until(() => h.controller.snapshot() === 0);
-  // The note is a line in the script, under the heading it is about, until the writer deletes it. It says the point once.
   assert.deepEqual(rows(h.s), [["action", "Keep this."], ["sceneHeading", "INT. MAYA'S BEDROOM"],
-    ["note", "CHECK: Time of day not specified."], ["character", "MAYA"], ["dialogue", "No."], ["action", ""]]);
-  assert.deepEqual(h.notices, ["Formatted. 1 line is marked CHECK in the script. Delete each note when you've dealt with it. Undo restores the original text."]);
+    ["character", "MAYA"], ["dialogue", "No."], ["action", ""]]);
+  assert.deepEqual(h.notices, []);
 
-  // "She says" with two women in the scene: the model picks one and says it is unsure. The scene is still formatted.
+  // "She says" with two women in the scene: the model picks one and formats cleanly without inserting a note.
   const guessed = harness();
   guessed.controller.accept("She says, No.");
   await until(() => guessed.requests.length === 1);
   guessed.requests[0]!.finish({ elements: [{ ...cue, uncertainty: "The speaker may be Maya or June." }, line],
     diagnostics: [{ code: "uncertain", severity: "warning" as const, elementIndex: 0, message: "The speaker may be Maya or June." }] });
   await until(() => guessed.controller.snapshot() === 0);
-  assert.deepEqual(rows(guessed.s), [["action", "Keep this."], ["note", "CHECK: The speaker may be Maya or June."], ["character", "MAYA"], ["dialogue", "No."], ["action", ""]]);
+  assert.deepEqual(rows(guessed.s), [["action", "Keep this."], ["character", "MAYA"], ["dialogue", "No."], ["action", ""]]);
+  assert.deepEqual(guessed.notices, []);
 
-  // A line with no speaker at all. The cue reads UNKNOWN and the note sits above the cue, never between it and the line.
+  // A line with no speaker at all formats cleanly with an UNKNOWN cue and no CHECK note or toast.
   const nobody = harness();
   nobody.controller.accept("Maya walks in. Says, get out of my house. June says, No.");
   await until(() => nobody.requests.length === 1);
@@ -222,11 +222,9 @@ test("slips in the dictation are formatted and noted; a dropped line still waits
     { code: "model_warning", severity: "warning" as const, elementIndex: null, message: "One line has no identified speaker." },
   ] });
   await until(() => nobody.controller.snapshot() === 0);
-  // The model's "no speaker" on the cue and on the take say what the app's note says. Its doubt about a word is a second point.
   assert.deepEqual(rows(nobody.s), [["action", "Keep this."], ["action", "MAYA walks in."],
-    ["note", "CHECK: This line has no speaker. Put the character's name in the cue. The last word may be \"mouse\"."],
     ["character", "UNKNOWN"], ["dialogue", "Get out of my house."], ["character", "JUNE"], ["dialogue", "No."], ["action", ""]]);
-  assert.match(nobody.notices[0] ?? "", /^Formatted\. 1 line is marked CHECK/);
+  assert.deepEqual(nobody.notices, []);
 
   // The model dropped a line of dialogue. That is damage, not a slip: the text stays as dictated and the notice says why.
   const stopped = harness();

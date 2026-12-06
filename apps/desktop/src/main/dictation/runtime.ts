@@ -52,11 +52,17 @@ export async function checkServer(config: DictationConfig): Promise<ServerStatus
   }
 }
 
+const WARM_FRESH_MS = 15 * 60_000;
+
 export class DictationRuntime {
   private helper?: SpeechHelper;
   private helperPath = "";
   /** Helpers replaced by another, still exiting: quitting waits for them too. */
   private readonly closing = new Set<Promise<void>>();
+  private readonly warming = new Map<string, Promise<boolean>>();
+  private readonly warmedAt = new Map<string, number>();
+  private readonly warmAbort = new AbortController();
+  private activeFormats = 0;
   private readonly pipeline: DictationPipeline;
   private readonly options: RuntimeOptions;
 
@@ -94,32 +100,100 @@ export class DictationRuntime {
     return this.helper.engine(config.engine, config.whisperModel ? { "whisper-model": config.whisperModel } : {});
   }
 
+  private warmKey(config: DictationConfig): string {
+    return [config.formatter.provider, config.formatter.endpoint, config.formatter.model, config.formatter.ollamaDisableThinking ? "1" : "0"].join("|");
+  }
+
+  private markWarmed(config: DictationConfig, take: TakeResult): void {
+    if (!take.error && take.formattedBy?.where === "local" && config.formatter.provider === "ollama") {
+      this.warmedAt.set(this.warmKey(config), Date.now());
+    }
+  }
+
+  private warmLocalModel(config: DictationConfig, force = false): Promise<boolean> {
+    if (config.formatter.provider !== "ollama" || this.warmAbort.signal.aborted) return Promise.resolve(false);
+    const key = this.warmKey(config);
+    const inflight = this.warming.get(key);
+    if (inflight) return inflight;
+    if (!force) {
+      if (this.activeFormats > 0) return Promise.resolve(false);
+      const last = this.warmedAt.get(key);
+      if (last !== undefined && Date.now() - last < WARM_FRESH_MS) return Promise.resolve(false);
+    }
+    const task = new LocalFormatter(config.formatter).warm(this.warmAbort.signal).then((warmed) => {
+      if (warmed) this.warmedAt.set(key, Date.now());
+      return warmed;
+    }).finally(() => {
+      if (this.warming.get(key) === task) this.warming.delete(key);
+    });
+    this.warming.set(key, task);
+    return task;
+  }
+
   async processAudio(request: ProcessAudioRequest, progress: Progress): Promise<TakeResult> {
-    return this.pipeline.processAudio(request, await trustedHelper(this.config()), progress);
+    const config = await trustedHelper(this.config());
+    this.activeFormats++;
+    try {
+      const take = await this.pipeline.processAudio(request, config, progress);
+      this.markWarmed(config, take);
+      return take;
+    } finally {
+      this.activeFormats--;
+    }
   }
 
-  processText(request: FormatTextRequest, progress: Progress, signal?: AbortSignal): Promise<TakeResult> {
-    return this.pipeline.processText(request, this.config(), progress, signal);
+  async processText(request: FormatTextRequest, progress: Progress, signal?: AbortSignal): Promise<TakeResult> {
+    const config = this.config();
+    this.activeFormats++;
+    try {
+      const take = await this.pipeline.processText(request, config, progress, signal);
+      this.markWarmed(config, take);
+      return take;
+    } finally {
+      this.activeFormats--;
+    }
   }
 
-  /** Load the speech model, then ask Ollama to load the formatting model so the first take is not slow. */
+  /** Warm the local Ollama model only when local formatting is the active path. Never hits Ollama when a cloud provider is active. */
+  async warmLocal(options: { force?: boolean } = {}): Promise<boolean> {
+    const config = this.config();
+    const formatter = await chooseFormatter(config, this.options.ai?.());
+    if (formatter.formattedBy.where !== "local") return false;
+    return this.warmLocalModel(config, options.force === true);
+  }
+
+  /** Load the speech model and ask Ollama to load the formatting model in parallel so the first take is not slow. */
   async prepare(): Promise<PrepareResult> {
     const config = await trustedHelper(this.config());
-    let speechMs: number;
+    let speechTask: Promise<number>;
     try {
-      speechMs = await this.pipeline.prepare(config);
+      speechTask = this.pipeline.prepare(config);
     } catch (error) {
       throw new Error(explainError(error, config));
     }
-    const result: PrepareResult = { engine: config.engine, speechMs };
+    const formatterTask = (async (): Promise<{ formattedBy?: FormattedBy; modelWarning?: string }> => {
+      let formattedBy: FormattedBy | undefined;
+      try {
+        // Only the local model needs loading; a take formatted by the writer's AI provider never waits on it.
+        const formatter = await chooseFormatter(config, this.options.ai?.());
+        formattedBy = formatter.formattedBy;
+        if (formatter.formattedBy.where === "local") await this.warmLocalModel(config, true);
+        return { formattedBy };
+      } catch (error) {
+        return { formattedBy, modelWarning: explainError(error, config) };
+      }
+    })();
+    let speechMs: number;
     try {
-      // Only the local model needs loading; a take formatted by the writer's AI provider never waits on it.
-      const formatter = await chooseFormatter(config, this.options.ai?.());
-      result.formattedBy = formatter.formattedBy;
-      if (formatter.formattedBy.where === "local") await new LocalFormatter(config.formatter).warm();
+      speechMs = await speechTask;
     } catch (error) {
-      result.modelWarning = explainError(error, config);
+      void formatterTask.catch(() => undefined);
+      throw new Error(explainError(error, config));
     }
+    const { formattedBy, modelWarning } = await formatterTask;
+    const result: PrepareResult = { engine: config.engine, speechMs };
+    if (formattedBy) result.formattedBy = formattedBy;
+    if (modelWarning) result.modelWarning = modelWarning;
     return result;
   }
 
@@ -146,6 +220,7 @@ export class DictationRuntime {
 
   /** Settles once the speech helper, and any it replaced, has exited or been killed. */
   async close(): Promise<void> {
+    this.warmAbort.abort();
     await Promise.all([this.helper?.close(), ...this.closing]);
   }
 }

@@ -239,7 +239,7 @@ test("a silent recording reveals its error, and Stop still works after switching
   } finally { await close(run.electronApp, run.page); }
 });
 
-test("a direct take ending on a flagged scene heading lands the caret on a fresh action line instead of the CHECK note", async () => {
+test("a direct take with slips formats cleanly without CHECK notes and leaves the caret ready to write", async () => {
   const run = await launch();
   try {
     await stubDictation(run);
@@ -247,10 +247,17 @@ test("a direct take ending on a flagged scene heading lands the caret on a fresh
     await run.electronApp.evaluate(({ ipcMain }) => {
       ipcMain.removeHandler("dictation:process");
       ipcMain.handle("dictation:process", (_event, request) => ({
-        takeId: request.takeId, source: "audio", transcript: "Interior, Maya's bedroom.",
-        elements: [{ type: "sceneHeading", text: "INT. MAYA'S BEDROOM", uncertainty: "Time of day not specified." }],
+        takeId: request.takeId, source: "audio", transcript: "Interior, Maya's bedroom. Says, get out.",
+        elements: [
+          { type: "sceneHeading", text: "INT. MAYA'S BEDROOM", uncertainty: "Time of day not specified." },
+          { type: "character", text: "UNKNOWN", uncertainty: "" },
+          { type: "dialogue", text: "Get out.", uncertainty: "" },
+        ],
         autoApplyErrors: [],
-        diagnostics: [{ code: "uncertain", severity: "warning", elementIndex: 0, message: "Time of day not specified." }],
+        diagnostics: [
+          { code: "uncertain", severity: "warning", elementIndex: 0, message: "Time of day not specified." },
+          { code: "unknown_speaker", severity: "error", elementIndex: 1, message: "This line has no speaker. Put the character's name in the cue." },
+        ],
         warnings: [], commands: [], timings: { transcribeMs: 1, formatMs: 1, totalMs: 2 },
       }));
     });
@@ -260,17 +267,20 @@ test("a direct take ending on a flagged scene heading lands the caret on a fresh
         ["action", "Earlier text stays."],
         ["action", "The script ends here."],
         ["sceneHeading", "INT. MAYA'S BEDROOM"],
-        ["note", "CHECK: Time of day not specified."],
-        ["action", ""],
+        ["character", "UNKNOWN"],
+        ["dialogue", "Get out."],
       ]);
-    await run.page.keyboard.insertText("Maya enters.");
+    await expect(run.page.getByText("Inserted 3 screenplay elements. Undo restores the previous draft.", { exact: true })).toBeVisible();
+    await expect(run.page.getByText(/marked CHECK/)).toHaveCount(0);
+    await expect(run.page.locator(".editor-pm")).toBeFocused();
+    await run.page.keyboard.insertText(" Now.");
     expect(await run.page.evaluate(() => (window as any).__app.session.script().paragraphs.map((p: any) => [p.type, p.runs.map((r: any) => r.text).join("")])))
       .toEqual([
         ["action", "Earlier text stays."],
         ["action", "The script ends here."],
         ["sceneHeading", "INT. MAYA'S BEDROOM"],
-        ["note", "CHECK: Time of day not specified."],
-        ["action", "Maya enters."],
+        ["character", "UNKNOWN"],
+        ["dialogue", "Get out. Now."],
       ]);
   } finally { await close(run.electronApp, run.page); }
 });

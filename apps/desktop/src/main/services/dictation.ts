@@ -2,6 +2,7 @@
 // src/main/dictation; this file owns the IPC channels, progress events and the microphone permission.
 import { app, dialog, session, systemPreferences } from "electron";
 
+import { AI_SETTINGS } from "../../shared/channels/ai.ts";
 import {
   DICTATION, SETTING_KEYS, type FormatTextRequest, type MicStatus, type ProcessAudioRequest, type ProgressStage, type TakeProgress,
 } from "../../shared/channels/dictation.ts";
@@ -11,6 +12,7 @@ import { allowPermissionCheck, allowPermissionRequest, type PermissionDetails } 
 import { chosenHelperProblem } from "../dictation/config.ts";
 import type { DictationRuntime } from "../dictation/runtime.ts";
 import { aiRunner } from "./ai.ts";
+import { whenLocalRuntimeReady } from "./model-manager.ts";
 
 /** The microphone is for the app's own page and nothing else: not another site, not a subframe, not the camera. */
 function allowOwnMicrophone(): void {
@@ -45,16 +47,46 @@ async function micStatus(): Promise<MicStatus> {
   return process.env.SCREENPLAY_E2E ? "granted" : status;
 }
 
+/** Same setting key as renderer/features/format-draft/incoming.ts (AUTO_INCOMING). */
+const AUTO_INCOMING_KEY = "draftFormat.autoIncoming";
+const LOCAL_WARM_KEYS = new Set<string>([
+  SETTING_KEYS.model, SETTING_KEYS.endpoint, SETTING_KEYS.provider, SETTING_KEYS.localConfirmed,
+  AI_SETTINGS.provider, AI_SETTINGS.model("ollama"), AI_SETTINGS.ollamaEndpoint,
+]);
+
 export function register(ctx: ServiceContext): void {
   allowOwnMicrophone();
 
+  let quitting = false;
   let runtime: Promise<DictationRuntime> | undefined;
   const load = () => (runtime ??= import("../dictation/runtime.ts").then(({ DictationRuntime }) => new DictationRuntime({
     settings: () => ctx.settings.all(),
     lookup: { repoRoot: ctx.paths.repoRoot, env: process.env, resourcesPath: process.resourcesPath, packaged: app.isPackaged },
     ai: aiRunner,
   })));
-  ctx.onQuit(async () => (await runtime)?.close());
+  const warmInBackground = () => {
+    if (quitting || process.env.SCREENPLAY_E2E) return;
+    void load().then((r) => r.warmLocal()).catch(() => undefined);
+  };
+  // Warm Ollama after the first window draws (and after managed Ollama finishes starting) when Auto-format is already on,
+  // or when the writer turns it on or switches to local formatting. warmLocal() returns immediately without hitting Ollama
+  // whenever a cloud provider is active.
+  ctx.onFirstWindow(() => {
+    if (ctx.settings.get(AUTO_INCOMING_KEY) !== true) return;
+    void whenLocalRuntimeReady().then(() => {
+      if (!quitting && ctx.settings.get(AUTO_INCOMING_KEY) === true) warmInBackground();
+    });
+  });
+  const stopSettingsWatch = ctx.settings.onChange((key, value) => {
+    if (key === AUTO_INCOMING_KEY && value === true) warmInBackground();
+    else if (key === SETTING_KEYS.formatWith && value === "local") warmInBackground();
+    else if (LOCAL_WARM_KEYS.has(key) && ctx.settings.get(AUTO_INCOMING_KEY) === true) warmInBackground();
+  });
+  ctx.onQuit(async () => {
+    quitting = true;
+    stopSettingsWatch();
+    await (await runtime)?.close();
+  });
 
   const progressTo = (sender: Electron.WebContents, takeId: number) => (stage: ProgressStage) => {
     const window = ctx.windowOf(sender);

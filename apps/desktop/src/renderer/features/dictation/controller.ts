@@ -1,6 +1,6 @@
 // Record into the main script. Selections, uncertain formatting and edit commands need review.
 import {
-  autoApplySafe, checkNotice, DICTATION, withCheckNotes, formattedByText, type FormatTextRequest, type MicStatus, type PrepareResult, type ProcessAudioRequest, type TakeContext, type TakeProgress,
+  autoApplySafe, DICTATION, formattedByText, type FormatTextRequest, type MicStatus, type PrepareResult, type ProcessAudioRequest, type TakeContext, type TakeProgress,
   type TakeResult,
 } from "../../../shared/channels/dictation.ts";
 import { app } from "../../core/app.ts";
@@ -247,7 +247,7 @@ function show(take: TakeResult, submittedDraft?: string): void {
     replacing: !!delivery?.replacement,
     selectedText: delivery?.replacement?.text ?? "",
   });
-  if (directDelivery && !delivery?.replacement && autoApplySafe(take)) insert(true);
+  if (directDelivery && !delivery?.replacement && autoApplySafe(take)) insert();
   else app.togglePanel(PANEL, true);
   if (take.needsFormatterSetup) app.openModal("workspace.settings", { section: "modelManager" });
 }
@@ -257,30 +257,24 @@ function settle(): void {
   if (!unresolved()) store.set({ ...INITIAL_STATE, prepare: store.state.prepare, draft: store.state.draft });
 }
 
-/** The Insert button: the writer has read the take's notes in the panel, so the script gets the elements alone. */
+/** Insert the formatted elements directly into the script. */
 export function insertTake(): void {
-  insert(false);
+  insert();
 }
 
-/** `unreviewed`: the take goes in without the panel, so each note is left on its line in the script. */
-function insert(unreviewed: boolean): void {
+function insert(): void {
   const { take, inserted } = store.state;
   if (!take?.elements.length || inserted) return;
   if (!delivery) return;
-  const { elements, marked } = unreviewed ? withCheckNotes(take) : { elements: take.elements, marked: 0 };
-  // A flagged scene heading puts its CHECK note below the heading. When a take ends there, add a fresh action
-  // paragraph after the note so the caret lands ready to write instead of inside the note.
-  const trailingNote = unreviewed && marked > 0 && elements.at(-1) !== take.elements.at(-1);
-  const delivered = trailingNote ? [...elements, { type: "action" as const, text: "", uncertainty: "" }] : elements;
   try {
-    const caret = deliverElements(app.session, delivery, delivered);
+    const caret = deliverElements(app.session, delivery, take.elements);
     app.editor?.setSelection(caret);
     app.editor?.focus();
   } catch (error) {
     return app.toast(errorMessage(error), "error");
   }
   const by = take.formattedBy ? ` (${formattedByText(take.formattedBy).replace(/^Formatted /, "")})` : "";
-  app.toast(`Inserted ${take.elements.length} screenplay elements${by}. Undo restores the previous draft.${marked ? ` ${checkNotice(marked)}` : ""}`, "success");
+  app.toast(`Inserted ${take.elements.length} screenplay elements${by}. Undo restores the previous draft.`, "success");
   store.set({ inserted: true });
   settle();
 }

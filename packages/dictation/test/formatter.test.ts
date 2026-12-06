@@ -59,3 +59,67 @@ test("cloud-tagged models are refused before any request", async () => {
     (() => assert.fail("no request")) as unknown as typeof fetch);
   await assert.rejects(formatter.format("Maya waits.", {}), /Cloud-tagged/);
 });
+
+test("warm prefills the system prompt with a 30m keep_alive and matching context window", async () => {
+  const calls: { url: string; body: any }[] = [];
+  const fake = (async (url: string, init: RequestInit) => {
+    calls.push({ url, body: JSON.parse(String(init.body)) });
+    return new Response(JSON.stringify({ message: { content: "" }, done: true }), { status: 200 });
+  }) as typeof fetch;
+  const formatter = new LocalFormatter({
+    provider: "ollama", endpoint: "http://127.0.0.1:11434", model: "qwen3.5:4b", localServerConfirmed: true, ollamaDisableThinking: true,
+  }, fake);
+  assert.equal(await formatter.warm(), true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.url, "http://127.0.0.1:11434/api/chat");
+  assert.equal(calls[0]!.body.keep_alive, "30m");
+  assert.equal(calls[0]!.body.think, false);
+  assert.equal(calls[0]!.body.options.num_ctx, 16384);
+  assert.equal(calls[0]!.body.options.num_predict, 1);
+  assert.equal(calls[0]!.body.messages[0].role, "system");
+  assert.equal(calls[0]!.body.messages[0].content, fixture.messages[0].content);
+  assert.deepEqual(calls[0]!.body.messages[1], { role: "user", content: "" });
+});
+
+test("warm falls back to /api/generate with 30m keep_alive on HTTP 400 and skips non-ollama servers", async () => {
+  const calls: { url: string; body: any }[] = [];
+  const fake = (async (url: string, init: RequestInit) => {
+    calls.push({ url, body: JSON.parse(String(init.body)) });
+    if (url.endsWith("/api/chat")) return new Response("bad request", { status: 400 });
+    return new Response(JSON.stringify({ done: true }), { status: 200 });
+  }) as typeof fetch;
+  const ollama = new LocalFormatter({
+    provider: "ollama", endpoint: "http://127.0.0.1:11434", model: "qwen3.5:4b", localServerConfirmed: true, ollamaDisableThinking: true,
+  }, fake);
+  assert.equal(await ollama.warm(), true);
+  assert.deepEqual(calls.map((c) => c.url), ["http://127.0.0.1:11434/api/chat", "http://127.0.0.1:11434/api/generate"]);
+  assert.equal(calls[1]!.body.keep_alive, "30m");
+  assert.equal(calls[1]!.body.options.num_ctx, 16384);
+
+  const compatible = new LocalFormatter({
+    provider: "compatible", endpoint: "http://127.0.0.1:1234/v1", model: "qwen3.5:4b", localServerConfirmed: true,
+  }, (() => assert.fail("no request")) as unknown as typeof fetch);
+  assert.equal(await compatible.warm(), false);
+});
+
+test("complete retries once without think if an older Ollama rejects think: false", async () => {
+  const bodies: any[] = [];
+  const fake = (async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    bodies.push(body);
+    if (body.think === false) return new Response('{"error":"model does not support thinking"}', { status: 400 });
+    return new Response(JSON.stringify({
+      message: { content: '{"elements":[{"type":"action","text":"Maya waits.","source_quote":"Maya waits.","uncertainty":""}],"omissions":[],"warnings":[]}' },
+      done: true,
+    }), { status: 200 });
+  }) as typeof fetch;
+  const formatter = new LocalFormatter({
+    provider: "ollama", endpoint: "http://127.0.0.1:11434", model: "llama3.2", localServerConfirmed: true, ollamaDisableThinking: true,
+  }, fake);
+  const proposal = await formatter.format("Maya waits.", {});
+  assert.equal(proposal.elements[0]!.text, "Maya waits.");
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0].think, false);
+  assert.equal("think" in bodies[1], false);
+  assert.equal(bodies[0].keep_alive, "30m");
+});

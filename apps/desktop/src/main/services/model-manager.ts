@@ -5,6 +5,11 @@ import { LocalRuntime } from "../models/local-runtime.ts";
 import { pickOllamaModel } from "../ai/providers.ts";
 import { FORMATTER_MODEL, OllamaModels, type ModelPin, type ModelProgress } from "../models/ollama.ts";
 const PINS = "grants.localModelPins.v1";
+let localRuntimeReady: Promise<void> = Promise.resolve();
+/** Resolves once Cold Open's startup Ollama launch (if enabled) has finished starting or failed. */
+export function whenLocalRuntimeReady(): Promise<void> {
+    return localRuntimeReady;
+}
 export function register(ctx: ServiceContext): void {
     const models = new OllamaModels();
     const runtime = new LocalRuntime(ctx.paths.userData);
@@ -13,8 +18,14 @@ export function register(ctx: ServiceContext): void {
     // Not before the first window. In the beta 18 build, two launches that overlapped the first run of an Ollama
     // that had not run for a while took most of a minute to show a window. Why was not pinned down; starting it
     // after the window keeps this app's launch clear of it.
-    if (ctx.settings.get(manageRuntime) === true)
-        ctx.onFirstWindow(() => void runtime.start(startup.signal, () => {}, false).catch(() => {}));
+    if (ctx.settings.get(manageRuntime) === true) {
+        let markReady!: () => void;
+        localRuntimeReady = new Promise<void>((resolve) => { markReady = resolve; });
+        ctx.onFirstWindow(() => void runtime.start(startup.signal, () => {}, false).catch(() => {}).finally(markReady));
+        ctx.onQuit(() => markReady());
+    } else {
+        localRuntimeReady = Promise.resolve();
+    }
     let job: {
         owner: number;
         abort: AbortController;

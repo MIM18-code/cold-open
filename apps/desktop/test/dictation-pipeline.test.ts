@@ -1,5 +1,5 @@
 // The pipeline with a fake speech engine and a fake formatter, plus settings and error messages.
-import { omittedStoryWords, proposeTake, type Formatter, type Proposal, type SpeechEngine, type Transcript } from "@screenplay/dictation";
+import { omittedStoryWords, proposeTake, shortcutErrors, type Formatter, type Proposal, type SpeechEngine, type Transcript } from "@screenplay/dictation";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -192,7 +192,7 @@ test("a scene with a heading and several lines of dialogue is safe to apply with
   assert.equal(autoApplySafe(lost), false);
 });
 
-test("a heading dictated without a time of day formats automatically, with the model's note kept for the writer", async () => {
+test("a heading dictated without a time of day infers one cleanly, while other model notes stay for the writer", async () => {
   const spoken = "Interior, Maya's bedroom. Tommy and Maya come in. Tommy says, Wow that was kind of cool.";
   const scene: Proposal = {
     elements: [
@@ -206,14 +206,30 @@ test("a heading dictated without a time of day formats automatically, with the m
   const take = await new DictationPipeline({ speech: () => fakeSpeech(spoken), formatter: () => fakeFormatter(scene) })
     .processText({ takeId: 12, text: spoken, context: EMPTY_CONTEXT, extractCommands: false }, config);
   assert.deepEqual(take.autoApplyErrors, []);
-  assert.deepEqual(take.diagnostics.map((d) => d.code).sort(), ["model_warning", "uncertain"]);
   assert.equal(autoApplyHold(take), null);
-  assert.deepEqual(withCheckNotes(take).elements.slice(0, 2).map((e) => [e.type, e.text]),
-    [["sceneHeading", "INT. MAYA'S BEDROOM"], ["note", "CHECK: Time of day not specified."]]);
-  // Of two model remarks on one point the fuller one stays. A remark about something else is a second point.
-  const notes = (warning: string) => withCheckNotes({ ...take, diagnostics: take.diagnostics.map((d) => d.code === "model_warning" ? { ...d, message: warning } : d) }).elements[1]!.text;
-  assert.equal(notes("The bedroom heading does not specify a time of day."), "CHECK: The bedroom heading does not specify a time of day.");
-  assert.equal(notes("Location not specified."), "CHECK: Time of day not specified. Location not specified.");
+  assert.equal(take.elements[0]!.text, "INT. MAYA'S BEDROOM - DAY");
+  assert.equal(take.elements[0]!.uncertainty, "");
+  assert.deepEqual(take.warnings, []);
+  assert.deepEqual(take.diagnostics, []);
+  assert.equal(withCheckNotes(take).marked, 0);
+  // A non-time remark on the heading still stays, and of two model remarks on one point the fuller one wins.
+  const locationScene: Proposal = {
+    ...scene,
+    elements: scene.elements.map((e) => e.type === "scene_heading" ? { ...e, uncertainty: "Location not specified." } : e),
+    warnings: ["The scene heading has no location."],
+  };
+  const withLocationNote = await new DictationPipeline({ speech: () => fakeSpeech(spoken), formatter: () => fakeFormatter(locationScene) })
+    .processText({ takeId: 112, text: spoken, context: EMPTY_CONTEXT, extractCommands: false }, config);
+  assert.deepEqual(withLocationNote.autoApplyErrors, []);
+  assert.deepEqual(withLocationNote.diagnostics.map((d) => d.code).sort(), ["model_warning", "uncertain"]);
+  assert.deepEqual(withCheckNotes(withLocationNote).elements.slice(0, 2).map((e) => [e.type, e.text]),
+    [["sceneHeading", "INT. MAYA'S BEDROOM - DAY"], ["note", "CHECK: Location not specified."]]);
+  const notes = (warning: string) => withCheckNotes({
+    ...withLocationNote,
+    diagnostics: withLocationNote.diagnostics.map((d) => d.code === "model_warning" ? { ...d, message: warning } : d),
+  }).elements[1]!.text;
+  assert.equal(notes("The bedroom heading does not specify a location."), "CHECK: The bedroom heading does not specify a location.");
+  assert.equal(notes("Setting unclear."), "CHECK: Location not specified. Setting unclear.");
   // A doubt on the cue is a note too: the scene is formatted and the writer is told to check the speaker.
   const doubted: Proposal = { ...scene, warnings: [], elements: scene.elements.map((e) => ({ ...e, uncertainty: e.type === "character" ? "The speaker may be Maya." : "" })) };
   const guessed = await new DictationPipeline({ speech: () => fakeSpeech(spoken), formatter: () => fakeFormatter(doubted) })
@@ -531,4 +547,344 @@ test("prepareMessage reports the active cloud provider instead of claiming a loc
     prepareMessage({ engine: "parakeet", speechMs: 500, modelWarning: "Start Ollama" }),
     "Speech engine ready in 0.5 seconds. The formatting model is not ready: Start Ollama",
   );
+});
+
+test("Passage 1 with bare 'Says,' dialogue quotes and mid-sentence action filler formats cleanly", async () => {
+  const run = (takeId: number, text: string, scene: Proposal, context: TakeContext = EMPTY_CONTEXT) =>
+    new DictationPipeline({ speech: () => fakeSpeech(text), formatter: () => fakeFormatter(scene) })
+      .processText({ takeId, text, context, extractCommands: false }, config);
+
+  const passage1 = "Um, interior, Maya's bedroom. Uh, Maya sits on the bed. Says, get out of my house. Says, right now.";
+  const scene1: Proposal = {
+    elements: [
+      { type: "scene_heading", text: "INT. MAYA'S BEDROOM", source_quote: "Um, interior, Maya's bedroom.", uncertainty: "Time of day not specified." },
+      { type: "action", text: "MAYA sits on the bed.", source_quote: "Uh, Maya sits on the bed.", uncertainty: "" },
+      { type: "character", text: "UNKNOWN", source_quote: "Says, get out of my house.", uncertainty: "" },
+      { type: "dialogue", text: "Get out of my house.", source_quote: "Says, get out of my house.", uncertainty: "" },
+      { type: "character", text: "UNKNOWN", source_quote: "Says, right now.", uncertainty: "" },
+      { type: "dialogue", text: "Right now.", source_quote: "Says, right now.", uncertainty: "" },
+    ],
+    omissions: [],
+    warnings: ["The scene heading has no time of day."],
+  };
+  const take = await run(201, passage1, scene1);
+  assert.deepEqual(take.autoApplyErrors, []);
+  assert.equal(autoApplyHold(take), null);
+  assert.deepEqual(take.elements.map((e) => [e.type, e.text]), [
+    ["sceneHeading", "INT. MAYA'S BEDROOM - DAY"],
+    ["action", "MAYA sits on the bed."],
+    ["character", "UNKNOWN"],
+    ["dialogue", "Get out of my house."],
+    ["character", "UNKNOWN"],
+    ["dialogue", "Right now."],
+  ]);
+  assert.equal(withCheckNotes(take).marked, 2);
+
+  // Mid-sentence filler ("Maya, uh, sits on the bed.") also passes when removed, while dropping a real word still holds.
+  const midFillerText = "Um, interior, Maya's bedroom. Maya, uh, sits on the bed. Says, get out of my house. Says, right now.";
+  const midFillerScene: Proposal = {
+    ...scene1,
+    elements: scene1.elements.map((e) => e.type === "action" ? { ...e, source_quote: "Maya, uh, sits on the bed." } : e),
+  };
+  const midFillerTake = await run(202, midFillerText, midFillerScene);
+  assert.deepEqual(midFillerTake.autoApplyErrors, []);
+  assert.equal(autoApplyHold(midFillerTake), null);
+  assert.equal(midFillerTake.elements[0]!.text, "INT. MAYA'S BEDROOM - DAY");
+  assert.equal(midFillerTake.elements[1]!.text, "MAYA sits on the bed.");
+
+  const droppedWordScene: Proposal = {
+    ...midFillerScene,
+    elements: midFillerScene.elements.map((e) => e.type === "action" ? { ...e, text: "MAYA sits on bed." } : e),
+  };
+  const droppedTake = await run(203, midFillerText, droppedWordScene);
+  assert.notEqual(autoApplyHold(droppedTake), null);
+
+  // Merged dialogue quoting two bare "Says," sentences (as local qwen3.5:4b emits on Passage 1) passes cleanly.
+  const mergedP1Scene: Proposal = {
+    elements: [
+      { type: "scene_heading", text: "INT. MAYA'S BEDROOM", source_quote: "Um, interior, Maya's bedroom.", uncertainty: "" },
+      { type: "action", text: "MAYA sits on the bed.", source_quote: "Uh, Maya sits on the bed.", uncertainty: "" },
+      { type: "character", text: "MAYA", source_quote: "Says, get out of my house. Says, right now.", uncertainty: "" },
+      { type: "dialogue", text: "Get out of my house. Right now.", source_quote: "Says, get out of my house. Says, right now.", uncertainty: "" },
+    ],
+    omissions: [],
+    warnings: [],
+  };
+  const mergedP1Take = await run(206, passage1, mergedP1Scene);
+  assert.deepEqual(mergedP1Take.autoApplyErrors, []);
+  assert.equal(autoApplyHold(mergedP1Take), null);
+  assert.equal(mergedP1Take.elements[3]!.text, "Get out of my house. Right now.");
+
+  // Strict Writers Block parity mode (notesBlock: true) remains unchanged.
+  assert.ok(shortcutErrors(midFillerScene, midFillerText).length > 0);
+  assert.ok(shortcutErrors(mergedP1Scene, passage1).length > 0);
+});
+
+test("dialogue quoting pronoun speech tags under a resolved cue passes cleanly", async () => {
+  const text = "Maya looks up. She says, come in. Tommy nods. And he said, thanks.";
+  const scene: Proposal = {
+    elements: [
+      { type: "action", text: "MAYA looks up.", source_quote: "Maya looks up.", uncertainty: "" },
+      { type: "character", text: "MAYA", source_quote: "She says, come in.", uncertainty: "" },
+      { type: "dialogue", text: "Come in.", source_quote: "She says, come in.", uncertainty: "" },
+      { type: "action", text: "TOMMY nods.", source_quote: "Tommy nods.", uncertainty: "" },
+      { type: "character", text: "TOMMY", source_quote: "And he said, thanks.", uncertainty: "" },
+      { type: "dialogue", text: "Thanks.", source_quote: "And he said, thanks.", uncertainty: "" },
+    ],
+    omissions: [],
+    warnings: [],
+  };
+  const take = await new DictationPipeline({ speech: () => fakeSpeech(text), formatter: () => fakeFormatter(scene) })
+    .processText({ takeId: 204, text, context: EMPTY_CONTEXT, extractCommands: false }, config);
+  assert.deepEqual(take.autoApplyErrors, []);
+  assert.equal(autoApplyHold(take), null);
+  assert.deepEqual(take.elements.map((e) => [e.type, e.text]), [
+    ["action", "MAYA looks up."],
+    ["character", "MAYA"],
+    ["dialogue", "Come in."],
+    ["action", "TOMMY nods."],
+    ["character", "TOMMY"],
+    ["dialogue", "Thanks."],
+  ]);
+
+  // Changing an actual word after "She says," still holds the take.
+  const altered: Proposal = {
+    ...scene,
+    elements: scene.elements.map((e, i) => i === 2 ? { ...e, text: "Come here." } : e),
+  };
+  const held = await new DictationPipeline({ speech: () => fakeSpeech(text), formatter: () => fakeFormatter(altered) })
+    .processText({ takeId: 205, text, context: EMPTY_CONTEXT, extractCommands: false }, config);
+  assert.notEqual(autoApplyHold(held), null);
+});
+
+test("missing scene heading time of day infers from current heading, earlier heading, scene cues, or DAY default", async () => {
+  const run = (takeId: number, text: string, scene: Proposal, context: TakeContext = EMPTY_CONTEXT) =>
+    new DictationPipeline({ speech: () => fakeSpeech(text), formatter: () => fakeFormatter(scene) })
+      .processText({ takeId, text, context, extractCommands: false }, config);
+
+  // 1. Carries NIGHT from context.currentHeading.
+  const hallwayText = "Interior, hallway. Maya steps outside.";
+  const hallwayScene: Proposal = {
+    elements: [
+      { type: "scene_heading", text: "INT. HALLWAY", source_quote: "Interior, hallway.", uncertainty: "Time of day not specified." },
+      { type: "action", text: "MAYA steps outside.", source_quote: "Maya steps outside.", uncertainty: "" },
+    ],
+    omissions: [],
+    warnings: ["The scene heading has no time of day."],
+  };
+  const fromContext = await run(210, hallwayText, hallwayScene, { ...EMPTY_CONTEXT, currentHeading: "INT. MAYA'S BEDROOM - NIGHT" });
+  assert.deepEqual(fromContext.autoApplyErrors, []);
+  assert.equal(autoApplyHold(fromContext), null);
+  assert.equal(fromContext.elements[0]!.text, "INT. HALLWAY - NIGHT");
+  assert.deepEqual(fromContext.diagnostics, []);
+  assert.deepEqual(fromContext.warnings, []);
+
+  // 2. Carries from an earlier heading in the same take (overriding currentHeading).
+  const multiText = "Interior, kitchen, dusk. Maya checks the lock. Interior, hallway. She listens.";
+  const multiScene: Proposal = {
+    elements: [
+      { type: "scene_heading", text: "INT. KITCHEN - DUSK", source_quote: "Interior, kitchen, dusk.", uncertainty: "" },
+      { type: "action", text: "MAYA checks the lock.", source_quote: "Maya checks the lock.", uncertainty: "" },
+      { type: "scene_heading", text: "INT. HALLWAY", source_quote: "Interior, hallway.", uncertainty: "Missing time of day." },
+      { type: "action", text: "She listens.", source_quote: "She listens.", uncertainty: "" },
+    ],
+    omissions: [],
+    warnings: [],
+  };
+  const fromEarlier = await run(211, multiText, multiScene, { ...EMPTY_CONTEXT, currentHeading: "INT. BEDROOM - MORNING" });
+  assert.deepEqual(fromEarlier.autoApplyErrors, []);
+  assert.equal(autoApplyHold(fromEarlier), null);
+  assert.equal(fromEarlier.elements[0]!.text, "INT. KITCHEN - DUSK");
+  assert.equal(fromEarlier.elements[2]!.text, "INT. HALLWAY - DUSK");
+  assert.equal(fromEarlier.elements[2]!.uncertainty, "");
+
+  // 3. Infers NIGHT from "midnight" when no prior heading exists (plus other time cues).
+  for (const [id, cue, expected] of [
+    [212, "The clock strikes midnight.", "NIGHT"],
+    [213, "Light breaks at sunrise.", "DAWN"],
+    [214, "She pours coffee over breakfast.", "MORNING"],
+    [215, "Orange light fades at sunset.", "DUSK"],
+    [216, "They sit down for dinner.", "EVENING"],
+    [217, "It is a quiet afternoon.", "AFTERNOON"],
+  ] as const) {
+    const text = `Interior, hallway. ${cue}`;
+    const cueScene: Proposal = {
+      elements: [
+        { type: "scene_heading", text: "INT. HALLWAY", source_quote: "Interior, hallway.", uncertainty: "Time of day not specified." },
+        { type: "action", text: cue, source_quote: cue, uncertainty: "" },
+      ],
+      omissions: [],
+      warnings: [],
+    };
+    const inferred = await run(id, text, cueScene);
+    assert.deepEqual(inferred.autoApplyErrors, []);
+    assert.equal(autoApplyHold(inferred), null);
+    assert.equal(inferred.elements[0]!.text, `INT. HALLWAY - ${expected}`);
+  }
+
+  // 4. Defaults to DAY on a blank script with no cues.
+  const blankHeading = await run(218, "Interior, hallway.", {
+    elements: [{ type: "scene_heading", text: "INT. HALLWAY", source_quote: "Interior, hallway.", uncertainty: "" }],
+    omissions: [],
+    warnings: [],
+  });
+  assert.deepEqual(blankHeading.autoApplyErrors, []);
+  assert.equal(autoApplyHold(blankHeading), null);
+  assert.equal(blankHeading.elements[0]!.text, "INT. HALLWAY - DAY");
+
+  // 5. Never overwrites an explicitly spoken time of day.
+  const explicitText = "Interior, hallway, morning. Maya yawns.";
+  const explicitScene: Proposal = {
+    elements: [
+      { type: "scene_heading", text: "INT. HALLWAY - MORNING", source_quote: "Interior, hallway, morning.", uncertainty: "" },
+      { type: "action", text: "MAYA yawns.", source_quote: "Maya yawns.", uncertainty: "" },
+    ],
+    omissions: [],
+    warnings: [],
+  };
+  const keptExplicit = await run(219, explicitText, explicitScene, { ...EMPTY_CONTEXT, currentHeading: "INT. BEDROOM - NIGHT" });
+  assert.deepEqual(keptExplicit.autoApplyErrors, []);
+  assert.equal(autoApplyHold(keptExplicit), null);
+  assert.equal(keptExplicit.elements[0]!.text, "INT. HALLWAY - MORNING");
+
+  // 6. A later scene's NIGHT does not bleed backwards into an earlier scene with no cues.
+  const twoScenesText = "Interior, kitchen. Maya pours water. Exterior, yard, night. Rain falls.";
+  const twoScenes: Proposal = {
+    elements: [
+      { type: "scene_heading", text: "INT. KITCHEN", source_quote: "Interior, kitchen.", uncertainty: "" },
+      { type: "action", text: "MAYA pours water.", source_quote: "Maya pours water.", uncertainty: "" },
+      { type: "scene_heading", text: "EXT. YARD - NIGHT", source_quote: "Exterior, yard, night.", uncertainty: "" },
+      { type: "action", text: "Rain falls.", source_quote: "Rain falls.", uncertainty: "" },
+    ],
+    omissions: [],
+    warnings: [],
+  };
+  const noBleed = await run(220, twoScenesText, twoScenes);
+  assert.deepEqual(noBleed.autoApplyErrors, []);
+  assert.equal(autoApplyHold(noBleed), null);
+  assert.equal(noBleed.elements[0]!.text, "INT. KITCHEN - DAY");
+  assert.equal(noBleed.elements[2]!.text, "EXT. YARD - NIGHT");
+
+  // 7. A compound remark mentioning another concern alongside missing time of day is kept.
+  const compoundScene: Proposal = {
+    ...hallwayScene,
+    elements: hallwayScene.elements.map((e) => e.type === "scene_heading"
+      ? { ...e, uncertainty: "Time of day not specified and location is unclear." }
+      : e),
+    warnings: ["Time of day not specified and location is unclear."],
+  };
+  const compound = await run(221, hallwayText, compoundScene);
+  assert.equal(compound.elements[0]!.text, "INT. HALLWAY - DAY");
+  assert.equal(compound.elements[0]!.uncertainty, "Time of day not specified and location is unclear.");
+  assert.deepEqual(compound.warnings, ["Time of day not specified and location is unclear."]);
+
+  // 8. When the source heading omits a time of day, context NIGHT overrides a model-guessed DAY suffix.
+  const guessedDayScene: Proposal = {
+    elements: [{ type: "scene_heading", text: "INT. HALLWAY - DAY", source_quote: "Interior, hallway.", uncertainty: "" }],
+    omissions: [],
+    warnings: [],
+  };
+  const contextWins = await run(222, "Interior, hallway.", guessedDayScene, { ...EMPTY_CONTEXT, currentHeading: "INT. BEDROOM - NIGHT" });
+  assert.deepEqual(contextWins.autoApplyErrors, []);
+  assert.equal(autoApplyHold(contextWins), null);
+  assert.equal(contextWins.elements[0]!.text, "INT. HALLWAY - NIGHT");
+
+  // 9. When the writer explicitly spoke a time of day and the model dropped the suffix, restore the spoken time instead of context.
+  const droppedSpokenTime: Proposal = {
+    elements: [
+      { type: "scene_heading", text: "INT. HALLWAY", source_quote: "Interior, hallway, morning.", uncertainty: "" },
+      { type: "action", text: "MAYA yawns.", source_quote: "Maya yawns.", uncertainty: "" },
+    ],
+    omissions: [],
+    warnings: [],
+  };
+  const restoredSpoken = await run(223, explicitText, droppedSpokenTime, { ...EMPTY_CONTEXT, currentHeading: "INT. BEDROOM - NIGHT" });
+  assert.deepEqual(restoredSpoken.autoApplyErrors, []);
+  assert.equal(autoApplyHold(restoredSpoken), null);
+  assert.equal(restoredSpoken.elements[0]!.text, "INT. HALLWAY - MORNING");
+
+  // 10. Swapped explicit heading times still hold, and a model-guessed NIGHT never seeds its own cue.
+  const swappedText = "Interior, hallway, morning. Maya yawns. Interior, kitchen, night. Tommy sits.";
+  const swapped = await run(226, swappedText, {
+    elements: [
+      { type: "scene_heading", text: "INT. HALLWAY - NIGHT", source_quote: "Interior, hallway, morning.", uncertainty: "" },
+      { type: "action", text: "MAYA yawns.", source_quote: "Maya yawns.", uncertainty: "" },
+      { type: "scene_heading", text: "INT. KITCHEN - MORNING", source_quote: "Interior, kitchen, night.", uncertainty: "" },
+      { type: "action", text: "TOMMY sits.", source_quote: "Tommy sits.", uncertainty: "" },
+    ],
+    omissions: [],
+    warnings: [],
+  });
+  assert.notEqual(autoApplyHold(swapped), null);
+
+  const guessedNightMulti = await run(227, "Interior, hallway. Maya walks. Interior, kitchen. Tommy sits.", {
+    elements: [
+      { type: "scene_heading", text: "INT. HALLWAY - NIGHT", source_quote: "Interior, hallway.", uncertainty: "" },
+      { type: "action", text: "MAYA walks.", source_quote: "Maya walks.", uncertainty: "" },
+      { type: "scene_heading", text: "INT. KITCHEN", source_quote: "Interior, kitchen.", uncertainty: "" },
+      { type: "action", text: "TOMMY sits.", source_quote: "Tommy sits.", uncertainty: "" },
+    ],
+    omissions: [],
+    warnings: [],
+  });
+  assert.equal(guessedNightMulti.elements[0]!.text, "INT. HALLWAY - DAY");
+  assert.equal(guessedNightMulti.elements[2]!.text, "INT. KITCHEN - DAY");
+});
+
+test("speech-tag stripping requires attribution punctuation and credits merged 'And says,' tags", async () => {
+  const run = (takeId: number, text: string, scene: Proposal) =>
+    new DictationPipeline({ speech: () => fakeSpeech(text), formatter: () => fakeFormatter(scene) })
+      .processText({ takeId, text, context: EMPTY_CONTEXT, extractCommands: false }, config);
+
+  // Spoken "Says who?" under a named cue must hold if "Says" is dropped.
+  const saysWhoText = "Tommy says, says who?";
+  const saysWhoHeld = await run(224, saysWhoText, {
+    elements: [
+      { type: "character", text: "TOMMY", source_quote: "Tommy says, says who?", uncertainty: "" },
+      { type: "dialogue", text: "Who?", source_quote: "says who?", uncertainty: "" },
+    ],
+    omissions: [],
+    warnings: [],
+  });
+  assert.notEqual(autoApplyHold(saysWhoHeld), null);
+
+  // Quoted speech under an explicitly named cue ("Tommy says, She said, Go.") must hold if "She said," is dropped.
+  const quotedSpeech = await run(228, 'Tommy says, "She said, \'Go.\'"', {
+    elements: [
+      { type: "character", text: "TOMMY", source_quote: 'Tommy says, "She said, \'Go.\'"', uncertainty: "" },
+      { type: "dialogue", text: "Go.", source_quote: "She said, 'Go.'", uncertainty: "" },
+    ],
+    omissions: [],
+    warnings: [],
+  });
+  assert.notEqual(autoApplyHold(quotedSpeech), null);
+
+  // Internal reported speech under an explicitly named cue must also hold and never earn omission credit.
+  const internalReportedText = "Tommy says, I asked around. They say, go away.";
+  const internalReportedScene: Proposal = {
+    elements: [
+      { type: "character", text: "TOMMY", source_quote: "Tommy says, I asked around.", uncertainty: "" },
+      { type: "dialogue", text: "I asked around. Go away.", source_quote: "I asked around. They say, go away.", uncertainty: "" },
+    ],
+    omissions: [],
+    warnings: [],
+  };
+  const internalReported = await run(229, internalReportedText, internalReportedScene);
+  assert.notEqual(autoApplyHold(internalReported), null);
+  assert.deepEqual(omittedStoryWords(internalReportedScene, internalReportedText), ["they"]);
+
+  // Merged "Says, come in. And says, take a seat." passes even when omitted_words triggers.
+  const mergedAndText = "Interior, kitchen, day. Says, come in. And says, take a seat.";
+  const mergedAnd = await run(225, mergedAndText, {
+    elements: [
+      { type: "scene_heading", text: "INT. KITCHEN - DAY", source_quote: "Interior, kitchen, day.", uncertainty: "" },
+      { type: "character", text: "UNKNOWN", source_quote: "Says, come in. And says, take a seat.", uncertainty: "" },
+      { type: "dialogue", text: "Come in. Take a seat.", source_quote: "Says, come in. And says, take a seat.", uncertainty: "" },
+    ],
+    omissions: [],
+    warnings: [],
+  });
+  assert.deepEqual(mergedAnd.autoApplyErrors, []);
+  assert.equal(autoApplyHold(mergedAnd), null);
+  assert.equal(mergedAnd.elements[2]!.text, "Come in. Take a seat.");
 });
