@@ -10,6 +10,44 @@ import * as controller from "./controller.ts";
 import { store, useDictation } from "./store.ts";
 import "./dictation.css";
 
+const ARIA_NAMED_KEYS: Record<string, string> = {
+  up: "ArrowUp", arrowup: "ArrowUp",
+  down: "ArrowDown", arrowdown: "ArrowDown",
+  left: "ArrowLeft", arrowleft: "ArrowLeft",
+  right: "ArrowRight", arrowright: "ArrowRight",
+  enter: "Enter", return: "Enter",
+  esc: "Escape", escape: "Escape",
+  tab: "Tab", space: "Space",
+  backspace: "Backspace", delete: "Delete",
+  home: "Home", end: "End",
+  pageup: "PageUp", pagedown: "PageDown",
+  plus: "Plus",
+};
+
+function ariaKeyShortcuts(accelerator: string): string {
+  const parts = accelerator.trim().split("+");
+  let rawKey = parts.pop() ?? "";
+  if (!rawKey && parts.at(-1) === "") { parts.pop(); rawKey = "Plus"; }
+  const lowerKey = rawKey.toLowerCase();
+  const key = ARIA_NAMED_KEYS[lowerKey]
+    ?? (/^f(?:[1-9]|1[0-9]|2[0-4])$/.test(lowerKey) ? lowerKey.toUpperCase() : rawKey.length === 1 ? rawKey.toUpperCase() : rawKey);
+  const mapMod = (m: string, mac: boolean): string => {
+    const lower = m.toLowerCase();
+    if (lower === "cmdorctrl" || lower === "commandorcontrol") return mac ? "Meta" : "Control";
+    if (lower === "cmd" || lower === "command" || lower === "meta" || lower === "super") return "Meta";
+    if (lower === "ctrl" || lower === "control") return "Control";
+    if (lower === "option" || lower === "alt") return "Alt";
+    if (lower === "shift") return "Shift";
+    return m;
+  };
+  const hasEither = parts.some((p) => {
+    const lower = p.toLowerCase();
+    return lower === "cmdorctrl" || lower === "commandorcontrol";
+  });
+  const format = (mac: boolean) => [...parts.map((p) => mapMod(p, mac)), key].filter(Boolean).join("+");
+  return hasEither ? `${format(true)} ${format(false)}` : format(true);
+}
+
 function ToolbarButton() {
   const { phase, seconds, stage, replacing } = useDictation();
   const editor = useEditor();
@@ -21,22 +59,27 @@ function ToolbarButton() {
     return editor?.onSelectionChange(update);
   }, [editor]);
   const onScript = useApp(a => a.ui.view === "script");
+  const shortcut = useApp(a => a.commands.find(c => c.id === "dictation.toggle")?.accelerator);
   const recording = phase === "recording";
   const busy = phase === "working";
   // Both buttons act on the script page, and Brainstorm has its own Dictate. Off the script, a take that is
   // recording keeps its Stop button, and one being worked on keeps only its progress.
   if (!onScript && !recording) return busy ? <div className="dictation-toolbar-group" role="group" aria-label="Dictation">
     <span className="dictation-toolbar-status" role="status">{stage}…</span></div> : null;
+  const label = recording ? "Stop" : selected ? "Dictate over selected text with review" : "Dictate at end of script";
   return (
     <div className="dictation-toolbar-group" role="group" aria-label="Dictation">
     <button className="button" disabled={!editor || readOnly || recording || busy} onMouseDown={event => event.preventDefault()}
       title="Move to the end of the script for typing or Wispr Flow. Turn on Auto-format or use Format Draft to format it."
       onClick={controller.continueAtEnd}>Continue at end</button>
-    <button className={`button dictation-toolbar ${recording ? "on" : ""}`} aria-pressed={recording} disabled={busy || (!recording && (readOnly || !editor))}
-      title={`${recording ? "Stop" : selected ? "Dictate over selected text with review" : "Dictate at end of script"} (${formatAccelerator(SHORTCUT)})`}
+    <button className={`button dictation-toolbar ${recording ? "on" : ""}`} aria-pressed={recording}
+      aria-keyshortcuts={shortcut ? ariaKeyShortcuts(shortcut) : undefined}
+      disabled={busy || (!recording && (readOnly || !editor))}
+      title={shortcut ? `${label} (${formatAccelerator(shortcut)})` : label}
       onMouseDown={event => event.preventDefault()}
       onClick={() => void controller.toggleRecording()}>
       <MicIcon /><span>{recording ? "Stop" : selected ? "Dictate selection" : "Dictate"}</span>
+      {shortcut ? <kbd aria-hidden="true">{formatAccelerator(shortcut)}</kbd> : null}
     </button>
     {recording || busy ? <span className="dictation-toolbar-status" role="status">{recording
       ? `Listening ${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}${replacing ? " · selected text" : " · end of script"}`

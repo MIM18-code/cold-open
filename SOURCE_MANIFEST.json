@@ -213,7 +213,7 @@
   },
   {
     "path": "apps/desktop/package.json",
-    "sha256": "835d04d15bac05098103d725a0041a2493bec9d74b3fb9bdaa0671de99a14c41"
+    "sha256": "72cda6f51d7a609de992de9c2e0226846996a32421acd2f42d2ed2a072543da3"
   },
   {
     "path": "apps/desktop/playwright.config.ts",
@@ -989,7 +989,7 @@
   },
   {
     "path": "apps/desktop/src/renderer/features/dictation/dictation.css",
-    "sha256": "4db96e1e3ba96b68940c505f346a47f6368f4841e8e6fe3f13d71e6b7f4ed6a9"
+    "sha256": "79058b602a42e2e1ad043a29956301b0e8f92b23222986f0a5fcde5e9dbe6e30"
   },
   {
     "path": "apps/desktop/src/renderer/features/dictation/edits.ts",
@@ -997,7 +997,7 @@
   },
   {
     "path": "apps/desktop/src/renderer/features/dictation/index.tsx",
-    "sha256": "973183940c5b7b5cf621df23b9af4041095b45bb6c8d95d84ab6bb52eb67d18b"
+    "sha256": "2ded4b0c79eb7b75adae7f15e01080fa91cd0e9b7be11fea734db44d11f81e63"
   },
   {
     "path": "apps/desktop/src/renderer/features/dictation/insert.ts",
@@ -3021,7 +3021,7 @@
   },
   {
     "path": "package-lock.json",
-    "sha256": "7232caaa15b771163ec09ba5562243a5ca407a8623c6b3dd71aeafd27d20a83d"
+    "sha256": "57e5b6e6de830c360adf42d22b7aac5319d8f3c0e679cec2f41090be0d3fffef"
   },
   {
     "path": "package.json",

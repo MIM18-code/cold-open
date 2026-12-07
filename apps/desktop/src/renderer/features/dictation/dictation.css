@@ -13,7 +13,10 @@
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 .dictation-mic:disabled { opacity: 0.45; }
+.dictation-toolbar { white-space: nowrap; }
+.dictation-toolbar kbd { font: 10px var(--ui-font); opacity: .7; margin-left: 4px; }
 .dictation-toolbar.on { background: var(--accent); color: var(--accent-ink); }
+@media (max-width: 800px) { .dictation-toolbar kbd { display: none; } }
 .dictation-toolbar-group { display: flex; align-items: center; gap: 6px; }
 .dictation-toolbar-status { color: var(--ink-2); font-size: var(--text-xs); max-width: 200px; }
 
