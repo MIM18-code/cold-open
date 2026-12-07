@@ -1,11 +1,28 @@
+const PHYSICAL_INTERFACE = /^(?:en(\d+)|(?:eth|wlan|enp|wlp)\d)/i;
+const VIRTUAL_INTERFACE = /^(?:bridge|vmenet|utun|awdl|docker|llw|vmnet|anpi|ap|p2p|tun|tap|veth|br-|virbr|vboxnet)/i;
+
+export function isPhysicalInterface(name?: string): boolean {
+  return !!name && PHYSICAL_INTERFACE.test(name);
+}
+
+export function isVirtualInterface(name?: string): boolean {
+  return !!name && VIRTUAL_INTERFACE.test(name);
+}
+
 /**
  * Which "Connect through" address the Phone panel shows: the writer's current choice while it is still offered,
- * otherwise home Wi-Fi. Tailscale only works on an iPhone that has Tailscale, so it is never picked for the writer
+ * otherwise physical home Wi-Fi/Ethernet (en0, en1, ...) over virtual bridges/tunnels (bridge*, vmenet*, utun*,
+ * awdl*, docker*, llw*). Tailscale only works on an iPhone that has Tailscale, so it is never picked for the writer
  * unless it is the only address.
  */
-export function phoneAddress(current: string, addresses: readonly { address: string; tailscale?: boolean }[]): string {
+export function phoneAddress(current: string, addresses: readonly { address: string; name?: string; tailscale?: boolean }[]): string {
   if (addresses.some(a => a.address === current)) return current;
-  return (addresses.find(a => !a.tailscale) ?? addresses[0])?.address ?? "";
+  const local = addresses.filter(a => !a.tailscale);
+  const preferred = local.find(a => isPhysicalInterface(a.name))
+    ?? local.find(a => !isVirtualInterface(a.name))
+    ?? local[0]
+    ?? addresses[0];
+  return preferred?.address ?? "";
 }
 
 /**

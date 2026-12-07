@@ -23,8 +23,8 @@ export function decodePairing(raw: string, crypto: LinkCrypto, now = Date.now(),
   const sealed = data?.v === LINK_VERSION, wifi = sealed || data?.v === 2;
   if (data?.v === 2 && !restore) throw new Error(UPDATE_MAC);
   if (wifi ? typeof data.host !== "string" || !/^[\d.]+:\d+$/.test(data.host) || typeof data.secret !== "string"
-      : data?.v !== 1 || typeof data.url !== "string") throw new Error("Scan the code in the Mac’s Phone panel.");
-  if (typeof data.invite !== "string") throw new Error("Scan the code in the Mac’s Phone panel.");
+      : data?.v !== 1 || typeof data.url !== "string") throw new Error("Scan the code in the Mac’s Phone Companion.");
+  if (typeof data.invite !== "string") throw new Error("Scan the code in the Mac’s Phone Companion.");
   const url = new URL(wifi ? `http://${data.host}/#${data.secret}` : data.url);
   const lan = /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|127\.0\.0\.1$)/;
   const tailIp = /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$/.test(url.hostname);

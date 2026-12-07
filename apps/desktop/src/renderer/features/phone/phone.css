@@ -2,6 +2,8 @@
 .phone-panel h3 { margin: 0; font-size: var(--text-m); font-weight: 600; }
 .phone-lede { margin: 0; color: var(--ink); }
 .phone-note { margin: 0; color: var(--ink-2); font-size: var(--text-s); }
+.phone-hint-warn { margin: 0; color: var(--warn); font-size: var(--text-s); }
+.phone-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .phone-setup { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius); }
 .phone-setup-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 /* Closed, the hidden body still takes a grid gap under the summary. */

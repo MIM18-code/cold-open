@@ -146,6 +146,15 @@ test("model failure leaves the text and makes retry possible", async () => {
   assert.equal(h.controller.snapshot().phase, "idle"); assert.equal(source(h.session()).length, 1); assert.match(h.notices[0]!, /local model/);
 });
 
+test("missing formatter notifies clearly and opens formatter setup without altering the draft", async () => {
+  const h = harness({ needsFormatterSetup: true, elements: [], error: "Set up the local formatting model, then try again." });
+  const done = h.controller.format(); h.finish(); await done;
+  assert.equal(h.controller.snapshot().phase, "idle");
+  assert.equal(source(h.session()).length, 1);
+  assert.match(h.notices[0]!, /Format Draft needs an AI provider or local formatting model/);
+  assert.equal(h.notices[1], "formatter setup");
+});
+
 test("rough text typed into a new document's default heading can become dialogue", () => {
   const s = session([{ ...paragraph("rough", "Maya says, No.", "sceneHeading"), sceneId: "rough" }]);
   const target = captureDraftTarget(s, null, "rough");

@@ -4,7 +4,9 @@ import { PAIR_AGAIN, type Pairing } from "./pairing.ts";
 
 export type Outcome = "pending" | "saved" | "airdropped" | "rejected" | "delivered" | "accepted" | "ignored";
 export type Take = {
-  id: string; room: string; kind: "scene-after" | "scene-end" | "draft" | "dictation" | "note"; text: string; paragraphId: string;
+  id: string; room: string; kind: "scene-after" | "scene-end" | "draft" | "dictation" | "note";
+  format?: "fountain";
+  text: string; paragraphId: string;
   sourceText: string; scene: string; created: number; outcome: Outcome; error?: string;
 };
 
@@ -14,8 +16,9 @@ export class DeliveryError extends Error {
 }
 
 export function inboxBody(item: Take) {
-  return { id: item.id, kind: item.kind, text: item.text,
-    paragraphId: item.paragraphId, sourceText: item.sourceText };
+  return { id: item.id, kind: item.kind,
+    ...(item.format === "fountain" ? { format: "fountain" as const } : {}),
+    text: item.text, paragraphId: item.paragraphId, sourceText: item.sourceText };
 }
 export function validateTakeSize(item: Take) {
   if (item.text.length > 20000 || new TextEncoder().encode(JSON.stringify({ ...inboxBody(item),

@@ -277,7 +277,12 @@ export class AiRunner {
     const path = this.deps.setting<string>(AI_SETTINGS.backlotPath);
     if (!path) return { ok: false, error: "No Backlot project is set." };
     try { return { ok: true, text: (await readBacklot(path)).text }; }
-    catch { return { ok: false, error: "The Backlot project could not be read." }; }
+    catch (error) {
+      const message = error instanceof Error && error.message && !error.message.includes(path)
+        ? error.message
+        : "The Backlot project could not be read.";
+      return { ok: false, error: message };
+    }
   }
 
   private async run(

@@ -197,7 +197,7 @@ function EmptyScriptHint({ onTyped }: { onTyped(): void }) {
   if (!empty) return null;
   return (
     <section className="editor-welcome" aria-label="Start writing">
-      <div><h2>Start on the page.</h2><p>Type a scene heading below, or bring in a draft.</p><p>Dictating rough text? Select it and {formatShortcut ? <>use <kbd>{formatAccelerator(formatShortcut)}</kbd> to Format Draft.</> : "choose Format Draft in the toolbar."}</p></div>
+      <div><h2>Start on the page.</h2><p>Type a scene heading below, or open an existing script. Writing, saving, and exporting never need AI.</p><p>Optional: select rough or dictated text and {formatShortcut ? <>use <kbd>{formatAccelerator(formatShortcut)}</kbd> for Format Draft.</> : "choose Format Draft in the toolbar."}</p></div>
       <div className="editor-welcome-actions"><button className="button" onClick={() => void app.runCommand("file.open")}>Open script…</button><button className="button" onClick={() => void app.runCommand("workspace.recentPinned")}>Recent / Pinned</button></div>
     </section>
   );

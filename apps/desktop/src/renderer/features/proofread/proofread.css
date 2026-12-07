@@ -62,3 +62,8 @@
 
 .proofread-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
 .proofread-actions .button { font-size: var(--text-xs); padding: 3px 8px; height: 24px; border-radius: var(--radius-s); }
+
+.proofread-settings { max-width: 520px; }
+.proofread-settings-hint { color: var(--ink-3); font-size: var(--text-xs); margin: 0 0 12px; line-height: 1.45; }
+.proofread-settings-checks { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; }
+.proofread-settings-check { display: flex; align-items: center; gap: 6px; font-size: var(--text-s); }

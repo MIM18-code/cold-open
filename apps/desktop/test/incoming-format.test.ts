@@ -385,7 +385,7 @@ test("held cache invalidates on discard, edit, cancel, disabling Auto-format, do
   // Errors, setup-needed takes, and empty elements are never cached.
   for (const extra of [
     { error: "Local model unavailable" },
-    { needsFormatterSetup: true as const },
+    { needsFormatterSetup: true as const, error: "Set up the local formatting model, then try again." },
     { elements: [], autoApplyErrors: ["Nothing formatted"] },
   ]) {
     const h = harness();
@@ -393,6 +393,9 @@ test("held cache invalidates on discard, edit, cancel, disabling Auto-format, do
     await until(() => h.requests.length === 1);
     h.requests[0]!.finish(extra);
     await until(() => h.controller.snapshot() === 0);
+    if ("needsFormatterSetup" in extra) {
+      assert.deepEqual(h.notices, ["Incoming text kept. Set up a formatter in Settings > Dictation, or switch Auto-format off."]);
+    }
     const heldId = h.s.script().paragraphs[1]!.id;
     h.select({ anchor: { paragraphId: heldId, offset: 0 }, head: { paragraphId: heldId, offset: 0 } });
     const done = h.draft.format();

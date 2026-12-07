@@ -23,7 +23,18 @@ function LocalFeatures(){
     <h3>Draft formatting and dictation</h3><p>Format Draft and dictation use your selected AI model when one is set up, otherwise the local formatting model. Choose Only a model on this Mac under Dictation to keep formatting local. Microphone access is needed only for recording, not for formatting pasted text.</p>
     <button className="button" onClick={()=>app.openModal("workspace.settings",{section:"modelManager"})}>Download / manage formatting model</button><button className="button" onClick={()=>app.openModal("workspace.settings",{section:"dictation"})}>Configure formatter and microphone</button>
     <details><summary>Speech-helper diagnostic status</summary><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{speech?JSON.stringify(speech,null,2):"Not available"}</pre></details>
-    <h3>Optional AI analysis</h3>{ai?<><p>Selected provider: {PROVIDER_LABELS[ai.active.provider]}</p><p>{ai.providers.find((p)=>p.provider===ai.active.provider)?.ready?"Provider reports ready. Individual requests can still fail or reach usage limits.":"This provider is not currently ready. Sign-in alone does not enable an unavailable integration."}</p></>:<p>Provider status unavailable.</p>}
+    <h3>Optional AI analysis</h3>{ai?(()=>{
+      const active=ai.active.provider;
+      const ready=ai.providers.find((p)=>p.provider===active)?.ready;
+      const detail=ready
+        ?"Provider reports ready. Individual requests can still fail or reach usage limits."
+        :active==="ollama"
+          ?"Local AI is optional and Ollama is not running on this Mac yet. Writing works without it; choose Set up AI… if you want local or cloud AI."
+          :active==="chatgpt"
+            ?"This provider is not currently ready. Sign-in alone does not enable an unavailable integration."
+            :"This provider is not currently ready. Add an API key in Settings > AI or choose Set up AI…";
+      return <><p>Selected provider: {PROVIDER_LABELS[active]}</p><p>{detail}</p></>;
+    })():<p>Provider status unavailable.</p>}
     <button className="button" onClick={openAiSetup}>Set up AI…</button>
     {error&&<p role="alert">{error}</p>}<div className="preference-actions"><button className="button" onClick={()=>void refresh()}>Refresh readiness</button><button className="button" onClick={()=>void desktop.invoke(TABLE_READ.clearCache).then(()=>refresh(),(e)=>setError(errorMessage(e)))}>Clear generated speech cache</button></div>
     <p>Clearing speech cache does not remove model weights. Apart from formatting, which follows Format with under Dictation, nothing automatically switches from local to cloud.</p>

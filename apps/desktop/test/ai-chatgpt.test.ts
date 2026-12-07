@@ -281,7 +281,39 @@ test("Responses request has only supported fields and returns validated JSON aft
   assert.deepEqual(Object.keys(body).sort(), ["input", "model", "store", "stream"]);
   assert.equal(body.store, false); assert.equal(body.stream, true);
   assert.equal((body.input as { role: string }[])[0]!.role, "developer");
-  for (const field of ["tools", "tool_choice", "temperature", "max_output_tokens", "max_tokens"]) assert.ok(!(field in body));
+  for (const field of ["tools", "tool_choice", "temperature", "max_output_tokens", "max_tokens", "service_tier"]) assert.ok(!(field in body));
+});
+
+test("ChatGPT fast tier trims reasoning effort without service_tier and retries once if rejected", async (t) => {
+  const h = await harness(t); await h.account.signIn();
+  const bodies: Record<string, unknown>[] = [];
+  const direct = new ChatgptDirect(h.account, async (_url, init) => {
+    const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+    bodies.push(body);
+    return sse(delta('{"ok":true}'), complete);
+  });
+
+  await direct.stream({ ...chat, model: "gpt-6-luna", tier: "fast" }, new AbortController().signal);
+  await direct.stream({ ...chat, model: "gpt-6.2-sol", tier: "fast" }, new AbortController().signal);
+  await direct.stream({ ...chat, model: "gpt-6-luna", tier: "smart" }, new AbortController().signal);
+  assert.deepEqual(bodies[0]!.reasoning, { effort: "none" });
+  assert.deepEqual(bodies[1]!.reasoning, { effort: "low" });
+  assert.equal(bodies[2]!.reasoning, undefined);
+  for (const body of bodies) assert.equal(body.service_tier, undefined);
+
+  const retryBodies: Record<string, unknown>[] = [];
+  const retrying = new ChatgptDirect(h.account, async (_url, init) => {
+    const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+    retryBodies.push(body);
+    if (retryBodies.length === 1) {
+      return json({ error: { code: "subscription_sharing_unsupported_capability", param: "reasoning", message: "reasoning is not supported" } }, 400);
+    }
+    return sse(delta('{"ok":true}'), complete);
+  });
+  assert.equal(await retrying.stream({ ...chat, model: "gpt-6-luna", tier: "fast" }, new AbortController().signal), '{"ok":true}');
+  assert.equal(retryBodies.length, 2);
+  assert.deepEqual(retryBodies[0]!.reasoning, { effort: "none" });
+  assert.equal(retryBodies[1]!.reasoning, undefined);
 });
 
 test("ChatGPT function tools use a namespace and resend calls, results and encrypted reasoning", async (t) => {

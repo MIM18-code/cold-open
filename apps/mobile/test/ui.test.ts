@@ -410,3 +410,22 @@ test("the status dot is red for every ended pairing, orange while connecting and
   assert.equal(color("Connecting"), "systemOrange");
   assert.equal(color("Live"), "systemGreen");
 });
+
+test("Pair mentions Remember this iPhone in main steps, Reader labels Status visibly, and pairing copy uses Phone Companion", async () => {
+  ui.reset();
+  const pairTree = render(ui.Pair, { scan: async () => {}, initialError: "" });
+  assert.ok(pairTree.some(n => n.type === "Text" && /Remember this iPhone/.test(String(n.props.children)) && /Phone Companion/.test(String(n.props.children))));
+
+  ui.reset();
+  const row = { id: "p", type: "action", runs: [{ text: "Line." }], text: "Line.", scene: "Scene 1" };
+  const readerTree = render(ui.Reader, { rows: [row], people: { title: "Script", writers: [], cursor: null, offset: 0 },
+    status: "Live", showStatus() {}, compose() {}, note() {} });
+  const statusButton = button(readerTree, "Status and sent items");
+  assert.ok(statusButton);
+  assert.ok(nodes(statusButton.props.children).some(n => n.type === "Text" && n.props.children === "Status"),
+    "Status button shows a visible Status label matching Open Status copy");
+
+  const { decodePairing } = await import("../src/pairing.ts");
+  const { nodeLinkCrypto } = await import("@screenplay/relay/sealed-node");
+  assert.throws(() => decodePairing(JSON.stringify({ v: 1 }), nodeLinkCrypto), /Phone Companion/);
+});

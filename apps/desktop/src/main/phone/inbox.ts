@@ -33,7 +33,8 @@ export class PhoneInboxStore {
             const rows = JSON.parse(new TextDecoder().decode(await file.read(3000000)));
             if (!Array.isArray(rows) || rows.length > 100 || rows.some(r =>
                 !r || typeof r.id !== "string" || !/^[-\w]{12,80}$/.test(r.id) ||
-                !["scene-after", "scene-end", "draft", "note", "dictation", "bookmark"].includes(r.kind) || typeof r.text !== "string" || r.text.length > 20000 ||
+                !["scene-after", "scene-end", "draft", "note", "dictation", "bookmark"].includes(r.kind) ||
+                (r.format !== undefined && r.format !== "fountain") || typeof r.text !== "string" || r.text.length > 20000 ||
                 typeof r.paragraphId !== "string" || typeof r.revision !== "string" || typeof r.created !== "string" ||
                 (r.sourceText !== undefined && typeof r.sourceText !== "string") ||
                 (r.deviceId !== undefined && (typeof r.deviceId !== "string" || !/^[-\w]{12,80}$/.test(r.deviceId))))) {
@@ -67,7 +68,7 @@ export class PhoneInboxStore {
             const existing = await openForRead(path);
             if (existing) await existing.close();
             if (!existing && (await readdir(this.root)).filter(n => n.endsWith(".json")).length >= 100) {
-                throw new Error("The phone inbox already stores 100 projects. Clear old inboxes in the Phone panel first.");
+                throw new Error("The phone inbox already stores 100 projects. Clear old inboxes in Phone Companion first.");
             }
             await replaceFile(path, path + "." + randomUUID() + ".saving", JSON.stringify(rows));
         });

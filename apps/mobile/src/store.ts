@@ -6,7 +6,8 @@ const db = openDatabaseSync("inklot.sqlite");
 db.execSync(`CREATE TABLE IF NOT EXISTS takes (
   id TEXT PRIMARY KEY, room TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL,
   paragraphId TEXT NOT NULL, sourceText TEXT NOT NULL, scene TEXT NOT NULL,
-  created INTEGER NOT NULL, outcome TEXT NOT NULL, error TEXT)`);
+  created INTEGER NOT NULL, outcome TEXT NOT NULL, error TEXT, format TEXT)`);
+try { db.execSync("ALTER TABLE takes ADD COLUMN format TEXT"); } catch { /* Already present. */ }
 
 export type Passage = Pick<import("./live").Row, "id" | "scene" | "text">;
 export type Composition = { kind: "draft" | "dictation" | "note"; row: Passage; text: string };
@@ -27,11 +28,13 @@ export function keepComposition(room: string, item: Composition) {
     item.row.id, item.row.scene, item.row.text, item.text);
 }
 
-export const listTakes = () => db.getAllSync<Take>("SELECT * FROM takes ORDER BY created DESC");
+export const listTakes = () => db.getAllSync<Take & { format?: "fountain" | null }>("SELECT * FROM takes ORDER BY created DESC")
+  .map(({ format, ...rest }) => format === "fountain" ? { ...rest, format } : rest);
 export function saveTake(t: Take) {
   db.withTransactionSync(() => {
-    db.runSync("INSERT INTO takes VALUES (?,?,?,?,?,?,?,?,?,NULL)", t.id, t.room, t.kind, t.text,
-      t.paragraphId, t.sourceText, t.scene, t.created, t.outcome);
+    db.runSync(
+      "INSERT INTO takes (id, room, kind, text, paragraphId, sourceText, scene, created, outcome, error, format) VALUES (?,?,?,?,?,?,?,?,?,NULL,?)",
+      t.id, t.room, t.kind, t.text, t.paragraphId, t.sourceText, t.scene, t.created, t.outcome, t.format ?? null);
     clearComposition(t.room);
   });
 }
@@ -60,8 +63,9 @@ export function moveNoteComposition(room: string, old: Composition) {
 }
 export function saveNote(t: Take) {
   db.withTransactionSync(() => {
-    db.runSync("INSERT INTO takes VALUES (?,?,?,?,?,?,?,?,?,NULL)", t.id, t.room, t.kind, t.text,
-      t.paragraphId, t.sourceText, t.scene, t.created, t.outcome);
+    db.runSync(
+      "INSERT INTO takes (id, room, kind, text, paragraphId, sourceText, scene, created, outcome, error, format) VALUES (?,?,?,?,?,?,?,?,?,NULL,?)",
+      t.id, t.room, t.kind, t.text, t.paragraphId, t.sourceText, t.scene, t.created, t.outcome, t.format ?? null);
     clearComposition(CAPTURE);
   });
 }

@@ -93,9 +93,11 @@ export function register(ctx: ServiceContext): void {
     const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
     const path = result.filePaths[0];
     if (result.canceled || !path) return backlotInfo(ctx.settings.get<string>(AI_SETTINGS.backlotPath));
+    const info = await backlotInfo(path);
+    if (!info.ok) return { ok: false, path, error: info.error };
     // The only place the project is set: the assistant sends its contents to the chosen provider.
     ctx.settings.set(AI_SETTINGS.backlotPath, path);
-    return backlotInfo(path);
+    return info;
   });
   ctx.handle(AI_CHANNELS.clearBacklot, () => ctx.settings.set(AI_SETTINGS.backlotPath, undefined));
   ctx.handle(AI_CHANNELS.chatgptLogin, (_event, value?: unknown) => {

@@ -31,6 +31,17 @@ export const MODEL_LINES: Record<KeyedProvider, Record<AiTier, RegExp>> = {
   openai: { fast: /^gpt-(\d+)(?:\.(\d+))?-luna$/, smart: /^gpt-(\d+)(?:\.(\d+))?-sol$/ },
 };
 
+/**
+ * Reasoning effort for fast-tier OpenAI/ChatGPT requests (e.g. dictation formatting).
+ * Never sets `service_tier` (no priority/fast-mode surcharge): this only trims internal reasoning tokens,
+ * which reduces both latency and token usage on standard subscriptions and API keys.
+ */
+export function fastReasoningEffort(model: string): "none" | "low" | undefined {
+  if (MODEL_LINES.openai.fast.test(model)) return "none";
+  if (/^(?:gpt-[5-9]|o\d)/i.test(model)) return "low";
+  return undefined;
+}
+
 /** Sort key: major, minor, then an undated ID over a dated one, then the later date. */
 function modelVersion(match: readonly (string | undefined)[]): number[] {
   const date = match[3];
@@ -89,6 +100,8 @@ export interface ProviderConfig {
   apiKey?: string;
   /** Set after a local model reports it can't think, for the retry. */
   noThinking?: boolean;
+  /** Set after an OpenAI model rejects fast-tier `reasoning.effort`, for the retry. */
+  noReasoning?: boolean;
 }
 
 export interface BuiltRequest {
@@ -139,24 +152,32 @@ export function buildRequest(provider: HttpProvider, request: ChatRequest, confi
             contents: request.messages.map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] })),
             generationConfig: {
               maxOutputTokens: request.maxTokens, temperature: 0.2,
-              // Always explicit: Flash models reject "minimal" and a missing level changes with the model.
-              thinkingConfig: { thinkingLevel: "high" },
+              // Always explicit: Flash/Hydrogen models reject "minimal", and fast tasks like formatting do not need "high".
+              thinkingConfig: { thinkingLevel: request.tier === "fast" ? "low" : "high" },
               ...(request.json ? { responseMimeType: "application/json" } : {}),
             },
           }),
         },
       };
-    case "openai":
+    case "openai": {
+      const effort = request.tier === "fast" && !config.noReasoning ? fastReasoningEffort(request.model) : undefined;
+      // OpenAI's Responses API requires the word "json" inside `input` (not only `instructions`) for json_object mode.
+      const input = request.json && !request.messages.some((m) => /\bjson\b/i.test(m.content))
+        ? [{ role: "developer", content: "Return one valid JSON object." }, ...request.messages]
+        : request.messages;
       return {
         url: "https://api.openai.com/v1/responses",
         init: {
           method: "POST", headers: { ...JSON_HEADERS, authorization: `Bearer ${key}` },
           body: JSON.stringify({
-            model: request.model, instructions: request.system, input: request.messages, stream: true, store: false,
-            max_output_tokens: request.maxTokens, ...(request.json ? { text: { format: { type: "json_object" } } } : {}),
+            model: request.model, instructions: request.system, input, stream: true, store: false,
+            max_output_tokens: request.maxTokens,
+            ...(effort ? { reasoning: { effort } } : {}),
+            ...(request.json ? { text: { format: { type: "json_object" } } } : {}),
           }),
         },
       };
+    }
   }
 }
 
@@ -371,7 +392,7 @@ async function send(provider: HttpProvider, built: BuiltRequest, fetchFn: FetchL
     throw new AiError(
       "unreachable",
       provider === "ollama"
-        ? "Ollama is not running at that address. Start Ollama or check the address in Settings > AI."
+        ? "Ollama is not running at that address. Choose Set up AI… to install or start Ollama, or check the address under Advanced."
         : `Could not reach ${NAMES[provider]}. Check your internet connection and try again.`,
     );
   }
@@ -386,7 +407,16 @@ export const MAX_ANSWER = 4_000_000;
 export async function streamChat(
   provider: HttpProvider, request: ChatRequest, config: ProviderConfig, fetchFn: FetchLike, signal: AbortSignal, onDelta: (text: string) => void,
 ): Promise<string> {
-  const response = await send(provider, buildRequest(provider, request, config), fetchFn, signal);
+  let response: Response;
+  try {
+    response = await send(provider, buildRequest(provider, request, config), fetchFn, signal);
+  } catch (error) {
+    if (provider === "openai" && request.tier === "fast" && !config.noReasoning && fastReasoningEffort(request.model)
+      && error instanceof AiError && error.status === 400 && /\breasoning\b|\beffort\b/i.test(error.message)) {
+      return streamChat(provider, request, { ...config, noReasoning: true }, fetchFn, signal, onDelta);
+    }
+    throw error;
+  }
   if (!response.body) throw new AiError("bad-response", `${NAMES[provider]} sent no answer.`);
   let text = "";
   let finished = false;

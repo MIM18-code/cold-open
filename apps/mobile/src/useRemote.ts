@@ -25,6 +25,7 @@ export function useRemote() {
   const [takes, setTakes] = useState(listTakes);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
+  const [folderError, setFolderError] = useState("");
   const wake = useRef<() => void>(() => {});
   // Tied to the pairing that shared it, so a share that finishes after pairing again cannot move the new position.
   const resendAfter = useRef<{ pair: Pairing; take: Take | undefined } | undefined>(undefined);
@@ -38,7 +39,7 @@ export function useRemote() {
   }, []);
   useEffect(() => {
     setRows(pair ? cachedRows(pair.invite.room) : []); setPeople({ title: "", writers: [], cursor: null, offset: 0,
-      production: pair ? cachedProduction(pair.invite.room) : undefined }); setStatus("Connecting");
+      production: pair ? cachedProduction(pair.invite.room) : undefined }); setStatus("Connecting"); setFolderError("");
     // AirDrop again's position belongs to the previous pairing's takes.
     resendAfter.current = undefined;
     if (!pair) return;
@@ -104,7 +105,8 @@ export function useRemote() {
                 setRows(next); cacheRows(pair.invite.room, next); cacheProduction(pair.invite.room, snapshot.production);
                 setPeople({ title: snapshot.title, production: snapshot.production, writers: [], cursor: null, offset: 0 });
               }
-            } catch (e) { setError(errorText(e)); }
+              if (!stopped) setFolderError("");
+            } catch (e) { if (!stopped) setFolderError(errorText(e)); }
             for (const item of listTakes().filter(t => t.room === pair.invite.room
                 && t.outcome === "pending" && !conflicts.has(t.id))) {
               try { await saveToFolder(pair, item); mark(item.id, "saved"); }
@@ -160,6 +162,7 @@ export function useRemote() {
     if (!pair || pair.expiresAt <= Date.now() || pairingEnded(status) || endedPairing(pair.invite.room)) {
       throw new Error("This pairing ended. Copy your text before pairing with your Mac again.");
     }
+    const format = kind === "draft" && destination ? "fountain" as const : undefined;
     if (destination === "after") {
       const index = rows.findIndex(r => r.id === people.cursor);
       const scene = rows.slice(0, index + 1).findLast(r => r.type === "sceneHeading");
@@ -169,6 +172,7 @@ export function useRemote() {
     if (destination) kind = destination === "after" ? "scene-after" : "scene-end";
     if (!text.trim()) throw new Error("Enter some text.");
     const item: Take = { id: randomUUID(), room: pair.invite.room, kind, text: text.trim(),
+      ...(format ? { format } : {}),
       paragraphId: row.id, sourceText: row.text.slice(0, 1500), scene: row.scene, created: Date.now(), outcome: "pending" };
     validateTakeSize(item);
     saveTake(item);
@@ -201,11 +205,11 @@ export function useRemote() {
   }
   async function forget() {
     const old = pair;
-    await Keychain.deleteItemAsync(key); setPair(null);
+    await Keychain.deleteItemAsync(key); setPair(null); setError(""); setFolderError("");
     // The Mac drops its entry for this iPhone too, if it can be reached; the phone doesn't wait for it.
     if (old) void forgetOnMac(old, new AbortController().signal);
   }
   // How many takes the next Send to Mac or AirDrop again shares.
   const nextBatch = pair ? takesBatch(pair, takes, resendFrom(pair)).length : 0;
-  return { pair, rows, people, status, takes, ready, error, scan, submit, note, forget, sendToMac, nextBatch };
+  return { pair, rows, people, status, takes, ready, error, folderError, scan, submit, note, forget, sendToMac, nextBatch };
 }

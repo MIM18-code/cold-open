@@ -9,8 +9,9 @@ import { formattedByText, SETTING_DEFAULTS, SETTING_KEYS, type ProposedElement, 
 import { useScript, useSessionState, useSetting } from "../../core/hooks.ts";
 import { desktop, messageBox } from "../../core/platform.ts";
 import { formatAccelerator } from "../../shell/Shell.tsx";
+import { openAiSetup } from "../assistant/setup.ts";
 import {
-  acceptSuggestion, discardTake, formatText, ignoreSuggestion, insertTake, keepCommandsAsText, pushStart, pushStop, retryAudio, setEditing,
+  acceptSuggestion, discardTake, formatText, ignoreSuggestion, insertPlainTranscript, insertTake, keepCommandsAsText, pushStart, pushStop, retryAudio, setEditing,
   setScope, toggleRecording, caretParagraph, unresolved,
 } from "./controller.ts";
 import { findMatches } from "./edits.ts";
@@ -87,7 +88,10 @@ function ElementPreview({ element, flagged }: { element: ProposedElement; flagge
   );
 }
 
-function Transcript({ take, editing, editText }: { take: TakeResult; editing: boolean; editText: string }) {
+function Transcript({ take, editing, editText, inserted, readOnly, showInlineInsert }: {
+  take: TakeResult; editing: boolean; editText: string; inserted: boolean; readOnly: boolean; showInlineInsert: boolean;
+}) {
+  const hasText = Boolean((editing ? editText : take.transcript).trim());
   return (
     <section className="dictation-block">
       <div className="dictation-label">{take.source === "audio" ? "Heard" : "Text"}</div>
@@ -97,6 +101,7 @@ function Transcript({ take, editing, editText }: { take: TakeResult; editing: bo
             onChange={(event) => store.set({ editText: event.target.value })} />
           <div className="dictation-row">
             <button className="button primary" disabled={!editText.trim()} onClick={() => void formatText(editText)}>Re-format</button>
+            {!inserted ? <button className="button" disabled={!hasText || readOnly} title={readOnly ? "This script is read-only." : undefined} onClick={insertPlainTranscript}>Insert plain transcript</button> : null}
             <button className="button" onClick={() => setEditing(false)}>Cancel</button>
           </div>
         </>
@@ -105,6 +110,9 @@ function Transcript({ take, editing, editText }: { take: TakeResult; editing: bo
           <p className="dictation-transcript">{take.transcript}</p>
           <div className="dictation-row">
             <button className="button" onClick={() => setEditing(true)}>Edit transcript</button>
+            {showInlineInsert && !inserted && hasText ? (
+              <button className="button" disabled={readOnly} title={readOnly ? "This script is read-only." : undefined} onClick={insertPlainTranscript}>Insert plain transcript</button>
+            ) : null}
           </div>
         </>
       )}
@@ -178,12 +186,19 @@ function Review() {
   take.elements.forEach((element, i) => element.uncertainty && flags.set(i, [...(flags.get(i) ?? []), element.uncertainty]));
   const notes = [...take.diagnostics.map((d) => ({ severity: d.severity, message: d.message })), ...take.warnings.map((message) => ({ severity: "warning" as const, message }))];
   const count = take.elements.length;
+  const hasTranscript = Boolean(take.transcript.trim());
+  const errorHasInsert = Boolean(take.error && !editing && !inserted && hasTranscript);
+  const isPlanLimit = Boolean(take.error?.includes(PLAN_LIMIT_MESSAGE));
   return (
     <div className="dictation-review">
-      <Transcript take={take} editing={editing} editText={editText} />
+      <Transcript take={take} editing={editing} editText={editText} inserted={inserted} readOnly={readOnly} showInlineInsert={!errorHasInsert} />
       <Timings take={take} />
-      {take.error ? <div className="dictation-error" role="alert">{take.error} Your transcript is kept. Edit it or format it again.
-        {take.error.includes(PLAN_LIMIT_MESSAGE) ? <div className="dictation-row"><button className="button" onClick={() => void desktop.invoke(CHANNELS.openExternal, CHATGPT_USAGE_URL)}>Manage usage</button></div> : null}
+      {take.error ? <div className="dictation-error" role="alert">{take.error} Your transcript is kept. Insert it as plain text, edit it, or format it again.
+        <div className="dictation-row">
+          {errorHasInsert ? <button className="button primary" disabled={readOnly} title={readOnly ? "This script is read-only." : undefined} onClick={insertPlainTranscript}>Insert plain transcript</button> : null}
+          {!isPlanLimit ? <button className="button" onClick={openAiSetup}>Set up formatter…</button> : null}
+          {isPlanLimit ? <button className="button" onClick={() => void desktop.invoke(CHANNELS.openExternal, CHATGPT_USAGE_URL)}>Manage usage</button> : null}
+        </div>
       </div> : null}
       {notes.length ? (
         <section className="dictation-block">

@@ -69,6 +69,7 @@ export class DraftFormatController {
       }
       if (take.needsFormatterSetup) {
         this.set({ phase: "idle" });
+        this.deps.notify("Format Draft needs an AI provider or local formatting model. Your draft was left untouched.", false);
         this.deps.offerFormatterSetup();
         return;
       }

@@ -194,7 +194,7 @@ test("a handoff connection's panel reads a closed Backlot's file as a chosen pro
 test("with no Backlot project chosen the panel is told where to choose one", async () => {
   const handlers = await backlotService({ client: { ...client } });
   assert.deepEqual(JSON.parse(JSON.stringify(await handlers.get("backlot:production-state")!({ sender: { id: 1 } }))),
-    { source: "none", reason: "not-chosen", message: "Choose a Backlot project in Settings > AI, under Production data, to check schedule impacts." });
+    { source: "none", reason: "not-chosen", message: "Choose a Backlot project to check schedule impacts." });
 });
 
 test("the schedule counts only when the service, the handoff and the reply name one project, at a revision /health reported", async (t) => {
@@ -221,4 +221,52 @@ test("a live Backlot whose health check fails is not answering, not closed, so i
   await f.writeRun();
   down = true;
   assert.deepEqual(await f.read(), { source: "none", reason: "error", message: "Backlot is not answering. Open this project in Backlot again." });
+});
+
+test("missing, invalid JSON, or non-Backlot project files report the file problem instead of claiming Backlot isn't running", async (t) => {
+  const f = await chosenProject(t, () => ({ ok: true }));
+  await writeFile(f.project, "{broken json");
+  const badJson = await f.read();
+  assert.equal(badJson.source, "none");
+  assert.equal(badJson.reason, "error");
+  assert.match(badJson.message, /not valid JSON/);
+
+  await writeFile(f.project, JSON.stringify({ name: "not-a-backlot-project" }));
+  const wrongFile = await f.read();
+  assert.equal(wrongFile.source, "none");
+  assert.equal(wrongFile.reason, "error");
+  assert.match(wrongFile.message, /not a Backlot project file/);
+
+  await rm(f.project);
+  const missing = await f.read();
+  assert.equal(missing.source, "none");
+  assert.equal(missing.reason, "error");
+  assert.match(missing.message, /can’t be found/);
+});
+
+test("closed Backlot polling caches project.json by stat signature and re-reads only when the file changes", async (t) => {
+  const opened: string[] = [];
+  const open = fs.promises.open;
+  t.mock.method(fs.promises, "open", (path: any, ...rest: any[]) => { opened.push(String(path)); return (open as any)(path, ...rest); });
+  syncBuiltinESMExports();
+  t.after(() => syncBuiltinESMExports());
+
+  const f = await chosenProject(t, () => ({ ok: true }));
+  const first = await f.read();
+  assert.equal(first.source, "file");
+  assert.equal(opened.filter(p => p === f.project).length, 1);
+
+  // Repeated 5-second polls while unchanged skip opening/re-parsing project.json.
+  assert.deepEqual(await f.read(), first);
+  assert.deepEqual(await f.read(), first);
+  assert.equal(opened.filter(p => p === f.project).length, 1);
+
+  // Once the file changes on disk, the next poll re-reads it.
+  const modified = await fixtureProject();
+  modified.schedule.items = [];
+  await writeFile(f.project, JSON.stringify(modified));
+  const updated = await f.read();
+  assert.equal(updated.source, "file");
+  assert.equal(opened.filter(p => p === f.project).length, 2);
+  assert.ok(updated.state.scenes.every((s: any) => !s.scheduled));
 });

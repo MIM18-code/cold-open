@@ -32,7 +32,7 @@ export function Pair({ scan, initialError, back }: { scan(raw: string): Promise<
   async function start() {
     setError("");
     if (!permission?.granted && !(await ask()).granted) {
-      setError("Camera access is off for Cold Open Remote. Tap Open Settings and turn on Camera, or paste the pairing code instead."); return;
+      setError("Camera access is off for Cold Open. Tap Open Settings and turn on Camera, or paste the pairing code instead."); return;
     }
     showCamera(true);
   }
@@ -44,8 +44,8 @@ export function Pair({ scan, initialError, back }: { scan(raw: string): Promise<
         source={require("../assets/mark.png")} style={{ height: 66, width: 66, marginLeft: -7 }} />}
       <View><Heading>Pair with your Mac</Heading>
         <Label style={{ color: c.sub }}>{manual
-          ? "On the Mac, choose Copy app pairing code. Paste that code here, then tap Pair."
-          : "On your Mac, open your script in Cold Open. Choose Tools → Phone Companion, then Start phone pairing. Scan the QR code shown on the Mac."}</Label>
+          ? "On the Mac, open Tools → Phone Companion, tick Remember this iPhone (for your own phone), start pairing, and choose Copy app pairing code. Paste that code here, then tap Pair."
+          : "On your Mac, open your script in Cold Open. Choose Tools → Phone Companion, tick Remember this iPhone (so it doesn’t expire after two hours), then click Start phone pairing and scan the QR code."}</Label>
       </View>
       {!manual && <><View style={{ backgroundColor: c.group, minHeight: 220, justifyContent: "center", alignItems: "center",
         padding: camera ? 0 : 24, borderRadius: 18, overflow: "hidden", gap: 16 }}>
@@ -69,7 +69,7 @@ export function Pair({ scan, initialError, back }: { scan(raw: string): Promise<
         press={() => manual ? void read(raw) : camera ? showCamera(false) : void start()} />
       <Action label={manual ? "Use camera instead" : "Paste a pairing code"} press={() => { enter(!manual); showCamera(false); setError(""); }} />
       {!manual && <>
-      <Caption>For your own phone, select Remember this iPhone on the Mac before you start pairing.</Caption>
+      <Caption>Leave Remember this iPhone unticked only for a temporary two-hour pairing.</Caption>
       <View style={{ gap: 6 }}>
         <Label accessibilityRole="header" style={{ fontWeight: "700" }}>Away from home?</Label>
         <Caption>A pairing made at home works only on your home network. Tailscale, a separate app that

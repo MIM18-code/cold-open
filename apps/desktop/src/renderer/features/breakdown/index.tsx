@@ -19,8 +19,8 @@ function BreakdownPanel() {
   return <div className="breakdown-panel">
     <div className="breakdown-controls">
       <p className="breakdown-scene">{scene ? `Scene ${scene.number || store.sceneIndex + 1}: ${scene.heading || "Untitled scene"}` : "Place the caret in a scene."}</p>
-      <p className="breakdown-note">Suggestions from {providerName(store.resultProvider ?? store.provider)}. Cast comes from character cues.</p>
-      {store.resultProvider && store.resultProvider !== store.provider && <p className="breakdown-note">Next request uses {providerName(store.provider)}.</p>}
+      <p className="breakdown-note">{store.resultProvider || store.providerReady ? `Suggestions from ${providerName(store.resultProvider ?? store.provider)}. Cast comes from character cues.` : "Cast comes from character cues. Optional AI suggestions use your configured provider."}</p>
+      {store.resultProvider && store.resultProvider !== store.provider && store.providerReady && <p className="breakdown-note">Next request uses {providerName(store.provider)}.</p>}
       <button className="button" disabled={!scene || store.busy} onClick={() => void store.suggest(false)}>Suggest for this scene</button>
       <button className="button" disabled={!scenes.length || store.busy || !judgesWholeScript(store.provider)} onClick={() => void store.suggest(true)}>Suggest for every scene</button>
       {!judgesWholeScript(store.provider) && <span className="assistant-needs">{WHOLE_SCRIPT_NEEDS}</span>}

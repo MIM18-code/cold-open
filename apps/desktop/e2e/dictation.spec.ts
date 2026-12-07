@@ -240,16 +240,23 @@ test("missing default formatting AI offers setup and preserves the draft and dic
     await writeLine(page, SPOKEN);
     const original = await paragraphs(page);
     await page.evaluate(() => (window as any).__app.runCommand("draftFormat.run"));
-    const setup = page.getByRole("button", { name: "Set up formatting on this Mac…" });
-    await expect(setup).toBeVisible();
-    await page.keyboard.press("Escape");
+    const setupSheet = page.getByRole("dialog", { name: "Set up AI", exact: true });
+    await expect(setupSheet).toBeVisible();
+    await expect(setupSheet).toContainText("Writing, saving and exporting never need AI.");
+    await setupSheet.getByRole("button", { name: "Not now" }).click();
+    await expect(setupSheet).toHaveCount(0);
     expect(await paragraphs(page)).toEqual(original);
 
     await page.evaluate(text => (window as any).__dictation.formatText(text), SPOKEN);
-    await expect(setup).toBeVisible();
-    await page.keyboard.press("Escape");
+    await expect(setupSheet).toHaveCount(0);
     await expect(page.locator(".dictation-transcript")).toHaveText(SPOKEN);
+    await expect(page.getByRole("button", { name: "Insert plain transcript" })).toBeVisible();
+    await page.getByRole("button", { name: "Set up formatter…" }).click();
+    await expect(setupSheet).toBeVisible();
+    await page.keyboard.press("Escape");
     expect(await paragraphs(page)).toEqual(original);
+    await page.getByRole("button", { name: "Insert plain transcript" }).click();
+    expect((await paragraphs(page)).at(-1)?.text).toBe(SPOKEN);
   } finally { await finish(electronApp, page); }
 });
 
@@ -293,10 +300,11 @@ test("Settings > Dictation prepares the engine and checks the model server", asy
   await expect(page.getByLabel("Format with")).toHaveValue("selected");
   await expect(page.getByText('With "My selected AI model" chosen and a ready cloud provider in Settings > AI, the text you dictate is sent to that provider to be formatted.', { exact: false })).toBeVisible();
   await expect(page.getByText("Formatting uses qwen3.5:4b on this Mac.")).toBeVisible();
+  await page.getByText("Advanced local server settings").click();
   const modelField = page.getByLabel("Model", { exact: true });
   await modelField.fill("qwen3.5:9b");
   await modelField.blur();
-  await expect(page.getByText("Formatting uses qwen3.5:9b on this Mac.")).toBeVisible();
+  await expect(page.getByText("Local formatting model (qwen3.5:9b) is not installed yet.", { exact: false })).toBeVisible();
   await modelField.fill("qwen3.5:4b");
   await modelField.blur();
   await expect(page.getByText("Formatting uses qwen3.5:4b on this Mac.")).toBeVisible();

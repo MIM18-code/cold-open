@@ -26,6 +26,8 @@ export interface PhoneInbox {
     id: string;
     deviceId?: string;
     kind: "scene-after" | "scene-end" | "draft" | "note" | "dictation" | "bookmark";
+    /** Set by typed Write submissions sent to a scene destination so the Mac parses them as Fountain without AI. */
+    format?: "fountain";
     text: string;
     cueId: string;
     paragraphId: string;

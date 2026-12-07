@@ -1,7 +1,7 @@
 import { PLAN_LIMIT_MESSAGE, type AiTurn, type ChatgptStatus } from "../../shared/channels/ai.ts";
 import { boundedChunks, boundedJson, connectionError, diagnosticCode, diagnosticText, object, request, requestIdOf } from "./chatgpt-http.ts";
 import type { ChatgptOAuth } from "./chatgpt-oauth.ts";
-import { AiError, type ChatRequest, type FetchLike } from "./providers.ts";
+import { AiError, fastReasoningEffort, type ChatRequest, type FetchLike } from "./providers.ts";
 import { readResponseTurn, responseInput, responseTools } from "./tool-calls.ts";
 
 export interface ChatgptModel { id: string; label: string }
@@ -15,6 +15,12 @@ export interface DirectProvider {
 
 const API = "https://api.openai.com/v1";
 const LIMIT_CODE = "subscription_sharing_usage_limit_exceeded";
+
+function rejectedReasoning(raw: Record<string, unknown>): boolean {
+  const error = object(raw.error);
+  return [diagnosticText(error.param), diagnosticText(error.message), diagnosticText(raw.detail)]
+    .some((value) => /\breasoning\b|\beffort\b/i.test(value));
+}
 
 /** Direct plan usage, without hosted tools or an API-key fallback. */
 // The catalog carries each model's base instructions, so a real account's list runs to megabytes, well past the 512 KB
@@ -105,22 +111,37 @@ export class ChatgptDirect implements DirectProvider {
 
   async turn(chat: ChatRequest, caller: AbortSignal): Promise<AiTurn> {
     if (this.active >= 2) throw new AiError("rate-limited", "Two ChatGPT requests are already running. Wait for one to finish.");
-    const body = JSON.stringify({ model: chat.model, store: false, stream: true,
+    // Never sets `service_tier` (no priority/fast-mode surcharge): only lowers reasoning effort on fast-tier turns.
+    const effort = !chat.tools?.length && chat.tier === "fast" ? fastReasoningEffort(chat.model) : undefined;
+    const makeBody = (reasoningEffort?: "none" | "low") => JSON.stringify({ model: chat.model, store: false, stream: true,
+      ...(reasoningEffort ? { reasoning: { effort: reasoningEffort } } : {}),
       input: [{ role: "developer", content: chat.system + (chat.json ? "\nReturn one valid JSON object." : "") }, ...responseInput(chat.messages)],
       ...(chat.tools?.length ? { tools: [{ type: "namespace", name: "screenplay", description: "Read the screenplay and propose edits.", tools: responseTools(chat.tools) }],
         include: ["reasoning.encrypted_content"] } : {}) });
+    let body = makeBody(effort);
     if (Buffer.byteLength(body) > 400_000) throw new AiError("failed", "That ChatGPT request is too large. Send a smaller passage.");
     const signal = AbortSignal.any([caller, this.account.signal, AbortSignal.timeout(this.timeoutMs)]);
     this.active++;
     try {
       const sender = await this.account.access(signal), token = sender.token;
       signal.throwIfAborted();
-      const response = await request(this.fetchFn, `${API}/responses`, { method: "POST",
+      let response = await request(this.fetchFn, `${API}/responses`, { method: "POST",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body }, signal);
       if (!response.ok) {
         const data = await boundedJson(response, signal);
         signal.throwIfAborted();
-        throw this.redacted(this.failure(response.status, data, requestIdOf(response), sender), token);
+        if (effort && response.status === 400 && rejectedReasoning(data)) {
+          body = makeBody(undefined);
+          response = await request(this.fetchFn, `${API}/responses`, { method: "POST",
+            headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body }, signal);
+          if (!response.ok) {
+            const retryData = await boundedJson(response, signal);
+            signal.throwIfAborted();
+            throw this.redacted(this.failure(response.status, retryData, requestIdOf(response), sender), token);
+          }
+        } else {
+          throw this.redacted(this.failure(response.status, data, requestIdOf(response), sender), token);
+        }
       }
       if (!response.body) throw new AiError("bad-response", "ChatGPT returned no response stream.");
       let buffer = "", text = "", completed = false;

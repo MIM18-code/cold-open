@@ -9,8 +9,8 @@ import { shownText } from "./writing";
 import { UNPAIRED } from "./store";
 import { Action, c, Caption, errorText, Label, NavBar, StatusDot, Symbol, Warning } from "./ui";
 
-export function Status({ pair, status, takes, back, forget, sendToMac, nextBatch }: {
-  pair: Pairing; status: string; takes: Take[]; back(): void; forget(): Promise<void>;
+export function Status({ pair, status, takes, folderError: syncFolderError = "", back, forget, sendToMac, nextBatch }: {
+  pair: Pairing; status: string; takes: Take[]; folderError?: string; back(): void; forget(): Promise<void>;
   sendToMac(): Promise<number>; nextBatch: number;
 }) {
   const [folderChosen, setFolderChosen] = useState(() => phoneFolder.configured());
@@ -52,9 +52,9 @@ export function Status({ pair, status, takes, back, forget, sendToMac, nextBatch
           void phoneFolder.pick().then(chosen => { if (chosen) { setFolderChosen(true); setFolderError(""); } },
             e => setFolderError(errorText(e)));
         }} />
-        <Caption>Choose the same folder in the Mac’s Phone panel. When live delivery fails,
+        <Caption>Choose the same folder in the Mac’s Phone Companion. When live delivery fails,
           this iPhone saves pending items there. Accepted and Ignored arrive when the live link returns.</Caption>
-        {folderError && <Label accessibilityRole="alert" style={{ color: c.danger }}>{folderError}</Label>}
+        {(folderError || syncFolderError) && <Label accessibilityRole="alert" style={{ color: c.danger }}>{folderError || syncFolderError}</Label>}
       </View>}
       {pair.remembered && (!terminal || pair.legacy) && (unsent.length > 0 || resend.length > 0) && <View style={{ gap: 8 }}>
         <Action label={unsent.length ? `Send to Mac (${unsent.length} remaining)`

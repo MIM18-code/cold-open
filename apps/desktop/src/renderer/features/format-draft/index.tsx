@@ -4,6 +4,7 @@ import { useEditor, useSessionState, useSetting } from "../../core/hooks.ts";
 import { desktop } from "../../core/platform.ts";
 import { inOtherTextField } from "../../core/keyboard.ts";
 import { buildTakeContext } from "../dictation/context.ts";
+import { openAiSetup } from "../assistant/setup.ts";
 import { ELEMENT_LABELS } from "../editor/rules.ts";
 import { formattedByText } from "../../../shared/channels/dictation.ts";
 import { formatAccelerator } from "../../shell/Shell.tsx";
@@ -18,9 +19,9 @@ export const draftFormatter = new DraftFormatController({
   context: (target) => buildTakeContext(app.session.script(), target.from.paragraphId, target.from.offset),
   invoke: (...args) => desktop.invoke(...args),
   alwaysReview: () => app.setting("draftFormat.alwaysReview", false),
-  offerFormatterSetup: () => app.openModal("workspace.settings", { section: "modelManager" }),
+  offerFormatterSetup: () => openAiSetup(),
   review: () => app.openModal("format-draft.review"),
-  notify: (message, error) => app.toast(message, error ? "error" : "success"),
+  notify: (message, error) => app.toast(message, error === true ? "error" : error === false ? "info" : "success"),
   takeHeld: (session, target) => incomingFormatter.takeHeld(session, target),
   heldContinuation: (session, selection, caret) => incomingFormatter.heldContinuation(session, selection, caret),
   clearHeld: (target) => incomingFormatter.clearHeld(target),

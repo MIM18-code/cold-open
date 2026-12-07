@@ -261,3 +261,45 @@ test("the relay coming back doesn't show Live while the Mac's inbox still can't 
     assert.equal((await poll()).status, "Live", "a poll that gets through puts Live back");
   } finally { hook.unmount(); }
 });
+
+test("iCloud folder read errors stay on folderError and never leak onto Pair after disconnect", async t => {
+  t.mock.method(globalThis, "fetch", async () => { throw new TypeError("Network request failed"); });
+  const originalRead = hook.folder.read;
+  hook.folder.chosen = true;
+  hook.folder.read = async () => { throw new Error("iCloud folder unreadable."); };
+  try {
+    await paired();
+    assert.equal(render().error, "", "folder read error never sets pairing restore error");
+    assert.equal(render().folderError, "iCloud folder unreadable.");
+    await render().forget();
+    render();
+    assert.equal(render().error, "", "disconnect leaves Pair screen error empty");
+    assert.equal(render().folderError, "");
+  } finally {
+    hook.folder.chosen = false;
+    hook.folder.read = originalRead;
+    hook.unmount();
+  }
+});
+
+test("Wi-Fi unreachable status hints at iOS Local Network permission and macOS Firewall", async () => {
+  const { reachStatus } = await import("../src/reach.ts");
+  const status = reachStatus("unreachable", { tailnet: false, folder: false });
+  assert.match(status, /Settings > Cold Open > Local Network/);
+  assert.match(status, /macOS Firewall/);
+});
+
+test("submit tags typed Write scene destinations with format:'fountain' but leaves spoken dictation untagged", async t => {
+  t.mock.method(globalThis, "fetch", async () => answer(200, { open: true }));
+  try {
+    await paired();
+    const row = { id: "p1", scene: "Scene 1", text: "INT. ROOM - DAY" };
+    render().submit("draft", row, "Mara enters.", "end");
+    render().submit("dictation", row, "Mara enters.", "end");
+    const saved = hook.takes;
+    assert.equal(saved[0].kind, "scene-end");
+    assert.equal(saved[0].format, "fountain");
+    assert.equal(saved[1].kind, "scene-end");
+    assert.equal(saved[1].format, undefined);
+  } finally { hook.unmount(); }
+});

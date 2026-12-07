@@ -300,3 +300,29 @@ test("a review row must name one number for each issued scene the plan covers", 
     await assert.rejects(c.plan('/draft.fdx', options, undefined, changes), /schedule review Cold Open cannot read/, JSON.stringify(review));
   }
 });
+
+test("closed Backlot and invalid JSON files produce plain actionable errors", async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "backlot-closed-"))), home = process.env.HOME;
+  try {
+    process.env.HOME = dir;
+    await mkdir(join(dir, "Film"));
+    const project = join(dir, "Film", "project.json");
+    // Valid Backlot project (format 14 and newer format 15) with no run file -> ask to open in Backlot first.
+    for (const formatVersion of [14, 15, 16]) {
+      await writeFile(project, JSON.stringify({ id: "p", formatVersion }));
+      await assert.rejects(connectProject(project), /^Error: Open this project in Backlot first, then try again\.$/);
+    }
+    // Invalid JSON -> plain JSON error, never a raw SyntaxError.
+    await writeFile(project, "{not valid json");
+    await assert.rejects(connectProject(project), /^Error: That file is not valid JSON\. Choose a Backlot project\.json file\.$/);
+    // Valid JSON that is not a Backlot project -> ask for a Backlot project file.
+    for (const content of ["{}", "[]", "null", JSON.stringify({ id: "p", formatVersion: 13 })]) {
+      await writeFile(project, content);
+      await assert.rejects(connectProject(project), /^Error: Choose a current Backlot project JSON file\.$/);
+    }
+  }
+  finally {
+    process.env.HOME = home;
+    await rm(dir, { recursive: true, force: true });
+  }
+});

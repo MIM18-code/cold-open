@@ -81,6 +81,27 @@ test("HTTP scene envelopes use v2 and sign both destinations with the existing H
   }
   assert.throws(() => folderProduction(JSON.stringify({ v: 2, scriptId: "x", title: "X", paragraphs: [],
     production: { ...production, scenes: [{ id: "p", changes: null }] } }), "x"), /Invalid/);
+  assert.throws(() => folderProduction(JSON.stringify({ v: 2, scriptId: "x", title: "X",
+    paragraphs: [{ id: "p", type: "action", runs: [null] }], production }), "x"), /Invalid production snapshot/);
+});
+
+test("typed Fountain scene takes carry format:'fountain' without changing v2 HMAC or content hash", async t => {
+  const server = new PhoneServer(snapshot);
+  try {
+    let info;
+    try { info = await server.start("127.0.0.1"); }
+    catch (e) { if ((e as NodeJS.ErrnoException).code === "EPERM") { t.skip("Sandbox forbids listening on localhost"); return; } throw e; }
+    const pair = decodePairing(info.pairing, nodeLinkCrypto);
+    const item: Take = { ...take(pair.invite.room), format: "fountain", text: "Mara opens the door." };
+    await deliver(pair, item, new AbortController().signal);
+    assert.equal(server.items()[0]?.kind, "scene-after");
+    assert.equal(server.items()[0]?.format, "fountain");
+    assert.equal(await contentHash(item), await contentHash({ ...item, format: undefined }));
+    const bad = await phoneLink(info.pairing).post("/api/inbox", {
+      ...inboxBody(item), format: "html", v: 2, sig: await signTake(pair.token, "", "", item),
+    });
+    assert.equal(bad.status, 400);
+  } finally { await server.stop(); }
 });
 
 test("folder publication bounds the final UTF-8 envelope and keeps the last readable snapshot", async () => {

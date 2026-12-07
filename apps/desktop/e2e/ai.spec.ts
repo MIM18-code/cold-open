@@ -275,6 +275,7 @@ test("each kind of check can be switched off in Settings", async () => {
   await page.evaluate(() => (window as any).__app.openModal("workspace.settings"));
   await page.locator(".workspace-settings nav .list-row", { hasText: "AI" }).click();
   await expect(page.getByLabel("Provider")).toHaveValue("ollama");
+  await page.locator(".workspace-settings nav .list-row", { hasText: "Proofreading" }).click();
   await page.getByLabel("Repeated words").uncheck();
   await expect(page.locator(".proofread-item")).toHaveCount(1);
   await expect(page.locator(".proofread-item")).toContainText("Two spaces");

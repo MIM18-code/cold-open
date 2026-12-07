@@ -24,6 +24,7 @@ export class BreakdownStore {
   setupRequired = false;
   message = "";
   provider: ProviderId = "ollama";
+  providerReady = false;
   resultProvider?: ProviderId;
   revision = 0;
   private listeners = new Set<() => void>();
@@ -137,7 +138,9 @@ export class BreakdownStore {
       const status = await desktop.invoke<AiStatus>(AI_CHANNELS.status);
       if (!current()) return;
       const provider = preferredProvider(status);
-      this.provider = provider; this.emit();
+      this.provider = provider;
+      this.providerReady = Boolean(status.providers.find(p => p.provider === provider)?.ready);
+      this.emit();
       if (all && !judgesWholeScript(provider)) throw new Error(WHOLE_SCRIPT_NEEDS);
       const approved = app.setting<string[]>("breakdown.cloudApproved", []);
       if (provider !== "ollama" && !approved.includes(provider)) {
@@ -151,7 +154,7 @@ export class BreakdownStore {
       }
       const script = session.script(), scenes = scenesOf(script.paragraphs);
       const indices = all ? scenes.map((_, index) => index) : [this.sceneIndex];
-      this.all = all; this.resultProvider = provider;
+      this.all = all; this.resultProvider = undefined;
       this.rows = this.reviewRows(script, indices.flatMap(index => castSuggestions(script, index)));
       this.emit(); this.draw();
       for (const [ordinal, index] of indices.entries()) {
@@ -167,6 +170,7 @@ export class BreakdownStore {
           try { parsed = parseBreakdown(answer); break; }
           catch (error) { if (attempt === 1) throw error; }
         }
+        this.resultProvider = provider;
         this.rows = [...this.rows.filter(row => row.sceneIndex !== index), ...this.reviewRows(script, normalizeSuggestions(parsed, script, index))];
         this.emit(); this.draw();
       }
@@ -189,7 +193,12 @@ export class BreakdownStore {
     const refreshStatus = () => {
       const token = ++statusToken;
       void desktop.invoke<AiStatus>(AI_CHANNELS.status).then(status => {
-        if (token === statusToken) { this.provider = preferredProvider(status); this.emit(); }
+        if (token === statusToken) {
+          const next = preferredProvider(status);
+          this.provider = next;
+          this.providerReady = Boolean(status.providers.find(p => p.provider === next)?.ready);
+          this.emit();
+        }
       }, () => undefined);
     };
     const syncSubscriptions = () => {

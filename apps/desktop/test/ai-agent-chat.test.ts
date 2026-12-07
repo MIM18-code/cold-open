@@ -148,7 +148,8 @@ test("the continuity check says what it needs instead of running on the local mo
   const h = harness(); t.after(h.dispose);
   await h.chat.quick("continuity");
   assert.equal(h.requests.length, 0);
-  assert.match(h.chat.messages.at(-1)!.error!, /needs ChatGPT or an API key/);
+  assert.match(h.chat.messages.at(-1)!.error!, /needs ChatGPT or an API key.*Settings > AI/);
+  assert.equal(h.chat.messages.at(-1)!.setupRequired, true);
   await h.chat.quick("summarize");
   assert.equal(h.requests.length > 0, true, "scene actions still run locally");
 });

@@ -573,11 +573,11 @@ test("automatic casting skips novelty voices, but a locked novelty choice surviv
     await run.page.evaluate(() => (window as any).__app.setSetting("ai.ollama.endpoint", "http://127.0.0.1:9"));
     await runCommand(run.page, "tableRead.open");
     const maya = run.page.getByLabel("Voice for MAYA", { exact: true }), eli = run.page.getByLabel("Voice for ELI", { exact: true });
-    await expect(run.page.getByText(/Where those say nothing, the local model reads/)).toBeVisible();
+    await expect(run.page.getByText(/Voices match by descriptions, role words, pronouns and first names/)).toBeVisible();
     await run.page.getByRole("button", { name: "Assign distinct voices" }).click();
     await expect(run.page.getByText("Voices were matched by name and pronouns. Set up AI to use this feature.")).toBeVisible();
-    // The first failed AI request offers setup once; the writer can decline and keep casting by name.
-    await run.page.getByRole("dialog", { name: "Set up AI" }).getByRole("button", { name: "Not now" }).click();
+    // Local fallback stays quiet and never interrupts with a Set up AI modal; the writer can still use the inline button.
+    await expect(run.page.getByRole("dialog", { name: "Set up AI" })).toHaveCount(0);
     await expect(maya).not.toHaveValue("Bells");
     await expect(eli).not.toHaveValue("Bells");
 

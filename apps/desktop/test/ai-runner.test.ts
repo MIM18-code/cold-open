@@ -115,7 +115,17 @@ test("production-data IPC returns only the existing summary, never the project p
   assert.match(JSON.stringify(result), /INT\. ROOM - DAY/);
   assert.ok(!JSON.stringify(result).includes(path));
   settings[AI_SETTINGS.backlotPath] = "/private/missing.json";
-  assert.deepEqual(await runner.productionData(), { ok: false, error: "The Backlot project could not be read." });
+  const missing = await runner.productionData();
+  assert.deepEqual(missing, { ok: false, error: "That file can't be found." });
+  assert.ok(!JSON.stringify(missing).includes("/private/missing.json"));
+  const badJsonPath = join(folder(), "bad.json");
+  writeFileSync(badJsonPath, "{broken");
+  settings[AI_SETTINGS.backlotPath] = badJsonPath;
+  assert.deepEqual(await runner.productionData(), { ok: false, error: "That file is not valid JSON." });
+  const otherJsonPath = join(folder(), "other.json");
+  writeFileSync(otherJsonPath, JSON.stringify({ hello: "world" }));
+  settings[AI_SETTINGS.backlotPath] = otherJsonPath;
+  assert.deepEqual(await runner.productionData(), { ok: false, error: "This is not a Backlot project file." });
   delete settings[AI_SETTINGS.backlotPath];
   assert.deepEqual(await runner.productionData(), { ok: false, error: "No Backlot project is set." });
 });

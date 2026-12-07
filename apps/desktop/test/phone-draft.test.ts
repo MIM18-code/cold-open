@@ -135,3 +135,49 @@ test("reopened text reanchors drafts and notes; missing or ambiguous text can be
     } finally { session.destroy(); }
   }
 });
+
+test("typed Fountain scenes parse cleanly with no AI, while spoken prose stays unflagged and supports raw/Cuts fallback", async () => {
+  const { isFountainDraft, looksLikeFountain, rawActionElements } = await import("../src/renderer/features/phone/draft.ts");
+  assert.equal(looksLikeFountain("INT. KITCHEN - DAY\n\n@MARA\n(quietly)\nKeep the door closed."), true);
+  assert.equal(looksLikeFountain("@Nora\nHi."), true);
+  assert.equal(looksLikeFountain("MARA\nHello."), true);
+  assert.equal(looksLikeFountain("> CUT TO:"), true);
+  assert.equal(looksLikeFountain("Interior kitchen night Mara walks in and says keep the door closed."), false);
+  assert.equal(looksLikeFountain("Fade in on the harbor at dawn. Eli checks his watch."), false);
+
+  // Explicit format marker handles plain typed prose sent to a scene destination.
+  assert.equal(isFountainDraft({ kind: "scene-after", format: "fountain", text: "Mara opens the window." }), true);
+  assert.equal(isFountainDraft({ kind: "scene-end", text: "INT. PIER - NIGHT\n\n@ELI\nWait." }), true);
+  assert.equal(isFountainDraft({ kind: "scene-after", text: "Mara opens the window and looks out." }), false);
+  assert.equal(isFountainDraft({ kind: "dictation", text: "INT. PIER - NIGHT" }), false);
+
+  // Clean Fountain rendering strips @ and >.
+  assert.deepEqual(draftElements("INT. KITCHEN - DAY\n\n@MARA\nHello.").map(e => ({ type: e.type, text: e.text })), [
+    { type: "sceneHeading", text: "INT. KITCHEN - DAY" },
+    { type: "character", text: "MARA" },
+    { type: "dialogue", text: "Hello." },
+  ]);
+
+  // Raw action fallback splits paragraphs and inserts cleanly at scene destination or saves to Cuts.
+  const raw = rawActionElements("First beat.\n\nSecond beat.");
+  assert.deepEqual(raw, [
+    { type: "action", text: "First beat.", uncertainty: "" },
+    { type: "action", text: "Second beat.", uncertainty: "" },
+  ]);
+  const s = DocumentSession.untitled();
+  const headingId = s.script().paragraphs[0]!.id;
+  s.edit(() => {
+    s.doc.setType(headingId, "sceneHeading");
+    s.doc.insertText(headingId, 0, "INT. ROOM - DAY");
+  });
+  try {
+    await acceptPhoneRecord(s, "raw-scene-001", createRecord("cut", "Phone scene suggestion", "First beat.\n\nSecond beat."),
+      () => true, { paragraphId: headingId, sourceText: "INT. ROOM - DAY", elements: raw, scene: "after" });
+    assert.deepEqual(s.script().paragraphs.map(p => plainText(p.runs)), ["INT. ROOM - DAY", "First beat.", "Second beat."]);
+    // Save to Cuts without elements leaves script text unchanged.
+    await acceptPhoneRecord(s, "cuts-scene-001", createRecord("cut", "Phone dictation to review", "Keep in cuts.", {
+      paragraphs: rawActionElements("Keep in cuts.").map(e => ({ id: "", type: e.type, runs: [{ text: e.text }] })),
+    }), () => true, { paragraphId: headingId, sourceText: "INT. ROOM - DAY", scene: "after" });
+    assert.equal(s.script().paragraphs.length, 3);
+  } finally { s.destroy(); }
+});

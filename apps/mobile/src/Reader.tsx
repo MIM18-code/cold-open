@@ -138,7 +138,7 @@ export function Reader({ rows, people, status, showStatus, compose, note }: Prop
   return <>
     <NavBar title={people.title || "Script"}
       leading={<Action label="Scenes and search" icon="list.bullet" iconOnly press={() => { search(""); setIndex(true); }} />}
-      trailing={<Action label="Status and sent items" icon="tray.full" iconOnly press={showStatus} />} />
+      trailing={<Action label="Status" spoken="Status and sent items" icon="tray.full" press={showStatus} />} />
     <FlatList ref={list} onViewableItemsChanged={onVisible} data={rows} keyExtractor={p => p.id} renderItem={render}
       contentContainerStyle={{ paddingBottom: 28 }} onScrollToIndexFailed={e => {
         list.current?.scrollToOffset({ offset: e.averageItemLength * e.index, animated: false });

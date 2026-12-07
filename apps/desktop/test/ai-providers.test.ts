@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { AiError, DEFAULT_MODELS, MAX_ANSWER, MODEL_LINES, type ChatRequest, buildRequest, listModels, newestModel, pickOllamaModel, readDelta, streamChat } from "../src/main/ai/providers.ts";
+import { AiError, DEFAULT_MODELS, MAX_ANSWER, MODEL_LINES, type ChatRequest, buildRequest, fastReasoningEffort, listModels, newestModel, pickOllamaModel, readDelta, streamChat } from "../src/main/ai/providers.ts";
 import { MAX_LINE, MAX_STREAM_BYTES, readLines, readSse } from "../src/main/ai/stream.ts";
 
 const request: ChatRequest = {
@@ -47,19 +47,22 @@ test("Anthropic request: key header, version, system and messages", () => {
   assert.equal(body.messages.length, 3);
 });
 
-test("Gemini request: key in a header, roles mapped, explicit thinking level, JSON mode", () => {
-  const built = buildRequest("google", { ...request, model: "gemini-3.8-flash", json: true }, { ollamaEndpoint: "", apiKey: "g-key" });
+test("Gemini request: key in a header, roles mapped, tier-appropriate thinking level, JSON mode", () => {
+  const built = buildRequest("google", { ...request, model: "gemini-3.8-flash", tier: "fast", json: true }, { ollamaEndpoint: "", apiKey: "g-key" });
   assert.equal(built.url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse");
   assert.equal(built.init.headers["x-goog-api-key"], "g-key");
   assert.ok(!built.url.includes("g-key"));
   const body = JSON.parse(built.init.body!);
   assert.deepEqual(body.contents.map((c: { role: string }) => c.role), ["user", "model", "user"]);
-  assert.equal(body.generationConfig.thinkingConfig.thinkingLevel, "high");
+  assert.equal(body.generationConfig.thinkingConfig.thinkingLevel, "low");
   assert.equal(body.generationConfig.responseMimeType, "application/json");
   assert.equal(body.systemInstruction.parts[0].text, "Be brief.");
+
+  const smart = JSON.parse(buildRequest("google", { ...request, model: "gemini-4-hydrogen", tier: "smart", json: false }, { ollamaEndpoint: "", apiKey: "g-key" }).init.body!);
+  assert.equal(smart.generationConfig.thinkingConfig.thinkingLevel, "high");
 });
 
-test("OpenAI request: Responses API, bearer key, nothing stored", () => {
+test("OpenAI request: Responses API, bearer key, nothing stored, fast-tier reasoning without service_tier", async () => {
   const built = buildRequest("openai", request, { ollamaEndpoint: "", apiKey: "sk-test" });
   assert.equal(built.url, "https://api.openai.com/v1/responses");
   assert.equal(built.init.headers.authorization, "Bearer sk-test");
@@ -68,6 +71,48 @@ test("OpenAI request: Responses API, bearer key, nothing stored", () => {
   assert.equal(body.store, false);
   assert.equal(body.stream, true);
   assert.equal(body.max_output_tokens, 500);
+  assert.equal(body.reasoning, undefined);
+  assert.equal(body.service_tier, undefined);
+
+  assert.equal(fastReasoningEffort("gpt-6-luna"), "none");
+  assert.equal(fastReasoningEffort("gpt-5.6-luna"), "none");
+  assert.equal(fastReasoningEffort("gpt-6.2-sol"), "low");
+  assert.equal(fastReasoningEffort("gpt-6-astra"), "low");
+  assert.equal(fastReasoningEffort("o3"), "low");
+  assert.equal(fastReasoningEffort("gpt-4o"), undefined);
+
+  const lunaFast = JSON.parse(buildRequest("openai", { ...request, model: "gpt-6-luna", tier: "fast", json: true }, { ollamaEndpoint: "", apiKey: "sk-test" }).init.body!);
+  assert.deepEqual(lunaFast.reasoning, { effort: "none" });
+  assert.equal(lunaFast.service_tier, undefined);
+  assert.deepEqual(lunaFast.text, { format: { type: "json_object" } });
+  assert.match(lunaFast.input[0].content, /json/i);
+
+  const solFast = JSON.parse(buildRequest("openai", { ...request, model: "gpt-6.2-sol", tier: "fast" }, { ollamaEndpoint: "", apiKey: "sk-test" }).init.body!);
+  assert.deepEqual(solFast.reasoning, { effort: "low" });
+  assert.equal(solFast.service_tier, undefined);
+
+  const lunaSmart = JSON.parse(buildRequest("openai", { ...request, model: "gpt-6-luna", tier: "smart" }, { ollamaEndpoint: "", apiKey: "sk-test" }).init.body!);
+  assert.equal(lunaSmart.reasoning, undefined);
+
+  const sent: Record<string, unknown>[] = [];
+  const answer = await streamChat(
+    "openai",
+    { ...request, model: "gpt-6-luna", tier: "fast" },
+    { ollamaEndpoint: "", apiKey: "sk-test" },
+    async (_url, init) => {
+      sent.push(JSON.parse(String(init.body)));
+      if (sent.length === 1) {
+        return new Response(JSON.stringify({ error: { message: "Unsupported value: 'none' is not supported for reasoning.effort." } }), { status: 400 });
+      }
+      return streamOf([`data: ${JSON.stringify({ type: "response.output_text.delta", delta: "OK" })}\n\ndata: ${JSON.stringify({ type: "response.completed" })}\n\n`]);
+    },
+    noSignal,
+    () => undefined,
+  );
+  assert.equal(answer, "OK");
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[0]!.reasoning, { effort: "none" });
+  assert.equal(sent[1]!.reasoning, undefined);
 });
 
 test("response parsing for each provider", () => {

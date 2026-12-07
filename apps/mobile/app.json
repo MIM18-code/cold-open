@@ -10,9 +10,10 @@
     ],
     "ios": {
       "bundleIdentifier": "com.mindinmotion.inklot.remote",
-      "buildNumber": "15",
+      "buildNumber": "16",
       "supportsTablet": false,
       "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
         "NSLocalNetworkUsageDescription": "Connect to Cold Open on your Mac over private Wi-Fi.",
         "NSAppTransportSecurity": {
           "NSAllowsLocalNetworking": true
@@ -29,7 +30,12 @@
           "cameraPermission": "Scan the pairing code in Cold Open on your Mac."
         }
       ],
-      "expo-secure-store",
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": false
+        }
+      ],
       [
         "expo-splash-screen",
         {

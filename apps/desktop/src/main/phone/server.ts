@@ -14,11 +14,29 @@ import type { RememberedPhone } from "./devices.ts";
 import type { PhoneHost } from "./host.ts";
 import { phonePage } from "./web.ts";
 import { phoneContent, type PhoneSnapshot, type PhoneInbox, type RemoteCommand } from "../../shared/channels/phone.ts";
-export function lanAddresses(): {
+const PHYSICAL_INTERFACE = /^(?:en(\d+)|(?:eth|wlan|enp|wlp)(\d+))$/i;
+const VIRTUAL_INTERFACE = /^(?:bridge|vmenet|utun|awdl|docker|llw|vmnet|anpi|ap|p2p|tun|tap|veth|br-|virbr|vboxnet)/i;
+
+function interfaceRank(name: string): [number, number] {
+    const physical = PHYSICAL_INTERFACE.exec(name);
+    if (physical) return [0, Number(physical[1] ?? physical[2] ?? 0)];
+    if (!VIRTUAL_INTERFACE.test(name)) return [1, 0];
+    return [2, 0];
+}
+
+export function lanAddresses(interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces()): {
     address: string;
     name: string;
 }[] {
-    return Object.entries(networkInterfaces()).flatMap(([name, rows]) => (rows ?? []).filter((r) => r.family === "IPv4" && !r.internal && /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(r.address)).map((r) => ({ address: r.address, name })));
+    return Object.entries(interfaces)
+        .flatMap(([name, rows]) => (rows ?? [])
+            .filter((r) => r.family === "IPv4" && !r.internal && /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(r.address))
+            .map((r) => ({ address: r.address, name })))
+        .sort((a, b) => {
+            const [tierA, indexA] = interfaceRank(a.name);
+            const [tierB, indexB] = interfaceRank(b.name);
+            return tierA - tierB || indexA - indexB || a.name.localeCompare(b.name);
+        });
 }
 export function validateSnapshot(value: unknown): PhoneSnapshot {
     const s = value as PhoneSnapshot | null;
@@ -288,7 +306,7 @@ export class PhoneServer {
             // the device ID, so it can't forget the iPhone.
             if (method === "POST" && body?.forget === true && body.deviceId === this.deviceId && this.forgetDevice) {
                 try { await this.forgetDevice(); }
-                catch { return reply(503, { error: "The Mac could not forget this iPhone. Revoke it in the Mac's Phone panel." }); }
+                catch { return reply(503, { error: "The Mac could not forget this iPhone. Revoke it in Phone Companion on the Mac." }); }
                 return reply(200, { forgotten: true });
             }
             if (method === "POST") {
@@ -324,6 +342,7 @@ export class PhoneServer {
         }
         if (path === "/api/inbox") {
             if (!body || !["scene-after", "scene-end", "draft", "note", "dictation", "bookmark"].includes(body.kind)
+                || (body.format !== undefined && body.format !== "fountain")
                 || typeof body.text !== "string" || !body.text.trim() || body.text.length > 20000
                 || (!anchored && typeof body.cueId !== "string") || typeof body.id !== "string"
                 || !/^[-\w]{12,80}$/.test(body.id)) {
@@ -354,6 +373,7 @@ export class PhoneServer {
                 if (!cue) return reply(409, { error: "Select a current reading passage first." });
                 const item: PhoneInbox = {
                     id: body.id, deviceId: this.deviceId, kind: body.kind, text: body.text,
+                    ...(body.format === "fountain" ? { format: "fountain" as const } : {}),
                     cueId: cue.id, paragraphId: cue.paragraphId, revision: this.snapshot.revision,
                     created: new Date().toISOString(), sourceText: cue.text,
                 };

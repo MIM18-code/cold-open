@@ -64,7 +64,7 @@ export function ReaderPanel() {
   const [status, setStatus] = useState<ReaderStatus | null>(null), [error, setError] = useState(""), [engineError, setEngineError] = useState(false);
   const [preparing, setPreparing] = useState(false), [casting, setCasting] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [aiProvider, setAiProvider] = useState<ProviderId>("ollama"), [castNote, setCastNote] = useState("");
+  const [aiProvider, setAiProvider] = useState<ProviderId>("ollama"), [aiReady, setAiReady] = useState(false), [castNote, setCastNote] = useState("");
   const [aiSetup, setAiSetup] = useState(false);
   const [approvedCloud, setApprovedCloud] = useSetting<string[]>("tableRead.cloudCasting", []);
   const [chosenProvider] = useSetting<string>(AI_SETTINGS.provider, "ollama");
@@ -81,7 +81,18 @@ export function ReaderPanel() {
     return () => { off(); window.removeEventListener(VOICES_CHANGED, changed); };
   }, []);
   useEffect(() => {
-    void desktop.invoke<AiStatus>(AI_CHANNELS.status).then((ai) => setAiProvider(castingProvider(ai))).catch(() => undefined);
+    let active = true;
+    const loadAi = () => {
+      void desktop.invoke<AiStatus>(AI_CHANNELS.status).then((ai) => {
+        if (!active || !ai) return;
+        const next = castingProvider(ai);
+        setAiProvider(next);
+        setAiReady(Boolean(ai.providers.find((p) => p.provider === next)?.ready));
+      }).catch(() => undefined);
+    };
+    loadAi();
+    const off = desktop.on(AI_CHANNELS.statusChanged, loadAi);
+    return () => { active = false; off(); };
   }, [chosenProvider]);
   useEffect(() => { showError(""); setQuery(""); setCasting(false); setCastNote(""); setScope("scene"); setAlternative(""); }, [session]);
   // Until the writer picks one, use the first engine that is ready; with none ready, Phonon offers its download.
@@ -129,6 +140,7 @@ export function ReaderPanel() {
     const ai = await desktop.invoke<AiStatus>(AI_CHANNELS.status);
     const provider = castingProvider(ai), label = castingLabel(provider);
     setAiProvider(provider);
+    setAiReady(Boolean(ai.providers.find((p) => p.provider === provider)?.ready));
     if (provider !== "ollama" && !approvedCloud.includes(provider)) {
       const answer = await messageBox({ type: "question", message: `Cast with ${label}?`,
         detail: `Each speaking character's lines and descriptions, up to a size limit, and the installed voice list go to ${label}. Script notes stay out. Speech is still generated on this Mac. You won't be asked again for ${label}.`,
@@ -142,7 +154,7 @@ export function ReaderPanel() {
     const context: ProposalContext = { accent, cast: open, inventory: automaticPool(), packets: evidenceCache.build(original.script(), identities).packets };
     const ask = async (request: ModelRequest) => {
       if (op !== castingOp) throw new AiClientError("cancelled", "Cancelled.");
-      const run = runAi({ provider, tier: "fast", json: true, maxTokens: 3000, system: request.system, messages: request.messages });
+      const run = runAi({ provider, tier: "fast", json: true, maxTokens: 3000, system: request.system, messages: request.messages }, undefined, { quiet: true });
       castingRun = run;
       return run.done;
     };
@@ -322,11 +334,11 @@ export function ReaderPanel() {
       <p className="reader-note">Selected paragraphs are read in full. Editing leaves the captured reading playing. Apply updated text explicitly after the current speech; unchanged speech stays cached.</p>
     </div></details>
     {(error || player.error) && <div className="reader-error" role="alert">{error || player.error}<button className="button" onClick={() => { showError(""); player.stop(); if (isEngineError) void refresh(); }}>{isEngineError ? "Retry setup" : "Dismiss"}</button></div>}
-    <div className="reader-cast-head"><h3>Cast <span>{cast.cast.length}</span></h3><button className="button" disabled={controlsDisabled} onClick={() => void assignAll()}>{casting ? `Casting with ${castingLabel(aiProvider)}…` : "Assign distinct voices"}</button></div>
+    <div className="reader-cast-head"><h3>Cast <span>{cast.cast.length}</span></h3><button className="button" disabled={controlsDisabled} onClick={() => void assignAll()}>{casting ? (aiReady ? `Casting with ${castingLabel(aiProvider)}…` : "Assigning voices…") : "Assign distinct voices"}</button></div>
     {accents.length > 1 && <label className="reader-accent">Accent <select aria-label="Accent for automatic casting" value={accent ?? "any"} disabled={controlsDisabled} onChange={(e) => setAccentChoice(e.target.value)}>
       {accents.map((language) => <option key={language} value={language}>{accentName(language)}</option>)}<option value="any">Any accent</option></select></label>}
     {casting && <button className="button" onClick={() => { stopCasting(); setCasting(false); }}>Cancel casting</button>}
-    <p className="reader-note">{castNote || `Gender comes from the script: descriptions, role words, pronouns and first names. Where those say nothing, ${castingLabel(aiProvider)} reads the character's scenes.${accent && accents.length > 1 ? ` Voices are ${accentName(accent)} unless the script gives a character another accent.` : ""} Locks protect your choices from recasting.`}{aiSetup && <button className="button" onClick={openAiSetup}>Set up AI…</button>}</p>
+    <p className="reader-note">{castNote || `${aiReady ? `Gender comes from the script: descriptions, role words, pronouns and first names. Where those say nothing, ${castingLabel(aiProvider)} reads the character's scenes.` : "Voices match by descriptions, role words, pronouns and first names. Optional AI can help cast ambiguous characters if you set up a provider."}${accent && accents.length > 1 ? ` Voices are ${accentName(accent)} unless the script gives a character another accent.` : ""} Locks protect your choices from recasting.`}{aiSetup && <button className="button" onClick={openAiSetup}>Set up AI…</button>}</p>
     <AliasList suggestions={registry.suggestions} names={names} ignored={stored.ignoredAliases} disabled={!writable || preparing || casting} onMerge={mergeAlias} onDifferent={differentAlias}/>
     <div className="reader-cast-row"><strong>Narrator</strong><select aria-label="Narrator voice" value={cast.narrator[engine] ?? ""} disabled={controlsDisabled} onChange={(e) => chooseNarrator(e.target.value)}><option value="">Choose voice</option>{selected?.voices.map((v) => <option key={v.id} value={v.id}>{v.label} · {accentName(v.language)}</option>)}</select><button className="icon-button" aria-label="Audition narrator" disabled={!canAudition} onClick={() => audition(NARRATOR, "Interior. A quiet kitchen. Someone has left the back door open.")}>▶</button></div>
     {cast.cast.length > 6 && <input type="search" aria-label="Filter cast" placeholder="Find a character" value={query} onChange={(e) => setQuery(e.target.value)}/>}

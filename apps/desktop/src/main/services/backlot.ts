@@ -3,11 +3,24 @@ import { productionState, readProductionState } from "../ai/backlot.ts";
 import { AI_SETTINGS } from "../../shared/channels/ai.ts";
 import { dialog } from "electron";
 import { randomUUID, createHash } from "node:crypto";
+import { stat } from "node:fs/promises";
 import type { ServiceContext } from "../context.ts";
+import { readChosenFile, UnsafeFileError } from "../safe-fs.ts";
 import { connectProject, stageDraft, readBounded, validateOptions, runningService, servesProductionState, productionReviewOf, NEWER_BACKLOT } from "../backlot/client.ts";
 import { MAX_BACKLOT_PROJECT_BYTES } from "../backlot/limits.ts";
-import { reviewForChange, type BacklotPlan, type ImportOptions, type ProductionStateResult } from "../../shared/channels/backlot.ts";
+import { reviewForChange, type BacklotPlan, type BacklotProductionState, type ImportOptions, type ProductionStateResult } from "../../shared/channels/backlot.ts";
 type Connection = Awaited<ReturnType<typeof connectProject>>;
+type ClosedFileOutcome =
+    | { kind: "state"; state: BacklotProductionState }
+    | { kind: "newer-format" }
+    | { kind: "error"; message: string };
+interface CachedClosedFile {
+    mtimeMs: number;
+    ctimeMs: number;
+    size: number;
+    ino: number;
+    outcome: ClosedFileOutcome;
+}
 const CAST_MODE_LABELS: Record<ImportOptions["castMode"], string> = {
     add: "add script cast and keep existing cast",
     none: "leave cast assignments unchanged",
@@ -30,6 +43,91 @@ export function register(ctx: ServiceContext): void {
     const view = (c: Connection, p: Pending): BacklotPlan => { const review = productionReviewOf(p.result.productionReview); return { id: p.id, title: c.title, project: c.project, stagedPath: p.path, revision: p.result.revision, plan: p.result.plan, addedElements: p.result.addedElements ?? 0, removedElements: p.result.removedElements ?? 0, unresolved: p.result.plan.unresolved, ...(review ? { productionReview: review } : {}) }; };
     // The last title each chosen project's Backlot reported, so "isn't running" can name it without reading the file.
     const titles = new Map<string, string>();
+    // Remember the last project cleanly chosen in a handoff dialog so reopening the dialog doesn't start blank.
+    let lastChosen: string | undefined;
+    // Cache parsed project.json state by path + stat signature so 5-second polling skips re-reading unchanged files.
+    const fileCache = new Map<string, CachedClosedFile>();
+    // Invalidate stale window connections when a replacement Backlot project is chosen (or cleared) via settings/picker.
+    ctx.settings.onChange?.((key, value) => {
+        if (key !== AI_SETTINGS.backlotPath) return;
+        const next = typeof value === "string" && value ? value : undefined;
+        for (const [id, conn] of connections) {
+            if (conn.project !== next && !busy.has(id)) {
+                connections.delete(id);
+                pending.delete(id);
+            }
+        }
+        lastChosen = next;
+    });
+    const watchSender = (sender: { once(event: "destroyed", listener: () => void): unknown }, id: number) => {
+        if (!watched.has(id)) {
+            watched.add(id);
+            sender.once("destroyed", () => { connections.delete(id); pending.delete(id); watched.delete(id); });
+        }
+    };
+    const readClosedProjectState = async (path: string): Promise<ClosedFileOutcome> => {
+        let info: Awaited<ReturnType<typeof stat>>;
+        try {
+            info = await stat(path);
+        }
+        catch (error) {
+            fileCache.delete(path);
+            const code = (error as NodeJS.ErrnoException | null)?.code;
+            return { kind: "error", message: code === "ENOENT" ? "The Backlot project file can’t be found. Choose it again if it was moved." : "The Backlot project file could not be read." };
+        }
+        if (info.size > MAX_BACKLOT_PROJECT_BYTES) {
+            fileCache.delete(path);
+            return { kind: "error", message: "That file is too large to be a Backlot project." };
+        }
+        const cached = fileCache.get(path);
+        if (cached && cached.mtimeMs === info.mtimeMs && cached.ctimeMs === info.ctimeMs && cached.size === info.size && cached.ino === info.ino)
+            return cached.outcome;
+        let outcome: ClosedFileOutcome;
+        try {
+            const bytes = await readChosenFile(path, MAX_BACKLOT_PROJECT_BYTES);
+            let parsed: unknown;
+            try {
+                parsed = JSON.parse(new TextDecoder().decode(bytes));
+            }
+            catch {
+                outcome = { kind: "error", message: "The selected Backlot project file is not valid JSON. Choose a Backlot project.json file." };
+                parsed = undefined;
+            }
+            if (parsed !== undefined) {
+                const project = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, any> : null;
+                if (!project || typeof project.id !== "string" || !project.id || !Number.isSafeInteger(project.formatVersion)) {
+                    outcome = { kind: "error", message: "The selected file is not a Backlot project file. Choose a Backlot project.json file." };
+                }
+                else if (project.formatVersion > 14) {
+                    outcome = { kind: "newer-format" };
+                }
+                else if (project.formatVersion < 14) {
+                    outcome = { kind: "error", message: "The selected Backlot project file uses an older format Cold Open cannot read." };
+                }
+                else {
+                    try {
+                        outcome = { kind: "state", state: productionState(project) };
+                    }
+                    catch (error) {
+                        outcome = { kind: "error", message: typeof (error as Error | undefined)?.message === "string" ? (error as Error).message : "This is not a Backlot project file." };
+                    }
+                }
+            }
+        }
+        catch (error) {
+            fileCache.delete(path);
+            if (error instanceof UnsafeFileError)
+                return { kind: "error", message: error.message };
+            const code = (error as NodeJS.ErrnoException | null)?.code;
+            if (code === "ENOENT")
+                return { kind: "error", message: "The Backlot project file can’t be found. Choose it again if it was moved." };
+            return { kind: "error", message: typeof (error as Error | undefined)?.message === "string" && (error as Error).message ? (error as Error).message : "The Backlot project file could not be read." };
+        }
+        if (fileCache.size >= 20 && !fileCache.has(path))
+            fileCache.clear();
+        fileCache.set(path, { mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, size: info.size, ino: info.ino, outcome: outcome! });
+        return outcome!;
+    };
     // A Backlot that serves GET /production-state is asked; an api 1 Backlot, or a closed one, has its project file read
     // when the file is in a format this Cold Open knows (INTEROP.md 5, and the owner's call for a closed Backlot).
     /**
@@ -40,13 +138,14 @@ export function register(ctx: ServiceContext): void {
     const projectState = async (path: string, known: { projectId?: string; title?: string }): Promise<ProductionStateResult> => {
         const running = await runningService(path);
         if (!running) {
-            try {
-                return { source: "file", state: await readProductionState(path, 14), closed: true };
-            }
-            catch {
+            const outcome = await readClosedProjectState(path);
+            if (outcome.kind === "state")
+                return { source: "file", state: outcome.state, closed: true };
+            if (outcome.kind === "newer-format") {
                 const title = known.title ?? titles.get(path);
                 return { source: "none", reason: "not-running", message: `Backlot isn’t running. Open ${title ? `“${title}”` : "this project"} in Backlot to check schedule impacts.` };
             }
+            return { source: "none", reason: "error", message: outcome.message };
         }
         if (running.title) titles.set(path, running.title);
         if (!servesProductionState(running.contract)) return { source: "file", state: await readProductionState(path) };
@@ -60,12 +159,41 @@ export function register(ctx: ServiceContext): void {
             const c = connections.get(event.sender.id);
             if (c) return await projectState(c.project, { projectId: c.id, title: c.title });
             const path = ctx.settings.get<string>(AI_SETTINGS.backlotPath);
-            if (!path) return { source: "none", reason: "not-chosen", message: "Choose a Backlot project in Settings > AI, under Production data, to check schedule impacts." };
+            if (!path) return { source: "none", reason: "not-chosen", message: "Choose a Backlot project to check schedule impacts." };
             return await projectState(path, {});
         }
         catch (error) {
             const message = typeof (error as Error | undefined)?.message === "string" ? (error as Error).message : String(error);
             return message === NEWER_BACKLOT ? { source: "none", reason: "newer-backlot", message } : { source: "none", reason: "error", message };
+        }
+    });
+    ctx.handle("backlot:current", async (event) => {
+        const id = event.sender.id;
+        if (busy.has(id))
+            return null;
+        const existing = connections.get(id);
+        const candidate = existing?.project ?? ctx.settings.get<string>(AI_SETTINGS.backlotPath) ?? lastChosen;
+        if (!candidate)
+            return null;
+        busy.add(id);
+        try {
+            const c = await connectProject(candidate);
+            if (event.sender.isDestroyed())
+                return null;
+            connections.set(id, c);
+            pending.delete(id);
+            lastChosen = c.project;
+            titles.set(c.project, c.title);
+            watchSender(event.sender, id);
+            return { title: c.title, project: c.project, projectId: c.id };
+        }
+        catch (error) {
+            const title = existing?.title ?? titles.get(candidate);
+            const message = typeof (error as Error | undefined)?.message === "string" ? (error as Error).message : String(error);
+            return { remembered: candidate, ...(title ? { title } : {}), error: message };
+        }
+        finally {
+            busy.delete(id);
         }
     });
     ctx.handle("backlot:choose", async (event) => { const w = ctx.windowOf(event.sender), id = event.sender.id; if (!w || busy.has(id))
@@ -76,10 +204,9 @@ export function register(ctx: ServiceContext): void {
             return null;
         connections.set(id, c);
         pending.delete(id);
-        if (!watched.has(id)) {
-            watched.add(id);
-            event.sender.once("destroyed", () => { connections.delete(id); pending.delete(id); watched.delete(id); });
-        }
+        lastChosen = c.project;
+        titles.set(c.project, c.title);
+        watchSender(event.sender, id);
         return { title: c.title, project: c.project, projectId: c.id };
     }
     finally {

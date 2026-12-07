@@ -7,6 +7,7 @@ import { desktop } from "../../core/platform.ts";
 import { useCurrentPagination } from "../print/live.ts";
 import { revealScene } from "../navigator/structure-data.ts";
 import { reviewForChange, type BacklotProductionState, type ProductionStateResult } from "../../../shared/channels/backlot.ts";
+import { AI_CHANNELS, type BacklotInfo } from "../../../shared/channels/ai.ts";
 import { collab } from "../collab/index.tsx";
 import { liveProductionState } from "../collab/presence.ts";
 import { PRODUCTION_SOURCE_LABELS, asOf, partialListNote, productionSourceLabel } from "./plan-text.ts";
@@ -48,6 +49,8 @@ export function ProductionPanel() {
   const live = baseline ? lives.find(field => field.projectId === baseline.projectId) ?? null : null;
   const liveComplete = live?.complete === true;
   const [state, setState] = useState<{ session: typeof session; result: ProductionStateResult | null; last?: { state: BacklotProductionState; label: string; at: Date } } | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [pickError, setPickError] = useState("");
   // The latest complete live list is what the panel keeps, with its time, if Backlot later closes and its file can't be read.
   useEffect(() => {
     if (!live || !liveComplete) return;
@@ -80,6 +83,27 @@ export function ProductionPanel() {
     const timer = setInterval(() => void read(), 5000);
     return () => { stopped = true; clearInterval(timer); };
   }, [session, liveComplete]);
+  const chooseProject = async () => {
+    if (picking) return;
+    setPicking(true);
+    setPickError("");
+    try {
+      const info = await desktop.invoke<BacklotInfo>(AI_CHANNELS.pickBacklot);
+      if (!info.ok && info.error) {
+        setPickError(info.error);
+      } else if (info.ok) {
+        const fresh = await desktop.invoke<ProductionStateResult>("backlot:production-state");
+        setState(previous => {
+          const kept = previous?.session === session && !(fresh.source === "none" && (fresh.reason === "not-chosen" || fresh.reason === "newer-backlot")) ? previous.last : undefined;
+          return { session, result: fresh, last: fresh.source === "none" ? kept : { state: fresh.state, label: productionSourceLabel(fresh), at: new Date() } };
+        });
+      }
+    } catch (error) {
+      setPickError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setPicking(false);
+    }
+  };
   const production = state?.session === session ? state : null;
   const result = liveComplete ? null : production?.result ?? null;
   // Only flags for the handed-off project compete (any project before a first handoff). Live (complete) first, then
@@ -94,10 +118,17 @@ export function ProductionPanel() {
     result?.source === "none" && result.reason === "not-running" && production?.last ? { value: production.last.state, label: `${production.last.label}, ${asOf(production.last.at)}` } :
     polled;
   const matchingProject = !baseline || shown?.value.projectId === baseline.projectId;
+  const unlinked = !live && result?.source === "none" && result.reason === "not-chosen";
+  const showChoose = unlinked || (!live && result?.source === "none" && result.reason === "error");
   return <div className="production-changes" aria-label="Production changes">
-    <div className="production-changes-actions"><button className="button" disabled={readOnly} onClick={() => app.openModal("backlot.handoff")}>Review in Backlot…</button></div>
+    <div className="production-changes-actions">
+      <button className="button" disabled={readOnly} onClick={() => app.openModal("backlot.handoff")}>Review in Backlot…</button>
+      {showChoose && <button className="button" disabled={picking} onClick={() => void chooseProject()}>Choose Backlot project…</button>}
+    </div>
+    {unlinked && <p className="empty-note">Backlot is MindInMotion's separate scheduling and production app. Link a Backlot project only if you are syncing this script with production.</p>}
     <p className="empty-note">{baseline ? "Changes since you last sent this script to Backlot." : "Not sent to Backlot yet, so every scene is new."}</p>
-    {result?.source === "none" && !(live && result.reason !== "newer-backlot") && <p role="status" className="empty-note">{result.message}</p>}
+    {result?.source === "none" && !unlinked && !(live && result.reason !== "newer-backlot") && <p role="status" className="empty-note">{result.message}</p>}
+    {pickError && <p role="alert" className="empty-note">{pickError}</p>}
     {shown && <p className="empty-note production-source">{shown.label}</p>}
     {shown?.note && <p role="status" className="empty-note">{shown.note}</p>}
     {!matchingProject && shown && <p className="empty-note">The selected Backlot project differs from the last handoff.</p>}

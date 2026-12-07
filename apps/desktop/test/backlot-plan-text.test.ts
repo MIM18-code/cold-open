@@ -10,6 +10,8 @@ test("Backlot's import plan reads as writer-facing groups", () => {
   assert.deepEqual(groups[0]!.rows, ["2 · EXT. CUL-DE-SAC - NIGHT: was EXT. STREET - NIGHT"]);
   assert.deepEqual(groups[1]!.rows, ["3 · INT. TRUCK - NIGHT: 1 1/8 → 4/8 pages"]);
   assert.match(groups[2]!.title, /kept/);
+  assert.match(groups[2]!.title, /only adds/);
+  assert.match(planGroups(plan, "none")[2]!.title, /kept, because cast assignments are left unchanged/);
   assert.match(planGroups(plan, "sync")[2]!.title, /removes/);
   assert.deepEqual(groups[2]!.rows, ["4 · EXT. LOT - NIGHT: − MAYA, JERRY"]);
 });

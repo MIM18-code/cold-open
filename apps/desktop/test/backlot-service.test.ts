@@ -122,3 +122,174 @@ test("after Backlot restarts, the next preview finds its new service and keeps t
   assert.equal((await h.preview(decision)).unresolved.length, 0);
   assert.equal(h.calls.at(-1), "fresh preview");
 });
+
+test("backlot:current reconnects from grants.backlotProject or the last chosen project, and reports closed Backlot cleanly", async () => {
+  let open = true;
+  const connected: string[] = [];
+  const handlers = await backlotService({
+    settings: { "grants.backlotProject": "/film/project.json" },
+    dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: ["/other/project.json"] }) },
+    client: {
+      connectProject: async (project: string) => {
+        connected.push(project);
+        if (!open) throw new Error("Open this project in Backlot first, then try again.");
+        return { client: {}, project, id: project.includes("other") ? "p2" : "p1", title: project.includes("other") ? "Second Film" : "Harbor Lights", contract: null };
+      },
+      stageDraft: async () => "", validateOptions: (v: unknown) => v, readBounded: async () => "",
+      runningService: async () => null, servesProductionState: () => false, productionReviewOf: () => undefined, NEWER_BACKLOT: "",
+    },
+  });
+  const sender = Object.assign(new EventEmitter(), { id: 1, isDestroyed: () => false }), event = { sender };
+  assert.deepEqual(JSON.parse(JSON.stringify(await handlers.get("backlot:current")!(event))),
+    { title: "Harbor Lights", project: "/film/project.json", projectId: "p1" });
+
+  // Choosing another project updates what reopening in this window reconnects to.
+  await handlers.get("backlot:choose")!(event);
+  assert.deepEqual(JSON.parse(JSON.stringify(await handlers.get("backlot:current")!(event))),
+    { title: "Second Film", project: "/other/project.json", projectId: "p2" });
+
+  // When Backlot closes, backlot:current returns the remembered project and error so the modal can offer Reconnect.
+  open = false;
+  assert.deepEqual(JSON.parse(JSON.stringify(await handlers.get("backlot:current")!(event))),
+    { remembered: "/other/project.json", title: "Second Film", error: "Open this project in Backlot first, then try again." });
+
+  // Reopening Backlot lets Reconnect succeed without browsing again.
+  open = true;
+  assert.deepEqual(JSON.parse(JSON.stringify(await handlers.get("backlot:current")!(event))),
+    { title: "Second Film", project: "/other/project.json", projectId: "p2" });
+  assert.deepEqual(connected, ["/film/project.json", "/other/project.json", "/other/project.json", "/other/project.json", "/other/project.json"]);
+});
+
+test("replacing grants.backlotProject invalidates a stale window connection so production-state polls the replacement", async () => {
+  const { mkdtempSync, rmSync, unlinkSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "backlot-replace-"));
+  try {
+    const projectA = join(dir, "a.json");
+    const projectB = join(dir, "b.json");
+    writeFileSync(projectA, JSON.stringify({ id: "proj-a", formatVersion: 14, meta: { title: "Film A" }, script: { scenes: [] }, schedule: { days: [] } }));
+    writeFileSync(projectB, JSON.stringify({ id: "proj-b", formatVersion: 14, meta: { title: "Film B" }, script: { scenes: [{ id: "s1", number: "1", heading: "INT. OFFICE - DAY" }] }, schedule: { days: [] } }));
+
+    const listeners = new Set<(key: string, value: unknown) => void>();
+    const values = new Map<string, unknown>();
+    const settings = {
+      get: (key: string) => values.get(key),
+      set: (key: string, value: unknown) => {
+        if (value === undefined) values.delete(key);
+        else values.set(key, value);
+        for (const fn of listeners) fn(key, value);
+      },
+      onChange: (fn: (key: string, value: unknown) => void) => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+    };
+    const handlers = new Map<string, (...args: any[]) => any>();
+    const bundled = await build({
+      entryPoints: [fileURLToPath(new URL("../src/main/services/backlot.ts", import.meta.url))],
+      bundle: true, write: false, platform: "node", format: "cjs",
+      plugins: [{ name: "backlot-replace-fixtures", setup(plugin) {
+        plugin.onResolve({ filter: /^electron$/ }, () => ({ path: "electron", namespace: "fixture" }));
+        plugin.onLoad({ filter: /^electron$/, namespace: "fixture" }, () => ({
+          contents: "export const dialog = globalThis.dialog;",
+        }));
+        plugin.onResolve({ filter: /backlot\/client\.ts$/ }, () => ({ path: "client", namespace: "fixture" }));
+        plugin.onLoad({ filter: /^client$/, namespace: "fixture" }, () => ({
+          contents: `
+            export const NEWER_BACKLOT = "newer";
+            export const connectProject = async (path) => ({ id: "proj-a", title: "Film A", project: path });
+            export const runningService = async () => null;
+            export const servesProductionState = () => false;
+            export const productionReviewOf = () => undefined;
+            export const stageDraft = async () => ({ path: "", hash: "" });
+            export const readBounded = async () => "";
+            export const validateOptions = () => {};
+          `,
+        }));
+      } }],
+    });
+    const mod = { exports: {} as { register: (ctx: any) => void } };
+    runInNewContext(bundled.outputFiles[0]!.text, {
+      module: mod, exports: mod.exports, require: createRequire(import.meta.url), TextDecoder, TextEncoder, Buffer,
+      dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [projectA] }) },
+    });
+    mod.exports.register({
+      handle: (name: string, fn: (...args: any[]) => any) => handlers.set(name, fn),
+      windowOf: () => ({}),
+      settings,
+    });
+    const event = { sender: { id: 11, isDestroyed: () => false, once: () => {} } };
+
+    // Window connects to project A via handoff dialog, then A is deleted from disk.
+    await handlers.get("backlot:choose")!(event);
+    unlinkSync(projectA);
+    const broken = JSON.parse(JSON.stringify(await handlers.get("backlot:production-state")!(event)));
+    assert.equal(broken.source, "none");
+    assert.equal(broken.reason, "error");
+
+    // Writer chooses replacement project B via picker/settings; production-state immediately reads B instead of polling A.
+    settings.set("grants.backlotProject", projectB);
+    const fixed = JSON.parse(JSON.stringify(await handlers.get("backlot:production-state")!(event)));
+    assert.equal(fixed.source, "file");
+    assert.equal(fixed.state.projectId, "proj-b");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ai:pick-backlot validates the chosen file before saving grants.backlotProject", async () => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "ai-pick-backlot-"));
+  try {
+    const validPath = join(dir, "valid.json");
+    const invalidPath = join(dir, "invalid.json");
+    writeFileSync(validPath, JSON.stringify({ meta: { title: "Harbor Lights" }, script: { scenes: [{ id: "s1", number: "1", heading: "EXT. PIER - NIGHT" }] } }));
+    writeFileSync(invalidPath, "{not json");
+
+    let pickedPath = invalidPath;
+    const handlers = new Map<string, (...args: any[]) => any>();
+    const settings = new Map<string, unknown>([["grants.backlotProject", validPath]]);
+    const bundled = await build({
+      entryPoints: [fileURLToPath(new URL("../src/main/services/ai.ts", import.meta.url))],
+      bundle: true, write: false, platform: "node", format: "cjs",
+      plugins: [{ name: "ai-service-fixtures", setup(plugin) {
+        plugin.onResolve({ filter: /^electron$/ }, () => ({ path: "electron", namespace: "fixture" }));
+        plugin.onLoad({ filter: /^electron$/, namespace: "fixture" }, () => ({
+          contents: "export const app = { isPackaged: false }; export const dialog = globalThis.dialog; export const safeStorage = { isAsyncEncryptionAvailable: async () => false }; export const shell = { openExternal: async () => {} };",
+        }));
+      } }],
+    });
+    const mod = { exports: {} as { register: (ctx: any) => void } };
+    runInNewContext(bundled.outputFiles[0]!.text, {
+      module: mod, exports: mod.exports, require: createRequire(import.meta.url), TextDecoder, TextEncoder, Buffer, URL, process, fetch, setTimeout, clearTimeout, AbortController, AbortSignal,
+      dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [pickedPath] }) },
+    });
+    mod.exports.register({
+      handle: (name: string, fn: (...args: any[]) => any) => handlers.set(name, fn),
+      windowOf: () => ({}),
+      send: () => {},
+      broadcast: () => {},
+      settings,
+      paths: { userData: dir, appRoot: dir, repoRoot: dir },
+      onQuit: () => {},
+    });
+
+    const bad = JSON.parse(JSON.stringify(await handlers.get("ai:pick-backlot")!({ sender: { id: 1 } })));
+    assert.equal(bad.ok, false);
+    assert.equal(bad.path, invalidPath);
+    assert.match(bad.error, /not valid JSON/);
+    assert.equal(settings.get("grants.backlotProject"), validPath, "invalid choice must not overwrite existing setting");
+
+    pickedPath = validPath;
+    settings.delete("grants.backlotProject");
+    const good = JSON.parse(JSON.stringify(await handlers.get("ai:pick-backlot")!({ sender: { id: 1 } })));
+    assert.equal(good.ok, true);
+    assert.equal(good.title, "Harbor Lights");
+    assert.equal(settings.get("grants.backlotProject"), validPath);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

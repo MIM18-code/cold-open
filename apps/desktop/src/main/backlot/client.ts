@@ -226,22 +226,63 @@ export async function stageDraft(project: string, xml: string): Promise<string> 
     await writeFile(path, xml, { flag: "wx", mode: 0o600 });
     return path;
 }
+const OPEN_BACKLOT_FIRST = "Open this project in Backlot first, then try again.";
+class RunFileMissingError extends Error {
+    constructor() { super(OPEN_BACKLOT_FIRST); }
+}
 /** A project's run record, checked, with its process alive. */
 export async function runRecord(project: string): Promise<ReturnType<typeof validateConnection>> {
-    const connection = validateConnection(JSON.parse(await readBounded(runFileFor(project), 10000)), project);
+    let raw: string;
+    try {
+        raw = await readBounded(runFileFor(project), 10000);
+    }
+    catch (error) {
+        if (error instanceof Error && error.message === "Required local file is missing.")
+            throw new RunFileMissingError();
+        throw error;
+    }
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(raw);
+    }
+    catch {
+        throw new Error("Backlot’s connection record is invalid. Open this project in Backlot again.");
+    }
+    const connection = validateConnection(parsed, project);
     // The run file is in this user's home and Backlot runs as this user, so EPERM is a stale record too.
     try {
         process.kill(connection.pid, 0);
     }
     catch {
-        throw new Error("Open this project in Backlot first.");
+        throw new Error(OPEN_BACKLOT_FIRST);
     }
     return connection;
 }
+async function parseProjectJson(project: string): Promise<Record<string, any>> {
+    const text = await readBounded(project, MAX_BACKLOT_PROJECT_BYTES);
+    let raw: unknown;
+    try {
+        raw = JSON.parse(text);
+    }
+    catch (error) {
+        if (error instanceof SyntaxError)
+            throw new Error("That file is not valid JSON. Choose a Backlot project.json file.");
+        throw error;
+    }
+    if (!isRecord(raw))
+        throw new Error("Choose a current Backlot project JSON file.");
+    return raw;
+}
+/** Confirm a chosen file is a Backlot project (format 14 or newer) before telling the writer to open Backlot. */
+async function verifyBacklotProject(project: string): Promise<void> {
+    const raw = await parseProjectJson(project);
+    if (typeof raw.id !== "string" || !raw.id || !Number.isSafeInteger(raw.formatVersion) || raw.formatVersion < 14)
+        throw new Error("Choose a current Backlot project JSON file.");
+}
 /** The project id and format from project.json, for an api 1 Backlot only. */
 async function legacyProjectId(project: string): Promise<string> {
-    const raw = JSON.parse(await readBounded(project, MAX_BACKLOT_PROJECT_BYTES));
-    if (raw.formatVersion !== 14 || typeof raw.id !== "string")
+    const raw = await parseProjectJson(project);
+    if (raw.formatVersion !== 14 || typeof raw.id !== "string" || !raw.id)
         throw new Error("Choose a current Backlot project JSON file.");
     return raw.id;
 }
@@ -252,22 +293,31 @@ export async function connectProject(path: string): Promise<{
     title: string;
     contract: BacklotContract | null;
 }> {
-    const project = await realpath(path);
+    let project: string;
+    try {
+        project = await realpath(path);
+    }
+    catch (error) {
+        if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT")
+            throw new Error("That Backlot project file can’t be found. Choose it again if it was moved.");
+        throw error;
+    }
     let connection: ReturnType<typeof validateConnection>;
     try {
         connection = await runRecord(project);
     }
     catch (error) {
-        // Without a run file a file that is not a project still gets the message that says so.
-        if (!(error instanceof Error && error.message === "Open this project in Backlot first."))
-            await legacyProjectId(project);
+        // Without a run file a file that is not a project still gets the message that says so; valid Backlot
+        // projects (current or newer format) get the "open in Backlot first" message.
+        if (error instanceof RunFileMissingError || !(error instanceof Error && error.message === OPEN_BACKLOT_FIRST))
+            await verifyBacklotProject(project);
         throw error;
     }
     // A Backlot with a contract names its project; only an api 1 Backlot needs project.json read.
     // The first /health must be this project's service before its contract counts (check() repeats this).
     const client = new BacklotClient(connection), health = await client.call("/health");
     if (!isRecord(health) || health.pid !== connection.pid)
-        throw new Error("Open this project in Backlot first.");
+        throw new Error(OPEN_BACKLOT_FIRST);
     if (health.project !== project || health.diverged || health.refused)
         throw new Error("Backlot’s project changed or is refusing writes. Review it in Backlot first.");
     const contract = contractOf(health);

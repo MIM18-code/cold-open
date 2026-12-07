@@ -93,7 +93,8 @@ export class Chat {
       if (generation !== this.generation) return;
       if (status && !judgesWholeScript(status.active.provider)) {
         this.messages = [...this.messages, { id: this.nextId++, role: "assistant", text: "",
-          error: "Checking continuity across the script needs ChatGPT or an API key. Choose one in Settings, AI." }];
+          error: "Checking continuity across the script needs ChatGPT or an API key. Choose one in Settings > AI.",
+          setupRequired: true }];
         this.emit();
         return;
       }

@@ -1,6 +1,5 @@
-// The AI section of Settings: provider, model, keys, the local endpoint, a connection test, the proofreading
-// checks, and the Backlot project the assistant reads.
-import { FINDING_KINDS, FINDING_KIND_LABELS } from "@screenplay/engine";
+// The AI section of Settings: provider, model, keys, the local endpoint, a connection test, sentence completion,
+// and the Backlot project the assistant reads.
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
@@ -149,31 +148,53 @@ function CompleteSetting() {
   );
 }
 
-function ProofreadToggle({ kind }: { kind: (typeof FINDING_KINDS)[number] }) {
-  const [on, set] = useSetting<boolean>(AI_SETTINGS.proofreadKind(kind), true);
-  return (
-    <label className="ai-settings-check">
-      <input type="checkbox" checked={on !== false} onChange={(e) => set(e.target.checked)} /> {FINDING_KIND_LABELS[kind]}
-    </label>
-  );
-}
-
 function BacklotRow() {
   const [info, setInfo] = useState<BacklotInfo>({ ok: false });
   // Set and cleared only through the main process: the assistant sends this project's contents to the provider.
   const [path] = useSetting<string>(AI_SETTINGS.backlotPath, "");
-  useEffect(() => void desktop.invoke<BacklotInfo>(AI_CHANNELS.backlot).then(setInfo, () => undefined), [path]);
+  useEffect(() => {
+    let active = true;
+    void desktop.invoke<BacklotInfo>(AI_CHANNELS.backlot).then(
+      (next) => { if (active && next) setInfo(next); },
+      (e) => { if (active) setInfo({ ok: false, error: errorMessage(e) }); },
+    );
+    return () => { active = false; };
+  }, [path]);
+  const pick = async () => {
+    try {
+      const next = await desktop.invoke<BacklotInfo>(AI_CHANNELS.pickBacklot);
+      if (next) setInfo(next);
+    } catch (e) {
+      setInfo({ ok: false, error: errorMessage(e) });
+    }
+  };
+  const clear = async () => {
+    try {
+      await desktop.invoke(AI_CHANNELS.clearBacklot);
+      setInfo({ ok: false });
+    } catch (e) {
+      setInfo({ ok: false, error: errorMessage(e) });
+    }
+  };
   return (
     <div className="field">
       <span>Backlot project</span>
       <div className="ai-settings-row">
         <span className="ai-settings-path">{path ? path : "None chosen"}</span>
-        <button className="button" onClick={async () => setInfo(await desktop.invoke<BacklotInfo>(AI_CHANNELS.pickBacklot))}>Choose…</button>
-        <button className="button" disabled={!path} onClick={() => void desktop.invoke(AI_CHANNELS.clearBacklot)}>Clear</button>
+        <button className="button" onClick={() => void pick()}>Choose…</button>
+        <button className="button" disabled={!path} onClick={() => void clear()}>Clear</button>
       </div>
-      <small className="ai-settings-hint">
-        {info.ok ? `${info.title}: ${info.scenes} scenes. The assistant reads it, read-only, to answer questions like which scenes need a stunt coordinator.` : info.error ?? "Choose a project.json from Backlot so the assistant can answer production questions."}
-      </small>
+      {info.ok ? (
+        <small className="ai-settings-hint">
+          {info.title}: {info.scenes} scenes. The assistant reads it, read-only, to answer questions like which scenes need a stunt coordinator.
+        </small>
+      ) : info.error ? (
+        <small className="ai-settings-error" role="alert">{info.error}</small>
+      ) : (
+        <small className="ai-settings-hint">
+          Choose a project.json from Backlot so the assistant can answer production questions.
+        </small>
+      )}
     </div>
   );
 }
@@ -236,6 +257,7 @@ export function AiSettings() {
 
   return (
     <div className="ai-settings">
+      <p className="ai-settings-hint">Writing, saving, and exporting never need AI. Configure a provider below only if you want optional AI features.</p>
       <div><button className="button" onClick={openAiSetup}>Set up AI…</button></div>
       <label className="field">
         <span>Provider</span>
@@ -280,10 +302,6 @@ export function AiSettings() {
 
       <h3 className="ai-settings-heading">Sentence completion</h3>
       <CompleteSetting />
-
-      <h3 className="ai-settings-heading">Proofreading</h3>
-      <p className="ai-settings-hint">Checks run as you write and only suggest. Nothing changes until you accept it.</p>
-      <div className="ai-settings-checks">{FINDING_KINDS.filter((kind) => kind !== "ai").map((kind) => <ProofreadToggle key={kind} kind={kind} />)}</div>
 
       <h3 className="ai-settings-heading">Production data</h3>
       <BacklotRow />

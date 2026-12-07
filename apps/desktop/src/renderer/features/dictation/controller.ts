@@ -77,7 +77,7 @@ function microphoneError(error: unknown): string {
 
 export function unresolved(): boolean {
   const { take, inserted, suggestions } = store.state;
-  return store.state.retryable || (!!take && ((!!take.elements.length && !inserted) || suggestions.some((s) => s.status === "pending") || !!take.error));
+  return store.state.retryable || (!!take && ((!inserted && (!!take.elements.length || !!take.error)) || suggestions.some((s) => s.status === "pending")));
 }
 
 export async function startRecording(): Promise<void> {
@@ -249,7 +249,6 @@ function show(take: TakeResult, submittedDraft?: string): void {
   });
   if (directDelivery && !delivery?.replacement && autoApplySafe(take)) insert();
   else app.togglePanel(PANEL, true);
-  if (take.needsFormatterSetup) app.openModal("workspace.settings", { section: "modelManager" });
 }
 
 /** Back to idle once the writer has dealt with everything in the take. */
@@ -260,6 +259,34 @@ function settle(): void {
 /** Insert the formatted elements directly into the script. */
 export function insertTake(): void {
   insert();
+}
+
+/** Insert the raw spoken or edited transcript as plain action paragraphs without AI formatting. */
+export function insertPlainTranscript(): void {
+  const { take, inserted, editing, editText } = store.state;
+  if (!take || inserted) return;
+  const raw = (editing ? editText : take.transcript).replace(/\r\n?/g, "\n");
+  const lines = raw.split(/\n+/).map((line) => line.trim()).filter(Boolean);
+  if (!lines.length) return;
+  let target = delivery;
+  if (!target) {
+    try {
+      target = captureDelivery(app.session, app.editor);
+    } catch (error) {
+      return app.toast(errorMessage(error), "error");
+    }
+  }
+  const elements = lines.map((text) => ({ type: "action" as const, text, uncertainty: "" }));
+  try {
+    const caret = deliverElements(app.session, target, elements);
+    app.editor?.setSelection(caret);
+    app.editor?.focus();
+  } catch (error) {
+    return app.toast(errorMessage(error), "error");
+  }
+  app.toast("Inserted plain transcript. Undo restores the previous draft.", "success");
+  store.set({ inserted: true, editing: false });
+  settle();
 }
 
 function insert(): void {

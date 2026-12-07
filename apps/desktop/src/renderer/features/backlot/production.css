@@ -1,5 +1,6 @@
 .production-changes { height: 100%; overflow: auto; }
-.production-changes-actions { padding: 12px; }
+.production-changes-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px; }
+.backlot-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .production-changes .empty-note { margin: 0; padding: 12px; }
 .production-changes-list { display: flex; flex-direction: column; }
 .production-change { display: flex; flex-direction: column; gap: 6px; padding: 12px; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: inherit; text-align: left; cursor: pointer; font: inherit; overflow-wrap: anywhere; }

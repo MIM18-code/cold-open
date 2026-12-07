@@ -122,6 +122,10 @@ export class IncomingFormatter {
           if (!take.error && !take.needsFormatterSetup && take.elements.length > 0) {
             this.held = { session: job.session, target: job.target, continuationId: job.continuationId, take };
           }
+          if (take.needsFormatterSetup) {
+            this.deps.notify("Incoming text kept. Set up a formatter in Settings > Dictation, or switch Auto-format off.", true);
+            continue;
+          }
           const reason = hold.replace(/\.$/, "")
             .replace(/\bthe dictated scene\b/g, "the scene")
             .replace(/\bdictated (words|location|occurrences)\b/g, "original $1");

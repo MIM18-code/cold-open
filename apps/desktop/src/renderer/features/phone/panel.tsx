@@ -11,7 +11,8 @@ import { desktop, messageBox } from "../../core/platform.ts";
 import { useSession, useSessionState, useDocVersion } from "../../core/hooks.ts";
 import { createRecord } from "../rewrite/records.ts";
 import { historyId } from "../history/index.tsx";
-import { draftElements } from "./draft.ts";
+import { openAiSetup } from "../assistant/setup.ts";
+import { draftElements, isFountainDraft, rawActionElements } from "./draft.ts";
 import { acceptPhoneRecord, filePhoneNotes, phoneAttachment, phoneSceneAttachment } from "./receipts.ts";
 import { checklistOpen, setupChecklist } from "./checklist.ts";
 import "./phone.css";
@@ -24,6 +25,9 @@ import {
 } from "./runtime.ts";
 
 const elementLabel = (type: string) => FDX_STYLE_NAMES[type as ElementType] ?? type;
+// Stop auto-retrying DICTATION.format across panel reopens once the Mac reports no formatter is configured.
+let formatterSetupPaused = false;
+let formatterSetupMessage = "";
 
 export function PhonePanel() {
     const session = useSession(), version = useDocVersion();
@@ -32,7 +36,10 @@ export function PhonePanel() {
     const [status, setStatus] = useState<Status | null>(null);
     const [address, setAddress] = useState("");
     const [busy, setBusy] = useState(false);
+    const [startingMode, setStartingMode] = useState<null | "tailscale" | "lan">(null);
     const [formatted, setFormatted] = useState<Record<string, ProposedElement[]>>({});
+    const [formatterMissing, setFormatterMissing] = useState(() => formatterSetupPaused);
+    const [formatErrors, setFormatErrors] = useState<Record<string, { message: string; needsSetup?: boolean }>>({});
     const [sceneDestinations, setSceneDestinations] = useState<Record<string, string>>({});
     const attempted = useRef(new Set<string>());
     const [error, setError] = useState<{ message: string; section: "top" | "pairing" | "devices" | "inbox" } | null>(null);
@@ -118,6 +125,7 @@ export function PhonePanel() {
         }
     };
     const format = async (item: PhoneInbox) => {
+        const key = phoneReceiptKey(item);
         setBusy(true);
         setError(null);
         try {
@@ -125,40 +133,95 @@ export function PhonePanel() {
                 takeId: Date.now(), text: item.text, extractCommands: false,
                 context: buildTakeContext(session.script(), item.paragraphId),
             });
-            if (take.error || !take.elements.length) throw new Error(take.error || "No formatted elements returned.");
-            if (isCurrent()) setFormatted(f => ({ ...f, [phoneReceiptKey(item)]: take.elements }));
-        } catch (e) { fail("inbox", e); }
+            if (take.needsFormatterSetup) {
+                const message = take.error || "No formatting model is set up on this Mac.";
+                formatterSetupPaused = true;
+                formatterSetupMessage = message;
+                if (isCurrent()) {
+                    setFormatterMissing(true);
+                    setFormatErrors(prev => ({ ...prev, [key]: { message, needsSetup: true } }));
+                }
+                return;
+            }
+            if (take.error || !take.elements.length) {
+                const message = take.error || "No formatted elements returned.";
+                if (isCurrent()) setFormatErrors(prev => ({ ...prev, [key]: { message } }));
+                return;
+            }
+            formatterSetupPaused = false;
+            formatterSetupMessage = "";
+            if (isCurrent()) {
+                setFormatterMissing(false);
+                setFormatErrors(prev => {
+                    if (!(key in prev)) return prev;
+                    const next = { ...prev };
+                    delete next[key];
+                    return next;
+                });
+                setFormatted(f => ({ ...f, [key]: take.elements }));
+            }
+        } catch (e) {
+            if (isCurrent()) setFormatErrors(prev => ({ ...prev, [key]: { message: errorMessage(e) } }));
+        }
         finally { setBusy(false); }
     };
     useEffect(() => {
-        if (busy || !documentId || !isCurrent() || session.readOnly) return;
-        const item = status?.inbox.find(i => (i.kind === "dictation" || i.kind.startsWith("scene-")) && !i.cueId
+        if (busy || !documentId || !isCurrent() || session.readOnly || formatterSetupPaused) return;
+        const item = status?.inbox.find(i => (i.kind === "dictation" || (i.kind.startsWith("scene-") && !isFountainDraft(i))) && !i.cueId
             && !attempted.current.has(documentId + ":" + phoneReceiptKey(i)));
         if (!item) return;
         attempted.current.add(documentId + ":" + phoneReceiptKey(item));
         void format(item);
     }, [status, busy, session, documentId]);
 
-    const accept = async (item: PhoneInbox, atCursor = false) => {
+    const accept = async (item: PhoneInbox, options: { atCursor?: boolean; mode?: "default" | "raw" | "cuts" } = {}) => {
+        const { atCursor = false, mode = "default" } = options;
         setError(null);
         try {
             if (!isCurrent() || session.readOnly || !documentId)
                 throw new Error("Choose an editable script first.");
             app.flushPending();
+            const key = phoneReceiptKey(item);
             const cursor = atCursor ? app.editor?.getSelection()?.head ?? app.editor?.currentParagraphId() : undefined;
             if (atCursor && !cursor) throw new Error("Place the cursor in the script first.");
             const attachment = { paragraphId: item.paragraphId, sourceText: item.sourceText ?? "",
                 cursor: typeof cursor === "string" ? { paragraphId: cursor, offset: 0 } : cursor ?? undefined };
             if (item.kind.startsWith("scene-")) {
-                const elements = formatted[phoneReceiptKey(item)];
+                const fountain = isFountainDraft(item);
+                const sceneParagraphId = sceneDestinations[key] || item.paragraphId;
+                if (mode === "cuts") {
+                    const elements = formatted[key] ?? (fountain ? draftElements(item.text) : rawActionElements(item.text));
+                    const record = createRecord("cut", "Phone dictation to review", item.text, {
+                        paragraphs: elements.map(e => ({ id: "", type: e.type, runs: [{ text: e.text }] } as Paragraph)),
+                    });
+                    const hasScene = item.kind === "scene-after" && !!phoneSceneAttachment(session.doc, sceneParagraphId);
+                    await acceptPhoneRecord(session, key, record, isCurrent,
+                        hasScene ? { ...attachment, paragraphId: sceneParagraphId, scene: "after" } : undefined);
+                    await desktop.invoke("phone:acknowledge", documentId, item.id, "accepted", item.deviceId);
+                    await refresh();
+                    app.toast("Saved to Cuts for review and insertion. The script text is unchanged.", "success");
+                    return;
+                }
+                const elements = fountain
+                    ? draftElements(item.text)
+                    : mode === "raw"
+                        ? rawActionElements(item.text)
+                        : formatted[key];
                 if (!elements?.length) throw new Error("Format this suggestion before accepting it.");
-                const record = createRecord("cut", "Phone scene suggestion", item.text);
-                await acceptPhoneRecord(session, phoneReceiptKey(item), record, isCurrent, {
-                    ...attachment, paragraphId: sceneDestinations[phoneReceiptKey(item)] || item.paragraphId,
+                const record = createRecord("cut", fountain ? "Phone draft" : "Phone scene suggestion", item.text, {
+                    paragraphs: elements.map(e => ({ id: "", type: e.type, runs: [{ text: e.text }] } as Paragraph)),
+                });
+                await acceptPhoneRecord(session, key, record, isCurrent, {
+                    ...attachment, paragraphId: sceneParagraphId,
                     elements, scene: item.kind === "scene-end" ? "end" : "after",
                 });
                 await desktop.invoke("phone:acknowledge", documentId, item.id, "accepted", item.deviceId);
                 await refresh();
+                app.toast(mode === "raw"
+                    ? "Raw text inserted into the script."
+                    : item.kind === "scene-end"
+                        ? "Scene inserted at the end of the script."
+                        : "Scene inserted after the selected scene.", "success");
                 return;
             }
             if (item.kind === "draft") {
@@ -166,7 +229,7 @@ export function PhonePanel() {
                 const record = createRecord("cut", "Phone draft", item.text, {
                     paragraphs: elements.map(e => ({ id: "", type: e.type, runs: [{ text: e.text }] })),
                 });
-                await acceptPhoneRecord(session, phoneReceiptKey(item), record, isCurrent, { ...attachment, elements });
+                await acceptPhoneRecord(session, key, record, isCurrent, { ...attachment, elements });
                 await desktop.invoke("phone:acknowledge", documentId, item.id, "accepted", item.deviceId);
                 await refresh();
                 app.toast("Draft inserted after the attached passage.", "success");
@@ -178,10 +241,10 @@ export function PhonePanel() {
                 : item.kind === "note"
                     ? createRecord("note", "Phone note", text, { author: "Phone" })
                     : createRecord("cut", "Phone dictation to review", text, {
-                        paragraphs: (formatted[phoneReceiptKey(item)] ?? [{ type: "action", text }])
+                        paragraphs: (formatted[key] ?? rawActionElements(text))
                             .map(e => ({ id: "", type: e.type, runs: [{ text: e.text }] } as Paragraph)),
                     });
-            await acceptPhoneRecord(session, phoneReceiptKey(item), record, isCurrent, attachment);
+            await acceptPhoneRecord(session, key, record, isCurrent, attachment);
             await desktop.invoke("phone:acknowledge", documentId, item.id, "accepted", item.deviceId);
             await refresh();
             const destination = item.kind === "bookmark" ? "as a project bookmark"
@@ -210,6 +273,16 @@ export function PhonePanel() {
     const rememberedDevices = status?.remembered.filter(d => d.scriptId === documentId) ?? [];
     const inboxItems = status?.inbox.filter(item => item.kind !== "note" || session.readOnly || notesUnfiled) ?? [];
     const tail = status?.addresses.find(a => a.address === address)?.tailscale;
+    const savedScript = Boolean(session.path);
+    const rememberBlocked = remember && !savedScript;
+    const startPairing = async () => {
+        setStartingMode(tail ? "tailscale" : "lan");
+        try {
+            await run("phone:start", address, snapshot(), documentId, remember, safari && !tail && !remember);
+        } finally {
+            setStartingMode(null);
+        }
+    };
     const steps = status && setupChecklist({ tailscale: status.tailscale, remembered: status.remembered,
       showing: !status.active ? undefined : status.expiresAt ? "one-off" : "remembered",
       folderChosen: status.folderChosen });
@@ -271,8 +344,13 @@ export function PhonePanel() {
         : "Encrypted automatically. No setup needed. Works only while the iPhone is on the same network as this Mac."}</p>
       <label className="field"><span><input type="checkbox" aria-label="Remember this iPhone"
         checked={remember} onChange={e => setRemember(e.target.checked)} /> Remember this iPhone</span></label>
-      <p>{remember ? "Follows this saved script until revoked. Save the script before pairing."
-        : "One-off pairing expires after two hours."}</p>
+      <p className={rememberBlocked ? "phone-hint-warn" : "phone-note"}>
+        {remember
+          ? savedScript
+            ? "Follows this saved script until revoked."
+            : "Save this script first to remember this iPhone."
+          : "One-off pairing expires after two hours."}
+      </p>
       <details className="phone-advanced"><summary>Advanced</summary>
         {!tail && <>
           <label className="field"><span><input type="checkbox" aria-label="Also make a Safari link, not encrypted"
@@ -291,10 +369,14 @@ export function PhonePanel() {
         }}>Save phone port</button>
         <small>The network port remembered iPhones connect to. Change it only if another program uses {status?.port ?? 4456}, and before remembering an iPhone.</small>
       </details>
-      <button className="button primary" disabled={busy || !address || !documentId}
-        onClick={() => void run("phone:start", address, snapshot(), documentId, remember, safari && !tail && !remember)}>
-        Start phone pairing…
+      <button className="button primary" disabled={busy || !address || !documentId || rememberBlocked}
+        onClick={() => void startPairing()}>
+        {startingMode === "tailscale" ? "Preparing Tailscale certificate…"
+          : startingMode === "lan" ? "Starting phone pairing…"
+          : "Start phone pairing…"}
       </button>
+      {startingMode === "tailscale" && <p className="phone-note" role="status">Preparing Tailscale certificate… This can take a few seconds.</p>}
+      {startingMode === "lan" && <p className="phone-note" role="status">Starting phone pairing…</p>}
       {status && !status.addresses.length && <p>Connect this Mac to Tailscale or private Wi-Fi first.</p>}
     </> : <>
       {status.pairing && <figure>
@@ -345,42 +427,74 @@ export function PhonePanel() {
       onClick={() => void run("phone:clear-old-inboxes", documentId)}>Clear inboxes for other scripts…</button>
     {error?.section === "inbox" && <p role="alert">{error.message}</p>}
     {status && !inboxItems.length && <p className="empty-note">No items waiting for review. Writing and dictation sent from your iPhone appear here.</p>}
-    {inboxItems.map(item => <article key={phoneReceiptKey(item)}>
-      <strong>{item.kind.startsWith("scene-") ? "Scene suggestion" : item.kind === "bookmark" ? "Phone bookmark" : item.kind === "note" ? "Phone note" : item.kind === "draft" ? "Phone draft" : "Rough dictation"}</strong>
+    {inboxItems.map(item => {
+      const key = phoneReceiptKey(item);
+      const isScene = item.kind.startsWith("scene-");
+      const fountain = isFountainDraft(item);
+      const needsAiFormat = item.kind === "dictation" || (isScene && !fountain);
+      const itemFormatted = formatted[key];
+      const itemFormatError = formatErrors[key];
+      const showSetup = Boolean(itemFormatError?.needsSetup || (needsAiFormat && !itemFormatted && formatterMissing));
+      const sceneReady = item.kind === "scene-end"
+        || !!phoneSceneAttachment(session.doc, sceneDestinations[key] || item.paragraphId);
+      const passageReady = isScene || !!phoneAttachment(session.doc, { paragraphId: item.paragraphId, sourceText: item.sourceText ?? "" });
+      const fountainElements = fountain ? draftElements(item.text) : null;
+      return <article key={key}>
+      <strong>{isScene ? (fountain ? "Phone scene" : "Scene suggestion") : item.kind === "bookmark" ? "Phone bookmark" : item.kind === "note" ? "Phone note" : item.kind === "draft" ? "Phone draft" : "Rough dictation"}</strong>
       <small>{new Date(item.created).toLocaleString()}</small>
-      {!item.kind.startsWith("scene-") && item.sourceText && <p className="phone-note">{item.kind === "draft" ? "After: " : "Attached to: "}{item.sourceText.length > 120 ? `${item.sourceText.slice(0, 120).trimEnd()}…` : item.sourceText}</p>}
-      <p style={{ whiteSpace: "pre-wrap" }}>{item.text}</p>
-      {(item.kind === "dictation" || item.kind.startsWith("scene-")) && <>
-        <button className="button" disabled={busy} onClick={() => void format(item)}>{formatted[phoneReceiptKey(item)] ? "Format again" : "Format for review"}</button>
-        {formatted[phoneReceiptKey(item)]?.map((e, i) => <p key={i}><small>{elementLabel(e.type)}</small> {e.text}</p>)}
-      </>}
-      {item.kind === "draft" && draftElements(item.text).map((e, i) =>
+      {!isScene && item.sourceText && <p className="phone-note">{item.kind === "draft" ? "After: " : "Attached to: "}{item.sourceText.length > 120 ? `${item.sourceText.slice(0, 120).trimEnd()}…` : item.sourceText}</p>}
+      {!fountain && <p style={{ whiteSpace: "pre-wrap" }}>{item.text}</p>}
+      {fountainElements && fountainElements.map((e, i) =>
         <p key={i}><small>{elementLabel(e.type)}</small> {e.text}</p>)}
+      {needsAiFormat && <>
+        {itemFormatted?.map((e, i) => <p key={i}><small>{elementLabel(e.type)}</small> {e.text}</p>)}
+        {!itemFormatted && (itemFormatError || formatterMissing) && <p className="phone-hint-warn" role="alert">
+          {itemFormatError?.message || formatterSetupMessage || "No formatting model is set up on this Mac."}
+        </p>}
+        {item.kind === "dictation" && !itemFormatted && <p className="phone-note">
+          Save to Cuts for review works right away without formatting.
+        </p>}
+        <div className="phone-actions">
+          <button className="button" disabled={busy} onClick={() => void format(item)}>
+            {itemFormatted ? "Format again" : itemFormatError || formatterMissing ? "Retry formatting" : "Format for review"}
+          </button>
+          {showSetup && <button className="button" onClick={openAiSetup}>Set up formatter…</button>}
+        </div>
+      </>}
       {item.kind === "draft" && <p>Accept inserts after the attached passage.</p>}
-      {item.kind.startsWith("scene-") && <p>{item.kind === "scene-end" ? "At the end of the script." : `After ${item.sourceText || "the captured Mac scene"}.`}</p>}
+      {isScene && <p>{item.kind === "scene-end" ? "At the end of the script." : `After ${item.sourceText || "the captured Mac scene"}.`}</p>}
       {item.kind === "scene-after" && !phoneSceneAttachment(session.doc, item.paragraphId) && <label className="field">
         <span>The destination scene was removed.</span>
-        <select aria-label="Scene suggestion destination" disabled={session.readOnly || busy} value={sceneDestinations[phoneReceiptKey(item)] ?? ""}
-          onChange={e => setSceneDestinations(old => ({ ...old, [phoneReceiptKey(item)]: e.target.value }))}>
+        <select aria-label="Scene suggestion destination" disabled={session.readOnly || busy} value={sceneDestinations[key] ?? ""}
+          onChange={e => setSceneDestinations(old => ({ ...old, [key]: e.target.value }))}>
           <option value="">Choose a scene…</option>
           {session.doc.paragraphs().filter(p => p.type === "sceneHeading").map((p, i) =>
             <option key={p.id} value={p.id}>{p.sceneNumber ?? i + 1}. {plainText(p.runs)}</option>)}
         </select>
       </label>}
-      <button className="button" disabled={session.readOnly || busy || (item.kind.startsWith("scene-") && !formatted[phoneReceiptKey(item)]) || (item.kind === "scene-after"
-        ? !phoneSceneAttachment(session.doc, sceneDestinations[phoneReceiptKey(item)] || item.paragraphId)
-        : item.kind !== "scene-end" && !phoneAttachment(session.doc, { paragraphId: item.paragraphId, sourceText: item.sourceText ?? "" }))} onClick={() => void accept(item)}>
-        {item.kind.startsWith("scene-") ? "Accept scene" : item.kind === "bookmark" ? "Accept bookmark" : item.kind === "note" ? "Accept as project note" : item.kind === "draft" ? "Accept draft" : "Save to Cuts for review"}
-      </button>
-      {!item.kind.startsWith("scene-") && !phoneAttachment(session.doc, { paragraphId: item.paragraphId, sourceText: item.sourceText ?? "" }) &&
-        <button className="button" disabled={session.readOnly || busy} onClick={() => void accept(item, true)}>
-          {item.kind === "draft" ? "Insert draft at cursor" : item.kind === "bookmark" ? "Save bookmark at cursor" : item.kind === "note" ? "Save note at cursor" : "Save to Cuts at cursor"}
+      <div className="phone-actions">
+        {(!isScene || fountain || itemFormatted) && <button className="button" disabled={session.readOnly || busy || (isScene ? !sceneReady : !passageReady)} onClick={() => void accept(item)}>
+          {isScene ? "Accept scene" : item.kind === "bookmark" ? "Accept bookmark" : item.kind === "note" ? "Accept as project note" : item.kind === "draft" ? "Accept draft" : "Save to Cuts for review"}
         </button>}
-      <button className="button"
-        onClick={() => void discardItem(item)}>
-        {item.kind === "draft" ? "Ignore draft" : "Discard inbox item"}
-      </button>
-    </article>)}
+        {isScene && !fountain && !itemFormatted && <>
+          <button className="button" disabled={session.readOnly || busy || !sceneReady} onClick={() => void accept(item, { mode: "raw" })}>
+            Insert raw text
+          </button>
+          <button className="button" disabled={session.readOnly || busy} onClick={() => void accept(item, { mode: "cuts" })}>
+            Save to Cuts
+          </button>
+        </>}
+        {!isScene && !passageReady &&
+          <button className="button" disabled={session.readOnly || busy} onClick={() => void accept(item, { atCursor: true })}>
+            {item.kind === "draft" ? "Insert draft at cursor" : item.kind === "bookmark" ? "Save bookmark at cursor" : item.kind === "note" ? "Save note at cursor" : "Save to Cuts at cursor"}
+          </button>}
+        <button className="button"
+          onClick={() => void discardItem(item)}>
+          {item.kind === "draft" ? "Ignore draft" : "Discard inbox item"}
+        </button>
+      </div>
+    </article>;
+    })}
     <p>Items wait here until you accept or discard them, even after sharing stops.
       Saved scripts keep their inbox when you reopen the file; untitled scripts keep theirs for this session.
       If the attached passage changed, Accept is disabled and you can place the item at the cursor instead.</p>

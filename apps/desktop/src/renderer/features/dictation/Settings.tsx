@@ -11,6 +11,7 @@ import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useSetting } from "../../core/hooks.ts";
 import { desktop } from "../../core/platform.ts";
+import { openAiSetup } from "../assistant/setup.ts";
 import { prepareEngine } from "./controller.ts";
 import { useDictation } from "./store.ts";
 
@@ -72,18 +73,41 @@ function FormatWithSetting() {
   const [formatWith, setFormatWith] = useSetting<FormatWith>(SETTING_KEYS.formatWith, SETTING_DEFAULTS.formatWith);
   const [aiProvider] = useSetting(AI_SETTINGS.provider, "");
   const [localModel] = useSetting(SETTING_KEYS.model, SETTING_DEFAULTS.model);
+  const [localEndpoint] = useSetting(SETTING_KEYS.endpoint, SETTING_DEFAULTS.endpoint);
+  const [localProvider] = useSetting(SETTING_KEYS.provider, SETTING_DEFAULTS.provider);
+  const [localConfirmed] = useSetting(SETTING_KEYS.localConfirmed, SETTING_DEFAULTS.localConfirmed);
   const [current, setCurrent] = useState<FormattedBy | null>(null);
+  const [localCheck, setLocalCheck] = useState<"checking" | "ready" | "missing-model" | "not-set-up">("checking");
   useEffect(() => {
     let active = true;
-    const refresh = () => void desktop.invoke<FormattedBy>(DICTATION.formatter).then(
-      (next) => { if (active) setCurrent(next); },
-      () => { if (active) setCurrent(null); },
-    );
+    const refresh = () => {
+      void desktop.invoke<FormattedBy>(DICTATION.formatter).then(
+        (next) => {
+          if (!active) return;
+          setCurrent(next);
+          if (next.where === "cloud") {
+            setLocalCheck("ready");
+            return;
+          }
+          setLocalCheck("checking");
+          void desktop.invoke<CheckResult>(DICTATION.check).then(
+            (checked) => {
+              if (!active) return;
+              if (checked?.server.ok) setLocalCheck("ready");
+              else if (checked?.server.models.length) setLocalCheck("missing-model");
+              else setLocalCheck("not-set-up");
+            },
+            () => { if (active) setLocalCheck("not-set-up"); },
+          );
+        },
+        () => { if (active) setCurrent(null); },
+      );
+    };
     refresh();
     // Signing in or out, or adding a key, changes the answer without changing a setting.
     const off = desktop.on(AI_CHANNELS.statusChanged, refresh);
     return () => { active = false; off(); };
-  }, [formatWith, aiProvider, localModel]);
+  }, [formatWith, aiProvider, localModel, localEndpoint, localProvider, localConfirmed]);
   return (
     <>
       <label className="field">
@@ -96,10 +120,28 @@ function FormatWithSetting() {
       </label>
       {current ? (
         <p className="dictation-hint dictation-formatter" role="status">
-          {current.where === "cloud" ? `Formatting uses ${current.name}.` : `Formatting uses ${current.model} on this Mac.`}
-          {current.where === "cloud" && current.provider === "chatgpt" ? (
-            <> Using ChatGPT plan. <button type="button" className="link-button" onClick={() => void desktop.invoke(CHANNELS.openExternal, CHATGPT_USAGE_URL)}>Manage usage</button></>
-          ) : null}
+          {current.where === "cloud" ? (
+            <>
+              Formatting uses {current.name}.
+              {current.provider === "chatgpt" ? (
+                <> Using ChatGPT plan. <button type="button" className="link-button" onClick={() => void desktop.invoke(CHANNELS.openExternal, CHATGPT_USAGE_URL)}>Manage usage</button></>
+              ) : null}
+            </>
+          ) : localCheck === "checking" ? (
+            "Checking local formatting model…"
+          ) : localCheck === "ready" ? (
+            `Formatting uses ${current.model} on this Mac.`
+          ) : (
+            <>
+              {localCheck === "missing-model"
+                ? `Local formatting model (${current.model}) is not installed yet.`
+                : "Local formatting is not set up yet."}
+              {" "}
+              <button type="button" className="link-button" onClick={openAiSetup}>Set up AI</button>
+              {" or open "}
+              <button type="button" className="link-button" onClick={() => app.openModal("workspace.settings", { section: "modelManager" })}>Formatting models</button>.
+            </>
+          )}
         </p>
       ) : null}
     </>
@@ -154,21 +196,27 @@ export function DictationSettings() {
 
       <h3 className="dictation-heading">Formatting model</h3>
       <FormatWithSetting />
-      <button className="button" onClick={() => app.openModal("workspace.settings", { section: "modelManager" })}>Set up formatting on this Mac…</button>
-      <label className="field">
-        <span>Model server</span>
-        <select value={provider} onChange={(event) => setProvider(event.target.value as "ollama" | "compatible")}>
-          <option value="ollama">Ollama</option>
-          <option value="compatible">OpenAI-compatible server (LM Studio, llama.cpp)</option>
-        </select>
-      </label>
-      <TextSetting label="Endpoint" settingKey={SETTING_KEYS.endpoint} fallback={SETTING_DEFAULTS.endpoint}
-        hint="Only this computer is allowed: 127.0.0.1, localhost or ::1." />
-      <TextSetting label="Model" settingKey={SETTING_KEYS.model} fallback={SETTING_DEFAULTS.model} />
-      <label className="dictation-inline">
-        <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
-        <span>This server runs the model on this computer</span>
-      </label>
+      <div className="dictation-row">
+        <button className="button" onClick={openAiSetup}>Set up AI…</button>
+        <button className="button" onClick={() => app.openModal("workspace.settings", { section: "modelManager" })}>Set up formatting on this Mac…</button>
+      </div>
+      <details>
+        <summary>Advanced local server settings</summary>
+        <label className="field">
+          <span>Model server</span>
+          <select value={provider} onChange={(event) => setProvider(event.target.value as "ollama" | "compatible")}>
+            <option value="ollama">Ollama</option>
+            <option value="compatible">OpenAI-compatible server (LM Studio, llama.cpp)</option>
+          </select>
+        </label>
+        <TextSetting label="Endpoint" settingKey={SETTING_KEYS.endpoint} fallback={SETTING_DEFAULTS.endpoint}
+          hint="Only this computer is allowed: 127.0.0.1, localhost or ::1." />
+        <TextSetting label="Model" settingKey={SETTING_KEYS.model} fallback={SETTING_DEFAULTS.model} />
+        <label className="dictation-inline">
+          <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
+          <span>This server runs the model on this computer</span>
+        </label>
+      </details>
       <div className="dictation-row">
         <button className="button" disabled={checking} onClick={() => void check()}>{checking ? "Checking…" : "Check model server"}</button>
       </div>

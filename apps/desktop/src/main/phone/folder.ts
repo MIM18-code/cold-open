@@ -15,13 +15,16 @@ export function validateFolderItem(value: unknown, deviceId: string, scriptId: s
   if (!item || item.v !== (typeof item.kind === "string" && item.kind.startsWith("scene-") ? 2 : 1) || item.deviceId !== deviceId || item.scriptId !== scriptId
       || typeof item.id !== "string" || !receiptId.test(item.id)
       || !["scene-after", "scene-end", "draft", "note", "dictation"].includes(item.kind as string)
+      || (item.format !== undefined && item.format !== "fountain")
       || typeof item.text !== "string" || !item.text.trim() || item.text.length > 20000
       || typeof item.paragraphId !== "string" || !item.paragraphId.trim() && item.kind !== "note" || item.paragraphId.length > 160
       || typeof item.sourceText !== "string" || item.sourceText.length > 1500
-      || Buffer.byteLength(JSON.stringify({ id: item.id, kind: item.kind, text: item.text,
+      || Buffer.byteLength(JSON.stringify({ id: item.id, kind: item.kind,
+        ...(item.format === "fountain" ? { format: "fountain" } : {}), text: item.text,
         paragraphId: item.paragraphId, sourceText: item.sourceText })) > 24000)
     throw new Error("Invalid phone inbox file.");
-  const inbox: PhoneInbox = { id: item.id, deviceId, kind: item.kind as PhoneInbox["kind"], text: item.text,
+  const inbox: PhoneInbox = { id: item.id, deviceId, kind: item.kind as PhoneInbox["kind"],
+    ...(item.format === "fountain" ? { format: "fountain" as const } : {}), text: item.text,
     paragraphId: item.paragraphId, sourceText: item.sourceText, cueId: "", revision: "phone-folder",
     created: new Date().toISOString() };
   if (!verify(deviceId, scriptId, inbox, item.sig))
