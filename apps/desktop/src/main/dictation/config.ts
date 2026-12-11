@@ -27,6 +27,7 @@ function text(value: unknown, fallback: string): string {
 
 export interface HelperLookup {
   repoRoot: string;
+  platform?: string;
   env?: Record<string, string | undefined>;
   /** Electron's resources folder in a packaged app, where the helper ships beside the app. */
   resourcesPath?: string;
@@ -42,6 +43,9 @@ export interface HelperLookup {
  * A packaged app uses only its resources.
  */
 export function resolveHelperPath(granted: string, lookup: HelperLookup): string {
+  if (lookup.platform === "win32") return lookup.packaged
+    ? join(lookup.resourcesPath!, "speech-helper.exe")
+    : join(lookup.repoRoot, "apps/desktop/dist/windows/speech-helper.exe");
   if (granted) return granted;
   if (lookup.packaged && lookup.resourcesPath) return join(lookup.resourcesPath, "speech-helper");
   const exists = lookup.exists ?? existsSync;
@@ -102,11 +106,11 @@ export async function chosenHelperProblem(path: string): Promise<string | null> 
 }
 
 export function readConfig(values: Record<string, unknown>, lookup: HelperLookup): DictationConfig {
-  const engine = SPEECH_ENGINES.find((e) => e.id === values[SETTING_KEYS.engine])?.id ?? SETTING_DEFAULTS.engine;
+  const engine = lookup.platform === "win32" ? "windows" : SPEECH_ENGINES.find((e) => e.id === values[SETTING_KEYS.engine])?.id ?? SETTING_DEFAULTS.engine;
   const provider = values[SETTING_KEYS.provider] === "compatible" ? "compatible" : "ollama";
   const confirmed = values[SETTING_KEYS.localConfirmed];
   // A grants.* key: settings:set refuses it, so only the Choose dialog in the main process wrote this value.
-  const granted = text(values[SETTING_KEYS.helperPath], "");
+  const granted = lookup.platform === "win32" ? "" : text(values[SETTING_KEYS.helperPath], "");
   return {
     engine,
     helperPath: resolveHelperPath(granted, lookup),

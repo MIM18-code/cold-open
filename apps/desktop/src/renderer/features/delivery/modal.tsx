@@ -57,7 +57,7 @@ export function DeliveryModal(){
     {mode==="sides"&&<label><input type="checkbox" checked={prefs.highlight} disabled={!character} onChange={(e)=>void setPrefs({...prefs,highlight:e.target.checked})}/>Emphasize the selected character's lines{!character?" (choose a speaking character above)":""}</label>}
     <div className="preference-actions"><button className="button" onClick={()=>void setPrefs(defaults)}>Clean preset</button><button className="button" onClick={()=>void setPrefs({...prefs,watermark:"For {recipient}",footer:"{date} · Sheet {page} of {pages} · Source {source}"})}>Recipient preset</button></div>
     {error&&<p role="alert">{error}</p>}<button className="button primary" disabled={busy||!prepared.drawings.length} onClick={()=>void exportPdf()}>{busy?"Rendering PDF…":"Export previewed PDF…"}</button>
-    <p>PDF rendering uses this Mac's fonts. Review non-Latin shaping and font substitutions before delivery.</p>
+    <p>PDF rendering uses this computer's fonts. Review non-Latin shaping and font substitutions before delivery.</p>
   </div>{prepared.drawings.length?<iframe className="delivery-preview-frame" title="Delivery page preview" sandbox="" srcDoc={html()} />:<div className="delivery-preview empty-note">{mode==="sides"?"Select a character or check one or more scenes to preview sides.":"Select at least one element with text in this script to preview."}</div>}</div>;
 }
 

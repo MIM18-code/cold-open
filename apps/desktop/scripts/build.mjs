@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { build as viteBuild } from "vite";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+if (process.platform === "win32") (await import("./windows-speech.mjs")).buildSpeech(root);
 const watch = process.argv.includes("--watch");
 const skipRenderer = process.argv.includes("--no-renderer");
 

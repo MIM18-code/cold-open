@@ -56,7 +56,7 @@ function KeyRow({ provider, keySet, encryption, onKeyChange, refresh }: { provid
         <button className="button" disabled={!keySet} onClick={async () => (await desktop.invoke(AI_CHANNELS.clearKey, provider), onKeyChange())}>Clear</button>
       </div>
       <small className="ai-settings-hint">
-        {encryption ? "Stored encrypted on this Mac. The key is never shown again and never leaves this computer except to reach the provider." : "This Mac can't encrypt keys, so none can be saved."}
+        {encryption ? "Stored encrypted on this computer. The key is never shown again and never leaves this computer except to reach the provider." : "This computer can't encrypt keys, so none can be saved."}
       </small>
       {error ? <small className="ai-settings-error">{error}</small> : null}
     </div>
@@ -138,7 +138,7 @@ function CompleteSetting() {
       <span>Suggest the rest of a sentence</span>
       <select aria-label="Sentence completion" value={mode} onChange={(e) => setMode(e.target.value as CompleteMode)}>
         <option value="off">Off</option>
-        <option value="shortcut">When I press ⌘Return</option>
+        <option value="shortcut">When I press {desktop.platform === "win32" ? "Ctrl+Enter" : "⌘Return"}</option>
         <option value="pause">When I pause while typing</option>
       </select>
       <small className="ai-settings-hint">
@@ -265,8 +265,8 @@ export function AiSettings() {
           {PROVIDERS.map((id) => <option key={id} value={id}>{PROVIDER_LABELS[id]}</option>)}
         </select>
         <small className="ai-settings-hint">
-          {provider === "ollama" ? (ollamaOnThisMac(endpoint) ? "Runs on this Mac. Nothing leaves it."
-            : "Text you send goes to the Ollama server at the address under Advanced, not to a model on this Mac.") : "Text you send, such as a scene or a question, goes to this provider."}
+          {provider === "ollama" ? (ollamaOnThisMac(endpoint) ? "Runs on this computer. Nothing leaves it."
+            : "Text you send goes to the Ollama server at the address under Advanced, not to a model on this computer.") : "Text you send, such as a scene or a question, goes to this provider."}
         </small>
       </label>
 

@@ -1,3 +1,4 @@
+import { fileName } from "../../core/session.ts";
 // Controls for keeping a table read beside an FDX or Fountain file, and for moving one between writers as a
 // single portable bundle. The review dialog is shared by sidecars and bundles: the writer chooses each destination.
 import { useState } from "react";
@@ -108,7 +109,7 @@ export function RestoreReview({ props, close }: ModalProps<RestoreProps | Bundle
     </p>}
     {bundle && bundle.references.length > 0 && <p className="reader-note">
       {bundle.references.length} shared reference voice{bundle.references.length === 1 ? "" : "s"} will be added to
-      this Mac's voice bank.
+      this computer's voice bank.
     </p>}
     {error && <p role="alert">{error}</p>}
     <div className="dialog-actions">
@@ -166,7 +167,7 @@ export function ReaderPersistence({ session, writable }: { session: DocumentSess
     }
     const bundle = createBundle({ sidecar, references, rendered });
     await desktop.invoke(CHANNELS.writeFile, destination, JSON.stringify(bundle, null, 2));
-    app.toast(`Exported ${destination.split("/").pop()}.`, "success");
+    app.toast(`Exported ${fileName(destination)}.`, "success");
   });
 
   const importFromFile = () => run(async () => {

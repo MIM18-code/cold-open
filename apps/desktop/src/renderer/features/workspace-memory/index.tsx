@@ -1,3 +1,4 @@
+import { fileName } from "../../core/session.ts";
 import { useEffect, useState } from "react";
 import { app, type Feature } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
@@ -23,14 +24,14 @@ function RecentWorkspace(){
   return <div><p>Open a recent script. Pinned entries stay at the top.</p>
     {error&&<p role="alert">{error}</p>}
     <div className="file-choice-list">{listed.map((path)=><div className="workspace-recent-item" key={path} style={{display:"flex",gap:8}}>
-      <button className="file-choice list-row" onClick={()=>void openPath(path).then(()=>app.closeModal(),(e)=>setError(openFailed(path,e)))}><strong>{path.split("/").pop()}</strong><small>{path}</small></button>
-      <button className="button" aria-label={`${safePins.includes(path)?"Unpin":"Pin"} ${path.split("/").pop()}`} aria-pressed={safePins.includes(path)} onClick={()=>void setPins(safePins.includes(path)?safePins.filter((p)=>p!==path):[...safePins,path].slice(-20))}>{safePins.includes(path)?"Unpin":"Pin"}</button>
+      <button className="file-choice list-row" onClick={()=>void openPath(path).then(()=>app.closeModal(),(e)=>setError(openFailed(path,e)))}><strong>{fileName(path)}</strong><small>{path}</small></button>
+      <button className="button" aria-label={`${safePins.includes(path)?"Unpin":"Pin"} ${fileName(path)}`} aria-pressed={safePins.includes(path)} onClick={()=>void setPins(safePins.includes(path)?safePins.filter((p)=>p!==path):[...safePins,path].slice(-20))}>{safePins.includes(path)?"Unpin":"Pin"}</button>
     </div>)}</div>
     {!listed.length&&<p>No recent scripts yet. Open a script to add it here.</p>}
     <div className="modal-actions"><button className="button" onClick={()=>{app.closeModal();void app.runCommand("file.new");}}>New screenplay</button><button className="button" onClick={()=>{app.closeModal();void app.runCommand("file.open");}}>Open a script…</button></div>
   </div>;
 }
-function MemorySettings(){const [restore,setRestore]=useSetting("workspace.restorePosition",true),[windows,setWindows]=useSetting("workspace.restoreWindows",false);return <div><label><input type="checkbox" checked={restore} onChange={(e)=>void setRestore(e.target.checked)}/>Return to the last writing position when reopening a saved script</label><p>Positions are stored in this Mac’s settings, not in the screenplay or cloud. Missing paragraphs fall back to the start. </p><label><input type="checkbox" checked={windows} onChange={(e)=>setWindows(e.target.checked)}/>Reopen saved scripts and window positions when launching</label><p>Up to 20 saved scripts reopen as separate windows. Unsaved work uses the existing recovery prompt. Missing or linked files are skipped. Turn this off before opening private drafts on a shared Mac.</p><button className="button" onClick={()=>app.openModal("workspace.recentPinned")}>Recent and pinned scripts</button></div>;}
+function MemorySettings(){const [restore,setRestore]=useSetting("workspace.restorePosition",true),[windows,setWindows]=useSetting("workspace.restoreWindows",false);return <div><label><input type="checkbox" checked={restore} onChange={(e)=>void setRestore(e.target.checked)}/>Return to the last writing position when reopening a saved script</label><p>Positions are stored in this computer’s settings, not in the screenplay or cloud. Missing paragraphs fall back to the start. </p><label><input type="checkbox" checked={windows} onChange={(e)=>setWindows(e.target.checked)}/>Reopen saved scripts and window positions when launching</label><p>Up to 20 saved scripts reopen as separate windows. Unsaved work uses the existing recovery prompt. Missing or linked files are skipped. Turn this off before opening private drafts on a shared computer.</p><button className="button" onClick={()=>app.openModal("workspace.recentPinned")}>Recent and pinned scripts</button></div>;}
 const feature:Feature={id:"workspace-memory",commands:[{id:"workspace.recentPinned",label:"Recent and Pinned Scripts…",menu:"File",group:"open",run:(a)=>a.openModal("workspace.recentPinned")}],modals:[{id:"workspace.recentPinned",title:"Recent and pinned scripts",width:760,component:RecentWorkspace}],settings:[{id:"workspaceMemory",title:"Workspace memory",order:19,component:MemorySettings}],activate(a){
   let boundSession = a.session;
   let editor:EditorBridge|null=null, offSelection=()=>{},offState=()=>{},timer:ReturnType<typeof setTimeout>|undefined,epoch=0,key:string|null=null;

@@ -35,3 +35,10 @@ test("a plain name is left as the writer typed it", () => {
   assert.equal(plainFileName("The Long Goodbye (rev. 3)"), "The Long Goodbye (rev. 3)");
   assert.equal(plainFileName("  Draft  "), "Draft");
 });
+
+test("Windows suggestions cannot select a drive, device or data stream", () => {
+  assert.equal(saveDialogName("C:Draft?.screenplay", true), "C_Draft_.screenplay");
+  assert.equal(saveDialogName("NUL.fdx", true), "_NUL.fdx");
+  assert.equal(saveDialogName("Pilot:Scene 2.pdf.", true), "Pilot_Scene 2.pdf");
+  assert.equal(saveDialogName("Pilot:Scene 2.pdf"), "Pilot:Scene 2.pdf");
+});

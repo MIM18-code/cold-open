@@ -69,6 +69,7 @@ export function currentContext(): TakeContext {
 function microphoneError(error: unknown): string {
   const name = (error as { name?: string }).name;
   if (name === "NotAllowedError" || name === "SecurityError") {
+    if (desktop.platform === "win32") return "Allow desktop apps to access the microphone in Windows Settings, then try again.";
     return "Cold Open does not have microphone access. Open System Settings > Privacy & Security > Microphone, turn on Cold Open, then try again.";
   }
   if (name === "NotFoundError" || name === "OverconstrainedError") return "No microphone was found. Connect one and try again.";
@@ -148,7 +149,7 @@ export async function stopRecording(): Promise<void> {
     app.togglePanel(PANEL, true);
     return store.set({
       phase: "idle", level: 0, seconds: 0,
-      error: "The recording is silent. Check that the right microphone is selected in System Settings > Sound > Input.",
+      error: "The recording is silent. Check the selected microphone in your sound settings.",
     });
   }
   await processAudio(wav, true, true);

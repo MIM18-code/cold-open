@@ -4,7 +4,7 @@ import type { ServiceContext } from "./context.ts";
 
 /** Called after app.ready, before any renderer loads. This is system state, not a saved preference. */
 export function registerSystemAccent(ctx: ServiceContext): void {
-  const read = () => process.platform === "darwin" ? normalizeAccent(systemPreferences.getAccentColor()) : null;
+  const read = () => process.platform === "darwin" || process.platform === "win32" ? normalizeAccent(systemPreferences.getAccentColor()) : null;
   let accent = read();
   ctx.handle(ACCENT_CHANNELS.get, read);
   const update = () => {

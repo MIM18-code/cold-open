@@ -163,6 +163,10 @@ export class LocalRuntime {
     const models = new OllamaModels();
     if (await models.list().then(() => true, () => false)) return;
     signal.throwIfAborted();
+    if (process.platform === "win32") {
+      if (!allowDownload) return;
+      throw new Error("Install and start Ollama for Windows, then try again.");
+    }
     let binary = await pickRuntime([join(this.root, `ollama-${VERSION}`, "ollama"), "/Applications/Ollama.app/Contents/Resources/ollama",
       join(homedir(), "Applications/Ollama.app/Contents/Resources/ollama"), "/opt/homebrew/bin/ollama", "/usr/local/bin/ollama"]);
     if (!binary) {

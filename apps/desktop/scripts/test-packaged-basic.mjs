@@ -9,7 +9,7 @@
 // with Chromium's page debugger switched on.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,22 +19,24 @@ import { createServer as createHttpsServer, get as httpsGet } from 'node:https';
 import { connect, createServer } from 'node:net';
 import { _electron as electron } from 'playwright';
 import { PDFDocument } from 'pdf-lib';
-import { fuseProblems, readFuses } from './fuses.mjs';
+import { flipFuses, FuseV1Options, FuseVersion } from '@electron/fuses';
+import { fuseProblems, readFuses, releaseFuses } from './fuses.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const full = process.argv.includes('--full');
 const appPath = resolve(process.argv.slice(2).find(arg => arg !== '--full') ?? join(here, '../release/mac-arm64/Cold Open.app'));
-const resources = join(appPath, 'Contents/Resources');
-const binary = join(appPath, 'Contents/MacOS/Cold Open');
+const windows = process.platform === 'win32';
+const root = mkdtempSync(join(tmpdir(), 'cold-open-packaged-basic-'));
+const resources = windows ? join(root, 'Test App/resources') : join(appPath, 'Contents/Resources');
+const binary = windows ? join(root, 'Test App/Cold Open.exe') : join(appPath, 'Contents/MacOS/Cold Open');
 const expectedVersion = JSON.parse(readFileSync(join(here, '../package.json'), 'utf8')).version;
 const helper = join(resources, 'speech-helper');
 const model = join(resources, 'parakeet-tdt-0.6b-v3');
 const fixtures = join(here, 'fixtures/basic');
-const root = mkdtempSync(join(tmpdir(), 'cold-open-packaged-basic-'));
 const home = join(root, 'home');
 mkdirSync(join(home, 'Documents'), { recursive: true });
 mkdirSync(join(root, 'tmp'));
-const env = { HOME: home, TMPDIR: join(root, 'tmp'), PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LANG: 'en_US.UTF-8' };
+const env = windows ? { ...process.env, TEMP: join(root, "tmp"), TMP: join(root, "tmp") } : { HOME: home, TMPDIR: join(root, 'tmp'), PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LANG: 'en_US.UTF-8' };
 const sha = data => createHash('sha256').update(data).digest('hex');
 const check = (value, message) => assert.ok(value, message);
 const output = name => join(root, name);
@@ -293,7 +295,18 @@ async function sealedChecks() {
 async function main() {
   const launch = (profile, path, extraEnv = {}) => electron.launch({ executablePath: binary, args: [`--user-data-dir=${output(profile)}`, ...(path ? [path] : [])], env: { ...env, ...extraEnv } });
   let app;
-  const open = async (profile, path, extraEnv) => { app = await launch(profile, path, extraEnv); assert.equal(await app.evaluate(({ app }) => app.getVersion()), expectedVersion, 'Packaged app version differs from package.json'); const p = await app.firstWindow(); await p.locator('.editor-pm').waitFor(); return p; };
+  const open = async (profile, path, extraEnv) => {
+    if (windows) console.log('Opening packaged profile', profile);
+    app = await launch(profile, path, extraEnv);
+    assert.equal(await app.evaluate(({ app }) => app.getVersion()), expectedVersion, 'Packaged app version differs from package.json');
+    const p = await app.firstWindow({ timeout: 30000 });
+    if (windows) {
+      p.setDefaultTimeout(20000);
+      p.on('pageerror', error => console.error(error));
+    }
+    await p.locator('.editor-pm').waitFor();
+    return p;
+  };
   const close = async () => { if (app) { await app.close(); app = undefined; } };
   const command = async (p, name) => { await p.getByRole('button', { name: /^Commands/ }).click(); await p.getByText(name, { exact: false }).first().click(); };
   const saveDialog = async path => app.evaluate(({ dialog }, target) => { globalThis.__testSaveDialogCalls = 0; dialog.showSaveDialog = async () => { globalThis.__testSaveDialogCalls++; return target ? { canceled: false, filePath: target } : { canceled: true }; }; }, path);
@@ -316,12 +329,22 @@ async function main() {
     const pickerCalls = await app.evaluate(() => globalThis.__testSaveDialogCalls);
     try { await waitFile(path); }
     catch (error) {
+      if (windows) console.error('Export failed', label, { pickerCalls, initialState, later: await p.locator('body').innerText() });
       writeFileSync(output('export-failure.txt'), `PICKER CALLS: ${pickerCalls}\nINITIAL:\n${initialState}\nLATER:\n${await p.locator('body').innerText()}`);
       await p.screenshot({ path: output('export-failure.png') });
       throw error;
     }
   };
   try {
+    if (windows) {
+      const invite = 'screenplay://join?host=127.0.0.1%3A9&room=AAAAAAAAAAAAAAAAAAAAAA&key=BBBBBBBBBBBBBBBBBBBBBB';
+      const preview = await open('invite-profile', invite);
+      await preview.getByText('127.0.0.1:9', { exact: true }).waitFor();
+      assert.ok(!preview.url().includes('BBBBBBBB'), 'Invite key leaked into the renderer URL');
+      await preview.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await close();
+      console.log('PASS co-writing link opens a confirmation and keeps the key out of the page URL');
+    }
     let p = await open('new-profile');
     await p.locator('.editor-pm').click();
     await p.keyboard.insertText('INT. LANTERN ROOM - NIGHT');
@@ -329,13 +352,26 @@ async function main() {
     await saveDialog(null); await command(p, 'File ›Save As');
     await p.getByText('Unsaved', { exact: true }).waitFor();
     check((await p.locator('.editor-pm').innerText()).includes('A lantern flickers'), 'Cancel lost the unsaved draft');
-    const native = output('Lantern.screenplay');
+    const native = output(windows ? 'Lantern café.screenplay' : 'Lantern.screenplay');
     await exportFile(p, 'File ›Save As', native);
     await p.waitForFunction(() => window.__app.session.dirty === false);
     assert.equal(readFileSync(native).subarray(0, 8).toString(), 'SCRNPLY1');
     await close();
     p = await open('new-profile', native);
     await p.getByText('A lantern flickers beside the door.', { exact: false }).first().waitFor();
+    if (windows) {
+      assert.equal(await p.evaluate(() => window.__app.session.name), 'Lantern café');
+      await p.locator('.editor-pm').click();
+      await p.keyboard.press('Control+End');
+      await p.keyboard.insertText(' The door opens.');
+      await p.waitForFunction(() => window.__app.session.dirty);
+      await p.keyboard.press('Control+s');
+      await p.waitForFunction(() => !window.__app.session.dirty);
+      await close();
+      p = await open('new-profile', native);
+      await p.getByText('The door opens.', { exact: false }).first().waitFor();
+      console.log('PASS Windows Ctrl+S and reopen with spaces and accented characters');
+    }
     await command(p, 'Tools ›Reports');
     const report = output('report.csv'); await saveDialog(report);
     await p.getByRole('button', { name: 'Export CSV…' }).click(); await waitFile(report);
@@ -385,8 +421,10 @@ async function main() {
     p = await open('pdf-profile', multi); await p.getByText('SCENE 44 START.', { exact: false }).first().waitFor(); await p.context().setOffline(true);
     const pdf = output('multipage.pdf'); await exportFile(p, 'File ›Export PDF', pdf);
     const doc = await PDFDocument.load(readFileSync(pdf)); check(doc.getPageCount() >= 3, 'PDF should have multiple pages');
-    const printed = pdfText(pdf).replace(/\s+/g, " ");
-    for (let i = 1; i <= 44; i++) for (const marker of [`SCENE ${i} START`, `SCENE ${i} END`, `Line ${i} has`]) check(printed.includes(marker), `PDF missing ${marker}`);
+    if (!windows) {
+      const printed = pdfText(pdf).replace(/\s+/g, " ");
+      for (let i = 1; i <= 44; i++) for (const marker of [`SCENE ${i} START`, `SCENE ${i} END`, `Line ${i} has`]) check(printed.includes(marker), `PDF missing ${marker}`);
+    }
     await close();
     p = await open('unicode-profile', fdxInput);
     await p.getByText('Right voice.', { exact: false }).first().waitFor();
@@ -411,6 +449,12 @@ async function main() {
       return globalThis.__testFontConfirmCount;
     }), 1, 'Expected exactly one system-font confirmation');
     check((await PDFDocument.load(readFileSync(unicodePdf))).getPageCount() >= 1, 'Unicode PDF did not open');
+    if (windows) {
+      console.log('PASS multipage and system-font PDF generation (page counts)');
+      await windowsSpeech(p);
+      await close();
+      return;
+    }
     for (const piece of ['CAFÉ', 'Zoë', '李', 'Left voice.', 'Right voice.']) check(pdfText(unicodePdf).includes(piece), `Unicode PDF missing ${piece}`);
     await close();
     console.log('PASS multipage and CJK PDF text, with expected system-font confirmation supplied');
@@ -461,17 +505,59 @@ async function main() {
     if (app) await app.evaluate(({ app }) => app.exit(1)).catch(() => {});
   }
 }
+async function windowsSpeech(page) {
+  const result = await page.evaluate(async () => {
+    const invoke = window.desktop.invoke;
+    const status = await invoke('dictation:status');
+    if (!status.exists || !status.helperPath.endsWith('speech-helper.exe')) throw new Error('Missing Windows speech helper');
+    const reader = await invoke('table-read:status');
+    const system = reader.engines.find(e => e.id === 'system');
+    const voice = system.voices.find(v => v.language === 'en-US') ?? system.voices[0];
+    if (!voice) throw new Error('No system voice found on the Windows runner');
+    const { audio } = await invoke('table-read:synthesize', {
+      engine: 'system', voice: voice.id, id: 'smoke', text: 'The door opens and a light comes on in the room.',
+    });
+    if (audio.length < 1000 || String.fromCharCode(...audio.slice(0, 4)) !== 'RIFF') throw new Error('Empty speech');
+    const take = await invoke('dictation:process', { takeId: 1, audio, transcribeOnly: true });
+    return { voice: voice.id, bytes: audio.length, engine: take.engine, transcript: take.transcript };
+  });
+  console.log('Windows speech', result);
+  assert.equal(result.engine, 'windows');
+  assert.ok(result.transcript.trim());
+}
+
+async function windowsChecks() {
+  const installed = join(appPath, 'Cold Open.exe');
+  const fuses = await readFuses(installed);
+  for (const [name, value] of Object.entries(releaseFuses)) assert.equal(fuses[name], value, name);
+  const pdf = output('Installed export.pdf');
+  const run = () => spawnSync(installed, ['export', join(fixtures, 'edge.fountain'), '--pdf', pdf], { env, timeout: 60000 });
+  const exported = run();
+  assert.equal(exported.status, 0, String(exported.error ?? exported.stderr));
+  assert.ok((await PDFDocument.load(readFileSync(pdf))).getPageCount());
+  assert.equal(run().status, 4, 'Existing export must not be overwritten');
+  console.log('PASS installed Windows fuses, command-line export and overwrite protection');
+
+  // Playwright needs an inspector. Change only that fuse on a disposable copy, never on the installed app.
+  cpSync(appPath, dirname(binary), { recursive: true });
+  await flipFuses(binary, { version: FuseVersion.V1, [FuseV1Options.EnableNodeCliInspectArguments]: true });
+  await main();
+}
+
 try {
-  const sealed = (await readFuses(appPath)).enableNodeCliInspectArguments === false;
-  if (sealed && full) throw new Error(`${appPath} has the inspect fuse off, so Playwright cannot attach to it. The full test runs during packaging.`);
-  verifyModelAndInference();
-  if (sealed) {
-    console.log('The inspect fuse is off, so this runs the sealed-app checks. The full test ran during packaging, before the fuse was set.');
-    await cliChecks();
-    await sealedChecks();
-  } else {
-    await cliChecks();
-    await main();
+  if (windows) await windowsChecks();
+  else {
+    const sealed = (await readFuses(appPath)).enableNodeCliInspectArguments === false;
+    if (sealed && full) throw new Error(`${appPath} has the inspect fuse off, so Playwright cannot attach to it. The full test runs during packaging.`);
+    verifyModelAndInference();
+    if (sealed) {
+      console.log('The inspect fuse is off, so this runs the sealed-app checks. The full test ran during packaging, before the fuse was set.');
+      await cliChecks();
+      await sealedChecks();
+    } else {
+      await cliChecks();
+      await main();
+    }
   }
 } catch (error) { console.error(error); process.exitCode = 1; }
 finally { if (process.exitCode || process.env.KEEP_PACKAGED_BASIC_ARTIFACTS === '1') console.log(`Artifacts: ${root}`); else rmSync(root, { recursive: true, force: true }); }

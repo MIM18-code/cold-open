@@ -1,3 +1,4 @@
+import { fileName } from "../../core/session.ts";
 // Live co-writing (share, join, presence) and folder sync through iCloud Drive or Dropbox.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
@@ -5,7 +6,7 @@ import { parseInvite } from "@screenplay/relay/protocol";
 import { app, type Feature, type ModalProps } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useSessionState, useSetting } from "../../core/hooks.ts";
-import { isDesktop, messageBox } from "../../core/platform.ts";
+import { desktop, isDesktop, messageBox } from "../../core/platform.ts";
 import { CollabController, NAME_SETTING, RELAY_SETTING, type CollabState } from "./controller.ts";
 import "./collab.css";
 
@@ -90,8 +91,8 @@ function HostInvites({ state }: { state: CollabState }) {
       {relay ? <h3>Share through your team's relay</h3> :
         <fieldset className="collab-location">
           <legend>Where is your co-writer?</legend>
-          <label><input type="radio" name="invite-location" checked={state.inviteRoute === "remote"} onChange={() => collab.chooseRoute("remote")} /> On a different network</label>
-          <label><input type="radio" name="invite-location" disabled={!state.lan && !!state.tailscale} checked={state.inviteRoute === "lan"} onChange={() => collab.chooseRoute("lan")} /> {state.lan || state.tailscale ? "On the same Wi-Fi or local network" : "On this Mac only"}</label>
+          {desktop.platform !== "win32" && <label><input type="radio" name="invite-location" checked={state.inviteRoute === "remote"} onChange={() => collab.chooseRoute("remote")} /> On a different network</label>}
+          <label><input type="radio" name="invite-location" disabled={!state.lan && !!state.tailscale} checked={state.inviteRoute === "lan"} onChange={() => collab.chooseRoute("lan")} /> {state.lan || state.tailscale ? "On the same Wi-Fi or local network" : desktop.platform === "win32" ? "On this PC only" : "On this Mac only"}</label>
         </fieldset>}
       {state.inviteRoute === "remote" && <RemoteSetup connected={!!state.tailscale} />}
       {state.inviteRoute === "remote" && !state.tailscale && <p className="collab-note">Once this Mac connects, check again to get the script invite. If your team runs a co-writing relay, you can also stop sharing and enter its address in Settings › Co-writing.</p>}
@@ -101,7 +102,7 @@ function HostInvites({ state }: { state: CollabState }) {
         <p className="collab-note">Send one invite in a private message. Your co-writer opens the link and chooses <strong>Join</strong> in Cold Open. If their messaging app shows plain text, they can paste it into <strong>File › Join Co-writing Session…</strong>.</p>
         <InviteField label="Editing invite" value={invites.invite} className="collab-invite-write" note="Anyone with this invite can change the script." />
         <InviteField label="Read-only invite" value={invites.readOnlyInvite} className="collab-invite-read" note="Readers can follow along as you write." />
-        {!relay && <p className="collab-note">Keep this Mac awake with the script open while you write together.</p>}
+        {!relay && <p className="collab-note">Keep this computer awake with the script open while you write together.</p>}
       </>}
     </section>
   );
@@ -116,11 +117,11 @@ function FolderSection() {
     <section className="collab-section">
       <h3>Folder sync</h3>
       {state.folder.active ? (
-        <p className="collab-note">The local sync service is active. Changes go to <span className="collab-path">{state.folder.folder?.split("/").pop()}</span> next to the script, so iCloud Drive or Dropbox can carry them to your other Macs.</p>
+        <p className="collab-note">The local sync service is active. Changes go to <span className="collab-path">{state.folder.folder && fileName(state.folder.folder)}</span> next to the script, so iCloud Drive or Dropbox can carry them to your other computers.</p>
       ) : (
         <p className="collab-note">{eligible ? "Keep a sync folder next to the script so iCloud Drive or Dropbox can carry changes between Macs." : path ? "Save as a .screenplay file to sync through a folder." : "Save the script first to sync through a folder."}</p>
       )}
-      <p className="collab-note">This status does not confirm upload to iCloud/Dropbox or receipt on another Mac. Keep a saved local copy; check the receiving draft before relying on it.</p>
+      <p className="collab-note">This status does not confirm upload to iCloud/Dropbox or receipt on another computer. Keep a saved local copy; check the receiving draft before relying on it.</p>
       {state.folder.error ? <><p className="collab-error" role="alert">{state.folder.error}</p><button className="button" onClick={() => run(() => collab.folder.retry(app.session))}>Retry folder sync</button></> : null}
       <button className="button collab-folder-toggle" disabled={!eligible && !state.folder.active} onClick={() => run(() => collab.folder.toggle(app.session))}>
         {state.folder.active ? "Stop Folder Sync" : "Sync Through Folder"}
@@ -187,7 +188,7 @@ function CollabPanel() {
             <HostInvites key={state.invite} state={state} />
           ) : null}
           <section className="collab-section">
-            {state.inviteRoute === "relay" && <p className="collab-note">Leaving disconnects this Mac. Other writers can keep working, and existing invites can still be used. Sharing again starts a new session.</p>}
+            {state.inviteRoute === "relay" && <p className="collab-note">Leaving disconnects this computer. Other writers can keep working, and existing invites can still be used. Sharing again starts a new session.</p>}
             <button className="button collab-stop" disabled={stopping} onClick={() => run(stop)}>{state.mode === "host" && state.inviteRoute !== "relay" ? "Stop Sharing" : "Leave Session"}</button>
           </section>
         </>

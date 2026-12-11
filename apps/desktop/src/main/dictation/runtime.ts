@@ -30,7 +30,7 @@ export function checkHelper(path: string): Promise<HelperStatus> {
     } catch {
       return resolve({ ok: false, path, message: `The speech helper at ${path} is not executable. Run "chmod +x" on it, or build it again.` });
     }
-    execFile(path, ["engines"], { timeout: 10_000 }, (error, stdout) => {
+    execFile(path, ["engines"], { windowsHide: true, timeout: 10_000 }, (error, stdout) => {
       if (error) return resolve({ ok: false, path, message: `The speech helper at ${path} did not run: ${error.message}` });
       try {
         const engines: string[] = JSON.parse(stdout.trim().split("\n").pop() ?? "{}").engines ?? [];

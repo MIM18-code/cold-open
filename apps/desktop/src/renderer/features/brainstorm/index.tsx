@@ -5,6 +5,7 @@
 import { useEffect, useRef } from "react";
 import { type Feature } from "../../core/app.ts";
 import { useDocVersion, useSession, useSessionState } from "../../core/hooks.ts";
+import { desktop } from "../../core/platform.ts";
 import { MicIcon } from "../dictation/Panel.tsx";
 import { closeQuickNote, flushQuickNote, openQuickNote, quickNoteId, quickNoteState, setQuickCaret, setQuickText, toggleQuickMic, useQuickNote } from "../quick-notes/box.ts";
 import { ProjectItem } from "../rewrite/index.tsx";
@@ -52,7 +53,7 @@ function BrainstormView() {
           {recording && <div className="dictation-meter quick-note-meter" role="meter" aria-label="Microphone level" aria-valuemin={0} aria-valuemax={1} aria-valuenow={box.level}>
             <div className="dictation-meter-fill" style={{ width: `${Math.round(box.level * 100)}%` }} />
           </div>}
-          <span className="brainstorm-hint">⌘↵ finishes this note and starts another</span>
+          <span className="brainstorm-hint">{desktop.platform === "win32" ? "Ctrl+Enter" : "⌘↵"} finishes this note and starts another</span>
           <button className="button" disabled={readOnly || !box.open} onClick={() => void closeQuickNote()}>Done</button>
         </div>
         <p className="brainstorm-message" role="status">{readOnly ? "This script is read-only." : box.message}</p>

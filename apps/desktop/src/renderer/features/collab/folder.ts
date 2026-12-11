@@ -1,3 +1,4 @@
+import { fileName } from "../../core/session.ts";
 // The renderer side of folder sync: start it for a saved .screenplay document when the writer turned it on (or a
 // sync folder already sits next to the file), send local changes to the main process, and apply other devices'
 // changes with their own origin so undo skips them.
@@ -78,7 +79,7 @@ export class FolderSyncClient {
     if (!this.eligible(session)) throw new Error("Save the script as a .screenplay file first. Folder sync works only with the app's own format.");
     await desktop.invoke(SYNC.folderSet, session.path, true);
     await this.start(session);
-    this.app.toast(`Syncing through ${this.state.folder?.split("/").pop() ?? "the sync folder"}. Keep it in iCloud Drive or Dropbox next to the script.`, "success");
+    this.app.toast(`Syncing through ${this.state.folder ? fileName(this.state.folder) : "the sync folder"}. Keep it in iCloud Drive or Dropbox next to the script.`, "success");
   }
 
   /** Re-send the complete local state; later incremental updates alone cannot repair a missing append. */

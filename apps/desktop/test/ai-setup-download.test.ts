@@ -30,7 +30,7 @@ test("setup downloads use the saved endpoint, skip a second confirmation, pause 
     } }));
   };
   const module = { exports: {} as { register: (ctx: any) => void } };
-  runInNewContext(result.outputFiles[0]!.text, { module, exports: module.exports, require: createRequire(import.meta.url), fetch: transport, AbortController, AbortSignal,
+  runInNewContext(result.outputFiles[0]!.text, { module, exports: module.exports, require: createRequire(import.meta.url), fetch: transport, process: { platform: process.platform }, AbortController, AbortSignal,
     TextDecoder, TextEncoder, dialog: { showMessageBox: async () => { confirmations++; return { response: 0 }; } } });
   module.exports.register({ paths: { userData: "/unused" }, handle: (name: string, fn: (...args: any[]) => any) => handlers.set(name, fn), onQuit: () => {},
     settings,
@@ -81,7 +81,7 @@ test("local AI set to start at launch waits for the first window", async () => {
   // A server that answers: start() asks for the model list first and is done when it gets one, so nothing is spawned.
   const transport = async (url: string) => { requests.push(url); return Response.json({ models: [] }); };
   const module = { exports: {} as { register: (ctx: any) => void } };
-  runInNewContext(result.outputFiles[0]!.text, { module, exports: module.exports, require: createRequire(import.meta.url), fetch: transport, AbortController, AbortSignal,
+  runInNewContext(result.outputFiles[0]!.text, { module, exports: module.exports, require: createRequire(import.meta.url), fetch: transport, process: { platform: process.platform }, AbortController, AbortSignal,
     TextDecoder, TextEncoder, dialog: {} });
   module.exports.register({ paths: { userData: "/unused" }, handle: () => {}, onQuit: () => {}, onFirstWindow: (task: () => void) => void waiting.push(task),
     settings: new Map<string, unknown>([["grants.startLocalAI", true]]), broadcast: () => {}, windowOf: () => ({}) });

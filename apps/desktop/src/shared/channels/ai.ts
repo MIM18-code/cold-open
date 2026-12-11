@@ -33,7 +33,7 @@ export const PROVIDERS = ["ollama", "anthropic", "google", "openai", "chatgpt"] 
 export type ProviderId = (typeof PROVIDERS)[number];
 
 export const PROVIDER_LABELS: Record<ProviderId, string> = {
-  ollama: "AI on this Mac (Ollama)",
+  ollama: "Local AI (Ollama)",
   anthropic: "Anthropic (Claude)",
   google: "Google (Gemini)",
   openai: "OpenAI (API key)",

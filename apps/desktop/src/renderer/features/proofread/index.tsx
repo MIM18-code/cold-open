@@ -47,7 +47,7 @@ function ProofreadToggle({ kind }: { kind: (typeof FINDING_KINDS)[number] }) {
 export function ProofreadSettings() {
   return (
     <div className="proofread-settings">
-      <p className="proofread-settings-hint">Spellcheck and screenplay checks run locally on this Mac as you write and never need AI. They only suggest; nothing changes until you accept it.</p>
+      <p className="proofread-settings-hint">Spellcheck and screenplay checks run locally on this computer as you write and never need AI. They only suggest; nothing changes until you accept it.</p>
       <div className="proofread-settings-checks">
         {FINDING_KINDS.filter((kind) => kind !== "ai").map((kind) => <ProofreadToggle key={kind} kind={kind} />)}
       </div>

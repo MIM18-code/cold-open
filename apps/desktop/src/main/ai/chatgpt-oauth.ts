@@ -121,7 +121,7 @@ export class ChatgptStore {
       if (!(await this.canEncrypt())) throw new AiError("not-configured", "This Mac cannot encrypt ChatGPT credentials.");
       let sealed: Buffer;
       try { sealed = await this.cipher.encrypt(text); }
-      catch { throw new AiError("not-configured", "This Mac could not encrypt the ChatGPT connection, so it was not saved. Check that the login keychain is unlocked."); }
+      catch { throw new AiError("not-configured", process.platform === "win32" ? "Windows could not encrypt the ChatGPT connection. It was not saved." : "This Mac could not encrypt the ChatGPT connection, so it was not saved. Check that the login keychain is unlocked."); }
       try { this.replace(sealed); }
       catch { throw new AiError("not-configured", "Could not save the ChatGPT connection to disk."); }
     });
@@ -734,7 +734,7 @@ export class ChatgptOAuth {
       }
     } catch { confirmed = false; }
     finally {
-      this.note = confirmed ? undefined : "Signed out on this Mac. Remote revocation was not confirmed; disconnect Cold Open in ChatGPT Settings.";
+      this.note = confirmed ? undefined : "Signed out on this computer. Remote revocation was not confirmed; disconnect Cold Open in ChatGPT Settings.";
       if (profile) { delete profile.tokens; profile.paused = false; this.renewedAfter401.delete(profile.id); delete profile.strandedToken; await this.save(); }
     }
   }

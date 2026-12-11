@@ -81,7 +81,7 @@ function TitleBar({ leftVisible, toggleScenes }: { leftVisible: boolean; toggleS
   const right = useApp((a) => a.ui.rightPanel);
   const focus = useApp((a) => !!a.ui.focusMode);
   return (
-    <header className="titlebar">
+    <header className="titlebar" data-platform={desktop.platform}>
       <div className="titlebar-left">
         <button className={`icon-button ${leftVisible ? "on" : ""}`} aria-label="Toggle left sidebar"
           aria-pressed={leftVisible} title={withShortcut("Scenes and navigation", "workspace.leftSidebar")} onClick={toggleScenes}>

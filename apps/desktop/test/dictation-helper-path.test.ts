@@ -109,3 +109,14 @@ test("a packaged app ignores SCREENPLAY_SPEECH_HELPER, so the launching program 
   assert.equal(resolveHelperPath("", lookup), `${worktree}/Resources/speech-helper`);
   assert.equal(resolveHelperPath("", { ...lookup, exists: () => false }), `${worktree}/Resources/speech-helper`);
 });
+
+test("Windows dictation uses its own helper even with an old engine choice or a granted path", () => {
+  const values = { [SETTING_KEYS.engine]: "whisper", [SETTING_KEYS.helperPath]: "other.exe" };
+  const lookup = { repoRoot: "repo", platform: "win32", env: { SCREENPLAY_SPEECH_HELPER: "other.exe" } };
+  const dev = readConfig(values, lookup);
+  assert.equal(dev.engine, "windows");
+  assert.equal(dev.helperPath, join("repo", "apps/desktop/dist/windows/speech-helper.exe"));
+  const packaged = readConfig(values, { ...lookup, packaged: true, resourcesPath: "resources" });
+  assert.equal(packaged.helperGranted, false);
+  assert.equal(packaged.helperPath, join("resources", "speech-helper.exe"));
+});

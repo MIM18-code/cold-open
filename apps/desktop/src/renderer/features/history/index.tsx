@@ -92,7 +92,7 @@ function HistoryModal({ close }: ModalProps) {
     : "";
   const previewTruncated = previewText.length > 30000;
   return <div className="history-browser">
-    <p>History is stored privately on this Mac, separately from the screenplay. Up to 64 versions / 128 MB per document; up to 20 named snapshots are protected from automatic pruning.</p>
+    <p>History is stored privately on this computer, separately from the screenplay. Up to 64 versions / 128 MB per document; up to 20 named snapshots are protected from automatic pruning.</p>
     {session.format !== "screenplay" && <p role="status">Save a .screenplay master to retain this document’s history identity across restarts. Exchange files cannot store the identity.</p>}
     {session.readOnly && <p role="status">This script is read-only, so snapshots cannot be created, restored or removed.</p>}
     <form onSubmit={(e) => { e.preventDefault(); perform(async () => { app.flushPending(); await snapshot(session, label, true); setLabel(""); await refresh(); }); }} className="history-create">

@@ -2,11 +2,12 @@
 // carries no node_modules: just dist/, the icon, and native speech and voice resources.
 // Unsigned by default; set SCREENPLAY_SIGN=developer-id to sign with the keychain's Developer ID.
 // A release build sets the Electron fuses in fuses.mjs; SCREENPLAY_FUSES=1 does the same to a local build.
+import { stageApp } from "./stage-app.mjs";
 import { build, Platform } from "electron-builder";
 import { releaseFuses, sha256 } from "./fuses.mjs";
 import { stageParakeet } from "./parakeet-resources.mjs";
 import { releasePolicy } from "./release-policy.mjs";
-import { cpSync, existsSync, readdirSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, readdirSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,18 +24,7 @@ const policy = releasePolicy(process.env, {
   voice: existsSync(join(repo, "native/voice-helper/.build/release/voice-helper")),
 });
 
-rmSync(stage, { recursive: true, force: true });
-mkdirSync(stage, { recursive: true });
-cpSync(join(root, "dist"), join(stage, "dist"), { recursive: true });
-writeFileSync(join(stage, "package.json"), JSON.stringify({
-  name: "cold-open", productName: "Cold Open", version: manifest.version, description: manifest.description,
-  license: manifest.license, author: "MindInMotion", type: "module", main: "dist/main/index.js",
-}, null, 2));
-for (const name of ["LICENSE", "COPYRIGHT", "THIRD_PARTY_NOTICES.md"]) if (existsSync(join(repo, name))) cpSync(join(repo, name), join(stage, name));
-// Third-party notices for everything bundled (scripts/prepare-licenses.mjs). A release build must carry them.
-const licenses = join(repo, "release/licenses-stage/licenses");
-if (existsSync(licenses)) cpSync(licenses, join(stage, "licenses"), { recursive: true });
-else if (policy.release) throw new Error("Run node scripts/prepare-licenses.mjs before a release build.");
+stageApp(root, stage, manifest, policy.release);
 
 // Helpers ship without debug symbols: their symbol tables name local build paths, and the app has no use for them.
 const strip = (file) => execFileSync("/usr/bin/strip", ["-S", "-x", file]);

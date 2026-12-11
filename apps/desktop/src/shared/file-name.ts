@@ -10,8 +10,11 @@ export function plainFileName(name: string): string {
 }
 
 /** The file name a save dialog may start with: the last part of what the page asked for, never a folder. */
-export function saveDialogName(defaultPath: unknown): string | undefined {
+export function saveDialogName(defaultPath: unknown, windows = false): string | undefined {
   if (typeof defaultPath !== "string") return undefined;
   const name = plainFileName(defaultPath.split(/[/\\]/).pop() ?? "");
-  return name || undefined;
+  if (!windows) return name || undefined;
+  // A colon can select a drive or a data stream. Device names are reserved even with an extension.
+  const safe = name.replace(/[<>:"|?*]/g, "_").replace(/[. ]+$/, "");
+  return /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)/i.test(safe) ? "_" + safe : safe || undefined;
 }

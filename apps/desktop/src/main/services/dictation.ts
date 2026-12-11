@@ -61,7 +61,7 @@ export function register(ctx: ServiceContext): void {
   let runtime: Promise<DictationRuntime> | undefined;
   const load = () => (runtime ??= import("../dictation/runtime.ts").then(({ DictationRuntime }) => new DictationRuntime({
     settings: () => ctx.settings.all(),
-    lookup: { repoRoot: ctx.paths.repoRoot, env: process.env, resourcesPath: process.resourcesPath, packaged: app.isPackaged },
+    lookup: { platform: process.platform, repoRoot: ctx.paths.repoRoot, env: process.env, resourcesPath: process.resourcesPath, packaged: app.isPackaged },
     ai: aiRunner,
   })));
   const warmInBackground = () => {
@@ -137,6 +137,7 @@ export function register(ctx: ServiceContext): void {
   // The main process runs the helper, so only the writer's pick in this native dialog chooses it. The choice is kept
   // in a grants.* setting, which pages cannot set.
   ctx.handle(DICTATION.chooseHelper, async (event) => {
+    if (process.platform === "win32") return null;
     const window = ctx.windowOf(event.sender);
     const options: Electron.OpenDialogOptions = { title: "Choose the speech helper", properties: ["openFile"], buttonLabel: "Choose" };
     const result = window && window.isVisible() ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);

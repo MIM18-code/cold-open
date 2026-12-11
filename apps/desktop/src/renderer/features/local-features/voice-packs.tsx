@@ -35,6 +35,7 @@ export function VoicePacks() {
     }
     finally { active.current = undefined; setBusy(undefined); await changed().catch((e) => setError(errorMessage(e))); }
   };
+  if (desktop.platform === "win32") return <p>{error || status?.engines.find((engine) => engine.id === "system")?.note || "Checking Windows voices…"}</p>;
   return <div aria-label="Voice packs">
     <p>Neural packs require Apple silicon and macOS 15+. Apple Premium voices are added in System Settings, under Accessibility, Spoken Content.</p>
     {packs.map((pack) => {

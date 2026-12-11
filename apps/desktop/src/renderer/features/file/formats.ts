@@ -5,7 +5,7 @@ import { ScreenplayDoc, XmlError, parseFdx, parseFountain, writeFdx, writeFounta
 import type { OpenedFile } from "../../../shared/api.ts";
 import { NATIVE_EXTENSION } from "../../../shared/api.ts";
 import { decodeNative, isNative } from "../../core/fileformat.ts";
-import { DocumentSession, type SourceFormat } from "../../core/session.ts";
+import { fileName, DocumentSession, type SourceFormat } from "../../core/session.ts";
 import { titleFields } from "../title-page/titlepage.ts";
 
 export function baseName(name: string): string {
@@ -15,7 +15,7 @@ export function baseName(name: string): string {
 /** The window and tab title: the file's name, with the extension shown for exchange files, so a master and its
  * FDX or Fountain copy can be told apart. */
 export function windowTitle(name: string, path: string | null): string {
-  const file = path?.split("/").pop();
+  const file = path && fileName(path);
   if (!file || file.toLowerCase().endsWith(`.${NATIVE_EXTENSION}`)) return name;
   return file;
 }

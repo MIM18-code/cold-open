@@ -1,3 +1,4 @@
+import { fileName } from "../../core/session.ts";
 // PDF export, printing, the print preview, the Printing settings, page breaks in the editor and the page count
 // in the status bar. Pagination comes from the engine (Final Draft's rules); see options.ts and pages.ts.
 import { assertUniqueSceneNumbers, type PageLayout, type Script } from "@screenplay/engine";
@@ -75,7 +76,7 @@ async function exportPdf(target: App, revisedOnly = false): Promise<boolean> {
     ? await desktop.invoke<Uint8Array>("print:pdf", systemPdfRequest(drawings, page, info.title))
     : await buildPdf(drawings, page, info);
   await desktop.invoke(CHANNELS.writeFile, path, bytes);
-  target.toast(`Exported ${path.split("/").pop()}${revisedOnly ? " (revised pages only)" : ""}`, "success");
+  target.toast(`Exported ${fileName(path)}${revisedOnly ? " (revised pages only)" : ""}`, "success");
   return true;
 }
 

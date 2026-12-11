@@ -6,7 +6,7 @@ import { isPackagedApp } from "../trusted-program.ts";
 import { VoiceModelManager } from "../models/voice-manager.ts";
 import { VOICE_PACKS } from "../models/voice-manifest.ts";
 import { ReferenceBank } from "../tts/reference-bank.ts";
-import { ReaderRuntime } from "../tts/runtime.ts";
+import { ReaderRuntime, windowsVoiceRunner } from "../tts/runtime.ts";
 import { exportRead, type ReadExportRequest } from "../tts/wave-export.ts";
 
 export function register(ctx: ServiceContext): void {
@@ -29,6 +29,9 @@ export function register(ctx: ServiceContext): void {
     let runtime = runtimes.get(sender.id);
     if (!runtime) {
       runtime = new ReaderRuntime({ root: join(ctx.paths.userData, "table-read-cache"), helper, models, references,
+        ...(process.platform === "win32" ? { systemRun: windowsVoiceRunner(isPackagedApp()
+          ? join(process.resourcesPath, "speech-helper.exe")
+          : join(ctx.paths.appRoot, "dist/windows/speech-helper.exe")) } : {}),
         beforeLoad: () => {
           for (const [id, other] of runtimes) if (id !== sender.id) {
             if (other.isBusy()) throw new Error("Another window is preparing speech. Wait for it to finish.");

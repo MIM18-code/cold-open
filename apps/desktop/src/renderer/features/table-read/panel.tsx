@@ -96,7 +96,7 @@ export function ReaderPanel() {
   }, [chosenProvider]);
   useEffect(() => { showError(""); setQuery(""); setCasting(false); setCastNote(""); setScope("scene"); setAlternative(""); }, [session]);
   // Until the writer picks one, use the first engine that is ready; with none ready, Phonon offers its download.
-  const engine: ReadEngine = chosenEngine || (["phonon", "kokoro", "ming", "system"] as const).find((id) => status?.engines.some((e) => e.id === id && e.ready)) || "phonon";
+  const engine: ReadEngine = desktop.platform === "win32" ? "system" : chosenEngine || (["phonon", "kokoro", "ming", "system"] as const).find((id) => status?.engines.some((e) => e.id === id && e.ready)) || "phonon";
   const selected = status?.engines.find((e) => e.id === engine);
   const stored = useStoredCast(session);
   const { state: current, registry } = useMemo(() => castForScript(script, stored), [script, stored]);
@@ -143,7 +143,7 @@ export function ReaderPanel() {
     setAiReady(Boolean(ai.providers.find((p) => p.provider === provider)?.ready));
     if (provider !== "ollama" && !approvedCloud.includes(provider)) {
       const answer = await messageBox({ type: "question", message: `Cast with ${label}?`,
-        detail: `Each speaking character's lines and descriptions, up to a size limit, and the installed voice list go to ${label}. Script notes stay out. Speech is still generated on this Mac. You won't be asked again for ${label}.`,
+        detail: `Each speaking character's lines and descriptions, up to a size limit, and the installed voice list go to ${label}. Script notes stay out. Speech is still generated on this computer. You won't be asked again for ${label}.`,
         buttons: [`Cast with ${label}`, "Match by name and pronouns", "Cancel"], defaultId: 0, cancelId: 2 });
       if (answer === 2) return null;
       if (answer === 1) return { note: "" };
@@ -299,7 +299,7 @@ export function ReaderPanel() {
     <p className="reader-note">{selected?.note ?? "Checking local voice engines…"}</p>
     {selected && !selected.ready && <button className="button primary" disabled={!selected.available || preparing} onClick={() => void prepare()}>{preparing ? "Loading…" : engine === "system" ? "Check for installed voices" : pack?.installed ? "Load voice engine" : "Set up voice packs…"}</button>}
     {preparing && <button className="button" onClick={() => { player.stop(); void desktop.invoke(TABLE_READ.cancel).catch((e) => showError(errorMessage(e), true)); }}>Cancel loading</button>}
-    <button className="button" disabled={preparing || player.active} onClick={openSetup}>Manage voice packs…</button>
+    {desktop.platform !== "win32" && <button className="button" disabled={preparing || player.active} onClick={openSetup}>Manage voice packs…</button>}
     {engine === "ming" && <p className="reader-note">Free optional local tier, not a subscription. Three documented English presets in this release. Larger casts may share voices; Phonon and Kokoro have more English voices. Custom voice cloning is not included yet.</p>}
     <label className="field"><span>Mode</span><select aria-label="Listening mode" disabled={player.active} value={mode} onChange={(e) => {
       setMode(e.target.value as ListeningMode); player.setRehearsalSpeaker("");
@@ -346,7 +346,7 @@ export function ReaderPanel() {
       subjects={subjects} current={currentVoicesByCharacter} shared={(counts.get(c.voices[engine] ?? "") ?? 0) > 1} disabled={controlsDisabled} canAudition={canAudition}
       designDisabled={!writable || preparing || player.active}
       designInstalled={!!status?.models?.some((p) => p.id === "qwen-design" && p.installed)}
-      onDesign={() => { player.stop(); if (!status?.models?.some((p) => p.id === "qwen-design" && p.installed)) openSetup(); else app.openModal("tableRead.voiceDesign", { session: session.id, character: c.id, name: c.name }); }}
+      onDesign={desktop.platform === "win32" ? undefined : () => { player.stop(); if (!status?.models?.some((p) => p.id === "qwen-design" && p.installed)) openSetup(); else app.openModal("tableRead.voiceDesign", { session: session.id, character: c.id, name: c.name }); }}
       onVoice={(voice) => chooseVoice(c, voice)} onLock={(locked) => writeCharacter(c, { locked })} onRecast={() => recast(c)} onAudition={(voice) => auditionCharacter(c, voice)}/>)}</div>
     {!cast.cast.length && <p className="reader-note">Character voices appear when your script contains character cues followed by dialogue.</p>}
     {sessionState.format !== "screenplay" && <ReaderPersistence key={session.id} session={session} writable={writable} />}
@@ -354,7 +354,7 @@ export function ReaderPanel() {
     <div className="reader-footer"><button className="button" onClick={() => handle(exportCast)}>Export cast…</button><button className="button" disabled={sessionState.readOnly || casting} onClick={() => handle(importCast)}>Import cast…</button></div>
     </fieldset>
     <ReaderExtras player={player} engine={engine} voices={voiceMap(cast, engine)} options={effectiveOptions} scope={effectiveScope} ready={!!selected?.ready && !preparing} onExporting={setExporting}/>
-    <details><summary>Storage & privacy</summary><p className="reader-note">Speech is generated on this Mac. Model setup downloads public weights; it does not send your script. Audio cache is bounded to 256 MB and is not embedded in the screenplay. Casting uses the provider chosen in AI settings; a cloud provider asks once before its first use.</p><button className="button" disabled={player.active || preparing} onClick={() => handle(async () => { await desktop.invoke(TABLE_READ.clearCache); await refresh(); })}>Clear generated audio{status ? ` (${(status.cacheBytes / 1024 / 1024).toFixed(1)} MB)` : ""}</button></details>
+    <details><summary>Storage & privacy</summary><p className="reader-note">Speech is generated on this computer. Model setup downloads public weights; it does not send your script. Audio cache is bounded to 256 MB and is not embedded in the screenplay. Casting uses the provider chosen in AI settings; a cloud provider asks once before its first use.</p><button className="button" disabled={player.active || preparing} onClick={() => handle(async () => { await desktop.invoke(TABLE_READ.clearCache); await refresh(); })}>Clear generated audio{status ? ` (${(status.cacheBytes / 1024 / 1024).toFixed(1)} MB)` : ""}</button></details>
   </section>;
 }
 

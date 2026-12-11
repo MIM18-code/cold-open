@@ -1,3 +1,4 @@
+import { fileName } from "../../core/session.ts";
 import {
   type CharacterRow, type LocationRow, type SceneRow, type ScriptStatistics, characterReport, formatEighths, locationReport, sceneReport,
   scriptStatistics, toCsv, dialogueReport, notesReport, elementReport, sceneSpeakerReport, reportHtml, type ElementType, type DialogueRow, type NoteRow, type ElementRow, type SceneSpeakerRow, tagReport, tagsByTag, type TagOccurrence, type TagSummary, type ReportLayout,
@@ -89,7 +90,7 @@ function statisticsRows(stats: ScriptStatistics): { metrics: [string, string | n
 
 async function exportCsv(name: string, header: string[], rows: (string | number)[][]): Promise<void> {
   const path = await saveText("Export CSV", `${app.session.name} ${name}.csv`, [{ name: "CSV", extensions: ["csv"] }], toCsv(header, rows));
-  if (path) app.toast(`Exported ${path.split("/").pop()}`, "success");
+  if (path) app.toast(`Exported ${fileName(path)}`, "success");
 }
 
 const dialogueColumns: Column<DialogueRow>[] = [

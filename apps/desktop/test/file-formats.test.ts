@@ -18,3 +18,8 @@ test("an FDX the XML reader rejects opens with a message a writer can act on", (
   const wrongRoot = new TextEncoder().encode('<?xml version="1.0"?><Other/>');
   assert.throws(() => readSession({ path: "/tmp/other.fdx", name: "other.fdx", data: wrongRoot }), /isn't a Final Draft file/);
 });
+
+test("the Windows title omits drive letters and folder names", () => {
+  assert.equal(windowTitle("Draft", "C:\\Screenplays\\Draft.fdx"), "Draft.fdx");
+  assert.equal(windowTitle("Draft", "\\\\server\\share\\Draft.screenplay"), "Draft");
+});

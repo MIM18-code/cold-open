@@ -30,7 +30,7 @@ export const DICTATION = {
   formatter: "dictation:formatter",
 } as const;
 
-export type SpeechEngineName = "parakeet" | "apple" | "whisper";
+export type SpeechEngineName = "parakeet" | "apple" | "whisper" | "windows";
 export const SPEECH_ENGINES: { id: SpeechEngineName; label: string }[] = [
   { id: "parakeet", label: "Parakeet (recommended)" },
   { id: "apple", label: "Apple speech recognition (macOS 26 or later)" },
@@ -79,7 +79,7 @@ export const CLOUD_FORMATTER_NAMES: Record<Exclude<ProviderId, "ollama">, string
 
 /** What a finished take says about its formatting. */
 export function formattedByText(by: FormattedBy): string {
-  return by.where === "cloud" ? `Formatted with ${by.name}` : "Formatted on this Mac";
+  return by.where === "cloud" ? `Formatted with ${by.name}` : typeof navigator !== "undefined" && navigator.platform.startsWith("Win") ? "Formatted on this PC" : "Formatted on this Mac";
 }
 
 /** The element names the formatter speaks. */

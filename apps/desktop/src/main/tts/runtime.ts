@@ -45,12 +45,21 @@ export function parseSystemVoices(output: string): ReadVoice[] {
   });
 }
 export function runSay(args: string[], input: string, signal: AbortSignal): Promise<string> {
+  return runSystemVoice("/usr/bin/say", args, input, signal);
+}
+
+export function windowsVoiceRunner(binary: string): typeof runSay {
+  return (args, input, signal) => runSystemVoice(binary, args, input, signal);
+}
+
+function runSystemVoice(binary: string, args: string[], input: string, signal: AbortSignal): Promise<string> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const child = spawn("/usr/bin/say", args, { stdio: ["pipe", "pipe", "pipe"] }); let out = "";
+    const child = spawn(binary, args, { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }); let out = "";
     const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error("The system voice timed out.")); }, 90_000);
     const abort = () => { child.kill("SIGKILL"); reject(new Error("Speech job cancelled.")); };
     signal.addEventListener("abort", abort, { once: true });
+    child.stdout.setEncoding("utf8");
     child.stdout.on("data", (b) => { out += String(b); if (out.length > 200_000) { child.kill(); reject(new Error("Unexpected voice response.")); } });
     child.stderr.on("data", () => {});
     child.on("error", reject);
@@ -147,11 +156,14 @@ export class ReaderRuntime {
   private async refreshCatalogue(models: VoicePackState[]): Promise<void> {
     // Rescanned (at most every 10 s) until a voice turns up, so a Premium voice added in System Settings appears
     // without a restart.
-    if (this.platform === "darwin" && !this.voices.system?.length && Date.now() - this.systemScannedAt > 10_000) {
+    if ((this.platform === "darwin" || this.platform === "win32") && !this.voices.system?.length && Date.now() - this.systemScannedAt > 10_000) {
       this.systemScannedAt = Date.now();
       // A failed `say` means no system voices for now (tried again on the next rescan), not no voices at all.
-      this.voices.system = parseSystemVoices(await this.systemRun(["-v", "?"], "", new AbortController().signal).catch(() => ""));
-      if (this.voices.system.length) this.ready.add("system");
+      const signal = new AbortController().signal;
+      this.voices.system = this.platform === "win32"
+        ? await this.systemRun(["voices"], "", signal).then((output) => JSON.parse(output) as ReadVoice[]).catch(() => [])
+        : parseSystemVoices(await this.systemRun(["-v", "?"], "", signal).catch(() => ""));
+      if (this.voices.system?.length) this.ready.add("system");
     }
     for (const engine of ["phonon", "ming", "kokoro"] as const) {
       if (!models.some((m) => m.engine === engine && m.installed)) { delete this.voices[engine]; this.ready.delete(engine); }
@@ -216,6 +228,11 @@ export class ReaderRuntime {
       ["system", "Apple Premium voices", "Built in"], ["ming", "Ming 3.0 · 0.5B", "Local presets"],
       ["qwen", "Qwen3-TTS Base", "Performance"]
     ] as const).map(([id, label, tier]) => {
+      if (this.platform === "win32" && id === "system") return {
+        id, label: "Windows voices", tier, available: true, ready: this.ready.has(id),
+        note: this.ready.has(id) ? "Uses installed Windows voices." : "Add a speech voice in Windows Settings, then check again.",
+        voices: voiceCatalogue({ system: this.voices.system ?? [] }),
+      };
       const pack = models.find((m) => m.id === this.packId(id));
       const available = id === "system" ? this.platform === "darwin" : modelAvailable && !pack?.unresolved;
       return { id, label, tier, available, ready: this.ready.has(id),
@@ -225,7 +242,8 @@ export class ReaderRuntime {
           : pack?.unresolved ?? `${Math.round((pack?.sizeBytes ?? 0) / 1e6)} MB download · needs ${pack?.memoryGB ?? 0} GB memory and macOS ${pack?.minimumMacOS ?? 15}+ · ${pack?.license ?? ""} license`,
         voices: voiceCatalogue({ [id]: this.voices[id] ?? [] }) };
     });
-    return { cacheBytes: await this.cacheInfo(), memoryGB: this.memoryBytes / 1024 ** 3, engines, models, activeEngine: this.activeEngine, prefetchPaused };
+    return { cacheBytes: await this.cacheInfo(), memoryGB: this.memoryBytes / 1024 ** 3,
+      engines: this.platform === "win32" ? engines.filter((e) => e.id === "system") : engines, models, activeEngine: this.activeEngine, prefetchPaused };
   }
   checkRequirements(id: string, allowLowMemory = false): void {
     const pack = this.models.pack(id);
@@ -341,12 +359,12 @@ export class ReaderRuntime {
       if (request.direction?.trim()) throw new Error("This voice engine does not support per-line acting directions.");
       const text = normalizedSpeech(request.text);
       const settings = request.generationSettings;
-      if (request.engine === "system" && settings && Object.keys(settings).length) throw new Error("Apple voices do not support these generation settings.");
+      if (request.engine === "system" && settings && Object.keys(settings).length) throw new Error("System voices do not support these generation settings.");
       if (request.engine === "kokoro" && (settings?.temperature !== undefined || settings?.seed !== undefined) ||
         request.engine !== "kokoro" && settings?.speed !== undefined) throw new Error("Unsupported generation setting for this engine.");
       const reference = request.engine === "qwen" ? await this.references.get(request.voice) : undefined;
       const identity = request.engine === "system" ? {
-        engineVersion: `macOS-${release()}-lufs20`, modelChecksum: `system-${release()}`, quantization: "native", voiceChecksum: request.voice
+        engineVersion: `${this.platform === "win32" ? "Windows" : "macOS"}-${release()}-lufs20`, modelChecksum: `system-${release()}`, quantization: "native", voiceChecksum: request.voice
       } : { ...this.identities.get(request.engine)!, voiceChecksum: reference
         ? referenceChecksum(reference.reference) : `${this.identities.get(request.engine)!.modelChecksum}:${request.voice}` };
       await this.directory(); const path = join(this.root, `${audioKey(request, identity)}.wav`);
@@ -357,7 +375,8 @@ export class ReaderRuntime {
         this.releaseModel();
         const temp = await mkdtemp(join(tmpdir(), "screenplay-voice-")); const file = join(temp, "speech.wav");
         try {
-          await this.systemRun(["-v", request.voice, "-o", file, "--file-format=WAVE", "--data-format=LEI16@24000", "-f", "-"], text, signal);
+          await this.systemRun(this.platform === "win32" ? ["speak", request.voice, file]
+            : ["-v", request.voice, "-o", file, "--file-format=WAVE", "--data-format=LEI16@24000", "-f", "-"], text, signal);
           const output = await openForRead(file);
           if (!output) throw new Error("The system voice produced no audio.");
           try { if (output.info.size > MAX_AUDIO) throw new Error("Generated speech is too large."); bytes = normalizeWave(await output.read(MAX_AUDIO)); } finally { await output.close(); }

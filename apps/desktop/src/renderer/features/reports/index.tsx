@@ -1,3 +1,4 @@
+import { fileName } from "../../core/session.ts";
 // Tools > Reports (characters, scenes, locations, statistics, each exportable as CSV) and File > Export Sides.
 import { formatEighths, sceneReport, sidesScript, writeFdx, writeFountain } from "@screenplay/engine";
 import * as React from "react";
@@ -64,7 +65,7 @@ function SidesModal({ close }: ModalProps) {
       const label = format === "fdx" ? "Final Draft" : "Fountain";
       const path = await saveText("Export Sides", `${session.name} sides.${format}`, [{ name: label, extensions: [format] }], text);
       if (!path) return;
-      app.toast(`Exported ${chosen.size} scene${chosen.size === 1 ? "" : "s"} to ${path.split("/").pop()}`, "success");
+      app.toast(`Exported ${chosen.size} scene${chosen.size === 1 ? "" : "s"} to ${fileName(path)}`, "success");
       if (app.ui.modal === opened) close();
     } catch (e) {
       setError(`Couldn't export the sides: ${errorMessage(e)}`);

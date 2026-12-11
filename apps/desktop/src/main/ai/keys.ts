@@ -20,7 +20,7 @@ export interface Cipher {
  */
 export class KeyUnlockError extends Error {
   constructor() {
-    super("Could not unlock the saved API key. Check that the login keychain is unlocked, or paste the key again in Settings > AI.");
+    super(process.platform === "win32" ? "Could not unlock the saved API key. Paste the key again in Settings > AI." : "Could not unlock the saved API key. Check that the login keychain is unlocked, or paste the key again in Settings > AI.");
     this.name = "KeyUnlockError";
   }
 }
@@ -141,7 +141,7 @@ export class KeyStore {
       let sealed: string;
       // Electron's message is not passed on: it could quote what it was given.
       try { sealed = (await this.cipher.encrypt(trimmed)).toString("base64"); }
-      catch { throw new Error("This Mac could not encrypt the key, so it was not saved. Check that the login keychain is unlocked."); }
+      catch { throw new Error(process.platform === "win32" ? "Windows could not encrypt the key. It was not saved." : "This Mac could not encrypt the key, so it was not saved. Check that the login keychain is unlocked."); }
       this.write({ ...this.read(), [provider]: sealed });
       this.unlockFailed.delete(provider);
     });

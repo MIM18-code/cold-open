@@ -114,9 +114,9 @@ function FormatWithSetting() {
         <span>Format with</span>
         <select value={formatWith} onChange={(event) => setFormatWith(event.target.value as FormatWith)}>
           <option value="selected">My selected AI model</option>
-          <option value="local">Only a model on this Mac</option>
+          <option value="local">Only a model on this {desktop.platform === "win32" ? "PC" : "Mac"}</option>
         </select>
-        <small className="dictation-hint">With &quot;My selected AI model&quot; chosen and a ready cloud provider in Settings &gt; AI, the text you dictate is sent to that provider to be formatted. This applies to Dictate, Format Draft, Auto-format, and iPhone dictation. Pick &quot;Only a model on this Mac&quot; to keep formatting local. Speech-to-text stays on-device (on this Mac, or on your iPhone before it sends text here for formatting).</small>
+        <small className="dictation-hint">With &quot;My selected AI model&quot; chosen and a ready cloud provider in Settings &gt; AI, the text you dictate is sent to that provider to be formatted. This applies to Dictate, Format Draft, Auto-format, and iPhone dictation. Pick &quot;Only a model on this {desktop.platform === "win32" ? "PC" : "Mac"}&quot; to keep formatting local. Speech-to-text stays on-device (on this computer, or on your iPhone before it sends text here for formatting).</small>
       </label>
       {current ? (
         <p className="dictation-hint dictation-formatter" role="status">
@@ -130,7 +130,7 @@ function FormatWithSetting() {
           ) : localCheck === "checking" ? (
             "Checking local formatting model…"
           ) : localCheck === "ready" ? (
-            `Formatting uses ${current.model} on this Mac.`
+            `Formatting uses ${current.model} on this ${desktop.platform === "win32" ? "PC" : "Mac"}.`
           ) : (
             <>
               {localCheck === "missing-model"
@@ -172,6 +172,7 @@ export function DictationSettings() {
 
   return (
     <div className="dictation-settings">
+      {desktop.platform === "win32" ? <p>Dictation uses Windows speech recognition. Install speech for your language in Windows Settings.</p> : <>
       <label className="field">
         <span>Speech engine</span>
         <select value={engine} onChange={(event) => setEngine(event.target.value as SpeechEngineName)}>
@@ -182,6 +183,7 @@ export function DictationSettings() {
       {engine === "whisper" ? (
         <TextSetting label="Whisper model file" settingKey={SETTING_KEYS.whisperModel} fallback="" placeholder="Path to a ggml model" />
       ) : null}
+      </>}
       <label className="field">
         <span>Dictation button</span>
         <select value={mode} onChange={(event) => setMode(event.target.value as "toggle" | "push")}>
@@ -198,7 +200,7 @@ export function DictationSettings() {
       <FormatWithSetting />
       <div className="dictation-row">
         <button className="button" onClick={openAiSetup}>Set up AI…</button>
-        <button className="button" onClick={() => app.openModal("workspace.settings", { section: "modelManager" })}>Set up formatting on this Mac…</button>
+        <button className="button" onClick={() => app.openModal("workspace.settings", { section: "modelManager" })}>{desktop.platform === "win32" ? "Set up local formatting…" : "Set up formatting on this Mac…"}</button>
       </div>
       <details>
         <summary>Advanced local server settings</summary>

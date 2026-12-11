@@ -138,3 +138,25 @@ test("a Premium voice added after the first scan appears without a restart", asy
     assert.equal(after.ready, true);
   } finally { runtime.cancel(); await rm(root, { recursive: true, force: true }); }
 });
+
+test("Windows offers only installed system voices and keeps the line out of the arguments", async () => {
+  const root = await mkdtemp(join(tmpdir(), "reader-windows-"));
+  const voice = { id: "Sample voice", label: "Sample voice", language: "en-US", tags: ["female"] };
+  const text = "A line for the reader.";
+  const runtime = new ReaderRuntime({ root, platform: "win32", systemRun: async (args, input) => {
+    if (args[0] === "voices") return JSON.stringify([voice]);
+    assert.deepEqual(args.slice(0, 2), ["speak", voice.id]);
+    assert.equal(args.length, 3);
+    assert.equal(input, text);
+    await writeFile(args[2]!, wav());
+    return "";
+  } });
+  try {
+    const { engines } = await runtime.status();
+    assert.deepEqual(engines.map(e => e.id), ["system"]);
+    assert.equal(engines[0]!.voices[0]!.id, voice.id);
+    const request = { id: "one", engine: "system" as const, voice: voice.id, text };
+    assert(validWave((await runtime.synthesize(request)).audio));
+    await assert.rejects(runtime.synthesize({ ...request, voice: "not installed" }), /catalogue/);
+  } finally { await runtime.dispose(); await rm(root, { recursive: true, force: true }); }
+});

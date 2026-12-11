@@ -8,7 +8,7 @@ import { phoneTls, type PhoneTls } from "./tls.ts";
 import { cachedTrust, TAILSCALE_SIGNER } from "../trusted-program.ts";
 
 const execute = promisify(execFile);
-const binaries = ["/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"];
+const binaries = process.platform === "win32" ? [] : ["/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"];
 export const tailAddress = (s: string) => /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.(?:\d{1,3})\.(?:\d{1,3})$/.test(s)
   && s.split(".").every(n => Number(n) <= 255);
 export const tailName = (s: string) => s.length <= 253

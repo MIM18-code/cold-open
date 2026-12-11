@@ -22,10 +22,10 @@ function ModelManager() {
     catch {
         if (explicit) {
             setNotice("");
-            setError("Could not reach Ollama. Choose Set up formatting on this Mac… to start Ollama and check again.");
+            setError(desktop.platform === "win32" ? "Start Ollama for Windows, then refresh model status." : "Could not reach Ollama. Choose Set up formatting on this Mac… to start Ollama and check again.");
         } else {
             setError("");
-            setNotice("Ollama is not running on this Mac yet. Choose Set up formatting on this Mac… if you want local formatting.");
+            setNotice(desktop.platform === "win32" ? "Install and start Ollama for Windows, then refresh model status." : "Ollama is not running on this Mac yet. Choose Set up formatting on this Mac… if you want local formatting.");
         }
     } };
     useEffect(() => { void refresh(false); return desktop.on("models:progress", (value) => setProgress(value as ModelProgress)); }, []);
@@ -40,10 +40,10 @@ function ModelManager() {
         setBusy(false);
     } };
     const source = status?.installed.find((m) => m.name === status.source), percent = progress?.total && progress.completed !== undefined ? Math.min(100, Math.round(progress.completed / progress.total * 100)) : null;
-    return <section className="roadmap-dialog"><h3>Local formatting model</h3><p>Cold Open manages a pinned version of the formatter through Ollama on this Mac. Writing needs neither. The selected version does not silently change when a newer download arrives.</p>
-    <p>Cold Open can install Ollama and download the writing model for you. Allow about 4 GB for the download. Your script stays on this Mac.</p>
+    return <section className="roadmap-dialog"><h3>Local formatting model</h3><p>Cold Open manages a pinned version of the formatter through Ollama on this computer. Writing needs neither. The selected version does not silently change when a newer download arrives.</p>
+    <p>{desktop.platform === "win32" ? "Open Ollama first. Cold Open can then download the writing model." : "Cold Open can install Ollama and download the writing model for you."} Allow about 4 GB for the download. Your script stays on this computer.</p>
     <button className="button" disabled={busy} onClick={() => void refresh(true)}>Refresh model status</button>
-    <button className="button primary" disabled={busy || !!status?.downloading} onClick={() => void run("models:pull")}>{source ? "Repair / check for a newer formatter…" : "Set up formatting on this Mac…"}</button>
+    <button className="button primary" disabled={busy || !!status?.downloading} onClick={() => void run("models:pull")}>{source ? "Repair / check for a newer formatter…" : desktop.platform === "win32" ? "Set up local formatting…" : "Set up formatting on this Mac…"}</button>
     {(busy || status?.downloading) && <button className="button" onClick={() => void desktop.invoke("models:cancel")}>Pause this window’s download</button>}
     {notice && !error && <p role="status">{notice}</p>}
     {progress && !(progress.state === "error" && error) && <div role="status"><p>{progress.status}{percent !== null ? ` · ${percent}% of current layer` : ""}</p>{percent !== null && <progress aria-label="Model download progress" max={100} value={percent}/>}</div>}

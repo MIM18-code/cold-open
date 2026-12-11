@@ -2,6 +2,7 @@
 // the system's fallback fonts without replacing unsupported characters with question marks.
 import { BrowserWindow, session } from "electron";
 import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,10 +13,13 @@ import { writeNewFile } from "../safe-fs.ts";
 
 const MICRONS_PER_INCH = 25_400;
 const PREFIX = "screenplay-print-";
+// Windows TEMP can contain a short name such as RUNNER~1. Chromium expands it when loading
+// the page. Use the same full path for the file and the isolated session's URL check.
+const printDirectory = () => process.platform === "win32" ? realpathSync.native(tmpdir()) : tmpdir();
 let printSession: Electron.Session | undefined;
 function pagesSession(): Electron.Session {
   if (printSession) return printSession;
-  const allowed = pathToFileURL(join(tmpdir(), PREFIX)).href;
+  const allowed = pathToFileURL(join(printDirectory(), PREFIX)).href;
   printSession = session.fromPartition("print");
   printSession.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !details.url.startsWith(allowed) }));
   return printSession;
@@ -23,7 +27,7 @@ function pagesSession(): Electron.Session {
 let active = 0;
 async function render(request: PrintRequest, pdfOnly: boolean): Promise<PrintResult | Uint8Array> {
   if (++active > 3) { active--; throw new Error("Three print jobs are already active. Finish or cancel one before starting another."); }
-  const file=join(tmpdir(),`${PREFIX}${randomUUID()}.html`);
+  const file=join(printDirectory(),`${PREFIX}${randomUUID()}.html`);
   let window: BrowserWindow | undefined;
   try {
     await writeNewFile(file,request.html,0o600);

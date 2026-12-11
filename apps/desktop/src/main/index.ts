@@ -32,6 +32,7 @@ import { windowBackground } from "./window-theme.ts";
 import { WINDOW_MEMORY_KEY, WorkspaceMemory, windowMemories, visibleBounds, type WindowMemory } from "./workspace/memory.ts";
 
 app.setName("Cold Open");
+if (process.platform === "win32") app.setAppUserModelId("tv.mindinmotion.inklot");
 useLegacyUserData();
 // One running copy per profile. A second launch (`open -n`, or a double-click while the app is starting) hands its
 // files to the first and exits, so two processes never renew the same ChatGPT sign-in or write the same settings.
@@ -58,9 +59,19 @@ let showingOpenError = 0;
 // Quit asks each window in turn (unsaved changes); after a window agrees and closes, quitting continues.
 let quitRequested = false;
 const joins = new WeakMap<WebContents, JoinHandoff>();
-let launchInvite: JoinHandoff | undefined;
-let pendingOpen: string[] = process.argv.slice(app.isPackaged ? 1 : 2).filter(isDocumentPath).map((path) => resolve(path));
-let pendingTakes: string[] = process.argv.slice(app.isPackaged ? 1 : 2).filter(isTakesPath).map((path) => resolve(path));
+// Windows sends a protocol URL on the command line, including when an instance already owns the profile.
+// Never grant an invite as a file (its query might end with a document extension).
+function launchItems(argv: string[], cwd: string) {
+  const invite = argv.find(arg => /^screenplay:\/\/join\/?\?/i.test(arg) && arg.length <= 8192);
+  const files = argv.filter(arg => !arg.startsWith("-") && !/^screenplay:/i.test(arg));
+  return {
+    join: invite ? { invite, confirm: true } : undefined,
+    documents: files.filter(isDocumentPath).map(path => resolve(cwd, path)),
+    takes: files.filter(isTakesPath).map(path => resolve(cwd, path)),
+  };
+}
+let { join: launchInvite, documents: pendingOpen, takes: pendingTakes } =
+  launchItems(process.argv.slice(app.isPackaged ? 1 : 2), process.cwd());
 
 function isDocumentPath(path: string): boolean {
   return /\.(screenplay|fdx|fountain|spmd|txt)$/i.test(path) && !path.startsWith("-");
@@ -154,9 +165,9 @@ function createWindow(path?: string, mode: WindowMode = "open", tabParent?: Brow
     minWidth: 760,
     minHeight: 480,
     show: false,
-    titleBarStyle: "hiddenInset",
-    ...(process.platform === "darwin" ? { tabbingIdentifier: "screenplay-documents" } : {}),
-    trafficLightPosition: TRAFFIC_LIGHTS,
+    ...(process.platform === "darwin" ? {
+      titleBarStyle: "hiddenInset" as const, tabbingIdentifier: "screenplay-documents", trafficLightPosition: TRAFFIC_LIGHTS,
+    } : {}),
     backgroundColor: windowBackground(ctx.settings.get("appearance.theme"), nativeTheme.shouldUseDarkColors),
     ...(focused ? { x: focused.getBounds().x + 28, y: focused.getBounds().y + 28 } : {}),
     ...(restoredBounds ? visibleBounds(restoredBounds, screen.getDisplayMatching(restoredBounds).workArea) : {}),
@@ -335,8 +346,8 @@ function rebuildMenu(): void {
       { type: "separator" },
       { role: "quit" },
     ],
-  } : { role: "appMenu" };
-  const template: MenuItemConstructorOptions[] = [appMenu];
+  } : {};
+  const template: MenuItemConstructorOptions[] = process.platform === "darwin" ? [appMenu] : [];
   for (const menu of MENUS) {
     const filtered = list.filter((c) => c.menu === menu && !(process.platform === "darwin" && menu === "Tools" && c.id === "workspace.settings"));
     const commandSections = orderMenuSections(menu, filtered);
@@ -356,7 +367,7 @@ function rebuildMenu(): void {
       } else {
         sections.unshift([newWindowItem]);
       }
-      sections.push([{ role: "close" }]);
+      sections.push(process.platform === "darwin" ? [{ role: "close" }] : [{ role: "close" }, { role: "quit", label: "Exit" }]);
     }
     if (menu === "Edit") {
       // Undo and Redo come from the editor (they act on the shared document); clipboard items stay native right after them.
@@ -401,10 +412,10 @@ ctx.handle(CHANNELS.setWindowState, (event, state: { title: string; edited: bool
   const window = ctx.windowOf(event.sender);
   if (!window) return;
   window.setTitle(state.title);
-  window.setDocumentEdited(state.edited);
+  if (process.platform === "darwin") window.setDocumentEdited(state.edited);
   const path = state.path && ctx.isAllowedPath(state.path) && isScreenplayFile(state.path) ? state.path : "";
   if (state.edited || state.path) openingWindows.delete(event.sender.id);
-  window.setRepresentedFilename(path);
+  if (process.platform === "darwin") window.setRepresentedFilename(path);
   if (path) windowPaths.set(event.sender.id, path); else windowPaths.delete(event.sender.id);
   rememberWindow(window);
 });
@@ -559,8 +570,8 @@ app.on("open-file", (event, path) => {
 });
 
 app.on("second-instance", (_event, argv, workingDirectory) => {
-  const args = argv.slice(1).filter((arg) => !arg.startsWith("-")).map((arg) => resolve(workingDirectory, arg));
-  const documents = args.filter(isDocumentPath), takes = args.filter(isTakesPath);
+  const { join, documents, takes } = launchItems(argv.slice(1), workingDirectory);
+  if (join) openJoinWindow(join);
   for (const path of documents) { ctx.allowPath(path); openInBestWindow(path); }
   for (const path of takes) openTakes(path);
   // Bring the app forward either way: the window that took the file, or the one the writer was last in.

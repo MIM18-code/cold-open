@@ -37,7 +37,7 @@ function nestedNotices(base, rel = '') {
   return out;
 }
 
-export async function prepareLicenses(destination) {
+export async function prepareLicenses(destination, { windows = false } = {}) {
   const folder = join(destination, 'licenses');
   rmSync(folder, { recursive: true, force: true });
   mkdirSync(folder, { recursive: true });
@@ -80,7 +80,7 @@ export async function prepareLicenses(destination) {
   visit('@screenplay/desktop', root);
 
   // Swift packages pinned in each helper's Package.resolved, read from the checkouts the release build compiled.
-  for (const helper of ['speech-helper', 'voice-helper']) {
+  for (const helper of windows ? [] : ['speech-helper', 'voice-helper']) {
     const base = join(root, 'native', helper);
     const resolved = JSON.parse(readFileSync(join(base, 'Package.resolved')));
     const checkouts = join(base, '.build/checkouts');
@@ -99,9 +99,10 @@ export async function prepareLicenses(destination) {
   }
 
   const version = JSON.parse(readFileSync(join(root, 'apps/desktop/package.json'))).devDependencies.electron;
-  const archive = await downloadArtifact({ version, artifactName: 'electron', platform: 'darwin', arch: 'arm64' });
+  const archive = windows ? null : await downloadArtifact({ version, artifactName: 'electron', platform: 'darwin', arch: 'arm64' });
   for (const name of ['LICENSE', 'LICENSES.chromium.html']) {
-    const data = execFileSync('/usr/bin/unzip', ['-p', archive, name], { maxBuffer: 64 * 1024 * 1024 });
+    const data = windows ? readFileSync(join(dirname(createRequire(import.meta.url)('electron')), name))
+      : execFileSync('/usr/bin/unzip', ['-p', archive, name], { maxBuffer: 64 * 1024 * 1024 });
     if (!data.length) throw new Error(`Electron archive lacks ${name}`);
     writeFileSync(join(folder, `electron-${name}`), data);
   }

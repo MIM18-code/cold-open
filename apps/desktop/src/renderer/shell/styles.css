@@ -146,6 +146,7 @@ input, textarea, [contenteditable] { user-select: text; }
   padding: 0 10px 0 84px; border-bottom: 1px solid var(--line); background: var(--bg-raised);
   -webkit-app-region: drag;
 }
+.titlebar[data-platform="win32"] { padding-left: 12px; -webkit-app-region: no-drag; }
 .titlebar button, .titlebar input, .titlebar select, .titlebar a { -webkit-app-region: no-drag; }
 .titlebar-left, .titlebar-right { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .titlebar-right { justify-content: flex-end; }

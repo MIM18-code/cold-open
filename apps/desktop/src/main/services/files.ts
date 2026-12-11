@@ -45,7 +45,7 @@ export function register(ctx: ServiceContext): void {
     const window = ctx.windowOf(event.sender);
     // Only a file name: the page builds it from the script's name, which a co-writing host can set, and a path
     // here would open the dialog in a folder of their choosing. The dialog starts in the last folder used.
-    const defaultPath = saveDialogName(options.defaultPath);
+    const defaultPath = saveDialogName(options.defaultPath, process.platform === "win32");
     const dialogOptions: Electron.SaveDialogOptions = {
       title: options.title ?? "Save",
       ...(defaultPath ? { defaultPath } : {}),

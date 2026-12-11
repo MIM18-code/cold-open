@@ -88,6 +88,7 @@ export function AiSetup({ close }: ModalProps) {
       if (mounted.current && !pausing.current) setError(setupOnMac && e instanceof Error ? errorMessage(e) : "The model download stopped. Check your internet connection and free space, then try again.");
     } finally { pulling.current = false; pausing.current = false; if (mounted.current) { setBusy(false); await refresh(); } }
   };
+  const windows = desktop.platform === "win32";
   const pausing = useRef(false);
   const percent = progress?.total && progress.completed !== undefined ? Math.min(100, Math.round(progress.completed / progress.total * 100)) : undefined;
   return <div className="ai-setup">
@@ -100,17 +101,19 @@ export function AiSetup({ close }: ModalProps) {
         : <ChatgptRow status={status.chatgpt} refresh={() => void refresh()} setup onSignIn={() => { signingIn.current = true; sawPending.current = false; }} />}
       {step === "chatgpt-ready" && <p role="status">ChatGPT is ready.</p>}
     </section>
-    <section className="rewrite-item" aria-label="Run on this Mac">
-      <h3>Run on this Mac</h3>
-      <p>Cold Open can install Ollama and a writing model for you. Allow about 4 GB for the download. If a usable model is already here, Cold Open can use it.</p>
+    <section className="rewrite-item" aria-label={windows ? "Run on this PC" : "Run on this Mac"}>
+      <h3>{windows ? "Run on this PC" : "Run on this Mac"}</h3>
+      {windows ? <p>Install and open Ollama for Windows first. Cold Open can use an installed writing model or download one for you (about 4 GB).</p>
+        : <p>Cold Open can install Ollama and a writing model for you. Allow about 4 GB for the download. If a usable model is already here, Cold Open can use it.</p>}
       <div role="status" aria-live="polite">
-        {step === "checking" && <p>Checking AI on this Mac…</p>}
-        {(step === "not-installed" || step === "not-running") && <>
+        {step === "checking" && <p>Checking local AI…</p>}
+        {windows && (step === "not-installed" || step === "not-running") && <p>Waiting for Ollama. Open it from the Start menu.</p>}
+        {!windows && (step === "not-installed" || step === "not-running") && <>
           <p>{step === "not-installed" ? "Cold Open will download the tools, check the files and start AI on this Mac." : "Cold Open will start Ollama and get a writing model if you need one."} Your script stays on this Mac.</p>
           {app.setting<string>(AI_SETTINGS.ollamaEndpoint, DEFAULT_OLLAMA_ENDPOINT).trim().replace(/\/+$/, "") !== DEFAULT_OLLAMA_ENDPOINT &&
             <p>This switches AI from the server in Settings to this Mac.</p>}
           <button className="button primary" disabled={busy} onClick={() => void pull(true)}>Set up local AI for me</button></>}
-        {(step === "no-model" || step === "paused") && <><p>{step === "paused" ? "Download paused. Resume keeps what already downloaded." : "Ollama is running. Download the AI model to use it on this Mac."}</p>
+        {(step === "no-model" || step === "paused") && <><p>{step === "paused" ? "Download paused. Resume keeps what already downloaded." : "Ollama is running. Download the writing model to use it here."}</p>
           <button className="button primary" disabled={busy} onClick={() => void pull()}>{step === "paused" ? "Resume model download" : error ? "Retry model download" : "Download writing model"}</button></>}
         {(step === "preparing" || step === "downloading") && <><progress aria-label="AI download" value={percent} max={100} />
           <p>{progress?.state === "preparing" ? progress.status : progress?.state === "verifying" ? "Checking the download…" : percent === undefined ? "Preparing download…" : `Downloading: ${percent}%`}</p>
@@ -118,7 +121,8 @@ export function AiSetup({ close }: ModalProps) {
             pausing.current = true;
             void desktop.invoke("models:cancel").catch(() => { pausing.current = false; setError("Could not pause the download. Try again."); });
           }}>Pause</button><p className="ai-settings-hint">{canPause ? "You can pause setup. Completed model files are kept." : "This download started in another window. Pause it there."} Closing this sheet keeps the download running.</p></>}
-        {step === "ready" && (localChosen ? <p>AI on this Mac is ready.</p>
+        {step === "ready" && windows && (localChosen ? <p>AI on this PC is ready.</p> : <button className="button" onClick={local_}>Use AI on this PC</button>)}
+        {step === "ready" && !windows && (localChosen ? <p>AI on this Mac is ready.</p>
           : <><p>AI on this Mac is ready to use.</p><button className="button" onClick={local_}>Use AI on this Mac</button></>)}
       </div>
     </section>

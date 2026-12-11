@@ -42,7 +42,9 @@ export function register(ctx: ServiceContext): void {
         if (job)
             throw new Error("A local-model download is already running.");
         if (options?.fromAiSetup !== true) {
-            const answer = await dialog.showMessageBox(window, { type: "question", message: "Set up the formatting model on this Mac?", detail: "Cold Open starts Ollama, installing it if needed, then downloads and checks the formatting model. Allow about 4 GB for the download. Your screenplay stays on this Mac. Existing pinned versions stay selected.", buttons: ["Cancel", "Download model"], defaultId: 0, cancelId: 0 });
+            const answer = await dialog.showMessageBox(window, { type: "question", message: "Set up the local formatting model?", detail: process.platform === "win32"
+              ? "Start Ollama for Windows first. Cold Open will download and check the model (about 4 GB). Your existing pinned versions stay selected."
+              : "Cold Open starts Ollama, installing it if needed, then downloads and checks the formatting model. Allow about 4 GB for the download. Your screenplay stays on this Mac. Existing pinned versions stay selected.", buttons: ["Cancel", "Download model"], defaultId: 0, cancelId: 0 });
             if (answer.response !== 1) return null;
         }
         if (job)

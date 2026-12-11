@@ -7,6 +7,7 @@ import { app, type Feature } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useApp, useEditor, useSessionState } from "../../core/hooks.ts";
 import type { ProjectRecord } from "../rewrite/records.ts";
+import { desktop } from "../../core/platform.ts";
 import { MicIcon } from "../dictation/Panel.tsx";
 import { abandonQuickNote, closeQuickNote, flushQuickNote, setQuickCaret, setQuickText, toggleQuickMic, useQuickNote } from "./box.ts";
 import { isPhoneNote, relativeTime } from "./since.ts";
@@ -52,7 +53,7 @@ function QuickNoteBox() {
       {recording && <div className="dictation-meter quick-note-meter" role="meter" aria-label="Microphone level" aria-valuemin={0} aria-valuemax={1} aria-valuenow={box.level}>
         <div className="dictation-meter-fill" style={{ width: `${Math.round(box.level * 100)}%` }} />
       </div>}
-      <span className="quick-note-hint">⌘↵ or Esc to finish</span>
+      <span className="quick-note-hint">{desktop.platform === "win32" ? "Ctrl+Enter" : "⌘↵"} or Esc to finish</span>
       <button className="button" onClick={() => void closeQuickNote()}>Done</button>
     </div>
     <p className="quick-note-message" role="status">{readOnly ? "This script is read-only." : box.message}</p>

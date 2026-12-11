@@ -14,6 +14,7 @@
     "test:e2e": "npm run build && playwright test",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "package": "npm run build && node scripts/package.mjs",
+    "package:windows": "npm run build && node scripts/package-windows.mjs",
     "icon": "sh scripts/make-icon.sh",
     "test:browser-qol": "node scripts/qol-browser.mjs",
     "test:browser": "SCREENPLAY_HARDENING=1 node scripts/qol-browser.mjs && node scripts/phone-browser-acceptance.mjs"

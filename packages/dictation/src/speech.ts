@@ -26,7 +26,7 @@ export interface SpeechEngine {
   transcribe(audioPath: string): Promise<Transcript>;
 }
 
-export type HelperEngine = "parakeet" | "apple" | "whisper";
+export type HelperEngine = "parakeet" | "apple" | "whisper" | "windows";
 
 export interface SpeechHelperOptions {
   /** How long one call may wait for an answer before the helper is stopped. */
@@ -59,7 +59,7 @@ export class SpeechHelper {
 
   private start(): ChildProcessWithoutNullStreams {
     if (this.child) return this.child;
-    const child = spawn(this.binary, ["serve"], { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(this.binary, ["serve"], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     createInterface({ input: child.stdout }).on("line", (line) => {
       let reply: any;
       try {

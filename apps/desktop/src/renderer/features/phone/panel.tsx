@@ -134,7 +134,7 @@ export function PhonePanel() {
                 context: buildTakeContext(session.script(), item.paragraphId),
             });
             if (take.needsFormatterSetup) {
-                const message = take.error || "No formatting model is set up on this Mac.";
+                const message = take.error || "No formatting model is set up on this computer.";
                 formatterSetupPaused = true;
                 formatterSetupMessage = message;
                 if (isCurrent()) {
@@ -321,17 +321,17 @@ export function PhonePanel() {
     <div className="panel-header"><h2>Phone companion</h2></div>
     <p className="phone-lede">Read the script on your iPhone, and write, dictate or leave notes. Notes go straight into Notes. Writing and dictation arrive here for you to accept or ignore.</p>
     {error?.section === "top" && <p role="alert">{error.message}</p>}
-    {status && steps && (setupOpen ? <section className="phone-setup" aria-label="Use from anywhere">
+    {desktop.platform !== "win32" && status && steps && (setupOpen ? <section className="phone-setup" aria-label="Use from anywhere">
       {setupBody}
     </section> : <details className="phone-setup phone-setup-fold" aria-label="Use from anywhere">
       <summary><strong>Use from anywhere</strong> <span>To use the iPhone away from home. Not needed at home.</span></summary>
       {setupBody}
     </details>)}
     {status && <>
-      <label className="field"><span><input type="checkbox" aria-label="Keep this Mac awake while it shares with an iPhone"
-        checked={status.keepAwake} disabled={busy} onChange={e => void run("phone:set-keep-awake", e.target.checked)} /> Keep this Mac awake while it shares with an iPhone</span></label>
-      <p className="phone-note">The screen can still turn off and lock. Closing a MacBook’s lid still puts it to sleep unless it is connected to a display, so leave it open and plugged in.</p>
-      {status.keepAwake && status.awake && <p className="phone-note">Keeping this Mac awake now.</p>}
+      <label className="field"><span><input type="checkbox" aria-label={desktop.platform === "win32" ? "Keep this PC awake while it shares with an iPhone" : "Keep this Mac awake while it shares with an iPhone"}
+        checked={status.keepAwake} disabled={busy} onChange={e => void run("phone:set-keep-awake", e.target.checked)} /> Keep this {desktop.platform === "win32" ? "PC" : "Mac"} awake while it shares with an iPhone</span></label>
+      <p className="phone-note">The screen can still turn off and lock. Leave the laptop open and plugged in while sharing.</p>
+      {status.keepAwake && status.awake && <p className="phone-note">Keeping this computer awake now.</p>}
     </>}
     {!status?.active ? <>
       <label className="field"><span>Connect through</span>
@@ -341,7 +341,7 @@ export function PhonePanel() {
         </select>
       </label>
       <p className="phone-note">{tail ? "Encrypted automatically. Works at home and away, as long as Tailscale is connected on this Mac and the iPhone, on the same account."
-        : "Encrypted automatically. No setup needed. Works only while the iPhone is on the same network as this Mac."}</p>
+        : "Encrypted automatically. No setup needed. Works only while the iPhone is on the same network as this computer."}</p>
       <label className="field"><span><input type="checkbox" aria-label="Remember this iPhone"
         checked={remember} onChange={e => setRemember(e.target.checked)} /> Remember this iPhone</span></label>
       <p className={rememberBlocked ? "phone-hint-warn" : "phone-note"}>
@@ -377,7 +377,7 @@ export function PhonePanel() {
       </button>
       {startingMode === "tailscale" && <p className="phone-note" role="status">Preparing Tailscale certificate… This can take a few seconds.</p>}
       {startingMode === "lan" && <p className="phone-note" role="status">Starting phone pairing…</p>}
-      {status && !status.addresses.length && <p>Connect this Mac to Tailscale or private Wi-Fi first.</p>}
+      {status && !status.addresses.length && <p>Connect to a private network first.</p>}
     </> : <>
       {status.pairing && <figure>
         <QRCodeSVG value={status.pairing} size={220} marginSize={4} title="Private Cold Open phone pairing code" />
@@ -449,7 +449,7 @@ export function PhonePanel() {
       {needsAiFormat && <>
         {itemFormatted?.map((e, i) => <p key={i}><small>{elementLabel(e.type)}</small> {e.text}</p>)}
         {!itemFormatted && (itemFormatError || formatterMissing) && <p className="phone-hint-warn" role="alert">
-          {itemFormatError?.message || formatterSetupMessage || "No formatting model is set up on this Mac."}
+          {itemFormatError?.message || formatterSetupMessage || "No formatting model is set up on this computer."}
         </p>}
         {item.kind === "dictation" && !itemFormatted && <p className="phone-note">
           Save to Cuts for review works right away without formatting.
@@ -462,7 +462,7 @@ export function PhonePanel() {
         </div>
       </>}
       {item.kind === "draft" && <p>Accept inserts after the attached passage.</p>}
-      {isScene && <p>{item.kind === "scene-end" ? "At the end of the script." : `After ${item.sourceText || "the captured Mac scene"}.`}</p>}
+      {isScene && <p>{item.kind === "scene-end" ? "At the end of the script." : `After ${item.sourceText || "the captured scene"}.`}</p>}
       {item.kind === "scene-after" && !phoneSceneAttachment(session.doc, item.paragraphId) && <label className="field">
         <span>The destination scene was removed.</span>
         <select aria-label="Scene suggestion destination" disabled={session.readOnly || busy} value={sceneDestinations[key] ?? ""}

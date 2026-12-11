@@ -20,7 +20,7 @@ export function validHistoryId(value: unknown): string | null {
 }
 
 /** The last part of a path, for messages. */
-export const fileName = (path: string): string => path.split("/").pop() || path;
+export const fileName = (path: string): string => path.split(/[/\\]/).pop() || path;
 
 /** Thrown by DocumentSession.edit while the document is read-only (a read-only co-writing invite). */
 export class ReadOnlyError extends Error {

@@ -16,7 +16,7 @@ import { historyId, recordVersion } from "../history/index.tsx";
 import { resolveSceneNumbersForDelivery } from "../revisions/settle.ts";
 import { chooseTableReadStorage, restoreTableReadForOpen, writeTableReadSidecar } from "../table-read/sidecar-files.ts";
 import { persistProductionBaseline, prepareProductionBaselineSave, productionHeadingIdentities, restoreProductionBaseline, sessionBaseline } from "../backlot/baseline.ts";
-import { DocumentSession, LOCAL_ORIGIN, type SourceFormat } from "../../core/session.ts";
+import { fileName, DocumentSession, LOCAL_ORIGIN, type SourceFormat } from "../../core/session.ts";
 
 const OPEN_FILTERS = [
   { name: "Screenplays", extensions: [NATIVE_EXTENSION, "fdx", "fountain", "spmd", "txt"] },
@@ -107,7 +107,7 @@ async function openFile(file: OpenedFile): Promise<void> {
 
 /** The message for a file that didn't open, naming it, since the window may be a new, empty one. */
 export function openFailed(path: string, error: unknown): string {
-  return `Couldn't open ${path.split("/").pop()}: ${errorMessage(error)}`;
+  return `Couldn't open ${fileName(path)}: ${errorMessage(error)}`;
 }
 
 export async function openPath(path: string): Promise<void> {
@@ -198,7 +198,7 @@ async function saveTo(session: DocumentSession, path: string, format: SourceForm
   // A save represents a specific document version even if a collaborator changes the draft mid-write.
   const productionBaseline = sessionBaseline(session);
   session.fileHash = hash;
-  session.markSaved(path, format, baseName(path.split("/").pop() ?? path), version);
+  session.markSaved(path, format, baseName(fileName(path)), version);
   try { await persistProductionBaseline(session, productionBaseline, savedHeadings); }
   catch (error) { app.toast(`Saved the script, but not the production baseline: ${errorMessage(error)}`, "error"); }
   await desktop.invoke(CHANNELS.addRecent, path);
@@ -299,7 +299,7 @@ async function exportAs(format: "fdx" | "fountain"): Promise<void> {
   });
   if (!path) return;
   await desktop.invoke(CHANNELS.writeFile, path, data);
-  app.toast(`Exported ${path.split("/").pop()}`, "success");
+  app.toast(`Exported ${fileName(path)}`, "success");
 }
 
 async function exportSex(): Promise<void> {
@@ -322,7 +322,7 @@ async function exportSex(): Promise<void> {
   });
   if (!path) return;
   await desktop.invoke(CHANNELS.writeFile, path, data);
-  app.toast(`Exported ${path.split("/").pop()}`, "success");
+  app.toast(`Exported ${fileName(path)}`, "success");
 }
 
 /** Close requests this window has started, and whether one is being handled now. */
@@ -485,7 +485,7 @@ function RecentModal({ close }: ModalProps) {
     {paths === null ? <p className="empty-note">Loading recent scripts…</p> : paths.length === 0 ? <p className="empty-note">No recent files.</p> :
       <div className="file-choice-list">{paths.map((path) => (
         <button type="button" key={path} className="list-row file-choice" onClick={() => { close(); void openPath(path).catch((e) => app.toast(openFailed(path, e), "error")); }}>
-          <strong>{path.split("/").pop()}</strong><small>{path}</small>
+          <strong>{fileName(path)}</strong><small>{path}</small>
         </button>
       ))}</div>}
   </div>;
@@ -593,8 +593,8 @@ const feature: Feature = {
     { id: "file.recover", label: "Recover Unsaved Scripts…", menu: "File", group: "save", enabled: () => isDesktop,
       run: async (a) => {
         const files = await desktop.invoke<string[]>("files:list-all-autosaves");
-        const own = new Set([`${a.session.id}.${NATIVE_EXTENSION}`, ...(a.session.recoveredFrom ? [a.session.recoveredFrom.split("/").pop() ?? ""] : [])]);
-        const other = files.filter((path) => !own.has(path.split("/").pop() ?? ""));
+        const own = new Set([`${a.session.id}.${NATIVE_EXTENSION}`, ...(a.session.recoveredFrom ? [fileName(a.session.recoveredFrom)] : [])]);
+        const other = files.filter((path) => !own.has(fileName(path)));
         if (!other.length) {
           a.toast("No unsaved recovery copies were found.", "info");
           return;
@@ -604,7 +604,7 @@ const feature: Feature = {
     { id: "file.exportFdx", label: "Export Final Draft (.fdx)…", menu: "File", group: "export-primary", run: () => exportAs("fdx") },
     { id: "file.exportFountain", label: "Export Fountain…", menu: "File", group: "export-primary", run: () => exportAs("fountain") },
     { id: "file.exportSex", label: "Export Movie Magic Scheduling (.sex)…", menu: "File", group: "export-primary", run: () => exportSex() },
-    { id: "file.reveal", label: "Show in Finder", menu: "File", group: "reveal", enabled: (a) => !!a.session.path && isDesktop,
+    { id: "file.reveal", label: desktop.platform === "win32" ? "Show in File Explorer" : "Show in Finder", menu: "File", group: "reveal", enabled: (a) => !!a.session.path && isDesktop,
       run: (a) => desktop.invoke(CHANNELS.revealInFinder, a.session.path) },
   ],
   status: [{ id: "file.recovery", order: 5, component: RecoveryStatus }],
