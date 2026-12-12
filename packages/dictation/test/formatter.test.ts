@@ -47,7 +47,7 @@ test("two drafts that don't match the transcript fail in plain words, with the d
   const formatter = new LocalFormatter({ provider: "ollama", endpoint: "http://127.0.0.1:11434", model: "qwen3.5:4b", localServerConfirmed: true }, fake);
   await assert.rejects(formatter.format("Maya waits.", {}), (error: Error) => {
     assert.ok(error instanceof ProviderError);
-    assert.equal(error.message, "The local model's draft didn't match what you said, so Cold Open didn't use it.");
+    assert.equal(error.message, "The local model's draft didn't match your original text. Cold Open kept your words.");
     return true;
   });
   // The retry still tells the model exactly what to repair.

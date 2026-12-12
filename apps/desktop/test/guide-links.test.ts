@@ -9,6 +9,16 @@ const slug = (heading: string) => heading.trim().toLowerCase().replace(/[^\w\s-]
 const headings = (path: string) => readFileSync(path, "utf8").split("\n").filter(line => /^#{1,6} /.test(line)).map(line => line.replace(/^#+ /, "").trim());
 
 test("guide links point at pages, anchors and named sections that exist", () => {
+  // The source archive distributes the guide separately. Check what readers actually receive there.
+  const snapshot = new URL("../../../SOURCE_MANIFEST.json", import.meta.url);
+  if (!existsSync(guide) && existsSync(snapshot)) {
+    const readme = readFileSync(new URL("./README.md", snapshot), "utf8");
+    for (const target of ["guides/cold-open/index.html", "downloads/ColdOpen-user-guide.zip"]) {
+      assert.ok(readme.includes(`](https://mindinmotionsoftware.com/${target})`), `Missing guide link to ${target}`);
+    }
+    return;
+  }
+  assert.ok(existsSync(join(guide, "index.md")), "Missing guide index");
   const problems: string[] = [];
   for (const name of readdirSync(guide).filter(file => file.endsWith(".md"))) {
     const page = join(guide, name);

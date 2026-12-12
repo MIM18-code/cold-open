@@ -319,20 +319,8 @@ export function PhonePanel() {
     </>;
     return <section className="roadmap-dialog phone-panel" aria-label="Phone companion">
     <div className="panel-header"><h2>Phone companion</h2></div>
-    <p className="phone-lede">Read the script on your iPhone, and write, dictate or leave notes. Notes go straight into Notes. Writing and dictation arrive here for you to accept or ignore.</p>
+    <p className="phone-lede">Read your script on iPhone. Notes appear in Notes. Review new writing and dictation here before adding them to your script.</p>
     {error?.section === "top" && <p role="alert">{error.message}</p>}
-    {status && steps && (setupOpen ? <section className="phone-setup" aria-label="Use from anywhere">
-      {setupBody}
-    </section> : <details className="phone-setup phone-setup-fold" aria-label="Use from anywhere">
-      <summary><strong>Use from anywhere</strong> <span>To use the iPhone away from home. Not needed at home.</span></summary>
-      {setupBody}
-    </details>)}
-    {status && <>
-      <label className="field"><span><input type="checkbox" aria-label="Keep this Mac awake while it shares with an iPhone"
-        checked={status.keepAwake} disabled={busy} onChange={e => void run("phone:set-keep-awake", e.target.checked)} /> Keep this Mac awake while it shares with an iPhone</span></label>
-      <p className="phone-note">The screen can still turn off and lock. Closing a MacBook’s lid still puts it to sleep unless it is connected to a display, so leave it open and plugged in.</p>
-      {status.keepAwake && status.awake && <p className="phone-note">Keeping this Mac awake now.</p>}
-    </>}
     {!status?.active ? <>
       <label className="field"><span>Connect through</span>
         <select aria-label="Phone network address" value={address} onChange={e => setAddress(e.target.value)}>
@@ -341,7 +329,7 @@ export function PhonePanel() {
         </select>
       </label>
       <p className="phone-note">{tail ? "Encrypted automatically. Works at home and away, as long as Tailscale is connected on this Mac and the iPhone, on the same account."
-        : "Encrypted automatically. No setup needed. Works only while the iPhone is on the same network as this Mac."}</p>
+        : "Encrypted automatically. Use the same Wi-Fi on both devices. Start pairing, then scan the code in Cold Open on your iPhone."}</p>
       <label className="field"><span><input type="checkbox" aria-label="Remember this iPhone"
         checked={remember} onChange={e => setRemember(e.target.checked)} /> Remember this iPhone</span></label>
       <p className={rememberBlocked ? "phone-hint-warn" : "phone-note"}>
@@ -377,7 +365,7 @@ export function PhonePanel() {
       </button>
       {startingMode === "tailscale" && <p className="phone-note" role="status">Preparing Tailscale certificate… This can take a few seconds.</p>}
       {startingMode === "lan" && <p className="phone-note" role="status">Starting phone pairing…</p>}
-      {status && !status.addresses.length && <p>Connect this Mac to Tailscale or private Wi-Fi first.</p>}
+      {status && !status.addresses.length && <p>Connect this Mac to the same private Wi-Fi as your iPhone. For remote pairing, see Use from anywhere below.</p>}
     </> : <>
       {status.pairing && <figure>
         <QRCodeSVG value={status.pairing} size={220} marginSize={4} title="Private Cold Open phone pairing code" />
@@ -402,6 +390,18 @@ export function PhonePanel() {
       </>}
     </>}
     {error?.section === "pairing" && <p role="alert">{error.message}</p>}
+    {status && steps && (setupOpen ? <section className="phone-setup" aria-label="Use from anywhere">
+      {setupBody}
+    </section> : <details className="phone-setup phone-setup-fold" aria-label="Use from anywhere">
+      <summary><strong>Use from anywhere</strong> <span>To use the iPhone away from home. Not needed at home.</span></summary>
+      {setupBody}
+    </details>)}
+    {status && <>
+      <label className="field"><span><input type="checkbox" aria-label="Keep this Mac awake while it shares with an iPhone"
+        checked={status.keepAwake} disabled={busy} onChange={e => void run("phone:set-keep-awake", e.target.checked)} /> Keep this Mac awake while it shares with an iPhone</span></label>
+      <p className="phone-note">The screen can still turn off and lock. Closing a MacBook’s lid still puts it to sleep unless it is connected to a display, so leave it open and plugged in.</p>
+      {status.keepAwake && status.awake && <p className="phone-note">Keeping this Mac awake now.</p>}
+    </>}
     <h3>Remembered iPhones</h3>
     {status && !rememberedDevices.length && <p className="empty-note">No remembered iPhones for this script.</p>}
     {rememberedDevices.map(device => <article key={device.id}>

@@ -232,7 +232,7 @@ export class LocalFormatter implements Formatter {
 
   format(transcript: string, context: Record<string, unknown>, signal?: AbortSignal): Promise<Proposal> {
     return proposeTake((messages, s) => this.complete(messages, s), transcript, context, signal,
-      () => new ProviderError("The local model's draft didn't match what you said, so Cold Open didn't use it."));
+      () => new ProviderError("The local model's draft didn't match your original text. Cold Open kept your words."));
   }
 }
 

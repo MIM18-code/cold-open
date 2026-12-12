@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mkdir, realpath } from "node:fs/promises";
 import { MAX_BACKLOT_PROJECT_BYTES } from "../src/main/backlot/limits.ts";
-import { BacklotClient, connectProject, runFileFor, stageDraft, validateConnection, validateOptions } from "../src/main/backlot/client.ts";
+import { BacklotClient, connectProject, runFileFor, singleProjectFolder, stageDraft, validateConnection, validateOptions } from "../src/main/backlot/client.ts";
 test('Backlot connection and option validation refuse remote endpoints, duplicate matches and bad revisions', () => { assert.throws(() => validateConnection({ url: 'https://example.com', token: 'a'.repeat(32), pid: 22, project: '/x' }, '/x')); assert.match(runFileFor('/home/josh/Film/project.json', '/home/josh'), /Film-[a-f0-9]{64}\.json$/); assert.throws(() => validateOptions({ castMode: 'add', revisionLabel: 'Blue', omitSceneIds: [], sceneDecisions: [{ incomingNumber: '1', action: 'match', sceneId: 'x' }, { incomingNumber: '2', action: 'match', sceneId: 'x' }] }), /only once/); });
 test('Backlot preview and apply send the exact same captured source and options with a server plan token', async () => { const calls: any[] = []; const fetcher = (async (url: any, init: any) => { calls.push([url, init]); return new Response(JSON.stringify({ revision: 7, planToken: 'token', plan: { unresolved: [] } }), { status: 201 }); }) as typeof fetch; const c = new BacklotClient({ url: 'http://127.0.0.1:4777', token: 'secret' }, fetcher); const options = validateOptions({ castMode: 'add', revisionLabel: 'Blue', omitSceneIds: [], sceneDecisions: [] }); await c.plan('/chosen/captured.fdx', options); await c.plan('/chosen/captured.fdx', options, 'token'); const preview = JSON.parse(calls[0][1].body), apply = JSON.parse(calls[1][1].body); assert.equal(preview.plan, true); assert.equal(apply.plan, false); assert.equal(apply.planToken, 'token'); assert.equal(preview.fdxPath, apply.fdxPath); assert.equal(apply.mode, 'merge'); assert.equal(calls[0][1].headers.authorization, 'Bearer secret'); assert.equal(calls[0][1].redirect, 'error'); });
 test('immutable handoff files are reused and tampering or links are refused', async () => { const dir = await mkdtemp(join(tmpdir(), 'inklot-handoff-')); try {
@@ -212,7 +212,10 @@ test("a plan from a newer Backlot carries its own review of the changed scenes",
   // Recorded from Backlot's plan step for the shared fixture: a change to scene 16, whose split part 16A sits on an issued day.
   const recorded = [{ sceneId: 'cold-open-16', number: '16', heading: 'EXT. LIGHTHOUSE - NIGHT', kinds: ['heading'], scheduled: true, issuedCallSheet: true,
     backlotSceneIds: ['5ce00000-0000-4000-8000-000000000016', '5ce00000-0000-4000-8000-00000000016a'], issuedBacklotSceneIds: ['5ce00000-0000-4000-8000-000000000016'], issuedNumbers: ['16'] }];
-  assert.deepEqual(productionReviewOf(recorded), [{ sceneId: 'cold-open-16', number: '16', heading: 'EXT. LIGHTHOUSE - NIGHT', kinds: ['heading'], scheduled: true, issuedCallSheet: true, issuedNumbers: ['16'] }]);
+  assert.deepEqual(productionReviewOf(recorded), [{ sceneId: 'cold-open-16', number: '16', heading: 'EXT. LIGHTHOUSE - NIGHT', kinds: ['heading'], scheduled: true, issuedCallSheet: true, issuedNumbers: ['16'], backlotSceneIds: recorded[0]!.backlotSceneIds }]);
+  const open = { dayNumber: 2, label: "Day 2", firstStripId: "strip2", status: "none" };
+  assert.deepEqual(productionReviewOf([{ ...recorded[0], days: [open] }])?.[0]?.days, [open]);
+  assert.equal(productionReviewOf([{ ...recorded[0], days: [{ ...open, firstStripId: 3 }] }]), undefined);
   assert.deepEqual(productionReviewOf([]), []);
   assert.equal(productionReviewOf([{ ...recorded[0], scheduled: 'yes' }]), undefined);
   assert.equal(productionReviewOf(undefined), undefined);
@@ -325,4 +328,21 @@ test("closed Backlot and invalid JSON files produce plain actionable errors", as
     process.env.HOME = home;
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("the project picker only suggests a single verified local run record", async (t) => {
+    const home = await realpath(await mkdtemp(join(tmpdir(), "backlot-picker-")));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const folder = join(home, "Harbor Lights"), project = join(folder, "project.json");
+    await mkdir(join(home, ".backlot", "run"), { recursive: true });
+    assert.equal(await singleProjectFolder(home), undefined);
+    const path = runFileFor(project, home);
+    const record = { project, url: "http://127.0.0.1:4777", pid: process.pid, token: "a".repeat(32) };
+    await writeFile(path, JSON.stringify({ ...record, project: "/elsewhere/project.json" }));
+    assert.equal(await singleProjectFolder(home), undefined);
+    await writeFile(path, JSON.stringify(record));
+    assert.equal(await singleProjectFolder(home), folder);
+    const other = join(home, "Second", "project.json");
+    await writeFile(runFileFor(other, home), JSON.stringify({ ...record, project: other }));
+    assert.equal(await singleProjectFolder(home), undefined);
 });

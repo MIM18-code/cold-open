@@ -16,6 +16,7 @@ import {
   NON_PRINTING, type ElementType, type FdxParagraphExtras, type Paragraph, type Run, type Script, type TitleField,
   type XmlNode, normalizeRuns, plainText,
 } from "./model.ts";
+import { formatEighths, pageOf, sceneEighths, type Pagination } from "./pagination.ts";
 import { asParagraph } from "./shapes.ts";
 import { XmlError, attr, cloneNode, disallowedCharacters, parseXml, serializeXml, textOf } from "./xml.ts";
 import { templatePageBreaks } from "./template-rules.ts";
@@ -321,6 +322,14 @@ function sceneProperties(paragraph: Paragraph): XmlNode | undefined {
   return paragraph.fdx?.before?.find((node) => node.name === "SceneProperties");
 }
 
+/** Only called on the export copy. Keep the original summary and other Final Draft metadata. */
+function ensureSceneProperties(fdx: FdxParagraphExtras): XmlNode {
+  const before = (fdx.before ??= []);
+  let node = before.find((n) => n.name === "SceneProperties");
+  if (!node) before.unshift((node = { name: "SceneProperties", attrs: [["Title", ""]], children: [] }));
+  return node;
+}
+
 function summaryOf(paragraph: Paragraph): XmlNode | undefined {
   const properties = sceneProperties(paragraph);
   return properties ? elementsOf(properties, "Summary")[0] : undefined;
@@ -366,9 +375,7 @@ function withSummary(heading: Paragraph, synopsis: string | undefined): Paragrap
   const existing = summaryOf(heading);
   if ((existing ? summaryText(existing) : undefined) === synopsis) return heading;
   const fdx = structuredClone(heading.fdx ?? {});
-  const before = (fdx.before ??= []);
-  let node = before.find((n) => n.name === "SceneProperties");
-  if (!node) before.unshift((node = { name: "SceneProperties", attrs: [["Title", ""]], children: [] }));
+  const node = ensureSceneProperties(fdx);
   const kept = node.children.filter((child) => typeof child === "string" || child.name !== "Summary");
   node.children = synopsis !== undefined ? [summaryNode(synopsis, existing), ...kept] : kept;
   return { ...heading, fdx };
@@ -692,9 +699,30 @@ function contentNodes(paragraphs: readonly Paragraph[], context: WriteContext): 
   return content;
 }
 
+/** Only the reviewed production handoff replaces imported measurements. Backlot expects the physical
+ * page index (one-based) and length in eighths from the same layout, including any locked pages. */
+export function writeBacklotFdx(script: Script, pagination: Pagination): string {
+  const copy = structuredClone(script);
+  const lengths = sceneEighths(script, pagination);
+  for (const p of copy.paragraphs) {
+    if (p.type !== "sceneHeading") continue;
+    const properties = ensureSceneProperties(p.fdx ??= {});
+    properties.attrs = properties.attrs.filter(([k]) => k !== "Length" && k !== "Page" && k !== "ColdOpenMeasured");
+    const length = lengths.get(p.sceneId ?? p.id);
+    const page = pageOf(pagination, p.id);
+    if (page >= 0) properties.attrs.push(["Page", String(page + 1)]);
+    // Equal measurements on one page are real, not placeholders stamped by a converter.
+    if (length !== undefined) properties.attrs.push(["Length", formatEighths(length)], ["ColdOpenMeasured", "1"]);
+  }
+  return writeFdxCopy(copy, {});
+}
+
 export function writeFdx(script: Script, options: FdxWriteOptions = {}): string {
   // Work on a copy: saving must never attach an orphan to its former absolute offset.
-  script = structuredClone(script);
+  return writeFdxCopy(structuredClone(script), options);
+}
+
+function writeFdxCopy(script: Script, options: FdxWriteOptions): string {
   const finishNotes = (nodes: readonly XmlNode[]): void => {
     for (const node of nodes) {
       if (node.name === "ScriptNote" && attr(node, "InklotUnresolvedNote") === "Yes") {

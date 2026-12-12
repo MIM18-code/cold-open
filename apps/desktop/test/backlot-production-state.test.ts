@@ -50,7 +50,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as client from "../src/main/backlot/client.ts";
-import { backlotService } from "./backlot-service-harness.ts";
+import { backlotService, projectGrant, testScript } from "./backlot-service-harness.ts";
 
 const fixture = new URL("./fixtures/backlot-production-state-v1/", import.meta.url);
 const fixtureProject = async () => JSON.parse(await readFile(new URL("project.json", fixture), "utf8"));
@@ -101,10 +101,14 @@ async function chosenProject(t: any, health: (project: string) => unknown, route
     await mkdir(join(dir, ".backlot", "run"), { recursive: true });
     await writeFile(client.runFileFor(project, dir), JSON.stringify({ project, url, token, pid: 4242 }));
   };
-  const handlers = await backlotService({ client: { ...client }, settings: { "grants.backlotProject": project },
+  const handlers = await backlotService({ client: { ...client }, settings: projectGrant(project, (await fixtureExpected()).projectId),
     dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [project] }) } });
   // Through JSON, as IPC carries it (the handler's objects come from another realm).
-  const read = async () => JSON.parse(JSON.stringify(await handlers.get("backlot:production-state")!({ sender: { id: 1 } })));
+  const read = async () => {
+    const { projectTitle, linkedProjectId, ...state } = JSON.parse(JSON.stringify(await handlers.get("backlot:production-state")!({ sender: { id: 1 } }, testScript)));
+    assert.equal(linkedProjectId, (await fixtureExpected()).projectId);
+    return state;
+  };
   return { dir, project, seen, bearers, writeRun, read, handlers };
 }
 const contract = (projectId: string, serves: Record<string, number> = { productionState: 1, projectPath: 1 }) =>
@@ -175,7 +179,7 @@ test("a handoff connection's panel reads a closed Backlot's file as a chosen pro
     "/production-state": expected, "/project?path=%2Fmeta%2Ftitle": "Harbor Lights" });
   await f.writeRun();
   const event = { sender: Object.assign(new (await import("node:events")).EventEmitter(), { id: 1, isDestroyed: () => false }) };
-  await f.handlers.get("backlot:choose")!(event);
+  await f.handlers.get("backlot:choose")!(event, testScript);
   assert.equal((await f.read()).source, "service");
   // Backlot quit: no run record, so the panel reads a format-14 file and labels it as the project file.
   await rm(client.runFileFor(f.project, f.dir));
@@ -193,7 +197,7 @@ test("a handoff connection's panel reads a closed Backlot's file as a chosen pro
 
 test("with no Backlot project chosen the panel is told where to choose one", async () => {
   const handlers = await backlotService({ client: { ...client } });
-  assert.deepEqual(JSON.parse(JSON.stringify(await handlers.get("backlot:production-state")!({ sender: { id: 1 } }))),
+  assert.deepEqual(JSON.parse(JSON.stringify(await handlers.get("backlot:production-state")!({ sender: { id: 1 } }, testScript))),
     { source: "none", reason: "not-chosen", message: "Choose a Backlot project to check schedule impacts." });
 });
 
@@ -204,7 +208,7 @@ test("the schedule counts only when the service, the handoff and the reply name 
     "/production-state": expected, "/project?path=%2Fmeta%2Ftitle": "Harbor Lights" });
   await f.writeRun();
   const event = { sender: Object.assign(new (await import("node:events")).EventEmitter(), { id: 1, isDestroyed: () => false }) };
-  await f.handlers.get("backlot:choose")!(event);
+  await f.handlers.get("backlot:choose")!(event, testScript);
   assert.equal((await f.read()).source, "service");
   // Backlot now has project B open, while its schedule reply still names the handed-off A.
   health = { revision: 418, contract: contract("project-b") };

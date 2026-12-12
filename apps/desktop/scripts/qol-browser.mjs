@@ -1,8 +1,8 @@
 // Production renderer smoke test. Native services and the local model are deterministic fixtures.
 // Run after building: PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/chromium node scripts/qol-browser.mjs
 import assert from "node:assert/strict";
-import { readFile, mkdir } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, expect } from "@playwright/test";
 const root = fileURLToPath(new URL("../dist/renderer/", import.meta.url));
@@ -14,7 +14,7 @@ try {
   browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE } : {}), args: ["--no-sandbox"] });
   const context = await browser.newContext({ viewport: { width: 1440, height: 950 }, colorScheme: "light" });
   const bridgeFixture = () => {
-    // about:blank is not a secure origin; supply the UUID facility Electron's file context provides.
+    // Some browser fixtures need the UUID facility Electron provides.
     if (!crypto.randomUUID) crypto.randomUUID = () => {
       const b = crypto.getRandomValues(new Uint8Array(16)); b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
       const s = Array.from(b, (n) => n.toString(16).padStart(2, "0")).join("");
@@ -64,6 +64,8 @@ try {
         if (channel === "files:list-autosaves" || channel === "files:recent") return [];
         if (channel === "files:autosave-dir") return "/tmp/screenplay-fixture";
         if (channel === "ai:status") return { providers: [], active: { provider: "ollama", model: "fixture", contextChars: 36000 }, chatgpt: {}, encryption: true };
+        if (channel === "dictation:formatter") return { where: "local", model: "fixture" };
+        if (channel === "dictation:check") return { server: { ok: true, models: ["fixture"] } };
         if (channel === "dictation:format") {
           window.__requests.push(args[0]);
           if (window.__delayFormat) await new Promise((r) => setTimeout(r, window.__delayFormat));
@@ -77,19 +79,17 @@ try {
   };
   const page = await context.newPage();
   page.setDefaultTimeout(7000);
-  await page.evaluate(bridgeFixture);
+  await page.addInitScript(bridgeFixture);
   page.on("pageerror", (e) => { errors.push(e.message); console.error("RENDERER", e.message); });
   page.on("console", (m) => { if (m.type() === "error") console.error("CONSOLE", m.text()); });
-  // Render the already-built app entirely in memory; no browser network navigation is required.
-  const html = await readFile(join(root, "index.html"), "utf8");
-  const script = /<script[^>]+src="([^"]+)"/.exec(html)?.[1];
-  const css = /<link[^>]+href="([^"]+)"/.exec(html)?.[1];
-  assert.ok(script && css, "production assets exist");
-  await page.setContent('<!doctype html><html><head><title>Screenplay smoke test</title></head><body><div id="root"></div></body></html>');
-  await page.addStyleTag({ content: await readFile(resolve(root, css), "utf8") });
-  // Substitute the virtual asset origin in this in-memory renderer smoke test.
-  const javascript = (await readFile(resolve(root, script), "utf8")).replaceAll("import.meta.url", JSON.stringify("https://screenplay.test/assets/index.js"));
-  await page.addScriptTag({ content: javascript, type: "module" });
+  // Load the built index, styles and lazy chunks at one virtual origin. Nothing leaves the machine.
+  await page.route("**/*", async route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== "https://screenplay.test") return route.abort();
+    const file = url.pathname === "/" ? "index.html" : url.pathname;
+    await route.fulfill({ path: join(root, file) });
+  });
+  await page.goto("https://screenplay.test/");
   await page.waitForSelector(".editor-pm", { timeout: 8000 }).catch(async (e) => { console.error(await page.locator("body").innerText()); throw e; });
   const load = () => page.evaluate(() => {
     const a = window.__app;

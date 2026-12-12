@@ -205,7 +205,9 @@ test("Disconnect on a remembered iPhone removes it from the Mac's list, which sa
     test.skip(!lan, "This test requires a private LAN interface.");
     // Home Wi-Fi is the default even when Tailscale is offered: a Tailscale pairing needs Tailscale on the iPhone.
     await expect(page.getByLabel("Phone network address")).toHaveValue(lan.address);
-    await expect(page.getByLabel("Phone network address").locator(`option[value="${lan.address}"]`)).toHaveText(new RegExp(`^Home network · ${lan.address.replace(/\./g, "\\.")}`));
+    const multiple = addresses.filter((a: { tailscale?: boolean }) => !a.tailscale).length > 1;
+    await expect(page.getByLabel("Phone network address").locator(`option[value="${lan.address}"]`))
+      .toHaveText(multiple ? `Home network · ${lan.address} (${lan.name})` : "Home network");
     await page.getByLabel("Remember this iPhone", { exact: true }).check();
     await page.getByRole("button", { name: "Start phone pairing…" }).click();
     await expect(page.locator("figure svg")).toHaveCount(1);
@@ -311,6 +313,9 @@ test("Use from anywhere stays folded in the Phone panel when Tailscale is not in
     const fold = page.locator("details.phone-setup-fold");
     await expect(fold).toBeVisible();
     await expect(fold).not.toHaveAttribute("open", "");
+    const pair = page.getByRole("button", { name: "Start phone pairing…" });
+    await expect(pair).toBeInViewport();
+    expect((await pair.boundingBox())!.y).toBeLessThan((await fold.boundingBox())!.y);
     await expect(fold.locator("summary")).toContainText("Use from anywhere");
     await expect(fold.locator("summary")).toContainText("Not needed at home.");
     await expect(fold.getByText("Install Tailscale on this Mac")).toBeHidden();

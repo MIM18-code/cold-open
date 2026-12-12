@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { BACKLOT_BASELINE, ScreenplayDoc, applyTag, omitScene, productionSnapshot, backlotChanges, backlotBaseline, isProductionSnapshot, isPhoneProduction, productionChanges, type Script, type BacklotBaseline } from "../src/index.ts";
+import { BACKLOT_BASELINE, ScreenplayDoc, applyTag, omitScene, productionSnapshot, backlotChanges, changedSceneLines, backlotBaseline, isProductionSnapshot, isPhoneProduction, productionChanges, type Script, type BacklotBaseline } from "../src/index.ts";
 
 const script = (): Script => ({ titlePage: [], paragraphs: [
   { id: "h1", sceneId: "s1", type: "sceneHeading", runs: [{ text: "INT. ROOM - DAY" }] },
@@ -22,6 +22,58 @@ test("unchanged scenes and inserted or removed neighbours do not count as moved"
   assert.equal(changes.scenes[0]!.after, null);
   assert.equal(changes.baselineSentAt, b.sentAt);
   assert.equal(backlotChanges(null, productionSnapshot(script())).scenes.length, 2);
+});
+
+test("same-length prop and dialogue rewrites and printed renumbers reach the schedule check", () => {
+  const before = script();
+  before.paragraphs[0]!.sceneNumber = "3";
+  before.paragraphs[1]!.runs = [{ text: "A flashlight." }];
+  const b = baseline(before);
+  for (const [index, text] of [[1, "A brass bell."], [3, "Later."]] as const) {
+    const after = structuredClone(before);
+    after.paragraphs[index]!.runs = [{ text }];
+    const changes = backlotChanges(b, productionSnapshot(after)).scenes;
+    assert.equal(changes.length, 1);
+    assert.equal(changes[0]!.sceneId, "s1");
+    assert.equal(changes[0]!.textChanged, true);
+    assert.equal(changes[0]!.eighthsDelta, 0);
+    assert.ok(!JSON.stringify(b).includes("A flashlight."), "the baseline does not store the body text");
+    assert.doesNotMatch(JSON.stringify(changes), /bodyHash|lineHashes/, "line fingerprints stay in Cold Open");
+    assert.equal(changedSceneLines(after, b, productionSnapshot(after)).get("s1"), text);
+  }
+  before.paragraphs[0]!.sceneNumber = "3A";
+  const renumbered = backlotChanges(b, productionSnapshot(before)).scenes[0]!;
+  assert.equal(renumbered.numberChanged, true);
+  assert.equal(renumbered.textChanged, undefined);
+});
+
+test("body comparison ignores notes and run splitting, and old baselines remain readable", () => {
+  const b = baseline(), s = script();
+  s.paragraphs[1]!.runs = [{ text: "A red ", bold: true }, { text: "for prep", note: true }, { text: "car." }];
+  s.paragraphs.splice(2, 0, { id: "note", type: "note", runs: [{ text: "A private note" }] });
+  assert.deepEqual(backlotChanges(b, productionSnapshot(s)).scenes, []);
+  delete b.scenes[0]!.bodyHash;
+  assert.equal(backlotBaseline(b), b);
+  assert.deepEqual(backlotChanges(b, productionSnapshot(s)).scenes, []);
+  b.scenes[0]!.bodyHash = "not a fingerprint";
+  assert.equal(backlotBaseline(b), null);
+});
+
+test("a changed-line excerpt excludes private notes and does not mislabel the line after a deletion", () => {
+  const b = baseline(), s = script();
+  s.paragraphs[3]!.runs = [{ text: "My " }, { text: "private edit", note: true }, { text: "line." }];
+  s.paragraphs.splice(1, 0, { id: "note", type: "note", runs: [{ text: "A private note" }] });
+  assert.deepEqual([...changedSceneLines(s, b, productionSnapshot(s))], [["s1", "My line."]]);
+  const cut = script();
+  cut.paragraphs.splice(1, 1);
+  assert.deepEqual([...changedSceneLines(cut, b, productionSnapshot(cut))], [["s1", "Text removed"]]);
+  cut.paragraphs[2]!.runs = [{ text: "Goodbye." }];
+  assert.deepEqual([...changedSceneLines(cut, b, productionSnapshot(cut))], [["s1", "Goodbye."]]);
+  const added = script();
+  added.paragraphs.splice(1, 0, { id: "a0", type: "action", runs: [{ text: "A".repeat(240) }] });
+  assert.equal(changedSceneLines(added, b, productionSnapshot(added)).get("s1"), "A".repeat(179) + "…");
+  b.scenes[0]!.lineHashes = new Array(2 ** 32 - 1);
+  assert.equal(backlotBaseline(b), null);
 });
 
 test("stable scene identities detect reordering, heading, cast and eighths changes", () => {

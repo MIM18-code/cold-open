@@ -60,3 +60,27 @@ test("scene navigator is one tab stop and supports arrow navigation and one-step
       ["INT. FIRST - DAY", "INT. SECOND - NIGHT", "EXT. THIRD - DAY"]);
   } finally { await close(run.electronApp, run.page); }
 });
+
+test("command search finds writing and production tasks without knowing menu names", async () => {
+  const run = await launch();
+  try {
+    await run.page.evaluate(() => (window as any).__app.setPalette(true));
+    const input = run.page.getByRole("combobox", { name: "Command" });
+    const choices = run.page.locator(".palette [role=option]");
+    for (const [query, result] of [
+      ["send to Backlot", "Backlot"],
+      ["schedule", "Backlot"],
+      ["PDF save", "Export PDF"],
+      ["import Fountain", "Open…"],
+      ["make actor sides", "Actor Sides"],
+      ["editable sides", "Export Sides"],
+      ["pair iPhone", "Phone Companion"],
+    ] as const) {
+      await input.fill(query);
+      await expect(choices.first()).toContainText(result);
+    }
+    await input.fill("make actor sides");
+    await input.press("Enter");
+    await expect(run.page.getByLabel("Delivery type")).toHaveValue("sides");
+  } finally { await close(run.electronApp, run.page); }
+});

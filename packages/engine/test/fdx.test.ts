@@ -4,7 +4,7 @@ import { test } from "node:test";
 
 import {
   LOCK_OFFSET_ATTR, LOCK_PARAGRAPH_ATTR, ScreenplayDoc, addDeletionMark, deletionMarks, fdxOffset, fdxPositionAt, fdxPositionLookup, fdxTitlePageNode, importedDeletionMarks, modelOffset,
-  parseFdx, parseFountain, plainText, scenesOf,
+  paginate, parseFdx, parseFountain, plainText, scenesOf, writeBacklotFdx,
   serializeXml, writeFdx, type Paragraph, type XmlNode,
 } from "../src/index.ts";
 import { canonical, canonicalFdx, firstDifference } from "./canonical.ts";
@@ -409,4 +409,30 @@ test("CDATA and comments keep character references literal, and only the spans t
   const mixed = read("<a>&#1;<![CDATA[&#1;]]>&#x2;<![CDATA[x]]>&#3;</a>");
   assert.deepEqual(mixed.warnings, ["Removed 3 control characters that XML does not allow."]);
   assert.match(mixed.text, /&#1;/);
+});
+
+test("only a Backlot copy replaces stale scene lengths and pages with the locked layout", () => {
+  const script = parseFdx(`<FinalDraft><Content>
+    <Paragraph Type="Scene Heading" id="h1"><SceneProperties Title="Keep" Page="64" Length="8">
+      <Summary><Paragraph Type="Action"><Text>My note</Text></Paragraph></Summary>
+    </SceneProperties><Text>INT. ROOM - DAY</Text></Paragraph>
+    <Paragraph Type="Action" id="a1"><Text>A red car.</Text></Paragraph>
+    <Paragraph Type="Scene Heading" id="h2"><Text>EXT. ROAD - NIGHT</Text></Paragraph>
+  </Content></FinalDraft>`);
+  const original = writeFdx(script);
+  const pagination = paginate(script, { locks: [
+    { paragraphId: "h1", number: "1", offset: 0 },
+    { paragraphId: "h2", number: "1A", offset: 0 },
+  ] });
+  const snapshot = parseFdx(writeBacklotFdx(script, pagination));
+  const properties = snapshot.paragraphs.filter(p => p.type === "sceneHeading")
+    .map(p => Object.fromEntries(p.fdx!.before!.find(n => n.name === "SceneProperties")!.attrs));
+  assert.deepEqual(properties, [
+    { Title: "Keep", Page: "1", Length: "1/8", ColdOpenMeasured: "1" },
+    { Title: "", Page: "2", Length: "1/8", ColdOpenMeasured: "1" },
+  ]);
+  assert.equal(snapshot.paragraphs[1]!.runs[0]!.text, "My note");
+  assert.equal(writeFdx(script), original);
+  assert.match(original, /Page="64" Length="8"/);
+  assert.doesNotMatch(original, /ColdOpenMeasured/);
 });

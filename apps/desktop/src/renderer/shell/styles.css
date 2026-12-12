@@ -436,6 +436,8 @@ table.data th { color: var(--ink-3); font-weight: 500; position: sticky; top: 0;
 .planning-nav { position:relative; }.planning-menu { position:absolute; z-index:50; top:calc(100% + 8px); left:0; min-width:230px; background:var(--bg-raised); border:1px solid var(--line); border-radius:9px; padding:5px; box-shadow:0 10px 32px rgb(0 0 0 / .16); }
 .planning-menu button { display:flex; flex-direction:column; align-items:flex-start; gap:3px; padding:10px 12px; width:100%; border:0; background:none; border-radius:5px; text-align:left; }.planning-menu button:hover,.planning-menu button[aria-checked=true] { background:var(--bg-sunken); }.planning-menu small { color:var(--ink-2); font-size:11px; }
 .save-state { font-size:10px; color:var(--ink-3); border:0; background:transparent; padding:3px; white-space:nowrap; }.save-state:hover { color:var(--ink); }
+.save-state[data-pending="true"] { color:var(--ink); background:var(--accent-soft); border-radius:var(--radius-s); font-weight:600; font-size:var(--text-xs); }
+.save-state[data-pending="true"]:hover { text-decoration:underline; }
 .header-tool { font-size:11px; }.sidepanel { position:relative; }.panel-resize { position:absolute; top:0; bottom:0; width:6px; z-index:8; cursor:col-resize; touch-action:none; }.panel-resize-left { right:-3px; }.panel-resize-right { left:-3px; }.panel-resize:hover,.panel-resize:focus-visible { background:var(--accent-soft); }
 .editor-welcome {
   display: flex; align-items: center; justify-content: space-between; gap: 16px;
@@ -465,6 +467,7 @@ table.data th { color: var(--ink-3); font-weight: 500; position: sticky; top: 0;
 .file-choice > span { color: var(--ink-2); font-size: 12px; overflow-wrap: anywhere; }
 .recovery-health { border: 0; padding: 1px 5px; background: transparent; color: var(--ink-2); font-size: 11.5px; white-space: nowrap; }
 .recovery-health-error { border: 1px solid var(--error); color: var(--error); border-radius: 4px; font-weight: 650; cursor: pointer; }
+.recovery-save:hover { text-decoration: underline; }
 .recovery-health-error:hover { background: color-mix(in srgb, var(--error) 10%, transparent); }
 .editor-zoom-control { display: inline-flex; gap: 5px; align-items: center; color: var(--ink-2); font-size: 11.5px; }
 .editor-zoom-control select { color: var(--ink); border: 1px solid var(--line); border-radius: 4px; background: var(--bg-raised); font-size: 11.5px; padding: 1px 2px; }

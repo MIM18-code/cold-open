@@ -18,6 +18,7 @@ import { createServer as createHttpServer } from 'node:http';
 import { createServer as createHttpsServer, get as httpsGet } from 'node:https';
 import { connect, createServer } from 'node:net';
 import { _electron as electron } from 'playwright';
+import { expect } from '@playwright/test';
 import { PDFDocument } from 'pdf-lib';
 import { fuseProblems, readFuses } from './fuses.mjs';
 
@@ -327,7 +328,10 @@ async function main() {
     await p.keyboard.insertText('INT. LANTERN ROOM - NIGHT');
     await p.keyboard.press('Enter'); await p.keyboard.insertText('A lantern flickers beside the door.');
     await saveDialog(null); await command(p, 'File ›Save As');
-    await p.getByText('Unsaved', { exact: true }).waitFor();
+    await expect.poll(() => app.evaluate(() => globalThis.__testSaveDialogCalls)).toBe(1);
+    await p.getByTitle('Unsaved changes', { exact: true }).waitFor();
+    await p.getByRole('button', { name: 'Save script…', exact: true }).waitFor();
+    assert.equal(await p.evaluate(() => window.__app.session.dirty), true, 'Cancel cleared the pending changes');
     check((await p.locator('.editor-pm').innerText()).includes('A lantern flickers'), 'Cancel lost the unsaved draft');
     const native = output('Lantern.screenplay');
     await exportFile(p, 'File ›Save As', native);

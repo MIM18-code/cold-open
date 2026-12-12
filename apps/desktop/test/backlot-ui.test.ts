@@ -26,10 +26,10 @@ before(async () => {
     react: reactMock,
     "react/jsx-runtime": jsxMock,
     "app.ts": "export const app = globalThis.fixture.app;",
-    "hooks.ts": "export const useSession = () => globalThis.fixture.session; export const useSessionState = () => globalThis.fixture.state; export const useScript = () => globalThis.fixture.script;",
+    "hooks.ts": "export const useApp = () => false; export const useSession = () => globalThis.fixture.session; export const useSessionState = () => globalThis.fixture.state; export const useScript = () => globalThis.fixture.script;",
     "platform.ts": "export const desktop = { invoke: (...args) => globalThis.fixture.invoke(...args) };",
     "errors.ts": "export const errorMessage = (e) => typeof e?.message === 'string' ? e.message : String(e);",
-    "live.ts": "export const useCurrentPagination = () => undefined; export const currentPagination = () => undefined;",
+    "live.ts": "export const useCurrentPagination = () => undefined; export const currentPagination = (_app, script) => globalThis.fixture.paginate(script);",
     "structure-data.ts": "export const revealScene = () => {};",
     "baseline.ts": "export const sessionBaseline = () => globalThis.fixture.baseline; export const subscribeBaseline = () => () => {}; export const acceptProductionBaseline = (...args) => globalThis.fixture.acceptProductionBaseline(...args);",
     "settle.ts": "export const resolveSceneNumbersForDelivery = (...args) => globalThis.fixture.resolveSceneNumbersForDelivery?.(...args) ?? false;",
@@ -90,15 +90,18 @@ test("ProductionPanel explains Backlot when unlinked and offers Choose Backlot p
   const invoked: string[] = [];
   let reply: unknown = { source: "none", reason: "not-chosen", message: "Choose a Backlot project to check schedule impacts." };
   const fixture = {
-    session: {}, state: { readOnly: false }, app: { openModal() {} },
+    session: { id: "script", path: null, fileHash: null }, state: { readOnly: false }, app: { openModal() {} },
     script: { titlePage: [], paragraphs: [{ id: "h1", sceneId: "s1", type: "sceneHeading", runs: [{ text: "EXT. PIER - NIGHT" }] }] },
     baseline: null,
     collab: { subscribe: () => () => {}, state: { mode: "idle", backlotProduction: [] } },
-    invoke: async (channel: string) => {
+    invoke: async (channel: string, script: { sessionId: string }, mode: string) => {
       invoked.push(channel);
-      if (channel === "ai:pick-backlot") {
-        reply = { source: "service", state: { projectId: "p1", scenes: [] }, revision: 1 };
-        return { ok: true, path: "/film/project.json", title: "Harbor Lights", scenes: 1 };
+      assert.equal(script.sessionId, "script");
+      if (channel === "backlot:unlink") reply = { source: "none", reason: "not-chosen" };
+      if (channel === "backlot:choose") {
+        assert.equal(mode, "panel");
+        reply = { source: "service", state: { projectId: "p1", scenes: [] }, revision: 1, linkedProjectId: "p1", projectTitle: "Harbor Lights" };
+        return { projectId: "p1", project: "/film/project.json", title: "Harbor Lights" };
       }
       return reply;
     },
@@ -120,9 +123,26 @@ test("ProductionPanel explains Backlot when unlinked and offers Choose Backlot p
   assert.doesNotMatch(rendered, /Settings > AI/);
   const chooseBtn = all(view).find((el) => el.type === "button" && text(el.props.children) === "Choose Backlot project…");
   assert.ok(chooseBtn, "expected direct Choose Backlot project button");
-  await chooseBtn!.props.onClick();
-  await new Promise((r) => setImmediate(r));
-  assert.deepEqual(invoked, ["backlot:production-state", "ai:pick-backlot", "backlot:production-state"]);
+  async function click(button: Element) {
+    button.props.onClick();
+    render();
+    for (const fx of h.effects.splice(0)) fx();
+    await new Promise((r) => setImmediate(r));
+    render();
+    for (const fx of h.effects.splice(0)) fx();
+    await new Promise((r) => setImmediate(r));
+    return render();
+  }
+  const linked = await click(chooseBtn);
+  assert.deepEqual(invoked, ["backlot:production-state", "backlot:choose", "backlot:production-state"]);
+  assert.match(text(linked), /Linked to Harbor Lights/);
+  assert.match(text(linked), /Change project…/);
+  const unlink = all(linked).find(el => el.type === "button" && text(el) === "Unlink");
+  assert.ok(unlink);
+  const unlinked = await click(unlink);
+  assert.doesNotMatch(text(unlinked), /Harbor Lights/);
+  assert.match(text(unlinked), /Choose Backlot project…/);
+  assert.ok(!invoked.some(channel => channel.startsWith("ai:")));
 });
 
 test("Bridge modal pre-populates connection, preserves revisionLabel/castMode, checks duplicates, clears plan on baseline failure, and avoids legacy jargon", async () => {
@@ -142,6 +162,7 @@ test("Bridge modal pre-populates connection, preserves revisionLabel/castMode, c
   const fixture = {
     session,
     app: { session, flushPending() {} },
+    paginate: engine.paginate,
     baseline: null,
     acceptProductionBaseline: async () => { if (baselineThrows) throw new Error("disk full"); },
     invoke: async (channel: string) => {

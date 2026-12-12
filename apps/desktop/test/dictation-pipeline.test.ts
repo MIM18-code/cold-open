@@ -525,13 +525,13 @@ test("text-format cancellation propagates to the formatter and rejects the respo
 
 test("source checks reach the writer in plain words, keeping the line number", () => {
   assert.equal(plainDiagnostic("Element 2: source_quote must be an exact substring of current_transcript."),
-    "Line 2 isn't in what you said. Check it against the transcript.");
+    "Line 2 isn't in your original text. Check the wording.");
   assert.equal(plainDiagnostic("Omission 1: source_quote is not in current_transcript."),
-    "Removed-words note 1 quotes words that aren't in what you said.");
+    "Removed-words note 1 quotes words that aren't in your original text.");
   assert.equal(plainDiagnostic("Character cue has no dialogue."), "Character cue has no dialogue.");
   // A model can echo the repair prompt into its own warnings.
   assert.equal(plainDiagnostic("Fixed: Element 1: source_quote must be an exact substring of current_transcript."),
-    "Fixed: Line 1 isn't in what you said. Check it against the transcript.");
+    "Fixed: Line 1 isn't in your original text. Check the wording.");
 });
 
 test("prepareMessage reports the active cloud provider instead of claiming a local model loaded", () => {

@@ -13,7 +13,7 @@ import { createInterface } from "node:readline";
 import test from "node:test";
 import * as client from "../src/main/backlot/client.ts";
 import { PRODUCTION_SOURCE_LABELS } from "../src/renderer/features/backlot/plan-text.ts";
-import { backlotService } from "./backlot-service-harness.ts";
+import { backlotService, projectGrant, testScript } from "./backlot-service-harness.ts";
 
 const checkout = process.env.BACKLOT_CHECKOUT;
 const cli = checkout ? join(checkout, "packages", "service", "dist", "cli.js") : "";
@@ -49,9 +49,9 @@ test("Cold Open's panel reads a real Backlot service on this Mac, and not the pr
   syncBuiltinESMExports();
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
 
-  const handlers = await backlotService({ client: { ...client }, settings: { "grants.backlotProject": project } });
-  const result = JSON.parse(JSON.stringify(await handlers.get("backlot:production-state")!({ sender: { id: 1 } })));
   const expected = JSON.parse(await readFile(new URL("expected.json", fixture), "utf8"));
+  const handlers = await backlotService({ client: { ...client }, settings: projectGrant(project, expected.projectId) });
+  const result = JSON.parse(JSON.stringify(await handlers.get("backlot:production-state")!({ sender: { id: 1 } }, testScript)));
   assert.equal(result.source, "service", JSON.stringify(result));
   assert.equal(PRODUCTION_SOURCE_LABELS[result.source as "service"], "From Backlot on this Mac");
   assert.equal(result.revision, expected.revision);

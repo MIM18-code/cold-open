@@ -597,8 +597,9 @@ only entries whose script paths no longer exist, retaining every entry for an ex
 
 Both preview and apply requests to Backlot's existing `POST /breakdown/import` include
 an additive `productionChanges` field beside `fdxPath`, `mode`, import options and the
-existing plan token. The exact captured list is reused at apply. Existing FDX attributes,
-including `InklotTagId`, are unchanged. The JSON shape is:
+existing plan token. The exact captured list is reused at apply. Only the handoff copy
+carries the printed scene lengths and start pages from this preview. Tag IDs
+and normal FDX export keep their existing behavior. The JSON shape is:
 
 ```ts
 interface ProductionScene {
@@ -618,6 +619,8 @@ interface ProductionChanges {
     sceneId: string;
     kinds: ("added" | "omitted" | "restored" | "moved" | "heading" |
             "characters" | "tags" | "length")[];
+    textChanged?: true;        // Same-length edits count. The kinds array can be empty.
+    numberChanged?: true;      // The printed number changed on an existing scene.
     before: ProductionScene | null;
     after: ProductionScene | null;
     previousPosition: number | null; // 1-based script order
@@ -631,6 +634,11 @@ interface ProductionChanges {
   }[];
 }
 ```
+
+The baseline can include scene and paragraph fingerprints for the local comparison.
+Cold Open leaves those fingerprints out of this request. The excerpt in the dialog
+comes from the captured draft. Older baselines acquire fingerprints after the next
+accepted handoff.
 
 Rows follow current script order, followed by deleted scenes in baseline order.
 `omitted` includes retained OMITTED headings and deleted scenes (`after: null`).
@@ -653,8 +661,13 @@ scene ID as a fallback, never by heading or scene number. Scheduled strips set `
 strips on a day break with a call sheet containing issues set `issuedCallSheet`; an omitted
 scene sets neither. Either sets `needsBacklotReview`. These are advisory flags captured at
 preview. A Backlot with a contract that accepts `productionChanges` returns its own
-`productionReview` in every plan, which the handoff dialog shows as "Checked by Backlot";
-a plan without it, or with a row the dialog cannot show as sent, is refused. If the
+`productionReview` in every plan, which the handoff dialog shows beside the draft summary.
+A plan without it, or with a row the dialog cannot show as sent, is refused.
+Backlot also checks changes found by its own importer. Its optional `days` list
+names the day, day break ID when present and call sheet status. A service advertising
+`serves.scheduleLink` can open the current board after approval. The link carries
+only the project ID and optional day break ID (or `firstStripId` for a day still
+being scheduled). It never switches projects. If the
 separate `GET /production-state` read fails, that review carries the preview. The reply
 must be for the project `/health` named (and the handed-off project, when there is one)
 and at least the revision `/health` reported, which a contract Backlot must send; each

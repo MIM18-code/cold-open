@@ -60,6 +60,8 @@ export function productionReviewGroup(rows: ProductionReviewRow[]): { title: str
     const scene = [row.number, row.heading].filter(Boolean).join(" · ") || "Scene";
     const issued = numbers(row.issuedNumbers);
     const day = issued ? `${issued} ${row.issuedNumbers.filter(Boolean).length === 1 ? "is" : "are"} on a day with an issued call sheet` : row.issuedCallSheet ? "on a day with an issued call sheet" : "";
+    const days = row.days?.map(d => d.label + (d.status === "issued" ? " · issued call sheet" : d.status === "draft" ? " · draft call sheet" : " · no call sheet"));
+    if (days?.length) return [scene, ...days, ...(issued ? ["Issued for " + issued] : [])].join(" · ");
     return `${scene}: scheduled${day ? `; ${day}` : ""}`;
   }) };
 }

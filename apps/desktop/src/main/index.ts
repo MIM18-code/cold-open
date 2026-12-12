@@ -509,6 +509,14 @@ ctx.handle(CHANNELS.tabAction, (event, action: unknown) => tabAction(ctx.windowO
 ctx.handle(CHANNELS.openExternal, (_event, url: string) => {
   if (isWebUrl(url)) void shell.openExternal(url);
 });
+// Open the board that Backlot already has on screen. Never pass a path, script text or an invite.
+ctx.handle("backlot:show-schedule", async (_event, project: unknown, day: unknown) => {
+  const valid = (id: unknown): id is string => typeof id === "string" && /^[a-zA-Z0-9_-]{1,200}$/.test(id);
+  if (!valid(project) || (day !== undefined && !valid(day))) throw new Error("Open the shooting schedule in Backlot.");
+  const query = new URLSearchParams({ project });
+  if (valid(day)) query.set("day", day);
+  await shell.openExternal("backlot://schedule?" + query.toString());
+});
 ctx.handle("shell:message-box", async (event, options: Electron.MessageBoxOptions) => {
   const window = ctx.windowOf(event.sender);
   if (e2e && (!window || !window.isVisible())) {

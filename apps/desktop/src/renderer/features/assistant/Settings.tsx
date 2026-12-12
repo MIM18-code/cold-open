@@ -179,6 +179,9 @@ function BacklotRow() {
   return (
     <div className="field">
       <span>Backlot project</span>
+      <small className="ai-settings-hint">
+        Choosing a project here lets the assistant send production details to your AI provider when you ask for help on any script. Each script’s Backlot link is separate.
+      </small>
       <div className="ai-settings-row">
         <span className="ai-settings-path">{path ? path : "None chosen"}</span>
         <button className="button" onClick={() => void pick()}>Choose…</button>

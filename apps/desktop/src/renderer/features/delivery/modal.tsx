@@ -9,6 +9,7 @@ import { ELEMENT_LABELS } from "../editor/rules.ts";
 import { currentPagination } from "../print/live.ts";
 import { printOptions, readPrintSettings } from "../print/options.ts";
 import { resolveSceneNumbersForDelivery } from "../revisions/settle.ts";
+import { daySidesHelp, type SidesSelection } from "./open.ts";
 import { compactSides } from "./sides.ts";
 import { drawPages, pageSvg } from "../print/pages.ts";
 import "./delivery.css";
@@ -16,13 +17,19 @@ import "./delivery.css";
 interface DeliveryPrefs { watermark:string;recipient:string;header:string;footer:string;highlight:boolean; }
 const defaults:DeliveryPrefs={watermark:"",recipient:"",header:"{title}",footer:"Sheet {page} of {pages} · Source {source}",highlight:false};
 export function deliveryLabel(template:string,values:Record<string,string>):string{return template.replace(/\{(title|date|page|pages|recipient|source)\}/g,(_,key:string)=>values[key]??"");}
-export function DeliveryModal(){
-  const session=useSession(),script=useScript(0),[mode,setMode]=useState<"draft"|"sides"|"elements">("draft"),[character,setCharacter]=useState(""),[chosen,setChosen]=useState<Set<string>>(new Set());
+export function DeliveryModal({ selection }: { selection: SidesSelection | undefined }){
+  const session=useSession(),script=useScript(0),[mode,setMode]=useState<"draft"|"sides"|"elements">(selection ? "sides" : "draft"),[character,setCharacter]=useState(""),[chosen,setChosen]=useState<Set<string>>(() => new Set(selection?.sides));
+  const sidesHint = useMemo(() => mode === "sides" ? daySidesHelp(app, script) : "", [mode, script]);
   const [compact,setCompact]=useState(false);
   const [types,setTypes]=useState<Set<ElementType>>(new Set(["sceneHeading","action","dialogue","character","parenthetical"]));
   const [prefs,setPrefs]=useSetting<DeliveryPrefs>("delivery.preset",defaults),[busy,setBusy]=useState(false),[error,setError]=useState("");
   const scenes=scenesOf(script.paragraphs),names=[...new Set(script.paragraphs.filter((p)=>p.type==="character").map((p)=>characterName(plainText(p.runs))))].sort();
-  const selectCharacter=(name:string)=>{setCharacter(name);setChosen(new Set(scenes.filter((s)=>script.paragraphs.slice(s.start,s.end).some((p)=>p.type==="character"&&characterName(plainText(p.runs))===name)).map((s)=>s.sceneId)));};
+  const selectCharacter = (name: string) => {
+    setCharacter(name);
+    if (!name) return; // Switching back to manual selection keeps the scenes already checked.
+    setChosen(new Set(scenes.filter((s) => script.paragraphs.slice(s.start, s.end)
+      .some((p) => p.type === "character" && characterName(plainText(p.runs)) === name)).map((s) => s.sceneId)));
+  };
   const prepared=useMemo(()=>{
     const original=currentPagination(app,script),ids=new Set(scenes.filter((s)=>chosen.has(s.sceneId)).flatMap((s)=>s.paragraphIds));
     let currentSpeaker="";const highlight=new Set<string>();for(const p of script.paragraphs){if(p.type==="character")currentSpeaker=characterName(plainText(p.runs));else if(!["dialogue","parenthetical","lyrics","note"].includes(p.type))currentSpeaker="";if(character&&currentSpeaker===character)highlight.add(p.id);}
@@ -48,8 +55,28 @@ export function DeliveryModal(){
   }catch(e){setError(errorMessage(e));}finally{setBusy(false);}};
   return <div className="delivery-workspace"><div className="delivery-controls">
     <label className="field"><span>Delivery</span><select aria-label="Delivery type" value={mode} onChange={(e)=>setMode(e.target.value as typeof mode)}><option value="draft">Full screenplay (without title page)</option><option value="sides">Actor / scene sides</option><option value="elements">Selected elements in screenplay layout</option></select></label>
-    <p>{mode==="sides"&&compact?"Selected scenes are repaginated into a compact booklet. Original scene numbers and source-page references remain; master page locks and page breaks are unchanged.":"Source page positions and scene numbers are preserved."} Excluded material is omitted, not covered up. Use the normal PDF export for a full draft with its title page and production revision controls.</p>
-    {mode==="sides"&&<><label><input type="checkbox" checked={compact} onChange={(e)=>setCompact(e.target.checked)}/>Compact actor booklet (repaginate selected scenes)</label><label className="field"><span>Select scenes by speaking character</span><select aria-label="Sides character" value={character} onChange={(e)=>selectCharacter(e.target.value)}><option value="">Choose / select scenes manually</option>{names.map((name)=><option key={name}>{name}</option>)}</select></label><div className="delivery-scene-list">{scenes.length?scenes.map((s)=><label key={s.sceneId}><input type="checkbox" checked={chosen.has(s.sceneId)} onChange={()=>setChosen((old)=>{const n=new Set(old);n.has(s.sceneId)?n.delete(s.sceneId):n.add(s.sceneId);return n;})}/>{plainText(script.paragraphs[s.start]!.runs)}</label>):<p className="empty-note">This script has no scenes yet.</p>}</div><small>Character selection identifies speaking roles only. Add silent-appearance scenes manually.</small></>}
+    <p>Working draft · <strong>{session.name}</strong>. {mode === "sides" ? sidesHint : "Use Export PDF for a full draft with its title page and revision controls."}</p>
+    {mode === "sides" && <>
+      <label><input type="checkbox" checked={compact} onChange={(e) => setCompact(e.target.checked)} />Compact actor booklet (repaginate selected scenes)</label>
+      <small>{compact ? "Keep original scene numbers and source-page references on fewer pages." : "Keep the original page positions and scene numbers. Unselected scenes are omitted."}</small>
+      <label className="field"><span>Select scenes by speaking character</span>
+        <select aria-label="Sides character" value={character} onChange={(e) => selectCharacter(e.target.value)}>
+          <option value="">Choose / select scenes manually</option>{names.map((name) => <option key={name}>{name}</option>)}
+        </select>
+      </label>
+      <div className="delivery-scene-list">
+        {scenes.length ? scenes.map((scene, index) => <label key={scene.sceneId}>
+          <input type="checkbox" checked={chosen.has(scene.sceneId)} onChange={() => setChosen((old) => {
+            const next = new Set(old);
+            if (!next.delete(scene.sceneId)) next.add(scene.sceneId);
+            return next;
+          })} />
+          Scene {scene.number?.trim() || index + 1} · {scene.heading || "(empty heading)"}
+        </label>) : <p className="empty-note">This script has no scenes yet.</p>}
+      </div>
+      <small>{chosen.size} of {scenes.length} scenes selected. Add silent appearances manually.</small>
+      <button className="button" disabled={busy} onClick={() => app.openModal("reports.sides", { sides: [...chosen] })}>Export editable sides…</button>
+    </>}
     {mode==="elements"&&<fieldset><legend>Include elements</legend>{(["sceneHeading","action","character","dialogue","parenthetical","transition","shot","lyrics"] as ElementType[]).map((type)=><label key={type}><input type="checkbox" checked={types.has(type)} onChange={()=>setTypes((old)=>{const n=new Set(old);n.has(type)?n.delete(type):n.add(type);return n;})}/>{ELEMENT_LABELS[type]}</label>)}</fieldset>}
     <label className="field"><span>Recipient</span><input aria-label="Delivery recipient" maxLength={100} value={prefs.recipient} onChange={(e)=>void setPrefs({...prefs,recipient:e.target.value})}/></label>
     {(["watermark","header","footer"] as const).map((key)=><label className="field" key={key}><span>{key[0]!.toUpperCase()+key.slice(1)}</span><input aria-label={`Delivery ${key}`} maxLength={160} value={prefs[key]} onChange={(e)=>void setPrefs({...prefs,[key]:e.target.value})}/></label>)}

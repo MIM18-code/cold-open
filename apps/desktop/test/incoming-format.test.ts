@@ -167,7 +167,7 @@ test("a note about dropped cue words does not stop automatic formatting; any oth
   // A note that points at lost dialogue, and an error, each still send the take to review.
   for (const other of [
     { code: "correction_in_dialogue", severity: "warning" as const, elementIndex: 1, message: "A correction was removed from inside a line of dialogue." },
-    { code: "source_quote", severity: "error" as const, elementIndex: 0, message: "Line 1 isn't in what you said." },
+    { code: "source_quote", severity: "error" as const, elementIndex: 0, message: "Line 1 isn't in your original text." },
   ]) {
     const stopped = harness();
     stopped.controller.accept("Maya says, No.");

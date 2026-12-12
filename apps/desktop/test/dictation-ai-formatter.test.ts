@@ -201,7 +201,7 @@ test("a cloud answer goes through the same checks: invented lines are refused, c
   const invented: Proposal = { ...proposal, elements: [...proposal.elements, { type: "action", text: "A dog barks.", source_quote: "A dog barks.", uncertainty: "" }] };
   const inventing = fakeRunner({ reply: () => ({ text: JSON.stringify(invented) }) });
   const refused = await pipelineWith(inventing.runner).processText({ takeId: 10, text: SPOKEN, context: EMPTY_CONTEXT }, config);
-  assert.equal(refused.error, "ChatGPT's draft didn't match what you said, so Cold Open didn't use it.");
+  assert.equal(refused.error, "ChatGPT's draft didn't match your original text. Cold Open kept your words.");
   assert.deepEqual(refused.elements, []);
   assert.equal(inventing.starts.length, 2);
   assert.deepEqual(inventing.starts[1]!.messages.map((m) => m.role), ["user", "assistant", "user"]);
@@ -216,7 +216,7 @@ test("a cloud answer goes through the same checks: invented lines are refused, c
   // Not JSON at all: refused the same way.
   const prose = fakeRunner({ reply: () => ({ text: "Sure! Here is your scene." }) });
   const garbled = await pipelineWith(prose.runner).processText({ takeId: 12, text: SPOKEN, context: EMPTY_CONTEXT }, config);
-  assert.match(garbled.error ?? "", /didn't match what you said/);
+  assert.match(garbled.error ?? "", /didn't match your original text/);
   assert.equal(garbled.transcript, SPOKEN);
 });
 

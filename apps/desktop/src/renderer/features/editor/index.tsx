@@ -90,6 +90,7 @@ const markCommand = (mark: Mark, label: string, key: string): Command => ({
 function EditorSettings() {
   const [zoom, setZoomSetting] = useSetting("editor.zoom", 1);
   const [zoomMode, setZoomMode] = useSetting<"fit" | "fixed">("editor.zoomMode", "fit");
+  const [tips, setTips] = useSetting("editor.writingTips", true);
   const [next, setNext] = useSetting<Partial<Record<ElementType, ElementType>>>("editor.nextElement", {});
   const types = Object.keys(ELEMENT_LABELS) as ElementType[];
   return (
@@ -105,6 +106,7 @@ function EditorSettings() {
         </select>
         <small>Fixed percentages stay the same when you open a sidebar. The page scrolls horizontally when necessary.</small>
       </label>
+      <label className="field"><span><input type="checkbox" checked={tips} onChange={(event) => setTips(event.target.checked)} /> Show writing tips in new scripts</span></label>
       <div className="field">
         <span>After Return, start a new</span>
         <table className="data">

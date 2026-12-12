@@ -100,7 +100,7 @@ function HostInvites({ state }: { state: CollabState }) {
         <h3>Send a script invite</h3>
         <p className="collab-note">Send one invite in a private message. Your co-writer opens the link and chooses <strong>Join</strong> in Cold Open. If their messaging app shows plain text, they can paste it into <strong>File › Join Co-writing Session…</strong>.</p>
         <InviteField label="Editing invite" value={invites.invite} className="collab-invite-write" note="Anyone with this invite can change the script." />
-        <InviteField label="Read-only invite" value={invites.readOnlyInvite} className="collab-invite-read" note="Readers can follow along as you write." />
+        <InviteField label="Read-only invite" value={invites.readOnlyInvite} className="collab-invite-read" note="Use this invite in Backlot to watch for changes. Readers can follow along as you write." />
         {!relay && <p className="collab-note">Keep this Mac awake with the script open while you write together.</p>}
       </>}
     </section>

@@ -8,7 +8,7 @@ import { ScreenplayDoc, parseFountain, plainText, type Paragraph } from "@screen
 import { clipboardText, readClipboard, selectedParagraphs, clipboardJson } from "../src/renderer/features/editor/clipboard.ts";
 import {
   DEFAULT_NEXT, EMPTY_ENTER, characterNames, enterContext, dualDialogueChanges, findMatches, nextElement, parentheticalInput, sceneLocations,
-  repairMessage, suggestions, tabAction, typedText, unwrapParenthetical, wrapParenthetical,
+  repairMessage, suggestions, tabAction, typedText, unwrapParenthetical, wrapParenthetical, writingTip,
 } from "../src/renderer/features/editor/rules.ts";
 import { bodyIndexOf, buildDoc, paragraphPositions, sameDisplay, schema, tokensBetween } from "../src/renderer/features/editor/schema.ts";
 
@@ -31,6 +31,16 @@ Up here.
 JONAH
 Coming.
 `).paragraphs;
+
+test("first scene tips follow the configured Return flow and explain Tab on a blank action line", () => {
+  assert.match(writingTip("sceneHeading", false, {})!, /Return for action/);
+  assert.match(writingTip("sceneHeading", false, { sceneHeading: "character" })!, /Return for character/);
+  assert.match(writingTip("action", true, {})!, /press Tab to enter a character/);
+  assert.match(writingTip("action", false, {})!, /blank action line/);
+  assert.match(writingTip("character", true, {})!, /Return for dialogue/);
+  assert.equal(writingTip("dialogue", false, {}), null);
+  assert.equal(writingTip("note", true, {}), null);
+});
 
 test("Enter starts the next element, and empty elements change instead", () => {
   assert.equal(nextElement("sceneHeading"), "action");

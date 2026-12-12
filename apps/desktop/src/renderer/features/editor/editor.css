@@ -145,6 +145,7 @@
   content: attr(data-placeholder); position: absolute; left: 0; top: 0; color: var(--ink-3); pointer-events: none; user-select: none;
 }
 .editor-hint {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
   margin: 0; padding: 7px 16px; border-bottom: 1px solid var(--line); background: var(--bg-raised);
   color: var(--ink-2); font-size: var(--text-s); text-align: center;
 }

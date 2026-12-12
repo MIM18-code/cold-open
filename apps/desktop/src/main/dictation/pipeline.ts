@@ -295,7 +295,7 @@ export function plainDiagnostic(message: string): string {
   return message
     .replace("Choose the speaker before committing or exporting.", "This line has no speaker. Put the character's name in the cue.")
     .replace(/Element (\d+): source_quote must be an exact substring of current_transcript\./g,
-      "Line $1 isn't in what you said. Check it against the transcript.")
+      "Line $1 isn't in your original text. Check the wording.")
     .replace(/Omission (\d+): source_quote is not in current_transcript\./g,
-      "Removed-words note $1 quotes words that aren't in what you said.");
+      "Removed-words note $1 quotes words that aren't in your original text.");
 }

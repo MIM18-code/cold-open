@@ -496,18 +496,23 @@ test("a recovered script keeps its title, and Save clears the recovery status", 
   try {
     await first.page.evaluate(write);
     // The 30-second backup runs first, so the status has an old "saved" entry for Save to clear.
-    await expect(first.page.locator(".recovery-health")).toHaveText("Recovery copy saved", { timeout: 45_000 });
+    await expect(first.page.locator(".recovery-health")).toHaveText("Local backup only · Choose a file…", { timeout: 45_000 });
     await first.electronApp.evaluate(({ dialog }, path) => {
       dialog.showSaveDialog = (async () => ({ canceled: false, filePath: path })) as any;
     }, native);
-    await first.page.evaluate(() => { (window as any).__app.session.name = "Night Kitchen"; });
-    await first.page.evaluate(() => (window as any).__app.runCommand("file.saveAs"));
+    await first.page.evaluate(() => {
+      const s = (window as any).__app.session;
+      s.name = "Night Kitchen";
+      s.edit(() => s.doc.insertText(s.doc.toScript().paragraphs[1].id, 0, "Earlier, "));
+    });
+    await expect(first.page.locator(".recovery-health")).toHaveText("Backup pending · Choose a file…");
+    await first.page.locator(".recovery-save").click();
     await expect.poll(() => first.page.evaluate(() => (window as any).__app.session.dirty)).toBe(false);
     await first.page.evaluate(() => {
       const s = (window as any).__app.session;
       s.edit(() => s.doc.insertText(s.doc.toScript().paragraphs[1].id, 0, "Later, "));
     });
-    await expect(first.page.locator(".recovery-health")).toHaveText("Recovery pending");
+    await expect(first.page.locator(".recovery-health")).toHaveText("Backup pending · Save changes");
   } finally {
     await close(first.electronApp, first.page);
   }

@@ -44,7 +44,7 @@ export class AiFormatter implements LabelledFormatter {
   format(transcript: string, context: Record<string, unknown>, signal?: AbortSignal): Promise<Proposal> {
     const { name } = this.formattedBy;
     return proposeTake((messages, s) => this.complete(messages, s), transcript, context, signal,
-      () => new CloudFormatError(`${name}'s draft didn't match what you said, so Cold Open didn't use it.`));
+      () => new CloudFormatError(`${name}'s draft didn't match your original text. Cold Open kept your words.`));
   }
 
   private complete(messages: ChatMessage[], signal?: AbortSignal): Promise<string> {

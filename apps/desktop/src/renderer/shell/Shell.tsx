@@ -76,7 +76,10 @@ export function Shell() {
 }
 
 function TitleBar({ leftVisible, toggleScenes }: { leftVisible: boolean; toggleScenes: () => void }) {
-  const { name, dirty, readOnly, path, opening } = useSessionState();
+  const { name, dirty, readOnly, path, opening, format } = useSessionState();
+  const source = format === "fdx" ? "FDX" : format === "fountain" ? "Fountain" : "";
+  const saveLabel = !path ? "Save script…" : dirty ? (source ? `Save to ${source}` : "Save changes") : (source ? `Saved · ${source}` : "Saved");
+  const saveHelp = !path ? "Choose a name and location for this draft" : `Save changes to ${fileName(path)}`;
   const panels = useApp((a) => a.panels);
   const right = useApp((a) => a.ui.rightPanel);
   const focus = useApp((a) => !!a.ui.focusMode);
@@ -88,7 +91,10 @@ function TitleBar({ leftVisible, toggleScenes }: { leftVisible: boolean; toggleS
           <SidebarIcon side="left" />
         </button>
         <span className="titlebar-name" title={name}>{name}{dirty ? <span className="titlebar-dot" title="Unsaved changes">•</span> : null}</span>
-        {readOnly ? <span className="titlebar-state">{opening ? "Opening…" : "Read-only"}</span> : <button className="save-state" title={dirty || !path ? `${withShortcut("Save the current draft", "file.save")}. Recovery backups are separate from saving.` : "Saved to disk"} onClick={() => void app.runCommand("file.save")}>{dirty ? "Unsaved" : path ? "Saved" : "Not saved"}</button>}
+        {readOnly ? <span className="titlebar-state">{opening ? "Opening…" : "Read-only"}</span> :
+          <button className="save-state" data-pending={dirty || !path}
+            title={withShortcut(saveHelp, "file.save") + (source ? ". Choose File › Save As to make a separate Cold Open copy." : "")}
+            onClick={() => void app.runCommand("file.save")}>{saveLabel}</button>}
       </div>
       <WritingNavigation />
       <div className="titlebar-right">
@@ -282,6 +288,19 @@ function unavailableReason(command: Command): string {
   if (command.id === "draftFormat.run") return "Close any active text field or wait for formatting to finish.";
   return "Unavailable in the current context.";
 }
+// Menu names describe the result. These additional search terms describe the task that led the writer here.
+const commandTerms: Record<string, string> = {
+  "file.open": "import script screenplay final draft fdx fountain",
+  "file.saveAs": "save a copy duplicate screenplay master cold open",
+  "file.exportFdx": "save as final draft",
+  "file.exportFountain": "save as fountain",
+  "print.exportPdf": "save as pdf make print script screenplay",
+  "delivery.sides": "make export sides for actor character scene pdf booklet",
+  "reports.sides": "make editable scene sides final draft",
+  "backlot.handoff": "send to backlot connect production schedule shoot day handoff",
+  "phone.open": "pair iphone connect phone",
+};
+
 function CommandPalette() {
   const open = useApp((a) => a.ui.paletteOpen);
   const [query, setQuery] = useState("");
@@ -294,7 +313,13 @@ function CommandPalette() {
   // Unlike the old palette, disabled actions stay searchable and explain why they cannot run.
   const commands = useMemo(() => open ? app.commands.filter((c) => !c.hidden).map((command) =>
     ({ command, available: !command.enabled || command.enabled(app) })) : [], [open]);
-  const matches = useMemo(() => commands.filter(({ command }) => `${command.menu ?? ""} ${command.label}`.toLowerCase().includes(query.trim().toLowerCase())), [commands, query]);
+  const matches = useMemo(() => {
+    const words = query.trim().toLowerCase().split(/\s+/);
+    return commands.filter(({ command }) => {
+      const terms = `${command.menu ?? ""} ${command.label} ${commandTerms[command.id] ?? ""}`.toLowerCase();
+      return words.every(word => terms.includes(word));
+    });
+  }, [commands, query]);
   const selected = Math.min(index, Math.max(0, matches.length - 1));
   useDialogFocus(ref, open, () => app.setPalette(false));
   const dismiss = useBackdropDismiss(() => app.setPalette(false));

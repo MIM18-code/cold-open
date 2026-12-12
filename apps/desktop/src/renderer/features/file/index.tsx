@@ -6,7 +6,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { CHANNELS, NATIVE_EXTENSION, type OpenedFile } from "../../../shared/api.ts";
 import { app, type App, type Feature, type ModalProps } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
-import { useSessionState } from "../../core/hooks.ts";
+import { useSession, useSessionState } from "../../core/hooks.ts";
 import { baseName, fdxText, fountainText, readSession, windowTitle } from "./formats.ts";
 import { nativeOnlyFeatures } from "./preflight.ts";
 import { decodeNative, encodeNative, mergeNativeFromDisk, sharesHistory } from "../../core/fileformat.ts";
@@ -15,6 +15,7 @@ import { currentPagination } from "../print/live.ts";
 import { historyId, recordVersion } from "../history/index.tsx";
 import { resolveSceneNumbersForDelivery } from "../revisions/settle.ts";
 import { chooseTableReadStorage, restoreTableReadForOpen, writeTableReadSidecar } from "../table-read/sidecar-files.ts";
+import { backlotScript } from "../backlot/link.ts";
 import { persistProductionBaseline, prepareProductionBaselineSave, productionHeadingIdentities, restoreProductionBaseline, sessionBaseline } from "../backlot/baseline.ts";
 import { DocumentSession, LOCAL_ORIGIN, type SourceFormat } from "../../core/session.ts";
 
@@ -157,6 +158,7 @@ async function saveTo(session: DocumentSession, path: string, format: SourceForm
   const write = async () => {
     if (samePathOnly && (session.path !== path || session.format !== "screenplay" || session.readOnly || !stillCurrent())) return false;
   const expectedHash = session.path === path ? session.fileHash ?? undefined : undefined;
+  const previousScript = backlotScript(session);
   // A native file carries its local-history identity, so snapshots taken later never have to write one into a
   // clean document and leave it looking edited.
   if (format === "screenplay") historyId(session, true);
@@ -199,6 +201,11 @@ async function saveTo(session: DocumentSession, path: string, format: SourceForm
   const productionBaseline = sessionBaseline(session);
   session.fileHash = hash;
   session.markSaved(path, format, baseName(path.split("/").pop() ?? path), version);
+  const savedScript = backlotScript(session);
+  if (isDesktop && (previousScript.path !== path || previousScript.fileHash !== savedScript.fileHash)) {
+    try { await desktop.invoke("backlot:script-saved", previousScript, savedScript); }
+    catch (error) { app.toast(`Script saved. Choose the Backlot project again. ${errorMessage(error)}`, "error"); }
+  }
   try { await persistProductionBaseline(session, productionBaseline, savedHeadings); }
   catch (error) { app.toast(`Saved the script, but not the production baseline: ${errorMessage(error)}`, "error"); }
   await desktop.invoke(CHANNELS.addRecent, path);
@@ -362,7 +369,7 @@ export async function confirmDiscard(action = "closing", answered?: () => void):
 }
 
 // Recovery is separate from saving the original document. Keep failures visible until a successful retry.
-type RecoveryHealth = { state: "waiting" | "saved" | "error"; at?: number; reason?: string };
+type RecoveryHealth = { state: "waiting" } | { state: "saved"; at: number; version: number } | { state: "error"; reason: string };
 const waitingRecovery: RecoveryHealth = { state: "waiting" };
 const recoveryResults = new Map<string, RecoveryHealth>();
 const recoveryListeners = new Set<() => void>();
@@ -371,19 +378,29 @@ function updateRecovery(id: string, value: RecoveryHealth): void {
   for (const listener of recoveryListeners) listener();
 }
 function RecoveryStatus() {
-  const { dirty } = useSessionState();
+  const session = useSession();
+  const { dirty, path, format, readOnly } = useSessionState();
   const health = useSyncExternalStore(
     (onChange) => { recoveryListeners.add(onChange); return () => recoveryListeners.delete(onChange); },
-    () => recoveryResults.get(app.session.id) ?? waitingRecovery,
+    () => recoveryResults.get(session.id) ?? waitingRecovery,
+  );
+  // A new edit can leave the script dirty while making the last recovery copy out of date.
+  const saved = useSyncExternalStore(
+    (onChange) => session.onChange(onChange),
+    () => health.state === "saved" && health.version === session.version ? health.at : null,
   );
   if (!isDesktop || !dirty) return null;
   if (health.state === "error") {
     return <button className="recovery-health recovery-health-error" title={health.reason} aria-label={`Recovery backup failed: ${health.reason}. Retry now`}
       onClick={() => void runBackup(app.session)}>Recovery failed · Retry</button>;
   }
-  if (health.state === "saved" && health.at) return <span className="recovery-health" title={`Recovery copy saved ${new Date(health.at).toLocaleString()}. Save the script to update the original file.`}>
-    Recovery copy saved</span>;
-  return <span className="recovery-health" title="Unsaved edits will be backed up automatically. Save to update the original file.">Recovery pending</span>;
+  const status = saved ? "Local backup only" : "Backup pending";
+  const hint = saved ? `Recovery copy made ${new Date(saved).toLocaleString()}.` : "Cold Open makes a recovery copy every 30 seconds.";
+  if (readOnly) return <span className="recovery-health" title={hint}>{status}</span>;
+  const copy = path && format !== "screenplay";
+  const action = copy ? "Save a Cold Open copy…" : path ? "Save changes" : "Choose a file…";
+  return <button className="recovery-health recovery-save" title={`${hint} ${copy ? "Save As keeps your original file." : "Save the script to keep your edits in a file."}`}
+    onClick={() => void app.runCommand(copy ? "file.saveAs" : "file.save")}>{status} · {action}</button>;
 }
 // Crash recovery: a dirty document is copied to userData/autosave every 30 seconds.
 async function backupPath(session: DocumentSession): Promise<string | null> {
@@ -391,23 +408,24 @@ async function backupPath(session: DocumentSession): Promise<string | null> {
   const dir = await desktop.invoke<string>("files:autosave-dir");
   return `${dir}/${session.id}.${NATIVE_EXTENSION}`;
 }
-async function writeBackup(session: DocumentSession): Promise<void> {
-  if (!session.dirty || !isDesktop) return;
+async function writeBackup(session: DocumentSession): Promise<number> {
   const path = await backupPath(session);
-  if (!path) return;
+  if (!path) throw new Error("The recovery folder is unavailable.");
+  const version = session.version;
   await desktop.invoke(CHANNELS.writeFile, path, encodeNative(session.doc, session.name, session.historyId));
+  return version;
 }
 // The backup write in flight for each session. clearBackup waits for it, because the main process finishes a
 // write even after this window is gone, and a copy landing after the clear would come back at next launch.
-const backupWrites = new Map<string, Promise<void>>();
+const backupWrites = new Map<string, Promise<number>>();
 async function runBackup(session: DocumentSession): Promise<void> {
   if (!session.dirty || !isDesktop || backupWrites.has(session.id) || backupCleanups.has(session.id)) return;
   const write = writeBackup(session);
   backupWrites.set(session.id, write);
   let result: RecoveryHealth;
   try {
-    await write;
-    result = { state: "saved", at: Date.now() };
+    const version = await write;
+    result = { state: "saved", at: Date.now(), version };
   } catch (error) {
     result = { state: "error", reason: errorMessage(error) };
   }
@@ -430,7 +448,7 @@ async function removeBackup(session: DocumentSession): Promise<void> {
   const write = backupWrites.get(session.id);
   backupWrites.delete(session.id);
   await write?.catch(() => undefined);
-  // The copy is gone, so the status must not keep saying "Recovery copy saved" after the next edit.
+  // A stale backup must not be reported on the next edit.
   if (recoveryResults.delete(session.id)) for (const listener of recoveryListeners) listener();
   const path = await backupPath(session);
   if (path) await desktop.invoke("files:remove-autosave", path).catch(() => undefined);

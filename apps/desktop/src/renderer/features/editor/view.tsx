@@ -1,7 +1,7 @@
 // The Script view: a sheet of paper drawn with the script's own geometry (its FDX element settings and page
 // margins, and the paper size chosen for printing, as printing resolves them), the find bar and the SmartType
 // popup. The ProseMirror view inside is owned by an EditorController.
-import { MARKS, resolveLayout, plainText, storedFdx, type ElementType, type Mark, type Marks, type Pagination } from "@screenplay/engine";
+import { MARKS, resolveLayout, plainText, returnKeyFlow, storedFdx, type ElementType, type Mark, type Marks, type Pagination } from "@screenplay/engine";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
 
 import { app } from "../../core/app.ts";
@@ -15,7 +15,7 @@ import { SETTINGS, printOptions, readPrintSettings } from "../print/options.ts";
 import { EditorController } from "./controller.ts";
 import { find } from "./find.ts";
 import type { SearchScope } from "./search-scope.ts";
-import { ELEMENT_LABELS, ELEMENT_SHORTCUTS } from "./rules.ts";
+import { ELEMENT_LABELS, ELEMENT_SHORTCUTS, writingTip } from "./rules.ts";
 
 export const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 
@@ -135,7 +135,7 @@ export function ScriptView() {
       <FindBar />
       {opening ? <div className="editor-banner" role="status">Opening {fileName(opening)}…</div>
         : readOnly ? <div className="editor-banner" role="status">Read-only. You can follow this script but not change it.</div> : null}
-      <FirstRunHint />
+      <FirstRunHint key={app.session.id} />
       <div ref={scroller} className={`editor-scroll ${typewriter ? "editor-typewriter" : ""}`} onMouseDown={(event) => {
         // Clicks on the desk around the paper put the caret back in the script.
         if (event.target === event.currentTarget) (event.preventDefault(), controller?.focus());
@@ -170,37 +170,56 @@ function useFitZoom(scroller: RefObject<HTMLDivElement | null>, paperWidth: numb
   return fit;
 }
 
-/** True while the open script is one empty paragraph: a new script nobody has typed in. */
-function useEmptyScript(): boolean {
+/** Stop observing the document after the first exchange or immediately for existing scripts. */
+function FirstRunHint() {
+  const [finished, setFinished] = useState(false);
+  const { readOnly } = useSessionState();
+  return finished || readOnly ? null : <StartWriting onFinish={() => setFinished(true)} />;
+}
+
+function StartWriting({ onFinish }: { onFinish(): void }) {
   useDocVersion();
   const paragraphs = app.session.doc.paragraphs();
-  return paragraphs.length === 1 && !plainText(paragraphs[0]!.runs);
-}
-
-/** A first-run line about the two keys a screenplay is written with. It goes for good once the writer starts typing. */
-function FirstRunHint() {
-  const [typed, setTyped] = useState(false);
-  const { readOnly } = useSessionState();
-  // Once gone, nothing here follows the document any more, so typing on a long script costs nothing.
-  return typed || readOnly ? null : <EmptyScriptHint onTyped={() => setTyped(true)} />;
-}
-
-function EmptyScriptHint({ onTyped }: { onTyped(): void }) {
-  const empty = useEmptyScript();
+  const empty = paragraphs.length === 1 && !plainText(paragraphs[0]!.runs);
+  const [startedBlank] = useState(empty);
+  const [tips, setTips] = useSetting("editor.writingTips", true);
+  const finished = !startedBlank || (!empty && !tips) || paragraphs.length > 8 ||
+    paragraphs.some((p) => p.type === "dialogue" && plainText(p.runs).trim());
   const formatShortcut = useApp((a) => {
     const command = a.commands.find((c) => c.id === "draftFormat.run");
     return command ? (command.accelerator ?? "") : "CmdOrCtrl+Shift+Enter";
   });
   useEffect(() => {
-    if (!empty) onTyped();
-  }, [empty, onTyped]);
-  if (!empty) return null;
+    if (finished) onFinish();
+  }, [finished, onFinish]);
+  if (finished) return null;
+  if (!empty) return <WritingTip hide={() => setTips(false)} />;
   return (
     <section className="editor-welcome" aria-label="Start writing">
       <div><h2>Start on the page.</h2><p>Type a scene heading below, or open an existing script. Writing, saving, and exporting never need AI.</p><p>Optional: select rough or dictated text and {formatShortcut ? <>use <kbd>{formatAccelerator(formatShortcut)}</kbd> for Format Draft.</> : "choose Format Draft in the toolbar."}</p></div>
       <div className="editor-welcome-actions"><button className="button" onClick={() => void app.runCommand("file.open")}>Open script…</button><button className="button" onClick={() => void app.runCommand("workspace.recentPinned")}>Recent / Pinned</button></div>
     </section>
   );
+}
+
+function WritingTip({ hide }: { hide(): void }) {
+  const editor = useEditor();
+  const [next] = useSetting<Partial<Record<ElementType, ElementType>>>("editor.nextElement", {});
+  const script = app.session.script();
+  const last = script.paragraphs.at(-1);
+  const length = last ? plainText(last.runs).length : 0;
+  const atEnd = useSyncExternalStore((listener) => editor?.onSelectionChange(listener) ?? (() => {}), () => {
+    const cursor = editor?.getSelection();
+    return !!last && !!cursor && cursor.head.paragraphId === last.id && cursor.head.offset === length &&
+      cursor.anchor.paragraphId === last.id && cursor.anchor.offset === length;
+  });
+  if (!last || !atEnd) return null;
+  const tip = writingTip(last.type, !length, { ...returnKeyFlow(script), ...next });
+  return tip && <div className="editor-hint">
+    <span role="status">{tip}</span>
+    <button className="button" title="Turn tips back on in Settings › Editor"
+      onMouseDown={(event) => event.preventDefault()} onClick={() => { hide(); editor?.focus(); }}>Hide tips</button>
+  </div>;
 }
 
 function SmartTypePopup({ controller }: { controller: EditorController }) {

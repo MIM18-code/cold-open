@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { realpath, mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import { openForRead } from "../safe-fs.ts";
@@ -65,7 +65,22 @@ export function productionReviewOf(value: unknown): ProductionReviewRow[] | unde
             // One number the dialog can show for each issued scene the plan token covers.
             || !strings(r.issuedBacklotSceneIds) || r.issuedBacklotSceneIds.length !== r.issuedNumbers.length || r.issuedNumbers.some((n: string) => !n.trim()))
             return undefined;
-        rows.push({ sceneId: r.sceneId, number: r.number, heading: r.heading, kinds: [...r.kinds], scheduled: r.scheduled, issuedCallSheet: r.issuedCallSheet, issuedNumbers: [...r.issuedNumbers] });
+        const row: ProductionReviewRow = { sceneId: r.sceneId, number: r.number, heading: r.heading, kinds: [...r.kinds], scheduled: r.scheduled, issuedCallSheet: r.issuedCallSheet, issuedNumbers: [...r.issuedNumbers] };
+        if (r.backlotSceneIds !== undefined) {
+            if (!strings(r.backlotSceneIds)) return undefined;
+            row.backlotSceneIds = [...r.backlotSceneIds];
+        }
+        if (r.days !== undefined) {
+            if (!Array.isArray(r.days) || r.days.length > 10000 || !row.backlotSceneIds) return undefined;
+            row.days = [];
+            for (const d of r.days) {
+                if (!isRecord(d) || !Number.isSafeInteger(d.dayNumber) || d.dayNumber < 1 || typeof d.label !== "string" ||
+                    (d.dayBreakId !== undefined && typeof d.dayBreakId !== "string") ||
+                    (d.firstStripId !== undefined && typeof d.firstStripId !== "string") || !["issued", "draft", "none"].includes(d.status)) return undefined;
+                row.days.push({ dayNumber: d.dayNumber, label: d.label, ...(d.dayBreakId ? { dayBreakId: d.dayBreakId } : d.firstStripId ? { firstStripId: d.firstStripId } : {}), status: d.status });
+            }
+        }
+        rows.push(row);
     }
     return rows;
 }
@@ -180,7 +195,7 @@ export class BacklotClient {
         throw new Error("This Backlot project/version is not supported by the reviewed bridge."); this.contract = null; return { title: p.title, revision: p.revision, contract: null }; }
     /** Which scenes are scheduled or on a day with an issued call sheet, from GET /production-state. */
     async productionState(expected: { projectId: string; revision: number }): Promise<{ state: BacklotProductionState; revision: number }> { return readProductionStateV1(await this.call("/production-state"), expected); }
-    async plan(path: string, options: ImportOptions, token?: string, productionChanges?: unknown): Promise<any> { const value = await this.call("/breakdown/import", { fdxPath: path, ...(productionChanges ? { productionChanges } : {}), mode: "merge", plan: !token, ...(token ? { planToken: token } : {}), ...options, actor: { kind: "user", name: "Cold Open reviewed handoff" } }); if (!value?.plan || typeof value.planToken !== "string" || !Number.isSafeInteger(value.revision) || !Array.isArray(value.plan.unresolved))
+    async plan(path: string, options: Omit<ImportOptions, "omitSceneIds"> & { omitSceneIds?: string[] }, token?: string, productionChanges?: unknown): Promise<any> { const value = await this.call("/breakdown/import", { fdxPath: path, ...(productionChanges ? { productionChanges } : {}), mode: "merge", plan: !token, ...(token ? { planToken: token } : {}), ...options, actor: { kind: "user", name: "Cold Open reviewed handoff" } }); if (!value?.plan || typeof value.planToken !== "string" || !Number.isSafeInteger(value.revision) || !Array.isArray(value.plan.unresolved))
         throw new Error("Backlot returned an unsupported import plan."); // A Backlot that says it accepts the change list reviews it in every plan; one that does not has ignored it.
     if (productionChanges && (this.contract?.accepts.breakdownImport?.productionChanges ?? 0) >= 1 && !Array.isArray(value.productionReview))
         throw new Error("Backlot did not check the changed scenes against its schedule. Preview again."); // A review the dialog cannot show must not stand behind an applicable plan.
@@ -257,6 +272,23 @@ export async function runRecord(project: string): Promise<ReturnType<typeof vali
         throw new Error(OPEN_BACKLOT_FIRST);
     }
     return connection;
+}
+/** A picker hint only. A run record never grants access to a project or selects it for a script. */
+export async function singleProjectFolder(home = homedir()): Promise<string | undefined> {
+    const dir = join(home, ".backlot", "run");
+    const files = (await readdir(dir).catch(() => [])).filter(name => name.endsWith(".json"));
+    if (files.length !== 1) return;
+    try {
+        const path = join(dir, files[0]!);
+        const record = JSON.parse(await readBounded(path, 10000));
+        if (typeof record?.project !== "string" || !isAbsolute(record.project) || runFileFor(record.project, home) !== path) return;
+        const { pid } = validateConnection(record, record.project);
+        process.kill(pid, 0);
+        return dirname(record.project);
+    } catch {
+        // Missing, stale and unreadable records leave the system picker at its usual location.
+        return;
+    }
 }
 async function parseProjectJson(project: string): Promise<Record<string, any>> {
     const text = await readBounded(project, MAX_BACKLOT_PROJECT_BYTES);

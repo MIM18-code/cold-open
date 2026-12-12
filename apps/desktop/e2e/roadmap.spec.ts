@@ -251,19 +251,19 @@ test("native autosave updates an existing master but an external write pauses it
     await expect.poll(() => existsSync(path)).toBe(true);
     const before = readFileSync(path);
     await r.page.evaluate(() => { const a = (window as any).__app; a.session.edit(() => a.session.doc.insertText("d", 0, "Please ")); a.openModal("workspace.settings", { section: "autosave" }); });
-    await r.page.getByRole("button", { name: "Retry native autosave" }).click();
+    await r.page.getByRole("button", { name: "Save changes now" }).click();
     await expect.poll(() => readFileSync(path).equals(before)).toBe(false);
     await expect.poll(() => r.page.evaluate(() => (window as any).__app.session.dirty)).toBe(false);
     const saved = readFileSync(path);
     writeFileSync(path, "EXTERNAL FILE CHANGE");
     await r.page.evaluate(() => { const s = (window as any).__app.session; s.edit(() => s.doc.insertText("d", 0, "Really ")); });
-    await r.page.getByRole("button", { name: "Retry native autosave" }).click();
+    await r.page.getByRole("button", { name: "Save changes now" }).click();
     await expect(r.page.getByRole("dialog").getByRole("alert")).toContainText("This file changed outside Cold Open, so autosave paused.");
     expect(readFileSync(path, "utf8")).toBe("EXTERNAL FILE CHANGE");
     expect(await r.page.evaluate(() => (window as any).__app.session.dirty)).toBe(true);
     // The other app's change is undone and the writer saves by hand: autosave is no longer paused.
     writeFileSync(path, saved);
-    await r.page.getByRole("button", { name: "Save / resolve file conflict…" }).click();
+    await r.page.getByRole("button", { name: "Review file conflict…" }).click();
     await expect.poll(() => r.page.evaluate(() => (window as any).__app.session.dirty)).toBe(false);
     await expect(r.page.getByRole("dialog").getByRole("alert")).toHaveCount(0);
     await expect(r.page.getByRole("button", { name: "Autosave paused · review" })).toHaveCount(0);

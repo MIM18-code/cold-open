@@ -5,6 +5,7 @@ import * as React from "react";
 import { app, type Feature, type ModalProps } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useApp, useScript, useSession } from "../../core/hooks.ts";
+import { daySidesHelp, openDelivery, type SidesSelection } from "../delivery/open.ts";
 import { useCurrentPagination } from "../print/live.ts";
 import { reportViews, saveText } from "./state.ts";
 import "./sides.css";
@@ -30,12 +31,13 @@ function ReportsModalLoader() {
   return <React.Suspense fallback={null}><Modal /><FocusModalBody /></React.Suspense>;
 }
 
-function SidesModal({ close }: ModalProps) {
+function SidesModal({ close, props }: ModalProps<SidesSelection | undefined>) {
   const session = useSession();
   const script = useScript();
   const pagination = useCurrentPagination(script);
   const scenes = React.useMemo(() => sceneReport(script, pagination), [script, pagination]);
-  const [chosen, setChosen] = React.useState<Set<string>>(new Set());
+  const sidesHint = React.useMemo(() => daySidesHelp(app, script), [script]);
+  const [chosen, setChosen] = React.useState<Set<string>>(() => new Set(props?.sides));
   const [format, setFormat] = React.useState<"fdx" | "fountain">("fdx");
   const toggle = (id: string) => setChosen((current) => {
     const next = new Set(current);
@@ -76,9 +78,14 @@ function SidesModal({ close }: ModalProps) {
 
   return (
     <div>
+      <p>Export editable scenes from the working draft <strong>{session.name}</strong>. {sidesHint}</p>
       <div className="reports-sides-bar">
         <button className="button" onClick={() => setChosen(new Set(scenes.map((s) => s.sceneId)))}>Select all</button>
         <button className="button" onClick={() => setChosen(new Set())}>Select none</button>
+        <button className="button" disabled={busy} onClick={() => {
+          try { openDelivery(app, { sides: [...chosen] }); }
+          catch (e) { setError(errorMessage(e)); }
+        }}>Preview actor PDF…</button>
         <span className="spacer" />
         <label className="field">
           <span>Format</span>
@@ -122,7 +129,7 @@ const feature: Feature = {
   status: [{ id: "reports.return", order: 85, component: ReturnToReport }],
   commands: [
     { id: "reports.open", label: "Reports…", menu: "Tools", group: "reports", run: (a) => { a.flushPending(); a.openModal("reports.main"); } },
-    { id: "reports.sides", label: "Export Sides (.fdx / .fountain)…", menu: "File", group: "export", run: (a) => a.openModal("reports.sides") },
+    { id: "reports.sides", label: "Export Sides for Editing (.fdx / .fountain)…", menu: "File", group: "export", run: (a) => a.openModal("reports.sides") },
   ],
   modals: [
     { id: "reports.main", title: "Reports", width: "wide", component: ReportsModalLoader },

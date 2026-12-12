@@ -246,6 +246,16 @@ test("sides: choose scenes and export them as Final Draft and as Fountain", asyn
   await dialog.getByLabel("Scene 3", { exact: true }).check();
   await expect(dialog).toContainText("2 of 3 scenes selected");
 
+  await dialog.getByRole("button", { name: "Preview actor PDF…" }).click();
+  const preview = page.getByRole("dialog", { name: "Preview delivery PDF / sides" });
+  await expect(preview.getByLabel("Delivery type")).toHaveValue("sides");
+  await expect(preview).toContainText("check the approved draft in Backlot");
+  await expect(preview.getByLabel(/Scene 1 ·/)).toBeChecked();
+  await expect(preview.getByLabel(/Scene 2 ·/)).not.toBeChecked();
+  await expect(preview.getByLabel(/Scene 3 ·/)).toBeChecked();
+  await preview.getByRole("button", { name: "Export editable sides…" }).click();
+  await expect(dialog).toContainText("2 of 3 scenes selected");
+
   const fdx = join(tempDir(), "sides.fdx");
   await stubDialogs(electronApp, { save: fdx });
   await dialog.getByRole("button", { name: "Export…" }).click();

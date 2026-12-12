@@ -169,6 +169,21 @@ const baseStatus = (inbox: PhoneInbox[], addresses = [{ address: "192.168.1.20",
   urlEncrypted: false, expiresAt: null, inbox,
 });
 
+test("nearby pairing comes before remote setup and power settings", async () => {
+  const session = DocumentSession.untitled();
+  const h = mountHarness({ session, status: () => baseStatus([]) });
+  try {
+    h.render(); await flush();
+    h.render(); await flush();
+    const tree = h.render();
+    const start = tree.findIndex(n => n.type === "button" && textOf(n).includes("Start phone pairing"));
+    assert.ok(start >= 0);
+    assert.match(textOf(tree), /Use the same Wi-Fi on both devices/);
+    assert.ok(tree.findIndex(n => n.type === "details" && n.props["aria-label"] === "Use from anywhere") > start);
+    assert.ok(tree.findIndex(n => n.type === "input" && n.props["aria-label"]?.startsWith("Keep this Mac awake")) > start);
+  } finally { h.unmount(); session.destroy(); }
+});
+
 test("typed Fountain writing sent to a scene destination accepts with zero AI and hides raw @CHARACTER", async () => {
   const session = DocumentSession.untitled();
   const headingId = session.script().paragraphs[0]!.id;

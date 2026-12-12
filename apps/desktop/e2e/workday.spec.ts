@@ -98,7 +98,7 @@ test("a writer's day: type, check, restructure, compare, rename, dictate, export
     await page.waitForSelector(".editor-pm");
     await countCommands(page);
 
-    // First run: the empty heading shows an example; the welcome points at app features, not screenplay basics.
+    // The welcome gives way to tips as each key becomes useful.
     await expect(page.locator(".editor-pm .editor-placeholder")).toHaveAttribute("data-placeholder", "INT. LOCATION - DAY");
     await expect(page.locator(".editor-welcome")).toContainText("Format Draft");
     await expect(page.locator(".editor-welcome")).not.toContainText("Tab");
@@ -107,14 +107,18 @@ test("a writer's day: type, check, restructure, compare, rename, dictate, export
     await page.evaluate(() => (window as any).__app.editor.focus());
     await page.keyboard.type("int. kitchen - night");
     await expect(page.locator(".editor-welcome")).toHaveCount(0);
+    await expect(page.locator(".editor-hint")).toContainText("Return for action");
     await expect(page.locator(".editor-pm .editor-placeholder")).toHaveCount(0);
     await enter(page);
+    await expect(page.locator(".editor-hint")).toContainText("press Tab to enter a character");
     await page.keyboard.type("Maya opens the fridge.");
     await enter(page);
     await page.keyboard.press("Tab");
+    await expect(page.locator(".editor-hint")).toContainText("Return for dialogue");
     await page.keyboard.type("maya");
     await enter(page);
     await page.keyboard.type("Nothing here.");
+    await expect(page.locator(".editor-hint")).toHaveCount(0);
     await enter(page);
     await page.keyboard.press("Tab");
     await page.keyboard.type("m");

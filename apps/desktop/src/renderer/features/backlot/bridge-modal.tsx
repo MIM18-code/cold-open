@@ -1,9 +1,10 @@
 import { planGroups, productionReviewGroup } from "./plan-text.ts";
 import { currentPagination } from "../print/live.ts";
-import { assertUniqueSceneNumbers, currentRevisionSet, productionSnapshot, revisionLabel, revisionState, type BacklotBaseline, type ProductionSnapshot, writeFdx } from "@screenplay/engine";
+import { assertUniqueSceneNumbers, changedSceneLines, currentRevisionSet, productionSnapshot, revisionLabel, revisionState, type BacklotBaseline, type ProductionSnapshot, writeBacklotFdx } from "@screenplay/engine";
+import { backlotScript } from "./link.ts";
 import { acceptProductionBaseline, sessionBaseline } from "./baseline.ts";
 import { resolveSceneNumbersForDelivery } from "../revisions/settle.ts";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { app, type ModalProps } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { desktop } from "../../core/platform.ts";
@@ -33,10 +34,13 @@ const defaultLabel = (session: DocumentSession) => {
 
 export function Bridge({ close }: ModalProps) {
     const [session] = useState(app.session);
+    const version = useSyncExternalStore(onChange => session.onChange(onChange), () => session.version);
     const [connection, setConnection] = useState<ConnectedProject | null>(null);
     const [remembered, setRemembered] = useState<RememberedProject | null>(null);
     const [plan, setPlan] = useState<BacklotPlan | null>(null);
     const [captured, setCaptured] = useState<{
+        lines: Map<string, string>;
+        time: string;
         xml: string;
         version: number;
         current: ProductionSnapshot;
@@ -51,7 +55,8 @@ export function Bridge({ close }: ModalProps) {
     const [dirty, setDirty] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
-    const [done, setDone] = useState("");
+    const [done, setDone] = useState<{ message: string; link: boolean; days: Map<string, string> } | null>(null);
+    const [kept, setKept] = useState<string[]>([]);
 
     const applyCurrent = (reply: CurrentProjectReply) => {
         if (!reply) return;
@@ -68,7 +73,7 @@ export function Bridge({ close }: ModalProps) {
     useEffect(() => {
         let active = true;
         setBusy(true);
-        void desktop.invoke<CurrentProjectReply>("backlot:current")
+        void desktop.invoke<CurrentProjectReply>("backlot:current", backlotScript(session))
             .then(reply => { if (active) applyCurrent(reply); })
             .catch(e => { if (active) setError(errorMessage(e)); })
             .finally(() => { if (active) setBusy(false); });
@@ -88,14 +93,15 @@ export function Bridge({ close }: ModalProps) {
     };
 
     const chooseProject = async () => {
-        const c = await desktop.invoke<ConnectedProject | null>("backlot:choose");
+        const c = await desktop.invoke<ConnectedProject | null>("backlot:choose", backlotScript(session));
         if (c) {
             setConnection(c);
             setRemembered(null);
             setPlan(null);
             setCaptured(null);
             setDirty(false);
-            setDone("");
+            setDone(null);
+            setKept([]);
             setOptions(previous => ({
                 castMode: previous.castMode || "add",
                 revisionLabel: previous.revisionLabel.trim() ? previous.revisionLabel : defaultLabel(session),
@@ -106,7 +112,7 @@ export function Bridge({ close }: ModalProps) {
     };
 
     const reconnect = async () => {
-        const reply = await desktop.invoke<CurrentProjectReply>("backlot:current");
+        const reply = await desktop.invoke<CurrentProjectReply>("backlot:current", backlotScript(session));
         applyCurrent(reply);
     };
 
@@ -119,18 +125,22 @@ export function Bridge({ close }: ModalProps) {
             resolveSceneNumbersForDelivery(session);
             const script = session.script();
             assertUniqueSceneNumbers(script);
+            const pagination = currentPagination(app, script);
+            const current = productionSnapshot(script, pagination);
+            const baseline = sessionBaseline(session, connection?.projectId);
             source = {
-                xml: writeFdx(script),
+                lines: changedSceneLines(script, baseline, current),
+                time: new Date().toLocaleTimeString(),
+                xml: writeBacklotFdx(script, pagination),
                 version: session.version,
-                current: productionSnapshot(script, currentPagination(app)),
-                baseline: sessionBaseline(session, connection?.projectId),
+                current, baseline,
             };
         }
-        const result = await desktop.invoke<BacklotPlan>("backlot:preview", source.xml, options, { baseline: source.baseline, current: source.current });
+        const result = await desktop.invoke<BacklotPlan>("backlot:preview", source.xml, options, { baseline: source.baseline, current: source.current }, backlotScript(session));
         setCaptured(source);
         setPlan(result);
         setDirty(false);
-        setDone("");
+        setDone(null);
     };
 
     const apply = async () => {
@@ -142,7 +152,7 @@ export function Bridge({ close }: ModalProps) {
             revision: number;
             project: string;
             baseline: BacklotBaseline;
-        } | null>("backlot:apply", plan.id).catch(e => {
+        } | null>("backlot:apply", plan.id, backlotScript(session)).catch(e => {
             setPlan(null);
             throw e;
         });
@@ -151,46 +161,90 @@ export function Bridge({ close }: ModalProps) {
                 await acceptProductionBaseline(session, result.baseline).catch(e => {
                     throw new Error(`Backlot applied the handoff, but its baseline could not be saved: ${errorMessage(e)}`);
                 });
-                setDone(`Applied to ${result.project}, revision ${result.revision}. Review schedule impacts and Undo in Backlot.`);
+                const days = new Map<string, string>();
+                for (const row of plan.productionReview ?? []) {
+                    for (const day of row.days ?? []) {
+                        const item = day.dayBreakId ?? day.firstStripId;
+                        if (item) days.set(item, day.label);
+                    }
+                }
+                setDone({ message: `Applied to ${result.project}, revision ${result.revision}. You can undo this in Backlot.`, link: !!plan.scheduleLink, days });
             } finally {
                 setPlan(null);
                 setCaptured(null);
                 setDirty(false);
+                setKept([]);
+                setOptions(previous => ({ ...previous, omitSceneIds: [], sceneDecisions: [] }));
             }
         }
     };
 
     const canPreview = !busy && !!connection && !!options.revisionLabel.trim();
     const unresolvedCount = plan?.unresolved.length ?? 0;
+    const scheduled = new Set(plan?.productionReview?.flatMap(row => [row.sceneId, ...row.backlotSceneIds ?? []]));
+    const uncertain = !plan?.productionReview || plan.productionReview.some(row => !row.backlotSceneIds?.length);
+    const missing = ((plan?.plan.removed ?? []) as PlanRow[]).filter((r): r is PlanRow & { sceneId: string } => !!r.sceneId)
+        .sort((a,b) => Number(scheduled.has(b.sceneId)) - Number(scheduled.has(a.sceneId)));
+    const undecided = new Set(missing.filter(row => !options.omitSceneIds.includes(row.sceneId) &&
+        (row.numberReused || ((uncertain || scheduled.has(row.sceneId)) && !kept.includes(row.sceneId)))).map(row => row.sceneId));
     const needsRePreview = dirty || unresolvedCount > 0;
+    const showSchedule = async (day?: string) => {
+        if (connection) await desktop.invoke("backlot:show-schedule", connection.projectId, day);
+    };
+    const copyInvite = app.commands?.find(command => command.id === "collab.copyReadOnlyInvite");
+    const watch = () => {
+        close();
+        app.setFocusMode(false);
+        app.togglePanel("collab", true);
+    };
 
-    return <div className="roadmap-dialog">
-        <p>Open the production project in Backlot first. Matched scenes keep their scene identities across drafts, and scenes removed from this script stay active in Backlot unless you choose to omit them.</p>
+    return <div className="backlot-handoff">
+        {!plan && !done && <div className="backlot-intro">
+            <div><strong>Review this draft</strong>
+                <p>Open a production in Backlot, then choose its folder here. Later edits stay in Cold Open until you send another draft.</p>
+            </div>
+            <details>
+                <summary>Watch for changes instead</summary>
+                <p>Share a read-only invite from Co-writing. In Backlot, open Breakdown › Watch for changes and paste the invite. Production can follow edits while connected. Changes still need approval.</p>
+                {copyInvite?.enabled?.(app)
+                    ? <button className="button" disabled={busy} onClick={() => void app.runCommand(copyInvite.id)}>Copy read-only invite</button>
+                    : <button className="button" disabled={busy} onClick={watch}>Open Co-writing…</button>}
+            </details>
+        </div>}
         <div className="backlot-actions">
-            <button className="button" disabled={busy} onClick={() => run(chooseProject)}>Choose open Backlot project…</button>
+            {connection && <strong title={connection.project}>{connection.title}</strong>}
+            {!done && <button className="button" disabled={busy} onClick={() => run(chooseProject)}>Choose open Backlot project…</button>}
             {remembered && !connection && <button className="button" disabled={busy} onClick={() => run(reconnect)}>Reconnect</button>}
         </div>
-        {connection && <p><strong>{connection.title}</strong><br />{connection.project}</p>}
-        {remembered && !connection && <p role="status"><strong>{remembered.title ?? "Last Backlot project"}</strong><br />{remembered.remembered}<br />{remembered.error}</p>}
+        {remembered && !connection && <p role="status" title={remembered.remembered}><strong>{remembered.title ?? "Last Backlot project"}</strong><br />{remembered.error}</p>}
+        {connection && !done && <div className="backlot-options">
         <label className="field">
             <span>Cast updates</span>
             <select aria-label="Backlot cast mode" value={options.castMode} disabled={busy} onChange={e => change({ ...options, castMode: e.target.value as ImportOptions["castMode"] })}>
-                <option value="add">Add script cast; keep existing cast</option>
-                <option value="none">Leave cast assignments unchanged</option>
-                <option value="sync">Synchronize script cast, including removals</option>
+                <option value="add">Add names and keep existing cast</option>
+                <option value="none">Leave cast unchanged</option>
+                <option value="sync">Add and remove cast to match the draft</option>
             </select>
         </label>
         <label className="field">
             <span>Revision label</span>
             <input aria-label="Backlot revision label" maxLength={120} disabled={busy} value={options.revisionLabel} onChange={e => change({ ...options, revisionLabel: e.target.value })} />
         </label>
-        <p>Preview saves a read-only Final Draft snapshot inside the selected Backlot project folder without changing the production project. Earlier snapshots stay on disk so Backlot can keep its import history.</p>
-        <div className="backlot-actions">
-            <button className="button primary" disabled={!canPreview} onClick={() => run(preview)}>{busy ? "Working…" : captured ? "Review revised choices" : "Preview captured draft"}</button>
-        </div>
+        </div>}
+        {!plan && !done && connection && <p>Preview keeps a read-only copy in the project folder. The breakdown changes only after you approve.</p>}
         {plan && <section>
-            <h3>Reviewed project revision {plan.revision}</h3>
-            <p>{plan.addedElements} added elements · {plan.removedElements} removed elements. Existing manual breakdown work in Backlot is kept.</p>
+            <h3>Draft captured at {captured?.time} · Backlot revision {plan.revision}</h3>
+            {captured && version !== captured.version && <p role="status">Newer edits are waiting in Cold Open. Close and reopen to include them, or apply only this preview.</p>}
+            <p>{(plan.plan.added as PlanRow[] | undefined)?.length ?? 0} new scenes · {missing.length} missing · {plan.addedElements} new breakdown elements. Backlot keeps manual breakdown work.</p>
+            {plan.productionReview ? (() => {
+                const review = productionReviewGroup(plan.productionReview);
+                return review.rows.length
+                    ? <div className="backlot-impact"><strong>Check these shooting days</strong><ul>{review.rows.map((row, i) => {
+                        const line = captured?.lines.get(plan.productionReview![i]!.sceneId);
+                        return <li key={i}>{row}{line && <blockquote>{line}</blockquote>}</li>;
+                    })}</ul></div>
+                    : <p>{review.title}</p>;
+            })() : <p role="status">Schedule check unavailable. Review shooting days in Backlot before you apply.</p>}
             {unresolvedCount > 0 && <p role="status">Match each scene below to an existing Backlot scene or mark it as a new scene, then review your revised choices before applying.</p>}
             {plan.unresolved.map(row => <label className="field" key={row.incomingNumber}>
                 <span>{row.incomingNumber} · {row.heading} ({row.reason})</span>
@@ -208,36 +262,51 @@ export function Bridge({ close }: ModalProps) {
                         }] : []),
                     ],
                 })}>
-                    <option value="">Choose an identity</option>
+                    <option value="">Choose a scene</option>
                     {row.candidates.map(c => <option key={c.sceneId} value={`match:${c.sceneId}`}>{c.number} · {c.heading}</option>)}
                     <option value="new">Create a new scene</option>
                 </select>
             </label>)}
-            {((plan.plan.removed ?? []) as PlanRow[]).map(row => row.sceneId && <label key={row.sceneId}>
-                <input type="checkbox" disabled={busy} checked={options.omitSceneIds.includes(row.sceneId)} onChange={e => change({
-                    ...options,
-                    omitSceneIds: e.target.checked ? [...options.omitSceneIds, row.sceneId!] : options.omitSceneIds.filter(id => id !== row.sceneId),
-                })} />
-                Explicitly omit missing scene {row.number} · {row.heading}
-            </label>)}
-            {plan.productionReview && (() => {
-                const review = productionReviewGroup(plan.productionReview);
-                return review.rows.length
-                    ? <details open><summary>{review.title} · {review.rows.length}</summary><ul>{review.rows.map((row, i) => <li key={i}>{row}</li>)}</ul></details>
-                    : <p>{review.title}</p>;
-            })()}
-            {planGroups(plan.plan, options.castMode).map(group => <details key={group.key}><summary>{group.title} · {group.rows.length}</summary><ul>{group.rows.map((row, i) => <li key={i}>{row}</li>)}</ul></details>)}
+            {missing.length > 0 && <p>Keep a scene active to leave it on the schedule. Mark it omitted to leave it out of the shoot. You can undo the import in Backlot.</p>}
+            {missing.map(({sceneId, number, heading, numberReused}) => {
+                const omitted = options.omitSceneIds.includes(sceneId);
+                const needsChoice = undecided.has(sceneId);
+                return <label className="field" key={sceneId}>
+                    <span>Missing scene {number} · {heading}</span>
+                    <select value={omitted ? "omit" : needsChoice ? "" : "keep"} disabled={busy} onChange={e => {
+                        const omit = e.target.value === "omit";
+                        setKept(previous => omit ? previous.filter(id => id !== sceneId) : [...previous, sceneId]);
+                        if (omit !== omitted) change({ ...options, omitSceneIds: omit ? [...options.omitSceneIds, sceneId] : options.omitSceneIds.filter(id => id !== sceneId) });
+                    }}>
+                        {needsChoice && <option value="" disabled>{scheduled.has(sceneId) ? "Scheduled · choose what to do" : "Choose what to do"}</option>}
+                        {!numberReused && <option value="keep">Keep active</option>}
+                        <option value="omit">Mark omitted</option>
+                    </select>
+                    {numberReused && <span>Another scene uses this number. Mark this one omitted or close and renumber the draft.</span>}
+                </label>;
+            })}
+            {undecided.size > 0 && <p role="status">Choose what to do with each missing scene above.</p>}
+            {planGroups(plan.plan, options.castMode).filter(group => group.key !== "removed").map(group => <details key={group.key}><summary>{group.title} · {group.rows.length}</summary><ul>{group.rows.map((row, i) => <li key={i}>{row}</li>)}</ul></details>)}
             {dirty && <p role="status">Choices changed. Review the updated preview before applying.</p>}
             {!dirty && unresolvedCount > 0 && <p role="status">Apply is disabled until {unresolvedCount === 1 ? "the unmatched scene above is" : `all ${unresolvedCount} unmatched scenes above are`} resolved and previewed again.</p>}
-            <div className="backlot-actions">
-                {needsRePreview && <button className={`button${dirty ? " primary" : ""}`} disabled={!canPreview} onClick={() => run(preview)}>{busy ? "Working…" : "Review revised choices"}</button>}
-                <button className={`button${needsRePreview ? "" : " primary"}`} disabled={busy || dirty || unresolvedCount > 0} onClick={() => run(apply)}>Apply reviewed import…</button>
-            </div>
         </section>}
-        {done && <p role="status">{done}</p>}
+        {done && <div className="backlot-finished">
+            <p role="status">{done.message}</p>
+            {done.link && <div className="backlot-actions">
+                {done.days.size ? Array.from(done.days, ([id, label]) =>
+                    <button key={id} className="button" disabled={busy} onClick={() => run(() => showSchedule(id))}>Open {label} in Backlot</button>)
+                    : <button className="button" disabled={busy} onClick={() => run(() => showSchedule())}>Open shooting schedule in Backlot</button>}
+            </div>}
+        </div>}
         {error && <p role="alert">{error}</p>}
-        <p>Cold Open does not change your schedule, send call sheets, or run AI breakdown automatically. If Backlot’s own synopsis automation is turned on, it may run after the import.</p>
-        <div className="modal-actions"><button className="button" disabled={busy} onClick={close}>Close</button></div>
+        <p className="backlot-footnote">No shooting days are reordered. No call sheets are sent. Backlot may update automatic synopses.</p>
+        <div className="modal-actions">
+            <button className="button" disabled={busy} onClick={close}>Close</button>
+            {!done && (!plan || needsRePreview) && <button className="button primary" disabled={!canPreview || !!undecided.size} onClick={() => run(preview)}>
+                {busy ? "Working…" : captured ? "Review revised choices" : "Preview captured draft"}
+            </button>}
+            {plan && <button className={needsRePreview ? "button" : "button primary"} disabled={busy || needsRePreview || !!undecided.size} onClick={() => run(apply)}>Apply reviewed import…</button>}
+        </div>
     </div>;
 }
 

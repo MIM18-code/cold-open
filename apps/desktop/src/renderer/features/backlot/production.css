@@ -8,3 +8,19 @@
 .production-change:disabled { opacity: .7; cursor: default; }
 .production-change span { font-size: 12px; }
 .production-review { font-weight: 600; }
+
+.backlot-handoff { display: grid; gap: 12px; overflow-wrap: anywhere; }
+.backlot-handoff :is(p, h3, ul) { margin: 0; }
+.backlot-handoff p, .backlot-handoff li { line-height: 1.5; }
+.backlot-handoff :is(.backlot-intro, section, .backlot-finished) { display: grid; gap: 10px; }
+.backlot-handoff summary { cursor: pointer; padding-block: 4px; }
+.backlot-handoff details p { margin-block: 6px; }
+.backlot-handoff .backlot-actions strong { flex: 1; font-size: var(--text-l); }
+.backlot-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+.backlot-options select, .backlot-options input { width: 100%; }
+.backlot-handoff .field { margin: 0; min-width: 0; }
+.backlot-handoff .backlot-impact { background: var(--accent-soft); padding: 12px; border-radius: var(--radius); }
+.backlot-handoff ul { padding-left: 20px; }
+.backlot-impact blockquote { margin: 4px 0; white-space: pre-wrap; }
+.backlot-footnote { color: var(--ink-2); }
+.backlot-handoff .modal-actions { position: sticky; bottom: -20px; flex-wrap: wrap; }

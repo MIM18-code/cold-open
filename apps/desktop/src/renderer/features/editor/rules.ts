@@ -32,6 +32,20 @@ export function nextElement(type: ElementType, overrides: Partial<Record<Element
   return overrides[type] ?? DEFAULT_NEXT[type];
 }
 
+/** Only shown at the end of the first few lines, before the writer has entered dialogue. */
+export function writingTip(type: ElementType, empty: boolean, overrides: Partial<Record<ElementType, ElementType>>): string | null {
+  const next = ELEMENT_LABELS[nextElement(type, overrides)].toLowerCase();
+  switch (type) {
+    case "sceneHeading": return "Finish the scene heading, then press Return for " + next + ".";
+    case "action": return empty
+      ? "Describe what happens, or press Tab to enter a character’s name."
+      : "Press Return for " + next + ". On a blank action line, press Tab to enter a character’s name.";
+    case "character": return "Type the speaker’s name, then press Return for " + next + ".";
+    case "dialogue": return empty ? "Type what the character says." : null;
+    default: return null;
+  }
+}
+
 /**
  * What Tab and Shift-Tab do. "Empty" means the paragraph has no text.
  *

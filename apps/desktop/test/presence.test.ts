@@ -76,7 +76,7 @@ before(async () => {
     `,
     "react/jsx-runtime": `export const jsx = (type, props) => ({ type, props }); export const jsxs = jsx; export const Fragment = "fragment";`,
     "app.ts": "export const app = globalThis.fixture.app;",
-    "hooks.ts": "export const useSession = () => globalThis.fixture.session; export const useSessionState = () => globalThis.fixture.state; export const useScript = () => globalThis.fixture.script;",
+    "hooks.ts": "export const useApp = () => false; export const useSession = () => globalThis.fixture.session; export const useSessionState = () => globalThis.fixture.state; export const useScript = () => globalThis.fixture.script;",
     "platform.ts": "export const desktop = { invoke: (...args) => globalThis.fixture.invoke(...args) };",
     "live.ts": "export const useCurrentPagination = () => undefined;",
     "structure-data.ts": "export const revealScene = () => {};",
@@ -103,7 +103,7 @@ function panel(options: { live?: unknown[]; reply?: unknown; readOnly?: boolean 
     script: { titlePage: [], paragraphs: [{ id: "h1", sceneId: "s1", type: "sceneHeading", runs: [{ text: "EXT. PIER - NIGHT" }] }] },
     baseline: { version: 1, scenes: [], sentAt: "2026-11-01T10:00:00Z", projectId: "p1" },
     collab: { subscribe: () => () => {}, state: { mode: "guest", backlotProduction: options.live ?? [] } },
-    invoke: async (channel: string) => { invoked.push(channel); return options.reply; },
+    invoke: async (channel: string) => { invoked.push(channel); return channel === "backlot:linked" ? null : options.reply; },
   };
   let slots: unknown[] = [], cursor = 0;
   const effects: (() => unknown)[] = [];
@@ -134,7 +134,7 @@ test("the panel uses Backlot's live field for the handed-off project and then do
   const view = await p.settle();
   assert.match(text(view), /Live from Backlot/);
   assert.match(text(view), /Needs Backlot review · issued call sheet/);
-  assert.deepEqual(p.invoked, []);
+  assert.deepEqual(p.invoked, ["backlot:linked"], "only read the local link, never poll production");
 });
 
 test("the panel falls back to Backlot on this Mac when the live field is for another project or is incomplete", async () => {

@@ -16,7 +16,7 @@ test("Connect through names the local choice as the home network, not by its int
   const { phoneAddressLabel } = await import("../src/renderer/features/phone/address.ts");
   const tailscale = { address: "100.64.0.1", name: "Tailscale · works away from home", tailscale: true as const };
   const wifi = { address: "192.168.1.20", name: "en0" }, ethernet = { address: "10.0.0.5", name: "en7" };
-  assert.equal(phoneAddressLabel(wifi, [tailscale, wifi]), "Home network · 192.168.1.20");
+  assert.equal(phoneAddressLabel(wifi, [tailscale, wifi]), "Home network");
   assert.equal(phoneAddressLabel(tailscale, [tailscale, wifi]), "Tailscale · works away from home");
   assert.equal(phoneAddressLabel(ethernet, [wifi, ethernet]), "Home network · 10.0.0.5 (en7)", "two local networks stay apart");
 });

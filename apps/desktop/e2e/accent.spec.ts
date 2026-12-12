@@ -36,6 +36,8 @@ test("Mac accent reaches isolated renderers and live changes keep yellow and gra
             return [style.backgroundColor, style.color];
           })).toEqual(neutral);
         }
+        // Pending saves tint the background, so even the yellow accent keeps ordinary readable text.
+        await expect(page.locator('.save-state[data-pending="true"]')).toHaveCSS("color", neutral[1]!);
         const text = hex === "0066ccff" ? "rgb(255, 255, 255)" : "rgb(0, 0, 0)";
         for (const selector of [".button.primary:not(:disabled)"]) {
           await expect.poll(() => page.locator(selector).first().evaluate((element) => {

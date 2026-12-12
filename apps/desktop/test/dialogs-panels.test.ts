@@ -51,7 +51,7 @@ const mockModules: Record<string, string> = {
     export const isDesktop = true;
     export const messageBox = async () => 0;
   `,
-  "live.ts": "export const useCurrentPagination = () => undefined; export const usePagination = () => null;",
+  "live.ts": "export const currentPagination = () => undefined; export const useCurrentPagination = () => undefined; export const usePagination = () => null;",
 };
 
 /** Stand in for React and the app's own modules; `keep` names modules that load for real. */
@@ -108,6 +108,7 @@ function load(javascript = components, script = SCRIPT) {
         currentParagraphId: () => "c", getSelection: () => null,
         onSelectionChange(listener: () => void) { selectionListeners.add(listener); return () => selectionListeners.delete(listener); },
       },
+      openModal(id: string, props?: unknown) { fixture.app.ui.modal = { id, props }; },
       flushPending() {}, refreshMenu() {}, toast(message: string) { fixture.toasts.push(message); },
       setting: (_key: string, fallback: unknown) => fallback, onSession: () => () => {}, subscribe: () => () => {},
       ui: { modal: null as unknown },
@@ -175,6 +176,22 @@ test("the script note editor keeps what the writer typed when its passage is del
   assert.deepEqual(closed, []);
   assert.equal(all(tree, (e) => e.props.role === "alert").length, 1);
   assert.equal(all(tree, (e) => e.props["aria-label"] === "Script note text")[0]!.props.value, "Cut this line?");
+});
+
+test("editable sides can switch to the actor PDF picker without saving a file or losing scene IDs", () => {
+  const { api, fixture, render, invoked, session } = load();
+  const Sides = modal(api.reports, "reports.sides");
+  const props = { close() {} };
+  const first = render(Sides, props);
+  assert.match(text(first), /working draft Dialogs/);
+  assert.match(text(first), /approved draft in Backlot/);
+  button(first, "Preview actor PDF…").props.onClick();
+  assert.deepEqual(JSON.parse(JSON.stringify(fixture.app.ui.modal)), { id: "delivery.main", props: { sides: [] } });
+  button(render(Sides, props), "Select all").props.onClick();
+  button(render(Sides, props), "Preview actor PDF…").props.onClick();
+  const scene = engine.scenesOf(session.script().paragraphs)[0]!;
+  assert.deepEqual(JSON.parse(JSON.stringify(fixture.app.ui.modal)), { id: "delivery.main", props: { sides: [scene.sceneId] } });
+  assert.equal(invoked.length, 0);
 });
 
 test("Export Sides shows a failed save and cannot start twice", async () => {
