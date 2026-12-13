@@ -298,7 +298,55 @@ test("ai:pick-backlot validates the chosen file before saving grants.backlotProj
     assert.equal(good.ok, true);
     assert.equal(good.title, "Harbor Lights");
     assert.equal(settings.get("grants.backlotProject"), validPath);
+
+    // Choosing a Backlot project folder resolves project.json inside it, and an empty folder fails cleanly.
+    const { mkdirSync } = await import("node:fs");
+    const emptyFolder = join(dir, "empty-folder");
+    const projectFolder = join(dir, "harbor-folder");
+    mkdirSync(emptyFolder);
+    mkdirSync(projectFolder);
+    const folderProject = join(projectFolder, "project.json");
+    writeFileSync(folderProject, JSON.stringify({ meta: { title: "Harbor Folder" }, script: { scenes: [{ id: "s1", number: "1", heading: "EXT. PIER - NIGHT" }] } }));
+    pickedPath = emptyFolder;
+    const missing = JSON.parse(JSON.stringify(await handlers.get("ai:pick-backlot")!({ sender: { id: 1 } })));
+    assert.equal(missing.ok, false);
+    assert.match(missing.error, /project\.json/);
+    assert.equal(settings.get("grants.backlotProject"), validPath, "empty folder must not overwrite existing setting");
+    pickedPath = projectFolder;
+    const fromFolder = JSON.parse(JSON.stringify(await handlers.get("ai:pick-backlot")!({ sender: { id: 1 } })));
+    assert.equal(fromFolder.ok, true);
+    assert.equal(fromFolder.title, "Harbor Folder");
+    assert.equal(settings.get("grants.backlotProject"), folderProject);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("backlot:running and backlot:connect-running require opaque ids and native confirmation", async () => {
+  let confirmResponse = 0;
+  const connected: string[] = [];
+  const handlers = await backlotService({
+    dialog: { showMessageBox: async () => ({ response: confirmResponse }) },
+    client: {
+      runningProjects: async () => [{ project: "/film/project.json", title: "Harbor Lights" }],
+      connectProject: async (project: string) => {
+        connected.push(project);
+        return { client: {}, project, id: "p1", title: "Harbor Lights", contract: null };
+      },
+    },
+  });
+  const sender = Object.assign(new EventEmitter(), { id: 1, isDestroyed: () => false }), event = { sender };
+  const choices = await handlers.get("backlot:running")!(event);
+  assert.equal(choices.length, 1);
+  assert.equal(choices[0].title, "Harbor Lights");
+  assert.equal("project" in choices[0], false, "renderer must receive opaque id, not raw path");
+  await assert.rejects(handlers.get("backlot:connect-running")!(event, "/film/project.json", testScript), /out of date/);
+  // Cancelled confirmation connects nothing.
+  assert.equal(await handlers.get("backlot:connect-running")!(event, choices[0].id, testScript), null);
+  assert.deepEqual(connected, []);
+  // Confirmed dialog connects cleanly.
+  confirmResponse = 1;
+  const link = await handlers.get("backlot:connect-running")!(event, choices[0].id, testScript);
+  assert.equal(link.title, "Harbor Lights");
+  assert.deepEqual(connected, ["/film/project.json"]);
 });

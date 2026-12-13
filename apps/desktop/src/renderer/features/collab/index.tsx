@@ -72,12 +72,13 @@ function RemoteSetup({ connected }: { connected: boolean }) {
   }
   return (
     <div className="collab-remote">
-      <h3>{connected ? "Tailscale is connected on this Mac" : "Connect your Macs with Tailscale"}</h3>
+      <h3>{connected ? "Ready to write together remotely" : "Connect Macs in different locations"}</h3>
+      <p className="collab-note">Cold Open connects your Macs directly so your script never sits on a third-party cloud server. To write from different locations, both Macs use Tailscale (a free, private connection app).</p>
       <ol className="collab-steps">
-        <li>{connected ? "Ask your co-writer to" : "On both Macs,"} <a href="https://tailscale.com/download/mac" target="_blank" rel="noreferrer">install Tailscale</a>, sign in and connect.</li>
-        <li>If your co-writer can’t see this Mac in Tailscale, find it on your <a href="https://login.tailscale.com/admin/machines" target="_blank" rel="noreferrer">Machines page</a>. Choose <strong>Share</strong> from its menu and send the invitation privately. Your co-writer accepts it in their browser to get access to this Mac.</li>
+        <li>{connected ? "Ask your co-writer to" : "On both Macs,"} <a href="https://tailscale.com/download/mac" target="_blank" rel="noreferrer">install Tailscale</a>, sign in, and turn it on.</li>
+        <li>If your co-writer can’t see this Mac in Tailscale, open your <a href="https://login.tailscale.com/admin/machines" target="_blank" rel="noreferrer">Tailscale Machines page</a>, choose <strong>Share</strong> next to this Mac, and send them the link.</li>
       </ol>
-      {!connected && <button className="button" disabled={checking} onClick={() => run(recheck)}>{checking ? "Checking…" : "Check Tailscale again"}</button>}
+      {!connected && <button className="button" disabled={checking} onClick={() => run(recheck)}>{checking ? "Checking…" : "Check connection again"}</button>}
     </div>
   );
 }
@@ -90,11 +91,11 @@ function HostInvites({ state }: { state: CollabState }) {
       {relay ? <h3>Share through your team's relay</h3> :
         <fieldset className="collab-location">
           <legend>Where is your co-writer?</legend>
-          <label><input type="radio" name="invite-location" checked={state.inviteRoute === "remote"} onChange={() => collab.chooseRoute("remote")} /> On a different network</label>
+          <label><input type="radio" name="invite-location" checked={state.inviteRoute === "remote"} onChange={() => collab.chooseRoute("remote")} /> In a different location (over the internet)</label>
           <label><input type="radio" name="invite-location" disabled={!state.lan && !!state.tailscale} checked={state.inviteRoute === "lan"} onChange={() => collab.chooseRoute("lan")} /> {state.lan || state.tailscale ? "On the same Wi-Fi or local network" : "On this Mac only"}</label>
         </fieldset>}
       {state.inviteRoute === "remote" && <RemoteSetup connected={!!state.tailscale} />}
-      {state.inviteRoute === "remote" && !state.tailscale && <p className="collab-note">Once this Mac connects, check again to get the script invite. If your team runs a co-writing relay, you can also stop sharing and enter its address in Settings › Co-writing.</p>}
+      {state.inviteRoute === "remote" && !state.tailscale && <p className="collab-note">Once Tailscale is on, click Check connection again to get your invite. If your team runs its own sync server, enter its address in Settings › Co-writing.</p>}
       {state.inviteRoute && state.status !== "connected" && <p className="collab-note" role="status">{relay ? "Waiting for your team's relay. If this continues, stop sharing and check the relay address in Settings › Co-writing." : "Waiting for the session to connect."}</p>}
       {invites && <>
         <h3>Send a script invite</h3>

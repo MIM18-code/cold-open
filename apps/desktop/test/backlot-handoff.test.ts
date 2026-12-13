@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mkdir, realpath } from "node:fs/promises";
 import { MAX_BACKLOT_PROJECT_BYTES } from "../src/main/backlot/limits.ts";
-import { BacklotClient, connectProject, runFileFor, singleProjectFolder, stageDraft, validateConnection, validateOptions } from "../src/main/backlot/client.ts";
+import { BacklotClient, connectProject, runFileFor, runningProjects, singleProjectFolder, stageDraft, validateConnection, validateOptions } from "../src/main/backlot/client.ts";
 test('Backlot connection and option validation refuse remote endpoints, duplicate matches and bad revisions', () => { assert.throws(() => validateConnection({ url: 'https://example.com', token: 'a'.repeat(32), pid: 22, project: '/x' }, '/x')); assert.match(runFileFor('/home/josh/Film/project.json', '/home/josh'), /Film-[a-f0-9]{64}\.json$/); assert.throws(() => validateOptions({ castMode: 'add', revisionLabel: 'Blue', omitSceneIds: [], sceneDecisions: [{ incomingNumber: '1', action: 'match', sceneId: 'x' }, { incomingNumber: '2', action: 'match', sceneId: 'x' }] }), /only once/); });
 test('Backlot preview and apply send the exact same captured source and options with a server plan token', async () => { const calls: any[] = []; const fetcher = (async (url: any, init: any) => { calls.push([url, init]); return new Response(JSON.stringify({ revision: 7, planToken: 'token', plan: { unresolved: [] } }), { status: 201 }); }) as typeof fetch; const c = new BacklotClient({ url: 'http://127.0.0.1:4777', token: 'secret' }, fetcher); const options = validateOptions({ castMode: 'add', revisionLabel: 'Blue', omitSceneIds: [], sceneDecisions: [] }); await c.plan('/chosen/captured.fdx', options); await c.plan('/chosen/captured.fdx', options, 'token'); const preview = JSON.parse(calls[0][1].body), apply = JSON.parse(calls[1][1].body); assert.equal(preview.plan, true); assert.equal(apply.plan, false); assert.equal(apply.planToken, 'token'); assert.equal(preview.fdxPath, apply.fdxPath); assert.equal(apply.mode, 'merge'); assert.equal(calls[0][1].headers.authorization, 'Bearer secret'); assert.equal(calls[0][1].redirect, 'error'); });
 test('immutable handoff files are reused and tampering or links are refused', async () => { const dir = await mkdtemp(join(tmpdir(), 'inklot-handoff-')); try {
@@ -95,7 +95,7 @@ test('a Backlot counts as open only when its pid is alive and /health reports th
         await writeFile(run, JSON.stringify({ project, url: 'http://127.0.0.1:4777', token: 'a'.repeat(32), pid: 4242 }));
         let healthPid: unknown = 4242;
         t.mock.method(globalThis, 'fetch', backlotReplies(() => ({ project, pid: healthPid }), { id: 'p', formatVersion: 14, revision: 1, meta: { title: 'Owned' } }));
-        t.mock.method(process, 'kill', () => true);
+        const kill = t.mock.method(process, 'kill', () => true);
         assert.equal((await connectProject(project)).title, 'Owned');
         for (const pid of [5151, undefined]) {
             healthPid = pid;
@@ -104,7 +104,7 @@ test('a Backlot counts as open only when its pid is alive and /health reports th
         healthPid = 4242;
         // The run file is in this user's home, so EPERM means its pid now belongs to another user's process.
         for (const code of ['EPERM', 'ESRCH']) {
-            t.mock.method(process, 'kill', () => { throw Object.assign(new Error(code), { code }); });
+            kill.mock.mockImplementation(() => { throw Object.assign(new Error(code), { code }); });
             await assert.rejects(connectProject(project), /Open this project in Backlot first/);
         }
     }
@@ -170,8 +170,8 @@ async function runningProject(t: any, projectBytes: string) {
   await writeFile(project, projectBytes);
   await mkdir(join(dir, '.backlot', 'run'), { recursive: true });
   await writeFile(runFileFor(project, dir), JSON.stringify({ project, url: 'http://127.0.0.1:4777', token: 'a'.repeat(32), pid: 4242 }));
-  t.mock.method(process, 'kill', () => true);
-  return { project, opened };
+  const kill = t.mock.method(process, 'kill', () => true);
+  return { project, opened, kill };
 }
 
 test('with a contract the handoff connects without reading the project file, pinning its format or fetching the whole project', async (t) => {
@@ -251,7 +251,7 @@ function backlotWithPlans(keeps: boolean): typeof fetch {
 
 test("the AI summary reads a running Backlot's project through three subtree reads, and the file only when Backlot is closed", async (t) => {
   const doc = { meta: { title: 'Harbor Lights' }, script: { scenes: [{ id: 's1', number: '1', heading: 'EXT. PIER - NIGHT' }], characters: [] }, schedule: { items: [{ kind: 'strip', sceneId: 's1' }] } };
-  const { project, opened } = await runningProject(t, JSON.stringify({ ...doc, meta: { title: 'From the file' } }));
+  const { project, opened, kill } = await runningProject(t, JSON.stringify({ ...doc, meta: { title: 'From the file' } }));
   const seen: string[] = [];
   t.mock.method(globalThis, 'fetch', backlotReplies(() => ({ project, pid: 4242, revision: 3, title: 'Harbor Lights', contract: contractFor('p') }), doc, seen));
   const live = await readBacklot(project);
@@ -259,7 +259,7 @@ test("the AI summary reads a running Backlot's project through three subtree rea
   assert.match(live.text, /scheduled day 1/);
   assert.deepEqual(seen.filter(path => path !== '/health'), ['/project?path=%2Fmeta', '/project?path=%2Fscript', '/project?path=%2Fschedule%2Fitems']);
   assert.ok(!opened.includes(project));
-  t.mock.method(process, 'kill', () => { throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' }); });
+  kill.mock.mockImplementation(() => { throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' }); });
   assert.equal((await readBacklot(project)).title, 'From the file');
 });
 
@@ -342,7 +342,26 @@ test("the project picker only suggests a single verified local run record", asyn
     assert.equal(await singleProjectFolder(home), undefined);
     await writeFile(path, JSON.stringify(record));
     assert.equal(await singleProjectFolder(home), folder);
+    const stale = join(home, "Stale", "project.json");
+    await writeFile(runFileFor(stale, home), JSON.stringify({ ...record, project: stale, pid: 999_999_999 }));
+    assert.equal(await singleProjectFolder(home), folder);
     const other = join(home, "Second", "project.json");
     await writeFile(runFileFor(other, home), JSON.stringify({ ...record, project: other }));
     assert.equal(await singleProjectFolder(home), undefined);
+    const fetchMock = t.mock.method(globalThis, "fetch", (async () => new Response(JSON.stringify("Live Title"), { status: 200 })) as typeof fetch);
+    const live = await runningProjects(home);
+    assert.equal(live.length, 2);
+    assert.ok(live.every(entry => entry.title === "Live Title"));
+    // Unresponsive services time out quickly in parallel and fall back to the folder name.
+    fetchMock.mock.mockImplementation(((_url: unknown, init?: RequestInit) => new Promise((_resolve, reject) => {
+        const keepAlive = setTimeout(() => reject(new Error("timeout")), 5000);
+        init?.signal?.addEventListener("abort", () => {
+            clearTimeout(keepAlive);
+            reject(init.signal?.reason ?? new Error("aborted"));
+        }, { once: true });
+    })) as typeof fetch);
+    const start = Date.now();
+    const fallback = await runningProjects(home, 40);
+    assert.ok(Date.now() - start < 500, "title discovery must bound unresponsive services in parallel");
+    assert.deepEqual(fallback.map(entry => entry.title).sort(), ["Harbor Lights", "Second"]);
 });

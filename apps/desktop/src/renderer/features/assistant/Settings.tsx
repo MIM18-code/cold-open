@@ -195,7 +195,7 @@ function BacklotRow() {
         <small className="ai-settings-error" role="alert">{info.error}</small>
       ) : (
         <small className="ai-settings-hint">
-          Choose a project.json from Backlot so the assistant can answer production questions.
+          Choose your Backlot project folder so the assistant can answer production questions.
         </small>
       )}
     </div>

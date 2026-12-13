@@ -1,5 +1,5 @@
 import { backlotChanges, changedSceneLines, productionSnapshot, type ProductionChange } from "@screenplay/engine";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { sessionBaseline, subscribeBaseline } from "./baseline.ts";
 import { app } from "../../core/app.ts";
 import { useApp, useScript, useSession, useSessionState } from "../../core/hooks.ts";
@@ -30,7 +30,7 @@ function details(change: ProductionChange, excerpt?: string): string[] {
     if (removed.length) lines.push(`Characters removed: ${removed.join(", ")}`);
   }
   if (kinds.includes("tags")) {
-    const changed = (a: NonNullable<typeof before>, b: NonNullable<typeof before>) => a.tags.filter(t => !b.tags.some(u => JSON.stringify(t) === JSON.stringify(u))).map(t => `${t.category}: ${t.label}`);
+    const changed = (a: NonNullable<typeof before>, b: NonNullable<typeof before>) => a.tags.filter(t => !b.tags.some(u => t.id === u.id && t.category === u.category && t.label === u.label)).map(t => `${t.category}: ${t.label}`);
     const added = changed(after!, before!), removed = changed(before!, after!);
     if (added.length) lines.push(`Tags added: ${added.join(", ")}`);
     if (removed.length) lines.push(`Tags removed: ${removed.join(", ")}`);
@@ -40,7 +40,26 @@ function details(change: ProductionChange, excerpt?: string): string[] {
 }
 
 const NONE: never[] = [];
+const SNAPSHOT_DEBOUNCE_MS = 300;
 type LocalLink = Pick<ProductionStateResult, "linkedProjectId" | "projectTitle">;
+interface RunningBacklotProject { id: string; title: string }
+
+function sameProductionState(a: BacklotProductionState, b: BacklotProductionState): boolean {
+  if (a.projectId !== b.projectId || a.scenes.length !== b.scenes.length) return false;
+  for (let i = 0; i < a.scenes.length; i++) {
+    const left = a.scenes[i]!, right = b.scenes[i]!;
+    if (left.sceneId !== right.sceneId || left.headingId !== right.headingId || left.scheduled !== right.scheduled || left.issuedCallSheet !== right.issuedCallSheet) return false;
+  }
+  return true;
+}
+
+function sameProductionResult(a: ProductionStateResult | null | undefined, b: ProductionStateResult): boolean {
+  if (!a || a.source !== b.source || a.linkedProjectId !== b.linkedProjectId || a.projectTitle !== b.projectTitle) return false;
+  if (a.source === "none" && b.source === "none") return a.reason === b.reason && a.message === b.message;
+  if (a.source === "service" && b.source === "service") return a.revision === b.revision && sameProductionState(a.state, b.state);
+  if (a.source === "file" && b.source === "file") return a.closed === b.closed && sameProductionState(a.state, b.state);
+  return false;
+}
 
 export function ProductionPanel() {
   const { path, readOnly } = useSessionState();
@@ -51,15 +70,27 @@ export function ProductionPanel() {
   const link = production?.result ?? production?.link;
   const linkedId = link?.linkedProjectId;
   const baseline = useSyncExternalStore(subscribeBaseline, () => sessionBaseline(session, linkedId));
-  const current = productionSnapshot(script, pagination);
-  const changes = backlotChanges(baseline, current);
-  const excerpts = changedSceneLines(script, baseline, current);
+  const [settled, setSettled] = useState(() => ({ session, script, pagination }));
+  const activeSource = settled.session === session ? settled : { session, script, pagination };
+  useEffect(() => {
+    if (settled.session === session && settled.script === script && settled.pagination === pagination) return;
+    if (settled.session !== session) {
+      setSettled({ session, script, pagination });
+      return;
+    }
+    const timer = setTimeout(() => setSettled({ session, script, pagination }), SNAPSHOT_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [session, script, pagination, settled]);
+  const current = useMemo(() => productionSnapshot(activeSource.script, activeSource.pagination), [activeSource.script, activeSource.pagination]);
+  const changes = useMemo(() => backlotChanges(baseline, current), [baseline, current]);
+  const excerpts = useMemo(() => changedSceneLines(activeSource.script, baseline, current), [activeSource.script, baseline, current]);
   // Backlot's field in the live session counts only for the project this script was last sent to.
   const lives = useSyncExternalStore((listener) => collab.subscribe(listener), () => collab.state.mode === "idle" ? NONE : collab.state.backlotProduction);
   const live = baseline ? lives.find(field => field.projectId === baseline.projectId) ?? null : null;
   const liveComplete = live?.complete === true;
   const [picking, setPicking] = useState(false);
   const [pickError, setPickError] = useState<{ session: typeof session; message: string } | null>(null);
+  const [running, setRunning] = useState<RunningBacklotProject[]>([]);
   // The latest complete live list is what the panel keeps, with its time, if Backlot later closes and its file can't be read.
   useEffect(() => {
     if (!live || !liveComplete) return;
@@ -83,6 +114,7 @@ export function ProductionPanel() {
       try {
         const result = await desktop.invoke<ProductionStateResult>("backlot:production-state", backlotScript(session));
         if (!stopped) setState(previous => {
+          if (previous?.session === session && sameProductionResult(previous.result, result)) return previous;
           // Old flags are kept only while Backlot is closed or a read failed, never for another or an unreadable project.
           const kept = previous?.session === session && (!result.linkedProjectId || previous.last?.state.projectId === result.linkedProjectId) && !(result.source === "none" && (result.reason === "not-chosen" || result.reason === "newer-backlot")) ? previous.last : undefined;
           return { session, result, last: result.source === "none" ? kept : { state: result.state, label: productionSourceLabel(result), at: new Date() } };
@@ -92,16 +124,33 @@ export function ProductionPanel() {
       } finally { reading = false; }
     };
     void read();
-    const timer = setInterval(() => void read(), 5000);
-    return () => { stopped = true; clearInterval(timer); };
+    const timer = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void read();
+    }, 5000);
+    const onVisible = () => {
+      if (typeof document !== "undefined" && !document.hidden) void read();
+    };
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("visibilitychange", onVisible);
+    }
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+        document.removeEventListener("visibilitychange", onVisible);
+      }
+    };
   }, [session, path, liveComplete, reviewing, picking, baseline]);
-  const changeProject = async (unlink = false) => {
+  const changeProject = async (unlink = false, runningId?: string) => {
     if (picking) return;
     setPicking(true);
     setPickError(null);
     try {
       if (unlink) await desktop.invoke("backlot:unlink", backlotScript(session));
-      else if (!await desktop.invoke("backlot:choose", backlotScript(session), "panel")) return;
+      else if (runningId) {
+        if (!await desktop.invoke("backlot:connect-running", runningId, backlotScript(session), "panel")) return;
+      } else if (!await desktop.invoke("backlot:choose", backlotScript(session), "panel")) return;
       setState(previous => previous?.session === session ? null : previous);
     } catch (error) {
       setPickError({ session, message: error instanceof Error ? error.message : String(error) });
@@ -124,15 +173,28 @@ export function ProductionPanel() {
   const matchingProject = !baseline || shown?.value.projectId === baseline.projectId;
   const unlinked = !live && result?.source === "none" && result.reason === "not-chosen";
   const showChoose = !linkedId && (liveComplete || production?.result?.source === "none");
+  useEffect(() => {
+    if (!unlinked || picking || reviewing) return;
+    let active = true;
+    void desktop.invoke<RunningBacklotProject[]>("backlot:running").then(list => {
+      if (active) setRunning(Array.isArray(list) ? list : []);
+    }).catch(() => {
+      if (active) setRunning([]);
+    });
+    return () => { active = false; };
+  }, [unlinked, picking, reviewing, session]);
   const accepted = baseline ? new Date(baseline.sentAt) : null;
   return <div className="production-changes" aria-label="Production changes">
     {linkedId && <p className="empty-note">Linked to <strong>{link?.projectTitle || "Backlot"}</strong></p>}
     <div className="production-changes-actions">
       <button className="button" disabled={readOnly} onClick={() => app.openModal("backlot.handoff")}>Review in Backlot…</button>
-      {(showChoose || linkedId) && <button className="button" disabled={picking} onClick={() => void changeProject()}>{linkedId ? "Change project…" : "Choose Backlot project…"}</button>}
+      {showChoose && running.map(project => (
+        <button key={project.id} className="button" disabled={picking} onClick={() => void changeProject(false, project.id)}>Connect to “{project.title}”</button>
+      ))}
+      {(showChoose || linkedId) && <button className="button" disabled={picking} onClick={() => void changeProject()}>{linkedId ? "Change project…" : running.length ? "Choose folder…" : "Choose Backlot project…"}</button>}
       {linkedId && <button className="button" disabled={picking} title="Disconnect this script on this Mac. Production data stays in Backlot." onClick={() => void changeProject(true)}>Unlink</button>}
     </div>
-    {unlinked && <p className="empty-note">Backlot is MindInMotion's separate scheduling and production app. Link a Backlot project only if you are syncing this script with production.</p>}
+    {unlinked && <p className="empty-note">Connect a Backlot project to see which script edits affect your shooting schedule and call sheets.</p>}
     <p className="empty-note">{baseline ? "Changes since you last sent this script to Backlot." : "Not sent to Backlot yet, so every scene is new."}</p>
     {accepted && Number.isFinite(accepted.getTime()) && <p className="empty-note">Last accepted {accepted.toLocaleString()}</p>}
     {result?.source === "none" && !unlinked && !(live && result.reason !== "newer-backlot") && <p role="status" className="empty-note">{result.message}</p>}

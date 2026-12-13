@@ -50,7 +50,7 @@ export function productionSnapshot(script: Script, pagination?: Pagination): Pro
   let remaining = MAX_LINE_HASHES;
   return { version: 1, scenes: sceneSummaries(script, { pagination }).map((scene, i) => {
     const block = blocks[i]!, tags = new Map<string, ProductionScene["tags"][number]>();
-    for (const p of script.paragraphs.slice(block.start, block.end)) for (const { number } of printedTagPlacements(p)) {
+    for (let j = block.start; j < block.end; j++) for (const { number } of printedTagPlacements(script.paragraphs[j]!)) {
       const d = definitions.get(number);
       const tag = d ? { id: d.id || `number:${number}`, category: d.category, label: d.label }
         : { id: `number:${number}`, category: "Unresolved category", label: number };
@@ -140,14 +140,32 @@ function reviewScene(scene: ProductionScene | null): ProductionScene | null {
   return fields;
 }
 
+function sameStrings(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function sameTags(a: readonly ProductionScene["tags"][number][], b: readonly ProductionScene["tags"][number][]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i]!, right = b[i]!;
+    if (left.id !== right.id || left.category !== right.category || left.label !== right.label) return false;
+  }
+  return true;
+}
+
 export function backlotChanges(baseline: BacklotBaseline | null, current: ProductionSnapshot): ProductionChanges {
-  const old = baseline?.scenes ?? [], beforeById = new Map(old.map(s => [s.sceneId, s]));
-  const afterById = new Map(current.scenes.map(s => [s.sceneId, s]));
+  const old = baseline?.scenes ?? [];
+  const beforeById = new Map<string, ProductionScene>(), beforeIndex = new Map<string, number>();
+  old.forEach((s, i) => { beforeById.set(s.sceneId, s); beforeIndex.set(s.sceneId, i + 1); });
+  const afterById = new Map<string, ProductionScene>(), afterIndex = new Map<string, number>();
+  current.scenes.forEach((s, i) => { afterById.set(s.sceneId, s); afterIndex.set(s.sceneId, i + 1); });
   // Insertions and deletions alone do not move surviving scenes.
-  const oldOrder = old.filter(s => afterById.has(s.sceneId)).map(s => s.sceneId);
-  const newOrder = current.scenes.filter(s => beforeById.has(s.sceneId)).map(s => s.sceneId);
-  const oldPositions = new Map(oldOrder.map((id, i) => [id, i]));
-  const newPositions = new Map(newOrder.map((id, i) => [id, i]));
+  const oldPositions = new Map<string, number>(), newPositions = new Map<string, number>();
+  let oldPos = 0, newPos = 0;
+  for (const s of old) if (afterById.has(s.sceneId)) oldPositions.set(s.sceneId, oldPos++);
+  for (const s of current.scenes) if (beforeById.has(s.sceneId)) newPositions.set(s.sceneId, newPos++);
   const ids = [...current.scenes.map(s => s.sceneId), ...old.filter(s => !afterById.has(s.sceneId)).map(s => s.sceneId)];
   const scenes: ProductionChange[] = [];
   for (const id of ids) {
@@ -159,15 +177,15 @@ export function backlotChanges(baseline: BacklotBaseline | null, current: Produc
       if (before.omitted !== after.omitted) kinds.push(after.omitted ? "omitted" : "restored");
       if (oldPositions.get(id) !== newPositions.get(id)) kinds.push("moved");
       if (before.heading !== after.heading) kinds.push("heading");
-      if (JSON.stringify(before.characters) !== JSON.stringify(after.characters)) kinds.push("characters");
-      if (JSON.stringify(before.tags) !== JSON.stringify(after.tags)) kinds.push("tags");
+      if (!sameStrings(before.characters, after.characters)) kinds.push("characters");
+      if (!sameTags(before.tags, after.tags)) kinds.push("tags");
       if (before.eighths !== after.eighths) kinds.push("length");
     }
     const textChanged = before?.bodyHash !== undefined && after?.bodyHash !== undefined && before.bodyHash !== after.bodyHash;
     const numberChanged = before && after && (before.number?.trim() || "") !== (after.number?.trim() || "");
     if (kinds.length || textChanged || numberChanged) scenes.push({ sceneId: id, kinds, before: reviewScene(before), after: reviewScene(after),
       ...(textChanged ? { textChanged: true } : {}), ...(numberChanged ? { numberChanged: true } : {}),
-      previousPosition: before ? old.indexOf(before) + 1 : null, position: after ? current.scenes.indexOf(after) + 1 : null,
+      previousPosition: before ? beforeIndex.get(id)! : null, position: after ? afterIndex.get(id)! : null,
       eighthsDelta: (after?.eighths ?? 0) - (before?.eighths ?? 0) });
   }
   return { version: 1, baselineSentAt: baseline?.sentAt ?? null, scenes };

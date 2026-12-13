@@ -98,11 +98,50 @@ export type ProductionStateResult = { projectTitle?: string; linkedProjectId?: s
     | { source: "file"; state: BacklotProductionState; /** Backlot is closed; the file was read in a format this Cold Open knows. */ closed?: true }
     | { source: "none"; reason: "not-chosen" | "not-running" | "newer-backlot" | "error"; message: string });
 
+type IndexedProductionScene = BacklotProductionState["scenes"][number];
+interface ProductionStateIndex {
+    length: number;
+    bySceneId: Map<string, IndexedProductionScene[]>;
+    byHeadingId: Map<string, IndexedProductionScene[]>;
+}
+const stateIndexCache = new WeakMap<BacklotProductionState, ProductionStateIndex>();
+
+function indexProductionState(state: BacklotProductionState): ProductionStateIndex {
+    const cached = stateIndexCache.get(state);
+    if (cached && cached.length === state.scenes.length) return cached;
+    const bySceneId = new Map<string, IndexedProductionScene[]>();
+    const byHeadingId = new Map<string, IndexedProductionScene[]>();
+    for (const s of state.scenes) {
+        const byId = bySceneId.get(s.sceneId);
+        if (byId) byId.push(s); else bySceneId.set(s.sceneId, [s]);
+        if (s.headingId) {
+            const byHeading = byHeadingId.get(s.headingId);
+            if (byHeading) byHeading.push(s); else byHeadingId.set(s.headingId, [s]);
+        }
+    }
+    const index: ProductionStateIndex = { length: state.scenes.length, bySceneId, byHeadingId };
+    stateIndexCache.set(state, index);
+    return index;
+}
+
 export function reviewForChange(state: BacklotProductionState | null, change: ProductionChange, sceneDecisions: SceneDecision[] = []): NonNullable<ProductionChange["review"]> {
-    const headings = [change.before?.headingId, change.after?.headingId].filter((id): id is string => !!id);
-    const incomingNumber = change.after?.number || (change.position === null ? undefined : String(change.position));
-    const match = change.after && sceneDecisions.find(d => d.incomingNumber === incomingNumber && d.action === "match");
-    const linked = state?.scenes.filter(s => s.sceneId === change.sceneId || s.sceneId === match?.sceneId || !!s.headingId && headings.includes(s.headingId)) ?? [];
-    const scheduled = linked.some(s => s.scheduled), issuedCallSheet = linked.some(s => s.issuedCallSheet);
+    if (!state || !state.scenes.length) return { scheduled: false, issuedCallSheet: false, needsBacklotReview: false };
+    const index = indexProductionState(state);
+    let scheduled = false, issuedCallSheet = false;
+    const visit = (list: IndexedProductionScene[] | undefined) => {
+        if (!list) return;
+        for (const s of list) {
+            if (s.scheduled) scheduled = true;
+            if (s.issuedCallSheet) issuedCallSheet = true;
+        }
+    };
+    visit(index.bySceneId.get(change.sceneId));
+    if (change.after && sceneDecisions.length) {
+        const incomingNumber = change.after.number || (change.position === null ? undefined : String(change.position));
+        const match = sceneDecisions.find(d => d.incomingNumber === incomingNumber && d.action === "match");
+        if (match?.sceneId) visit(index.bySceneId.get(match.sceneId));
+    }
+    if (change.before?.headingId) visit(index.byHeadingId.get(change.before.headingId));
+    if (change.after?.headingId && change.after.headingId !== change.before?.headingId) visit(index.byHeadingId.get(change.after.headingId));
     return { scheduled, issuedCallSheet, needsBacklotReview: scheduled || issuedCallSheet };
 }

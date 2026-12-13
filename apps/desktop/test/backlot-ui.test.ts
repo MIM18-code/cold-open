@@ -19,6 +19,7 @@ before(async () => {
     export const Suspense = ({ children }) => children;
     export const useState = (value) => globalThis.hooks.useState(value);
     export const useEffect = (fn, deps) => globalThis.hooks.useEffect(fn, deps);
+    export const useMemo = (fn) => fn();
     export const useSyncExternalStore = (_subscribe, get) => get();
   `;
   const jsxMock = `export const jsx = (type, props) => ({ type, props }); export const jsxs = jsx; export const Fragment = "fragment";`;
@@ -119,7 +120,7 @@ test("ProductionPanel explains Backlot when unlinked and offers Choose Backlot p
   await new Promise((r) => setImmediate(r));
   const view = render();
   const rendered = text(view);
-  assert.match(rendered, /Backlot is MindInMotion's separate scheduling and production app\. Link a Backlot project only if you are syncing this script with production\./);
+  assert.match(rendered, /Connect a Backlot project to see which script edits affect your shooting schedule and call sheets\./);
   assert.doesNotMatch(rendered, /Settings > AI/);
   const chooseBtn = all(view).find((el) => el.type === "button" && text(el.props.children) === "Choose Backlot project…");
   assert.ok(chooseBtn, "expected direct Choose Backlot project button");
@@ -201,7 +202,7 @@ test("Bridge modal pre-populates connection, preserves revisionLabel/castMode, c
   labelInput.props.onChange({ target: { value: "Pink Draft" } });
   view = render();
 
-  const chooseBtn = all(view).find((el) => el.type === "button" && text(el.props.children) === "Choose open Backlot project…")!;
+  const chooseBtn = all(view).find((el) => el.type === "button" && text(el.props.children) === "Switch Backlot project…")!;
   chooseBtn.props.onClick();
   view = await flush();
   assert.match(text(view), /Second Film/);
@@ -209,7 +210,7 @@ test("Bridge modal pre-populates connection, preserves revisionLabel/castMode, c
   assert.equal(all(view).find((el) => el.type === "input" && el.props["aria-label"] === "Backlot revision label")!.props.value, "Pink Draft");
 
   // Duplicate scene numbers block preview before calling backlot:preview.
-  const previewBtn = () => all(view).find((el) => el.type === "button" && /Preview captured draft|Review revised choices/.test(text(el.props.children)))!;
+  const previewBtn = () => all(view).find((el) => el.type === "button" && /Preview changes|Update preview/.test(text(el.props.children)))!;
   previewBtn().props.onClick();
   view = await flush();
   assert.ok(!invoked.includes("backlot:preview"), "duplicate scene numbers must fail before staging");
@@ -223,16 +224,81 @@ test("Bridge modal pre-populates connection, preserves revisionLabel/castMode, c
   previewBtn().props.onClick();
   view = await flush();
   assert.match(text(view), /Apply is disabled until the unmatched scene above is resolved and previewed again/);
-  assert.equal(all(view).find((el) => el.type === "button" && text(el.props.children) === "Apply reviewed import…")!.props.disabled, true);
+  assert.equal(all(view).find((el) => el.type === "button" && text(el.props.children) === "Update Backlot…")!.props.disabled, true);
 
-  // Resolve and re-preview -> Apply succeeds, acceptProductionBaseline throws -> plan MUST be cleared!
-  unresolved = [];
-  previewBtn().props.onClick();
+  // Editing while preview is open shows a one-click Refresh preview button.
+  // A failed Refresh preview (e.g. duplicate scene numbers) must preserve reviewed scene choices!
+  const matchSelect = all(view).find((el) => el.type === "select" && el.props["aria-label"] === "Match draft scene 1")!;
+  matchSelect.props.onChange({ target: { value: "match:b1" } });
+  session.version = 2;
+  scriptParagraphs = [
+    { id: "h1", sceneId: "s1", sceneNumber: "1", type: "sceneHeading", runs: [{ text: "INT. OFFICE - DAY" }] },
+    { id: "h2", sceneId: "s2", sceneNumber: "1", type: "sceneHeading", runs: [{ text: "EXT. STREET - DAY" }] },
+  ];
+  view = render();
+  const refreshBtn = all(view).find((el) => el.type === "button" && text(el.props.children) === "Refresh preview");
+  assert.ok(refreshBtn, "expected Refresh preview button after script edit");
+  refreshBtn.props.onClick();
   view = await flush();
-  const applyBtn = all(view).find((el) => el.type === "button" && text(el.props.children) === "Apply reviewed import…")!;
+  assert.match(text(view), /Duplicate scene numbers: 1/);
+  assert.equal(all(view).find((el) => el.type === "select" && el.props["aria-label"] === "Match draft scene 1")!.props.value, "match:b1", "failed Refresh preview must preserve previous scene decisions");
+
+  // Once the duplicate is fixed, Refresh preview succeeds and clears Refresh button.
+  scriptParagraphs = [
+    { id: "h1", sceneId: "s1", sceneNumber: "1", type: "sceneHeading", runs: [{ text: "INT. OFFICE - DAY" }] },
+    { id: "h2", sceneId: "s2", sceneNumber: "2", type: "sceneHeading", runs: [{ text: "EXT. STREET - DAY" }] },
+  ];
+  unresolved = [];
+  all(view).find((el) => el.type === "button" && text(el.props.children) === "Refresh preview")!.props.onClick();
+  view = await flush();
+  assert.equal(all(view).find((el) => el.type === "button" && text(el.props.children) === "Refresh preview"), undefined, "Refresh preview clears once re-captured");
+
+  // Apply succeeds, acceptProductionBaseline throws -> plan MUST be cleared!
+  const applyBtn = all(view).find((el) => el.type === "button" && text(el.props.children) === "Update Backlot…")!;
   assert.equal(applyBtn.props.disabled, false);
   applyBtn.props.onClick();
   view = await flush();
   assert.match(text(view), /baseline could not be saved: disk full/);
-  assert.equal(all(view).find((el) => el.type === "button" && text(el.props.children) === "Apply reviewed import…"), undefined, "spent Apply button must disappear after apply even if baseline save fails");
+  assert.equal(all(view).find((el) => el.type === "button" && text(el.props.children) === "Update Backlot…"), undefined, "spent Apply button must disappear after apply even if baseline save fails");
+});
+
+test("Bridge modal lists running Backlot projects for one-click connect when unlinked", async () => {
+  const calls: unknown[][] = [];
+  const session = {
+    doc: new engine.ScreenplayDoc(),
+    version: 1,
+    readOnly: false,
+    script: () => ({ titlePage: [], paragraphs: [] }),
+  };
+  const fixture = {
+    session,
+    app: { session, flushPending() {} },
+    paginate: engine.paginate,
+    baseline: null,
+    acceptProductionBaseline: async () => {},
+    invoke: async (channel: string, ...args: unknown[]) => {
+      calls.push([channel, ...args]);
+      if (channel === "backlot:current") return null;
+      if (channel === "backlot:running") return [{ id: "run-1", title: "Harbor Lights" }];
+      if (channel === "backlot:connect-running") return { title: "Harbor Lights", project: "/film/project.json", projectId: "p1" };
+      return null;
+    },
+  };
+  const h = createHooks();
+  const mod = { exports: {} as { Bridge: (props: { close: () => void }) => unknown } };
+  runInNewContext(bridgeJs, {
+    module: mod, exports: mod.exports, fixture, hooks: h.api,
+    require: (name: string) => { assert.equal(name, "@screenplay/engine"); return engine; },
+  });
+  const render = () => { h.reset(); return mod.exports.Bridge({ close: () => {} }); };
+  const flush = async () => { await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r)); return render(); };
+  render();
+  for (const fx of h.effects.splice(0)) fx();
+  let view = await flush();
+  const connectBtn = all(view).find((el) => el.type === "button" && text(el.props.children) === "Connect to “Harbor Lights”");
+  assert.ok(connectBtn, "expected one-click Connect button for running Backlot project");
+  connectBtn.props.onClick();
+  view = await flush();
+  assert.equal(calls.some(([ch, id]) => ch === "backlot:connect-running" && id === "run-1"), true);
+  assert.match(text(view), /Harbor Lights/);
 });

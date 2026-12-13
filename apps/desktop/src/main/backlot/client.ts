@@ -116,10 +116,10 @@ export class BacklotClient {
         pid?: number;
     }, request: typeof fetch = fetch) { if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(connection.url))
         throw new Error("Backlot must be a loopback service."); this.url = connection.url; this.token = connection.token; this.pid = connection.pid; this.request = request; }
-    async call(path: "/health" | "/project" | "/production-state" | `/project?path=${string}` | "/breakdown/import", body?: unknown): Promise<any> {
+    async call(path: "/health" | "/project" | "/production-state" | `/project?path=${string}` | "/breakdown/import", body?: unknown, timeoutMs = 120000): Promise<any> {
         let response: Response;
         try {
-            response = await this.request(this.url + path, { method: body === undefined ? "GET" : "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" }, redirect: "error", signal: AbortSignal.timeout(120000), ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+            response = await this.request(this.url + path, { method: body === undefined ? "GET" : "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" }, redirect: "error", signal: AbortSignal.timeout(timeoutMs), ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
         }
         catch {
             // Backlot quit, or stopped answering, between the pick and this request.
@@ -273,22 +273,61 @@ export async function runRecord(project: string): Promise<ReturnType<typeof vali
     }
     return connection;
 }
+/** Verified live Backlot projects currently running on this Mac, for listing by name before explicit confirmation. */
+export async function runningProjects(home = homedir(), titleTimeoutMs = 1000): Promise<{ project: string; title: string }[]> {
+    const dir = join(home, ".backlot", "run");
+    const files = (await readdir(dir).catch(() => [])).filter(name => name.endsWith(".json"));
+    if (!files.length) return [];
+    const seen = new Set<string>();
+    const live: { project: string; connection: ReturnType<typeof validateConnection> }[] = [];
+    for (const name of files.slice(0, 100)) {
+        try {
+            const path = join(dir, name);
+            const record = JSON.parse(await readBounded(path, 10000));
+            if (typeof record?.project !== "string" || !isAbsolute(record.project) || runFileFor(record.project, home) !== path) continue;
+            const connection = validateConnection(record, record.project);
+            process.kill(connection.pid, 0);
+            const project = await realpath(record.project).catch(() => record.project);
+            if (seen.has(project)) continue;
+            seen.add(project);
+            live.push({ project, connection });
+        } catch {
+            // Skip missing, stale, or unreadable run records.
+        }
+    }
+    return Promise.all(live.map(async ({ project, connection }) => {
+        let title = basename(dirname(project)) || "Backlot project";
+        try {
+            const client = new BacklotClient(connection);
+            const liveTitle = await client.call("/project?path=%2Fmeta%2Ftitle", undefined, titleTimeoutMs);
+            if (typeof liveTitle === "string" && liveTitle.trim()) title = liveTitle.trim().slice(0, 200);
+        } catch {
+            // Fall back to the project folder name if the title endpoint is slow or unreachable.
+        }
+        return { project, title };
+    }));
+}
 /** A picker hint only. A run record never grants access to a project or selects it for a script. */
 export async function singleProjectFolder(home = homedir()): Promise<string | undefined> {
     const dir = join(home, ".backlot", "run");
     const files = (await readdir(dir).catch(() => [])).filter(name => name.endsWith(".json"));
-    if (files.length !== 1) return;
-    try {
-        const path = join(dir, files[0]!);
-        const record = JSON.parse(await readBounded(path, 10000));
-        if (typeof record?.project !== "string" || !isAbsolute(record.project) || runFileFor(record.project, home) !== path) return;
-        const { pid } = validateConnection(record, record.project);
-        process.kill(pid, 0);
-        return dirname(record.project);
-    } catch {
-        // Missing, stale and unreadable records leave the system picker at its usual location.
-        return;
+    if (!files.length) return;
+    let found: string | undefined;
+    for (const name of files.slice(0, 100)) {
+        try {
+            const path = join(dir, name);
+            const record = JSON.parse(await readBounded(path, 10000));
+            if (typeof record?.project !== "string" || !isAbsolute(record.project) || runFileFor(record.project, home) !== path) continue;
+            const { pid } = validateConnection(record, record.project);
+            process.kill(pid, 0);
+            const folder = dirname(record.project);
+            if (found && found !== folder) return;
+            found = folder;
+        } catch {
+            // Missing, stale and unreadable records leave the system picker at its usual location.
+        }
     }
+    return found;
 }
 async function parseProjectJson(project: string): Promise<Record<string, any>> {
     const text = await readBounded(project, MAX_BACKLOT_PROJECT_BYTES);
@@ -366,6 +405,8 @@ export async function runningService(path: string): Promise<{
     contract: BacklotContract | null;
     title: string | null;
     revision: number;
+    epoch?: string;
+    instance?: string;
 } | null> {
     let project: string, connection: ReturnType<typeof validateConnection>;
     try {
@@ -382,5 +423,12 @@ export async function runningService(path: string): Promise<{
     // The schedule must be at least as new as this revision, so a contract Backlot has to report one.
     if (contract && !Number.isSafeInteger(health.revision))
         throw new Error("Backlot returned an unreadable response.");
-    return { client, contract, title: typeof health.title === "string" ? health.title.slice(0, 200) : null, revision: Number.isSafeInteger(health.revision) ? health.revision : 0 };
+    return {
+        client,
+        contract,
+        title: typeof health.title === "string" ? health.title.slice(0, 200) : null,
+        revision: Number.isSafeInteger(health.revision) ? health.revision : 0,
+        ...(typeof health.epoch === "string" && health.epoch ? { epoch: health.epoch } : {}),
+        ...(typeof health.instance === "string" && health.instance ? { instance: health.instance } : {}),
+    };
 }

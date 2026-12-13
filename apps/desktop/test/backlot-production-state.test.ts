@@ -274,3 +274,31 @@ test("closed Backlot polling caches project.json by stat signature and re-reads 
   assert.equal(opened.filter(p => p === f.project).length, 2);
   assert.ok(updated.state.scenes.every((s: any) => !s.scheduled));
 });
+
+test("live Backlot polling reuses cached /production-state at the same epoch, instance and revision", async (t) => {
+  const expected = await fixtureExpected();
+  const reply = { ...expected, revision: 418 };
+  let revision = 418, epoch = "ep-1";
+  const f = await chosenProject(
+    t,
+    project => ({ ok: true, pid: 4242, project, revision, epoch, instance: "run-1", title: "Harbor Lights", contract: contract(expected.projectId) }),
+    { "/production-state": reply },
+  );
+  await f.writeRun();
+  const first = await f.read();
+  assert.equal(first.source, "service");
+  assert.equal(f.seen.filter(p => p === "/production-state").length, 1);
+
+  assert.deepEqual(await f.read(), first);
+  assert.deepEqual(await f.read(), first);
+  assert.equal(f.seen.filter(p => p === "/production-state").length, 1);
+
+  revision = reply.revision = 419;
+  const bumped = await f.read();
+  assert.equal(bumped.revision, 419);
+  assert.equal(f.seen.filter(p => p === "/production-state").length, 2);
+
+  epoch = "ep-2";
+  await f.read();
+  assert.equal(f.seen.filter(p => p === "/production-state").length, 3);
+});

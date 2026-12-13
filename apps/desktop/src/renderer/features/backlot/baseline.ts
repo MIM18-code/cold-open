@@ -4,11 +4,24 @@ import { desktop, isDesktop } from "../../core/platform.ts";
 import type { DocumentSession, SourceFormat } from "../../core/session.ts";
 
 const baselines = new WeakMap<DocumentSession, BacklotBaseline | null>();
+const baselineCache = new WeakMap<DocumentSession, { byProject: Map<string | undefined, BacklotBaseline | null> }>();
+const observedMeta = new WeakSet<DocumentSession>();
 const identities = new WeakMap<DocumentSession, NonNullable<SavedProductionBaseline["identities"]>>();
 const listeners = new Set<() => void>();
 export const subscribeBaseline = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 const compareHandoffs = (a: BacklotBaseline, b: BacklotBaseline) => (a.revision ?? -1) - (b.revision ?? -1) || a.sentAt.localeCompare(b.sentAt);
+
+function invalidateBaselineCache(session: DocumentSession): void {
+  baselineCache.delete(session);
+}
+
 export function sessionBaseline(session: DocumentSession, projectId?: string): BacklotBaseline | null {
+  if (!observedMeta.has(session)) {
+    observedMeta.add(session);
+    session.doc.meta.observe?.(() => invalidateBaselineCache(session));
+  }
+  let entry = baselineCache.get(session);
+  if (entry?.byProject.has(projectId)) return entry.byProject.get(projectId)!;
   const projects = new Map<string, BacklotBaseline>();
   const consider = (value: unknown) => {
     const b = backlotBaseline(value);
@@ -18,7 +31,10 @@ export function sessionBaseline(session: DocumentSession, projectId?: string): B
   };
   consider(baselines.get(session));
   for (const [key, value] of session.doc.meta) if (key.startsWith(BACKLOT_BASELINE + ".")) consider(value);
-  return [...projects.values()].sort((a, b) => b.sentAt.localeCompare(a.sentAt) || b.projectId.localeCompare(a.projectId))[0] ?? null;
+  const resolved = [...projects.values()].sort((a, b) => b.sentAt.localeCompare(a.sentAt) || b.projectId.localeCompare(a.projectId))[0] ?? null;
+  if (!entry) baselineCache.set(session, entry = { byProject: new Map() });
+  entry.byProject.set(projectId, resolved);
+  return resolved;
 }
 
 function recordHandoff(session: DocumentSession, baseline: BacklotBaseline): BacklotBaseline {
@@ -38,6 +54,7 @@ function recordHandoff(session: DocumentSession, baseline: BacklotBaseline): Bac
 
 function remember(session: DocumentSession, baseline: BacklotBaseline | null): void {
   baselines.set(session, baseline);
+  invalidateBaselineCache(session);
   for (const listener of listeners) listener();
 }
 

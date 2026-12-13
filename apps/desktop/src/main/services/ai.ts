@@ -1,11 +1,13 @@
 // AI providers for proofreading and the assistant. Requests come in as "ai:start", text streams back as
 // "ai:event" messages with the request ID. API keys live encrypted in userData and never leave this process.
 import { app, dialog, safeStorage, shell } from "electron";
+import { lstat, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
 
 import { AI_CHANNELS, AI_SETTINGS, PROVIDERS, type AiRequest, type ProviderId } from "../../shared/channels/ai.ts";
 import { backlotInfo } from "../ai/backlot.ts";
+import { singleProjectFolder } from "../backlot/client.ts";
 import { ChatgptDirect } from "../ai/chatgpt-direct.ts";
 import { ChatgptOAuth, ChatgptStore } from "../ai/chatgpt-oauth.ts";
 import { type Cipher, KeyStore } from "../ai/keys.ts";
@@ -89,10 +91,23 @@ export function register(ctx: ServiceContext): void {
   ctx.handle(AI_CHANNELS.productionData, () => runner.productionData());
   ctx.handle(AI_CHANNELS.pickBacklot, async (event) => {
     const window = ctx.windowOf(event.sender);
-    const options: Electron.OpenDialogOptions = { title: "Choose a Backlot project", properties: ["openFile"], filters: [{ name: "Backlot project", extensions: ["json"] }] };
+    const defaultPath = await singleProjectFolder();
+    const options: Electron.OpenDialogOptions = {
+      title: "Choose a Backlot project folder",
+      message: "Select the folder Backlot created for your project, then click Select Project.",
+      buttonLabel: "Select Project",
+      properties: ["openFile", "openDirectory"],
+      filters: [{ name: "Backlot project", extensions: ["json"] }],
+      ...(defaultPath ? { defaultPath } : {}),
+    };
     const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
-    const path = result.filePaths[0];
-    if (result.canceled || !path) return backlotInfo(ctx.settings.get<string>(AI_SETTINGS.backlotPath));
+    const chosen = result.filePaths[0];
+    if (result.canceled || !chosen) return backlotInfo(ctx.settings.get<string>(AI_SETTINGS.backlotPath));
+    const isDir = await stat(chosen).then((s) => s.isDirectory(), () => false);
+    const path = isDir ? join(chosen, "project.json") : chosen;
+    if (isDir && !(await lstat(path).then((s) => s.isFile(), () => false))) {
+      return { ok: false, path: chosen, error: "Choose a Backlot project folder containing its own project.json file." };
+    }
     const info = await backlotInfo(path);
     if (!info.ok) return { ok: false, path, error: info.error };
     // The only place the project is set: the assistant sends its contents to the chosen provider.

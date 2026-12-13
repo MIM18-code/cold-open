@@ -72,6 +72,7 @@ before(async () => {
     react: `
       export const useState = (value) => globalThis.hooks.useState(value);
       export const useEffect = (fn) => globalThis.hooks.effects.push(fn);
+      export const useMemo = (fn) => fn();
       export const useSyncExternalStore = (subscribe, get) => get();
     `,
     "react/jsx-runtime": `export const jsx = (type, props) => ({ type, props }); export const jsxs = jsx; export const Fragment = "fragment";`,

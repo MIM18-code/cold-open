@@ -24,6 +24,11 @@ interface RememberedProject {
     error: string;
 }
 
+interface RunningProjectChoice {
+    id: string;
+    title: string;
+}
+
 type CurrentProjectReply = ConnectedProject | RememberedProject | null;
 
 // Backlot requires a label for every import; start from the current revision's name, or the date.
@@ -37,6 +42,7 @@ export function Bridge({ close }: ModalProps) {
     const version = useSyncExternalStore(onChange => session.onChange(onChange), () => session.version);
     const [connection, setConnection] = useState<ConnectedProject | null>(null);
     const [remembered, setRemembered] = useState<RememberedProject | null>(null);
+    const [runningProjects, setRunningProjects] = useState<RunningProjectChoice[]>([]);
     const [plan, setPlan] = useState<BacklotPlan | null>(null);
     const [captured, setCaptured] = useState<{
         lines: Map<string, string>;
@@ -70,11 +76,23 @@ export function Bridge({ close }: ModalProps) {
         }
     };
 
+    const refreshRunning = async () => {
+        const list = await desktop.invoke<RunningProjectChoice[]>("backlot:running").catch(() => []);
+        setRunningProjects(Array.isArray(list) ? list : []);
+    };
+
     useEffect(() => {
         let active = true;
         setBusy(true);
         void desktop.invoke<CurrentProjectReply>("backlot:current", backlotScript(session))
-            .then(reply => { if (active) applyCurrent(reply); })
+            .then(async reply => {
+                if (!active) return;
+                applyCurrent(reply);
+                if (!reply || !("projectId" in reply)) {
+                    const list = await desktop.invoke<RunningProjectChoice[]>("backlot:running").catch(() => []);
+                    if (active) setRunningProjects(Array.isArray(list) ? list : []);
+                }
+            })
             .catch(e => { if (active) setError(errorMessage(e)); })
             .finally(() => { if (active) setBusy(false); });
         return () => { active = false; };
@@ -92,35 +110,51 @@ export function Bridge({ close }: ModalProps) {
         setDirty(true);
     };
 
+    const resetForConnection = (c: ConnectedProject) => {
+        setConnection(c);
+        setRemembered(null);
+        setPlan(null);
+        setCaptured(null);
+        setDirty(false);
+        setDone(null);
+        setKept([]);
+        setOptions(previous => ({
+            castMode: previous.castMode || "add",
+            revisionLabel: previous.revisionLabel.trim() ? previous.revisionLabel : defaultLabel(session),
+            omitSceneIds: [],
+            sceneDecisions: [],
+        }));
+    };
+
     const chooseProject = async () => {
         const c = await desktop.invoke<ConnectedProject | null>("backlot:choose", backlotScript(session));
-        if (c) {
-            setConnection(c);
-            setRemembered(null);
-            setPlan(null);
-            setCaptured(null);
-            setDirty(false);
-            setDone(null);
-            setKept([]);
-            setOptions(previous => ({
-                castMode: previous.castMode || "add",
-                revisionLabel: previous.revisionLabel.trim() ? previous.revisionLabel : defaultLabel(session),
-                omitSceneIds: [],
-                sceneDecisions: [],
-            }));
-        }
+        if (c) resetForConnection(c);
+    };
+
+    const connectRunning = async (choiceId: string) => {
+        const c = await desktop.invoke<ConnectedProject | null>("backlot:connect-running", choiceId, backlotScript(session));
+        if (c) resetForConnection(c);
     };
 
     const reconnect = async () => {
-        const reply = await desktop.invoke<CurrentProjectReply>("backlot:current", backlotScript(session));
+        const [reply] = await Promise.all([
+            desktop.invoke<CurrentProjectReply>("backlot:current", backlotScript(session)),
+            refreshRunning(),
+        ]);
         applyCurrent(reply);
     };
 
-    const preview = async () => {
+    const preview = async (fresh = false) => {
         if (app.session !== session)
-            throw new Error("The open document changed. Reopen the handoff.");
+            throw new Error("The open document changed. Reopen this window.");
         app.flushPending();
-        let source = captured;
+        let source = fresh ? null : captured;
+        const activeOptions: ImportOptions = fresh ? {
+            castMode: options.castMode,
+            revisionLabel: options.revisionLabel,
+            omitSceneIds: [],
+            sceneDecisions: [],
+        } : options;
         if (!source) {
             resolveSceneNumbersForDelivery(session);
             const script = session.script();
@@ -136,7 +170,11 @@ export function Bridge({ close }: ModalProps) {
                 current, baseline,
             };
         }
-        const result = await desktop.invoke<BacklotPlan>("backlot:preview", source.xml, options, { baseline: source.baseline, current: source.current }, backlotScript(session));
+        const result = await desktop.invoke<BacklotPlan>("backlot:preview", source.xml, activeOptions, { baseline: source.baseline, current: source.current }, backlotScript(session));
+        if (fresh) {
+            setOptions(activeOptions);
+            setKept([]);
+        }
         setCaptured(source);
         setPlan(result);
         setDirty(false);
@@ -200,12 +238,12 @@ export function Bridge({ close }: ModalProps) {
 
     return <div className="backlot-handoff">
         {!plan && !done && <div className="backlot-intro">
-            <div><strong>Review this draft</strong>
-                <p>Open a production in Backlot, then choose its folder here. Later edits stay in Cold Open until you send another draft.</p>
+            <div><strong>Send a draft update to Backlot</strong>
+                <p>Backlot compares this draft with your schedule and shows every change before updating anything. Later edits stay in Cold Open until you send another update.</p>
             </div>
             <details>
-                <summary>Watch for changes instead</summary>
-                <p>Share a read-only invite from Co-writing. In Backlot, open Breakdown › Watch for changes and paste the invite. Production can follow edits while connected. Changes still need approval.</p>
+                <summary>Want Backlot to follow your edits live instead?</summary>
+                <p>Useful when a producer is watching from another Mac. Share a read-only Co-writing invite, then paste it into Backlot under Breakdown › Watch for changes. Nothing changes in Backlot until they approve.</p>
                 {copyInvite?.enabled?.(app)
                     ? <button className="button" disabled={busy} onClick={() => void app.runCommand(copyInvite.id)}>Copy read-only invite</button>
                     : <button className="button" disabled={busy} onClick={watch}>Open Co-writing…</button>}
@@ -213,9 +251,14 @@ export function Bridge({ close }: ModalProps) {
         </div>}
         <div className="backlot-actions">
             {connection && <strong title={connection.project}>{connection.title}</strong>}
-            {!done && <button className="button" disabled={busy} onClick={() => run(chooseProject)}>Choose open Backlot project…</button>}
+            {!done && !connection && runningProjects.map(project => (
+                <button key={project.id} className="button primary" disabled={busy} onClick={() => run(() => connectRunning(project.id))}>Connect to “{project.title}”</button>
+            ))}
+            {!done && <button className="button" disabled={busy} onClick={() => run(chooseProject)}>{connection ? "Switch Backlot project…" : runningProjects.length ? "Choose another folder…" : "Choose Backlot folder…"}</button>}
+            {!done && !connection && !remembered && !runningProjects.length && <button className="button" disabled={busy} onClick={() => run(refreshRunning)}>Check again</button>}
             {remembered && !connection && <button className="button" disabled={busy} onClick={() => run(reconnect)}>Reconnect</button>}
         </div>
+        {!done && !connection && !remembered && !runningProjects.length && <p role="status">Open your project in Backlot first, then click Check again, or choose its folder.</p>}
         {remembered && !connection && <p role="status" title={remembered.remembered}><strong>{remembered.title ?? "Last Backlot project"}</strong><br />{remembered.error}</p>}
         {connection && !done && <div className="backlot-options">
         <label className="field">
@@ -231,10 +274,13 @@ export function Bridge({ close }: ModalProps) {
             <input aria-label="Backlot revision label" maxLength={120} disabled={busy} value={options.revisionLabel} onChange={e => change({ ...options, revisionLabel: e.target.value })} />
         </label>
         </div>}
-        {!plan && !done && connection && <p>Preview keeps a read-only copy in the project folder. The breakdown changes only after you approve.</p>}
+        {!plan && !done && connection && <p>Previewing does not change anything in Backlot yet. You will see every affected scene and shoot day before confirming.</p>}
         {plan && <section>
-            <h3>Draft captured at {captured?.time} · Backlot revision {plan.revision}</h3>
-            {captured && version !== captured.version && <p role="status">Newer edits are waiting in Cold Open. Close and reopen to include them, or apply only this preview.</p>}
+            <h3>Preview from {captured?.time} · Backlot revision {plan.revision}</h3>
+            {captured && version !== captured.version && <div role="status" className="backlot-actions">
+                <span>You edited the script since this preview.</span>
+                <button className="button" disabled={busy} onClick={() => run(() => preview(true))}>Refresh preview</button>
+            </div>}
             <p>{(plan.plan.added as PlanRow[] | undefined)?.length ?? 0} new scenes · {missing.length} missing · {plan.addedElements} new breakdown elements. Backlot keeps manual breakdown work.</p>
             {plan.productionReview ? (() => {
                 const review = productionReviewGroup(plan.productionReview);
@@ -302,10 +348,10 @@ export function Bridge({ close }: ModalProps) {
         <p className="backlot-footnote">No shooting days are reordered. No call sheets are sent. Backlot may update automatic synopses.</p>
         <div className="modal-actions">
             <button className="button" disabled={busy} onClick={close}>Close</button>
-            {!done && (!plan || needsRePreview) && <button className="button primary" disabled={!canPreview || !!undecided.size} onClick={() => run(preview)}>
-                {busy ? "Working…" : captured ? "Review revised choices" : "Preview captured draft"}
+            {!done && (!plan || needsRePreview) && <button className="button primary" disabled={!canPreview || !!undecided.size} onClick={() => run(() => preview(false))}>
+                {busy ? "Working…" : captured ? "Update preview" : "Preview changes"}
             </button>}
-            {plan && <button className={needsRePreview ? "button" : "button primary"} disabled={busy || needsRePreview || !!undecided.size} onClick={() => run(apply)}>Apply reviewed import…</button>}
+            {plan && <button className={needsRePreview ? "button" : "button primary"} disabled={busy || needsRePreview || !!undecided.size} onClick={() => run(apply)}>Update Backlot…</button>}
         </div>
     </div>;
 }
