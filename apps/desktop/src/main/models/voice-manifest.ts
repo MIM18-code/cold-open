@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import type { ReadEngine } from "../../shared/channels/table-read.ts";
-import { VOICE_PACKS } from "./voice-packs.ts";
+import voicePacksData from "./voice-packs.json" with { type: "json" };
+
+const VOICE_PACKS = voicePacksData as VoicePack[];
 
 export interface VoiceSource {
   repo: string;

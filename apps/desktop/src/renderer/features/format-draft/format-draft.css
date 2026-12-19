@@ -17,3 +17,5 @@
 
 .draft-target-label { color:var(--ink-2); font-size:11px; }
 .incoming-format-status { color: var(--ink-2); font-size: var(--text-xs); }
+.draft-format-problem { display: grid; gap: 16px; line-height: 1.5; }
+.draft-format-problem p { margin: 0; }

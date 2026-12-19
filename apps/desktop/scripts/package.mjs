@@ -1,11 +1,13 @@
 // Builds the Mac app (.app and .dmg) into release/. Main, preload and renderer are bundled, so the staged app
-// carries no node_modules: just dist/, the icon, and native speech and voice resources.
+// carries no node_modules: just dist/, the icon, and native speech and voice helpers. Parakeet speech weights
+// are downloaded on demand on first dictation use with pinned SHA-256 verification.
 // Unsigned by default; set SCREENPLAY_SIGN=developer-id to sign with the keychain's Developer ID.
 // A release build sets the Electron fuses in fuses.mjs; SCREENPLAY_FUSES=1 does the same to a local build.
 import { build, Platform } from "electron-builder";
 import { releaseFuses, sha256 } from "./fuses.mjs";
-import { stageParakeet } from "./parakeet-resources.mjs";
 import { releasePolicy } from "./release-policy.mjs";
+import { checkRhymeData } from "./check-rhyme-data.mjs";
+import { rhymeSources, writeRhymeNotices } from "./rhyme-data.mjs";
 import { cpSync, existsSync, readdirSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
@@ -25,7 +27,12 @@ const policy = releasePolicy(process.env, {
 
 rmSync(stage, { recursive: true, force: true });
 mkdirSync(stage, { recursive: true });
-cpSync(join(root, "dist"), join(stage, "dist"), { recursive: true });
+cpSync(join(root, "dist"), join(stage, "dist"), { recursive: true, filter: (src) => !src.endsWith(".map") });
+// The rhyming dictionary ships in the renderer (vite.config.ts builds it from data/rhymes); the Rhymes panel can't
+// download it. Check it the way the panel reads it.
+const rhymeData = join(stage, "dist/renderer/rhymes/rhymes.bin");
+if (!existsSync(rhymeData)) throw new Error("dist/renderer/rhymes/rhymes.bin is missing. Run npm run build.");
+checkRhymeData(readFileSync(rhymeData));
 writeFileSync(join(stage, "package.json"), JSON.stringify({
   name: "cold-open", productName: "Cold Open", version: manifest.version, description: manifest.description,
   license: manifest.license, author: "MindInMotion", type: "module", main: "dist/main/index.js",
@@ -35,19 +42,23 @@ for (const name of ["LICENSE", "COPYRIGHT", "THIRD_PARTY_NOTICES.md"]) if (exist
 const licenses = join(repo, "release/licenses-stage/licenses");
 if (existsSync(licenses)) cpSync(licenses, join(stage, "licenses"), { recursive: true });
 else if (policy.release) throw new Error("Run node scripts/prepare-licenses.mjs before a release build.");
+// The dictionary's BSD-2-Clause and SCOWL notices go in every build that carries it, release or not.
+writeRhymeNotices(join(stage, "licenses"));
+if (policy.release) {
+  const listed = JSON.parse(readFileSync(join(stage, "licenses/components.json"), "utf8")).packages.map((entry) => entry.name);
+  for (const source of rhymeSources()) if (!listed.includes(source.name)) throw new Error(`release/licenses-stage predates ${source.name}. Run node scripts/prepare-licenses.mjs again.`);
+}
 
 // Helpers ship without debug symbols: their symbol tables name local build paths, and the app has no use for them.
 const strip = (file) => execFileSync("/usr/bin/strip", ["-S", "-x", file]);
 const builtHelper = join(repo, "native/speech-helper/.build/release/speech-helper");
 const helper = join(stage, "speech-helper");
 cpSync(builtHelper, helper); strip(helper);
-const parakeet = join(stage, "parakeet-tdt-0.6b-v3");
-await stageParakeet(parakeet);
 // The cold-open command line shim. The Homebrew cask links Resources/bin/cold-open onto PATH, and that copy runs the
 // app it sits in.
 const shims = join(stage, "bin"); mkdirSync(shims);
 cpSync(join(root, "scripts/cold-open"), join(shims, "cold-open"));
-const extraResources = [{ from: helper, to: "speech-helper" }, { from: parakeet, to: "parakeet-tdt-0.6b-v3" }, { from: shims, to: "bin" }];
+const extraResources = [{ from: helper, to: "speech-helper" }, { from: shims, to: "bin" }];
 
 const voiceBuild = join(repo, "native/voice-helper/.build/release");
 const voiceStage = join(stage, "voice-resources"); mkdirSync(voiceStage, { recursive: true });
@@ -88,6 +99,7 @@ await build({
     appId: "tv.mindinmotion.inklot",
     forceCodeSigning: policy.release,
     electronVersion,
+    electronLanguages: ["en", "en_GB"],
     productName: "Cold Open",
     // No spaces: the DMG name ends up in download URLs and the Homebrew cask.
     artifactName: "ColdOpen-${version}.${ext}",

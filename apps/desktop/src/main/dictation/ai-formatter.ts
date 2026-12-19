@@ -3,7 +3,7 @@
 // after it (formatTake, shortcutErrors) are the pipeline's and do not change with the model.
 import { type ChatMessage, type Formatter, LocalFormatter, type Proposal, proposeTake } from "@screenplay/dictation";
 
-import type { AiEvent, AiRequest, AiStarted, AiStatus, ProviderId } from "../../shared/channels/ai.ts";
+import type { AiErrorCode, AiEvent, AiRequest, AiStarted, AiStatus, ProviderId } from "../../shared/channels/ai.ts";
 import { CLOUD_FORMATTER_NAMES, type FormattedBy } from "../../shared/channels/dictation.ts";
 import type { DictationConfig } from "./config.ts";
 import { CloudFormatError } from "./errors.ts";
@@ -26,6 +26,15 @@ export const CLOUD_TIMEOUT_MS = 120_000;
 const MAX_OUTPUT_TOKENS = 16_000;
 
 let counter = 0;
+
+const codeOf = (error: unknown): AiErrorCode | undefined =>
+  error && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code as AiErrorCode : undefined;
+
+/** Where to repair a rejected key or an expired sign-in, so the take's error says what to do next. */
+function fixFor(provider: Exclude<ProviderId, "ollama">, code: AiErrorCode | undefined): string {
+  if (code !== "unauthorized" && code !== "not-configured") return "";
+  return provider === "chatgpt" ? " Sign in to ChatGPT again in Settings > AI." : " Check or replace the API key in Settings > AI.";
+}
 
 export class AiFormatter implements LabelledFormatter {
   formattedBy: FormattedBy & { where: "cloud" };
@@ -86,13 +95,13 @@ export class AiFormatter implements LabelledFormatter {
           // Not this take's cancel (that settles above): the account signed out or switched while it ran.
           finish(() => reject(new CloudFormatError(`${name} stopped before it finished, for example because the account signed out. Try again.`)));
         } else {
-          finish(() => reject(new CloudFormatError(`${name} couldn't format this text. ${event.message}`)));
+          finish(() => reject(new CloudFormatError(`${name} couldn't format this text. ${event.message}${fixFor(provider, event.code)}`)));
         }
       // The runner asks `allowed` again after it has unlocked the key and picked the model, right before it sends.
       }, () => this.allowed()).then(
         (started) => { this.formattedBy = { ...this.formattedBy, model: started.model }; },
         (error: unknown) => finish(() => reject(this.allowed()
-          ? new CloudFormatError(`${name} couldn't format this text. ${error instanceof Error ? error.message : String(error)}`)
+          ? new CloudFormatError(`${name} couldn't format this text. ${error instanceof Error ? error.message : String(error)}${fixFor(provider, codeOf(error))}`)
           : localOnly())),
       );
     });

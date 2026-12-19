@@ -34,3 +34,13 @@ export async function confirmNextPrompt(electronApp: ElectronApplication): Promi
     g.e2eMessageBox = () => { g.e2eMessageBox = previous; return 1; };
   });
 }
+
+/** Answer the check Format Draft and Auto-format make before they run. A test can change the answer later by setting
+ * `globalThis.__formatterReadiness` in the main process. */
+export async function stubFormatterReadiness(electronApp: ElectronApplication, readiness: unknown = { state: "ready" }): Promise<void> {
+  await electronApp.evaluate(({ ipcMain }, value) => {
+    (globalThis as { __formatterReadiness?: unknown }).__formatterReadiness = value;
+    ipcMain.removeHandler("dictation:readiness");
+    ipcMain.handle("dictation:readiness", () => (globalThis as { __formatterReadiness?: unknown }).__formatterReadiness);
+  }, readiness);
+}

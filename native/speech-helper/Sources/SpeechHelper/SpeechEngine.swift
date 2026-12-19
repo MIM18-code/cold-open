@@ -48,7 +48,8 @@ enum EngineKind: String, CaseIterable {
             guard let precision = ParakeetEncoderPrecision(rawValue: options["precision"] ?? "int8-v2") else {
                 throw SpeechError.unavailable("Unknown Parakeet precision. Use int8, int8-v2 or int4.")
             }
-            return ParakeetEngine(precision: precision)
+            let modelDir = options["model-dir"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+            return ParakeetEngine(precision: precision, modelDirectory: modelDir)
         case .apple:
             if #available(macOS 26.0, *) {
                 return AppleSpeechEngine(localeIdentifier: options["locale"] ?? "en-US")

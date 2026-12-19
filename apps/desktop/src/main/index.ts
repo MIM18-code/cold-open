@@ -361,7 +361,17 @@ function rebuildMenu(): void {
     if (menu === "Edit") {
       // Undo and Redo come from the editor (they act on the shared document); clipboard items stay native right after them.
       const clipboardItems: MenuItemConstructorOptions[] = [
-        { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "pasteAndMatchStyle" }, { role: "selectAll" },
+        { role: "cut" }, { role: "copy" }, { role: "paste" },
+        {
+          label: "Paste and Match Style",
+          accelerator: process.platform === "darwin" ? "Alt+Shift+Cmd+V" : "Shift+Ctrl+V",
+          click: (_item, win) => {
+            const target = win instanceof BrowserWindow ? win : BrowserWindow.getFocusedWindow();
+            if (!target || target.isDestroyed()) return;
+            ctx.send(target, CHANNELS.pasteMatchStyle);
+          },
+        },
+        { role: "selectAll" },
       ];
       if (commandSections[0]?.[0]?.group === "undo") sections.splice(1, 0, clipboardItems);
       else sections.unshift(clipboardItems);

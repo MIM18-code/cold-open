@@ -3,6 +3,12 @@
 // "<feature>:<operation>", and the feature calls them through invoke(). Channel names and payload types
 // for a feature live in src/shared/channels/<feature>.ts so both sides import the same types.
 
+export interface RichClipboard {
+  rtf?: string;
+  html?: string;
+  text?: string;
+}
+
 export interface DesktopBridge {
   /** Request/response to a handler registered in the main process. Rejects with the handler's error message. */
   invoke<T = unknown>(channel: string, ...args: unknown[]): Promise<T>;
@@ -33,6 +39,9 @@ export interface MenuCommand {
 
 export const MENUS = ["File", "Edit", "Format", "View", "Script", "Production", "Tools"] as const;
 export type MenuName = (typeof MENUS)[number];
+
+/** The largest file the open dialog reads with `readOnly` (a reference script). Larger than any real script. */
+export const MAX_READ_ONLY_OPEN_BYTES = 50 * 1024 * 1024;
 
 export interface OpenedFile {
   path: string;
@@ -81,6 +90,7 @@ export const CHANNELS = {
   /** main → renderer: settings changed in another window. */
   settingsChanged: "settings:changed",
   openExternal: "shell:open-external",
+  pasteMatchStyle: "clipboard:paste-match-style",
 } as const;
 
 /** The app's own document format. */

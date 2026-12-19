@@ -9,31 +9,41 @@ import Foundation
 actor ParakeetEngine: SpeechEngine {
     nonisolated let name: String
     private let precision: ParakeetEncoderPrecision
+    private let modelDirectory: URL?
     private var manager: AsrManager?
     private let converter = AudioConverter()
 
-    init(precision: ParakeetEncoderPrecision = .int8V2) {
+    init(precision: ParakeetEncoderPrecision = .int8V2, modelDirectory: URL? = nil) {
         self.precision = precision
+        self.modelDirectory = modelDirectory
         self.name = "parakeet-coreml-" + precision.rawValue
     }
 
     func prepare(allowDownload: Bool) async throws {
         if manager != nil { return }
         let models: AsrModels
-        // In the Mac app the pinned recognizer ships beside this executable. loadLocal never resolves a remote model.
-        let bundled = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
-            .appendingPathComponent("parakeet-tdt-0.6b-v3", isDirectory: true)
-        if precision == .int8V2 && FileManager.default.fileExists(atPath: bundled.path) {
-            models = try AsrModels.loadLocal(from: bundled, version: .v3, encoderPrecision: precision)
-        } else if allowDownload {
-            models = try await AsrModels.downloadAndLoad(version: .v3, encoderPrecision: precision)
-        } else {
-            let directory = AsrModels.defaultCacheDirectory(for: .v3)
-            guard AsrModels.modelsExist(at: directory, version: .v3, encoderPrecision: precision) else {
+        if let modelDirectory {
+            guard FileManager.default.fileExists(atPath: modelDirectory.path) else {
                 throw SpeechError.unavailable(
-                    "Parakeet Core ML weights are not downloaded. Run `speech-helper download --engine parakeet` once.")
+                    "Parakeet Core ML weights are not downloaded. Download the offline speech engine in Cold Open first.")
             }
-            models = try await AsrModels.load(from: directory, version: .v3, encoderPrecision: precision)
+            models = try AsrModels.loadLocal(from: modelDirectory, version: .v3, encoderPrecision: precision)
+        } else {
+            // Optional bundled weights beside the executable take priority when present. loadLocal never resolves remotely.
+            let bundled = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+                .appendingPathComponent("parakeet-tdt-0.6b-v3", isDirectory: true)
+            if precision == .int8V2 && FileManager.default.fileExists(atPath: bundled.path) {
+                models = try AsrModels.loadLocal(from: bundled, version: .v3, encoderPrecision: precision)
+            } else if allowDownload {
+                models = try await AsrModels.downloadAndLoad(version: .v3, encoderPrecision: precision)
+            } else {
+                let directory = AsrModels.defaultCacheDirectory(for: .v3)
+                guard AsrModels.modelsExist(at: directory, version: .v3, encoderPrecision: precision) else {
+                    throw SpeechError.unavailable(
+                        "Parakeet Core ML weights are not downloaded. Run `speech-helper download --engine parakeet` once.")
+                }
+                models = try await AsrModels.load(from: directory, version: .v3, encoderPrecision: precision)
+            }
         }
         let manager = AsrManager(config: .default)
         try await manager.loadModels(models)

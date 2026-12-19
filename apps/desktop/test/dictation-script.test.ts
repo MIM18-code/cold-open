@@ -1,13 +1,11 @@
-// Context, edit commands and insertion against a real document session.
+// Context and edit commands against a real document session.
 import { ScreenplayDoc, type ElementType, newId, plainText } from "@screenplay/engine";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type { EditorBridge, NewParagraph, Position } from "../src/renderer/core/editor-bridge.ts";
 import { DocumentSession } from "../src/renderer/core/session.ts";
 import { buildTakeContext, cueName, locationName } from "../src/renderer/features/dictation/context.ts";
 import { applyMatches, findMatches, matchCase } from "../src/renderer/features/dictation/edits.ts";
-import { insertElements } from "../src/renderer/features/dictation/insert.ts";
 
 function sessionOf(rows: [ElementType, string][]): DocumentSession {
   const doc = ScreenplayDoc.fromScript({ titlePage: [], paragraphs: rows.map(([type, text]) => ({ id: newId(), type, runs: text ? [{ text }] : [] })) });
@@ -113,71 +111,6 @@ test("two matches in one paragraph both change", () => {
   const session = sessionOf([["action", "Bob hugs Bob."]]);
   applyMatches(session, findMatches(session.script(), { find: "Bob", replacement: "Robert", scope: "script" }));
   assert.equal(plainText(session.script().paragraphs[0]!.runs), "Robert hugs Robert.");
-});
-
-const take = [
-  { type: "sceneHeading" as const, text: "INT. KITCHEN - NIGHT", uncertainty: "" },
-  { type: "action" as const, text: "Maya stands at the sink.", uncertainty: "" },
-  { type: "character" as const, text: "MAYA", uncertainty: "" },
-  { type: "dialogue" as const, text: "I can't do this anymore.", uncertainty: "" },
-];
-
-test("with no editor the take is appended, filling an empty last paragraph", () => {
-  const session = sessionOf([["sceneHeading", ""]]);
-  assert.equal(insertElements(session, null, take), 4);
-  const paragraphs = session.script().paragraphs;
-  assert.deepEqual(paragraphs.map((p) => p.type), ["sceneHeading", "action", "character", "dialogue"]);
-  assert.equal(plainText(paragraphs[0]!.runs), "INT. KITCHEN - NIGHT");
-  session.undo.undo();
-  assert.equal(session.script().paragraphs.length, 1, "one undo removes the whole take");
-});
-
-test("with no editor the take goes after existing text", () => {
-  const session = sessionOf(SCRIPT);
-  insertElements(session, null, take);
-  const paragraphs = session.script().paragraphs;
-  assert.equal(paragraphs.length, SCRIPT.length + 4);
-  assert.equal(plainText(paragraphs[SCRIPT.length]!.runs), "INT. KITCHEN - NIGHT");
-});
-
-function fakeEditor(session: DocumentSession, caretId: string | null) {
-  const calls: NewParagraph[][] = [];
-  const selections: Position[] = [];
-  const editor = {
-    getSelection: () => (caretId ? { anchor: { paragraphId: caretId, offset: 0 }, head: { paragraphId: caretId, offset: 0 } } : null),
-    currentParagraphId: () => caretId,
-    setSelection: (position: Position) => void selections.push(position),
-    insertParagraphs: (paragraphs: NewParagraph[]) => (calls.push(paragraphs), []),
-  } as unknown as EditorBridge;
-  return { editor, calls, selections, session };
-}
-
-test("with an editor the take goes in through insertParagraphs at the caret", () => {
-  const session = sessionOf(SCRIPT);
-  const { editor, calls } = fakeEditor(session, session.script().paragraphs[1]!.id);
-  insertElements(session, editor, take);
-  assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0]!.map((p) => p.type), ["sceneHeading", "action", "character", "dialogue"]);
-  assert.equal(session.script().paragraphs.length, SCRIPT.length, "the editor did the inserting");
-});
-
-test("with an editor and an empty caret paragraph the first element fills it", () => {
-  const session = sessionOf([["action", "Maya waits."], ["action", ""]]);
-  const empty = session.script().paragraphs[1]!;
-  const { editor, calls, selections } = fakeEditor(session, empty.id);
-  insertElements(session, editor, take);
-  assert.equal(plainText(session.script().paragraphs[1]!.runs), "INT. KITCHEN - NIGHT");
-  assert.equal(session.script().paragraphs[1]!.type, "sceneHeading");
-  assert.deepEqual(selections, [{ paragraphId: empty.id, offset: "INT. KITCHEN - NIGHT".length }]);
-  assert.deepEqual(calls[0]!.map((p) => p.type), ["action", "character", "dialogue"]);
-});
-
-test("an editor with no caret appends", () => {
-  const session = sessionOf(SCRIPT);
-  const { editor, calls } = fakeEditor(session, null);
-  insertElements(session, editor, take);
-  assert.equal(calls.length, 0);
-  assert.equal(session.script().paragraphs.length, SCRIPT.length + 4);
 });
 
 test("a long script's cast keeps this scene's characters and the most used names, not just the first ones", () => {

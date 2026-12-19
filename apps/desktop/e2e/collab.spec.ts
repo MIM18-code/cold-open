@@ -172,7 +172,7 @@ for (const lan of [true, false]) {
       }, advertised);
       await runCommand(host.page, "collab.share");
       const local = host.page.getByRole("radio", { name: "On the same Wi-Fi or local network" });
-      const remote = host.page.getByRole("radio", { name: "On a different network" });
+      const remote = host.page.getByRole("radio", { name: "In a different location (over the internet)" });
       const writer = host.page.locator(".collab-invite-write");
       const reader = host.page.locator(".collab-invite-read");
       await expect(writer).toHaveCount(0);
@@ -188,7 +188,7 @@ for (const lan of [true, false]) {
       await expect.poll(() => host.electronApp.evaluate(({ clipboard }) => clipboard.readText())).toBe(tailscale.invite);
       await runCommand(host.page, "collab.copyReadOnlyInvite");
       await expect.poll(() => host.electronApp.evaluate(({ clipboard }) => clipboard.readText())).toBe(tailscale.readOnlyInvite);
-      await expect(host.page.getByText("Tailscale is connected on this Mac")).toBeVisible();
+      await expect(host.page.getByRole("heading", { name: "Ready to write together remotely" })).toBeVisible();
       await expectHidden(host.electronApp);
     } finally { await quit(host.electronApp); }
   });
@@ -198,7 +198,7 @@ test("remote setup withholds local invites and detects Tailscale when the host c
   const host = await launch();
   try {
     await runCommand(host.page, "collab.share");
-    await host.page.getByRole("radio", { name: "On a different network" }).check();
+    await host.page.getByRole("radio", { name: "In a different location (over the internet)" }).check();
     await expect(host.page.getByRole("link", { name: "install Tailscale" })).toBeVisible();
     await expect(host.page.locator(".collab-invite-write, .collab-invite-read")).toHaveCount(0);
     const canCopy = () => host.page.evaluate(() => {
@@ -219,7 +219,7 @@ test("remote setup withholds local invites and detects Tailscale when the host c
       ipcMain.removeHandler("sync:host-start");
       ipcMain.handle("sync:host-start", () => ({ ...info, tailscale: { address, invite: remote(info.invite), readOnlyInvite: remote(info.readOnlyInvite) } }));
     }, info);
-    await host.page.getByRole("button", { name: "Check Tailscale again" }).click();
+    await host.page.getByRole("button", { name: "Check connection again" }).click();
     await expect(host.page.locator(".collab-invite-write")).toHaveValue(/host=100\.80\.0\.1/);
     expect(await canCopy()).toBe(true);
   } finally { await quit(host.electronApp); }

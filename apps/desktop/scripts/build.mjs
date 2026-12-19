@@ -13,6 +13,8 @@ const common = {
   bundle: true,
   platform: "node",
   target: "node22",
+  minify: !watch,
+  keepNames: true,
   sourcemap: true,
   external: ["electron"],
   logLevel: "info",

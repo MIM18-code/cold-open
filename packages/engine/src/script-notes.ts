@@ -4,11 +4,30 @@
  */
 import * as Y from "yjs";
 import type { ScreenplayDoc, TextPosition } from "./doc.ts";
+import { resolveTextAnchor } from "./anchors.ts";
 import { fdxOffset, fdxPositionLookup, fdxPositions } from "./fdx.ts";
 import { plainText, type Script, type XmlNode } from "./model.ts";
 import { DEFAULT_EXTRAS } from "./revisions.ts";
 import { readOnce, storedFdx } from "./shapes.ts";
 import { asXmlNode, attr, textOf } from "./xml.ts";
+/**
+ * Each note's anchor is its own entry in this root Y.Map, keyed by note key. Co-writers changing different notes
+ * (a split moving one, a reattach of another) write different entries, which Yjs merges; two changes to the same
+ * note keep the later writer's. A root type, so two copies that create it at once still share one map. Session
+ * undo tracks it with the body and meta.
+ */
+export const SCRIPT_NOTE_ANCHOR_MAP = "scriptNoteAnchors";
+/**
+ * Set in the map once anchors live there, so a map emptied by removing the last note is not taken for one never
+ * filled, which would bring the removed notes back from the older single value. Note keys always contain a scope
+ * before their first colon, so no note has this key.
+ */
+const MIGRATED = ":migrated";
+/**
+ * Where builds before the map kept every anchor, as one value. It is read once into the map (see
+ * prepareScriptNoteAnchors), and every change to the map writes it again, so an older build in the same co-writing
+ * session still sees where notes are. A note an older build attaches or edits is read from here until it is changed.
+ */
 export const SCRIPT_NOTE_ANCHORS = "fdx.scriptNoteAnchors.v1";
 // The Inklot... FDX attribute names (also InklotDetachedKey, InklotTagId) keep the old app name: Backlot reads them from saved files.
 export const ORPHAN_NOTE_ATTR = "InklotUnresolvedNote";
@@ -45,24 +64,126 @@ function inBody(relative: unknown): boolean {
 }
 const isEndPoint = (value: unknown): value is EndPoint => isRecord(value) && typeof value.paragraphId === "string" && Number.isSafeInteger(value.offset)
     && inBody(value.relative);
+function asAnchor(anchor: unknown): RangeAnchor | undefined {
+    if (!isRecord(anchor) || !isEndPoint(anchor.start) || !isEndPoint(anchor.end) || typeof anchor.quote !== "string" || typeof anchor.signature !== "string")
+        return undefined;
+    const originalNode = asXmlNode(anchor.originalNode);
+    const point = ({ paragraphId, offset, relative }: EndPoint): EndPoint => ({ paragraphId, offset, relative: Array.from(relative) });
+    return { start: point(anchor.start), end: point(anchor.end), quote: anchor.quote, signature: anchor.signature,
+        ...(typeof anchor.rawRange === "string" ? { rawRange: anchor.rawRange } : {}), ...(originalNode ? { originalNode } : {}),
+        ...(typeof anchor.scope === "string" ? { scope: anchor.scope } : {}) };
+}
 /** The anchors as captureScriptNotes writes them. The meta value syncs, so anchors of another shape are left out. */
 function asAnchors(value: unknown): Anchors | undefined {
     if (!isRecord(value))
         return undefined;
     const anchors: Anchors = {};
-    for (const [key, anchor] of Object.entries(value)) {
-        if (!isRecord(anchor) || !isEndPoint(anchor.start) || !isEndPoint(anchor.end) || typeof anchor.quote !== "string" || typeof anchor.signature !== "string")
-            continue;
-        const originalNode = asXmlNode(anchor.originalNode);
-        const point = ({ paragraphId, offset, relative }: EndPoint): EndPoint => ({ paragraphId, offset, relative: Array.from(relative) });
-        anchors[key] = { start: point(anchor.start), end: point(anchor.end), quote: anchor.quote, signature: anchor.signature,
-            ...(typeof anchor.rawRange === "string" ? { rawRange: anchor.rawRange } : {}), ...(originalNode ? { originalNode } : {}),
-            ...(typeof anchor.scope === "string" ? { scope: anchor.scope } : {}) };
+    for (const [key, entry] of Object.entries(value)) {
+        const parsed = asAnchor(entry);
+        if (parsed)
+            anchors[key] = parsed;
     }
     return anchors;
 }
 const anchorCache = new WeakMap<object, Anchors | undefined>();
-const storedAnchors = (doc: ScreenplayDoc) => readOnce(anchorCache, doc.meta.get(SCRIPT_NOTE_ANCHORS), asAnchors);
+const noteAnchorCache = new WeakMap<object, RangeAnchor | undefined>();
+const anchorMap = (doc: ScreenplayDoc) => doc.ydoc.getMap<unknown>(SCRIPT_NOTE_ANCHOR_MAP);
+const legacyAnchors = (doc: ScreenplayDoc) => readOnce(anchorCache, doc.meta.get(SCRIPT_NOTE_ANCHORS), asAnchors);
+/** The map's entries, without malformed ones. */
+function ownAnchors(doc: ScreenplayDoc): Anchors {
+    const anchors: Anchors = {};
+    for (const [key, value] of anchorMap(doc).entries()) {
+        const anchor = readOnce(noteAnchorCache, value, asAnchor);
+        if (anchor)
+            anchors[key] = anchor;
+    }
+    return anchors;
+}
+/** Whether anchors live in the map: marked so, or (written before the mark) holding any entry. */
+const migrated = (doc: ScreenplayDoc) => anchorMap(doc).size > 0;
+/** Whether this document has stored anchors at all, in the map or (from an older build) the single value. */
+export function hasScriptNoteAnchors(doc: ScreenplayDoc): boolean {
+    return migrated(doc) || doc.meta.has(SCRIPT_NOTE_ANCHORS);
+}
+/** An anchor this note can use: made for the same note, and agreeing with its Range unless the Range is stale XML. */
+function fits(doc: ScreenplayDoc, script: Script, found: Found, anchor: RangeAnchor): boolean {
+    if (anchor.signature !== found.signature)
+        return false;
+    const range = attr(found.node, "Range");
+    if (range === anchor.rawRange)
+        return true;
+    const target = resolved(doc, anchor);
+    return !!target && range === printedRange(script, target.from, target.to);
+}
+/**
+ * Each note's anchor: its entry in the map. Before the map has any entries, the single value an older build wrote.
+ * After, the single value still answers for a note the map has no fitting entry for: one an older build in the same
+ * session attached, reattached or edited.
+ */
+function effectiveAnchors(doc: ScreenplayDoc, script: Script = rawScript(doc), found: Found[] = findNotes(script)): Anchors {
+    const legacy = legacyAnchors(doc);
+    if (!migrated(doc))
+        return { ...legacy };
+    const own = ownAnchors(doc);
+    if (!legacy)
+        return own;
+    const anchors = { ...own };
+    for (const note of found) {
+        const old = legacy[note.key], mine = own[note.key];
+        if (!old || (mine && fits(doc, script, note, mine)))
+            continue;
+        if (!mine || fits(doc, script, note, old))
+            anchors[note.key] = old;
+    }
+    return anchors;
+}
+/**
+ * Copy an older build's single value into the map and mark it, once: only while the map has never been filled.
+ * Every copy writes the same entries. Called before every write to the map.
+ */
+function migrate(doc: ScreenplayDoc): void {
+    const map = anchorMap(doc), legacy = legacyAnchors(doc);
+    if (map.has(MIGRATED))
+        return;
+    if (!map.size && legacy)
+        for (const [key, anchor] of Object.entries(legacy))
+            map.set(key, structuredClone(anchor));
+    map.set(MIGRATED, true);
+}
+/** Set or remove one note's entry, writing nothing when it already holds that anchor. */
+function putAnchor(doc: ScreenplayDoc, key: string, anchor: RangeAnchor | null): void {
+    const map = anchorMap(doc);
+    if (!anchor) {
+        if (map.has(key))
+            map.delete(key);
+        return;
+    }
+    const next = structuredClone(anchor);
+    if (JSON.stringify(map.get(key)) !== JSON.stringify(next))
+        map.set(key, next);
+}
+/** Write the single value older builds read from what the map now says. */
+function mirror(doc: ScreenplayDoc, script: Script = rawScript(doc), found: Found[] = findNotes(script)): void {
+    const anchors = effectiveAnchors(doc, script, found);
+    if (found.length || Object.keys(anchors).length) {
+        if (JSON.stringify(doc.meta.get(SCRIPT_NOTE_ANCHORS)) !== JSON.stringify(anchors))
+            doc.meta.set(SCRIPT_NOTE_ANCHORS, anchors);
+    }
+    else if (doc.meta.has(SCRIPT_NOTE_ANCHORS))
+        doc.meta.delete(SCRIPT_NOTE_ANCHORS);
+}
+/**
+ * When a document is opened: read an older build's single value into the map, or, with no anchors stored at all,
+ * capture them from the notes' Ranges.
+ */
+export function prepareScriptNoteAnchors(doc: ScreenplayDoc): void {
+    if (migrated(doc))
+        return;
+    if (doc.meta.has(SCRIPT_NOTE_ANCHORS))
+        doc.ydoc.transact(() => migrate(doc));
+    else
+        captureScriptNotes(doc);
+}
 export interface ScriptNoteInfo {
     key: string;
     node: XmlNode;
@@ -148,51 +269,118 @@ function point(doc: ScreenplayDoc, at: TextPosition, assoc: number): EndPoint {
 function quote(doc: ScreenplayDoc, from: TextPosition, to: TextPosition): string {
     return doc.body.toString().slice(doc.bodyIndex(from), doc.bodyIndex(to));
 }
-/** Called in the same transaction as loading FDX or explicitly editing note XML. Never changes script text. */
+/** The anchor a note's own Range gives, if it has a usable one. */
+function captured(doc: ScreenplayDoc, positionAt: ReturnType<typeof fdxPositionLookup>, found: Found): RangeAnchor | null {
+    const range = rangeOf(positionAt, found);
+    if (!range || attr(found.node, ORPHAN_NOTE_ATTR))
+        return null;
+    const { from, to } = range;
+    return { start: point(doc, from, 1), end: point(doc, to, from.paragraphId === to.paragraphId && from.offset === to.offset ? 1 : -1), originalNode: structuredClone(found.node), scope: found.scope, quote: quote(doc, from, to), signature: found.signature,
+        ...(attr(found.node, "Range") !== undefined ? { rawRange: attr(found.node, "Range") } : {}) };
+}
+/**
+ * Called in the same transaction as loading FDX or explicitly editing note XML. Never changes script text.
+ * Without preserveExisting it captures every anchor afresh from the notes' Ranges (a newly loaded script). With it,
+ * only notes that have no anchor get one, and nothing is removed (a duplicated scene's copied notes).
+ */
 export function captureScriptNotes(doc: ScreenplayDoc, preserveExisting = false): void {
-    const script = rawScript(doc), notes = findNotes(script);
-    const anchors: Anchors = preserveExisting ? { ...storedAnchors(doc) } : {};
-    const positionAt = fdxPositionLookup(script.paragraphs);
-    for (const found of notes) {
+    const script = rawScript(doc), notes = findNotes(script), positionAt = fdxPositionLookup(script.paragraphs);
+    if (preserveExisting) {
+        if (!notes.length)
+            return;
+        migrate(doc);
+        const anchors = effectiveAnchors(doc, script, notes);
         // Newly duplicated legacy notes need anchors; existing global ranges may be stale XML
         // after typing or insertion and must keep their relative positions.
-        if (preserveExisting && anchors[found.key])
-            continue;
-        const range = rangeOf(positionAt, found);
-        if (!range || attr(found.node, ORPHAN_NOTE_ATTR))
-            continue;
-        const { from, to } = range;
-        anchors[found.key] = { start: point(doc, from, 1), end: point(doc, to, from.paragraphId === to.paragraphId && from.offset === to.offset ? 1 : -1), originalNode: structuredClone(found.node), scope: found.scope, quote: quote(doc, from, to), signature: found.signature,
-            ...(attr(found.node, "Range") !== undefined ? { rawRange: attr(found.node, "Range") } : {}) };
+        for (const found of notes)
+            if (!anchors[found.key])
+                putAnchor(doc, found.key, captured(doc, positionAt, found));
     }
-    if (notes.length || Object.keys(anchors).length)
-        doc.meta.set(SCRIPT_NOTE_ANCHORS, anchors);
-    else
-        doc.meta.delete(SCRIPT_NOTE_ANCHORS);
+    else {
+        const fresh = new Map(notes.map((found) => [found.key, captured(doc, positionAt, found)] as const));
+        // A script with no notes and nothing stored is left untouched, so opening it writes nothing.
+        if (!anchorMap(doc).has(MIGRATED) && (notes.length || hasScriptNoteAnchors(doc)))
+            anchorMap(doc).set(MIGRATED, true);
+        for (const key of [...anchorMap(doc).keys()])
+            if (key !== MIGRATED && !fresh.get(key))
+                anchorMap(doc).delete(key);
+        for (const [key, anchor] of fresh)
+            if (anchor)
+                putAnchor(doc, key, anchor);
+    }
+    mirror(doc, script, notes);
 }
+/**
+ * After an explicit note edit (changeScriptNote): give a fresh anchor from its Range to the edited note, and to notes
+ * with no fitting anchor; a note whose key changed only because an identical note before it went (`renamed`, new
+ * key to old) keeps its anchor. Drop the entries of notes that are gone or marked unresolved. Every other note's
+ * entry is left alone, so a co-writer moving it at the same time keeps the move.
+ */
+function recaptureEdited(doc: ScreenplayDoc, edited: string | undefined, renamed: ReadonlyMap<string, string>): void {
+    migrate(doc);
+    const script = rawScript(doc), notes = findNotes(script), positionAt = fdxPositionLookup(script.paragraphs);
+    const anchors = effectiveAnchors(doc, script, notes), present = new Set<string>(), writes = new Map<string, RangeAnchor | null>();
+    for (const found of notes) {
+        if (attr(found.node, ORPHAN_NOTE_ATTR)) {
+            writes.set(found.key, null);
+            continue;
+        }
+        present.add(found.key);
+        const previous = renamed.get(found.key), anchor = previous !== undefined ? anchors[previous] : anchors[found.key];
+        if (found.key === edited || !anchor || !fits(doc, script, found, anchor))
+            writes.set(found.key, captured(doc, positionAt, found));
+        else if (previous !== undefined)
+            writes.set(found.key, anchor);
+    }
+    for (const [key, anchor] of writes)
+        putAnchor(doc, key, anchor);
+    for (const key of [...anchorMap(doc).keys()])
+        if (key !== MIGRATED && !present.has(key))
+            anchorMap(doc).delete(key);
+    mirror(doc, script, notes);
+}
+/**
+ * Before splitParagraph(paragraphId, offset): find the notes on the text that will move into the new paragraph,
+ * wherever each one resolves now (its relative positions, or the exact quote a moved scene falls back to). Call the
+ * result with the new paragraph's ID once the split and anything inserted with it are done, in the same transaction:
+ * those notes then point at the same words in the new paragraph. A note ending at the split keeps the text before
+ * it; a zero-width note at the split goes with the text after it. Only the moved notes' entries change, so
+ * co-writers splitting at once keep each other's moves. Never changes script text.
+ */
+export function planParagraphSplit(doc: ScreenplayDoc, paragraphId: string, offset: number): (created: string) => void {
+    const anchors = effectiveAnchors(doc), plans: { key: string; anchor: RangeAnchor; from: TextPosition; to: TextPosition; moveFrom: boolean; moveTo: boolean; zero: boolean }[] = [];
+    for (const [key, anchor] of Object.entries(anchors)) {
+        const target = resolved(doc, anchor);
+        if (!target)
+            continue;
+        const { from, to } = target, zero = from.paragraphId === to.paragraphId && from.offset === to.offset;
+        const moveFrom = from.paragraphId === paragraphId && from.offset >= offset;
+        const moveTo = to.paragraphId === paragraphId && (to.offset > offset || (zero && to.offset === offset));
+        if (moveFrom || moveTo)
+            plans.push({ key, anchor, from, to, moveFrom, moveTo, zero });
+    }
+    return (created) => {
+        if (!plans.length)
+            return;
+        migrate(doc);
+        for (const { key, anchor, from, to, moveFrom, moveTo, zero } of plans) {
+            const a = moveFrom ? { paragraphId: created, offset: from.offset - offset } : from;
+            const b = moveTo ? { paragraphId: created, offset: to.offset - offset } : to;
+            putAnchor(doc, key, { ...anchor, start: point(doc, a, 1), end: point(doc, b, zero ? 1 : -1), quote: quote(doc, a, b) });
+        }
+        mirror(doc);
+    };
+}
+/** The shared resolver (relative positions first, then paragraph IDs, then the unique quote), then a multi-paragraph
+ * range whose stored offsets still cover the same text. Anything else becomes an explicit orphan. */
 function resolved(doc: ScreenplayDoc, anchor: RangeAnchor): {
     from: TextPosition;
     to: TextPosition;
 } | null {
-    if (!doc.has(anchor.start.paragraphId) || !doc.has(anchor.end.paragraphId))
-        return null;
-    try {
-        const a = Y.createAbsolutePositionFromRelativePosition(Y.decodeRelativePosition(Uint8Array.from(anchor.start.relative)), doc.ydoc);
-        const b = Y.createAbsolutePositionFromRelativePosition(Y.decodeRelativePosition(Uint8Array.from(anchor.end.relative)), doc.ydoc);
-        if (a?.type === doc.body && b?.type === doc.body) {
-            const from = doc.positionAt(a.index), to = doc.positionAt(b.index);
-            if (from?.paragraphId === anchor.start.paragraphId && to?.paragraphId === anchor.end.paragraphId && b.index >= a.index && (b.index > a.index || !anchor.quote))
-                return { from, to };
-        }
-    }
-    catch { /* Malformed or obsolete anchors become explicit orphans. */ }
-    // A scene move deletes/reinserts Yjs items. Recover only a unique exact quote within the original IDs.
-    if (anchor.start.paragraphId === anchor.end.paragraphId && anchor.quote) {
-        const text = plainText(doc.paragraph(anchor.start.paragraphId).runs), at = text.indexOf(anchor.quote);
-        if (at >= 0 && text.indexOf(anchor.quote, at + 1) < 0)
-            return { from: { paragraphId: anchor.start.paragraphId, offset: at }, to: { paragraphId: anchor.start.paragraphId, offset: at + anchor.quote.length } };
-    }
-    if (anchor.start.paragraphId !== anchor.end.paragraphId && doc.indexOf(anchor.start.paragraphId) < doc.indexOf(anchor.end.paragraphId)) {
+    const found = resolveTextAnchor(doc, { start: anchor.start.relative, end: anchor.end.relative, quote: anchor.quote, startParagraph: anchor.start.paragraphId, endParagraph: anchor.end.paragraphId });
+    if (found)
+        return found;
+    if (anchor.start.paragraphId !== anchor.end.paragraphId && doc.has(anchor.start.paragraphId) && doc.has(anchor.end.paragraphId) && doc.indexOf(anchor.start.paragraphId) < doc.indexOf(anchor.end.paragraphId)) {
         const from = { paragraphId: anchor.start.paragraphId, offset: anchor.start.offset }, to = { paragraphId: anchor.end.paragraphId, offset: anchor.end.offset };
         if (from.offset <= plainText(doc.paragraph(from.paragraphId).runs).length && to.offset <= plainText(doc.paragraph(to.paragraphId).runs).length && quote(doc, from, to) === anchor.quote)
             return { from, to };
@@ -208,8 +396,7 @@ function printedRange(script: Script, from: TextPosition, to: TextPosition): str
     return start <= end ? `${start},${end}` : null;
 }
 export function scriptNotes(doc: ScreenplayDoc): ScriptNoteInfo[] {
-    const script = rawScript(doc), anchors = storedAnchors(doc);
-    const foundNotes = findNotes(script);
+    const script = rawScript(doc), foundNotes = findNotes(script), anchors = effectiveAnchors(doc, script, foundNotes);
     const result: ScriptNoteInfo[] = foundNotes.map((found) => {
         const anchor = anchors?.[found.key], target = anchor?.signature === found.signature ? resolved(doc, anchor) : null;
         const currentRange = target && printedRange(script, target.from, target.to);
@@ -224,7 +411,7 @@ export function scriptNotes(doc: ScreenplayDoc): ScriptNoteInfo[] {
     // Paragraph-scoped notes must survive deletion of the paragraph that carried their XML.
     // Keep their captured contents as explicit detached notes until the writer reattaches/removes them.
     const keys = new Set(foundNotes.map((n) => n.key));
-    for (const [key, anchor] of Object.entries(anchors ?? {})) {
+    for (const [key, anchor] of Object.entries(anchors)) {
         if (keys.has(key) || !anchor.originalNode || !anchor.scope || anchor.scope === "document" || doc.has(anchor.scope))
             continue;
         const node = structuredClone(anchor.originalNode), paragraphs = node.children.filter((n): n is XmlNode => typeof n !== "string" && n.name === "Paragraph");
@@ -234,7 +421,11 @@ export function scriptNotes(doc: ScreenplayDoc): ScriptNoteInfo[] {
 }
 /** Pure export projection: the Y.Doc and original XML never change just because a preview is opened. */
 export function projectScriptNotes(doc: ScreenplayDoc, script: Script): Script {
-    if (!doc.meta.has(SCRIPT_NOTE_ANCHORS))
+    return project(doc, script, () => true);
+}
+/** projectScriptNotes, writing the current Range only into the notes `ranges` accepts. */
+function project(doc: ScreenplayDoc, script: Script, ranges: (key: string) => boolean): Script {
+    if (!hasScriptNoteAnchors(doc))
         return script;
     const notes = scriptNotes(doc);
     if (!notes.length)
@@ -248,7 +439,7 @@ export function projectScriptNotes(doc: ScreenplayDoc, script: Script): Script {
             found.node.attrs = found.node.attrs.filter(([k]) => k !== ORPHAN_NOTE_ATTR);
             found.node.attrs.push([ORPHAN_NOTE_ATTR, "Yes"]);
         }
-        else if (found.scope === "document" && info.from && info.to) {
+        else if (found.scope === "document" && info.from && info.to && ranges(found.key)) {
             const range = printedRange(script, info.from, info.to);
             if (range)
                 found.node.attrs = found.node.attrs.map(([k, v]) => [k, k === "Range" ? range : v]);
@@ -296,22 +487,25 @@ export function changeScriptNote(doc: ScreenplayDoc, key: string | null, edit: N
     to: TextPosition;
 }): void {
     // The stored extras with only the notes projected: toScript() would also copy locked pages, revisions and tags,
-    // which live in their own meta keys, into "fdx" and bring them back after they are undone or removed.
-    const source = projectScriptNotes(doc, rawScript(doc)), infos = scriptNotes(doc), selected = key ? infos.find((n) => n.key === key) : undefined;
+    // which live in their own meta keys, into "fdx" and bring them back after they are undone or removed. Only the
+    // edited note's Range is brought up to date: every other note keeps the Range its anchor was made with, so its
+    // anchor still fits after a co-writer's split or an Undo moves the text again.
+    const source = project(doc, rawScript(doc), (k) => k === key), infos = scriptNotes(doc), selected = key ? infos.find((n) => n.key === key) : undefined;
     if (key && !selected)
         throw new Error("This ScriptNote changed. Reopen it.");
     if (key && selected?.state === "orphan" && !attach && edit)
         throw new Error("Reattach this note before saving its changes, or remove it.");
+    const before = new Map(findNotes(source).map((n) => [n.node, n.key]));
     const found = key ? findNotes(source).find((n) => n.key === key) : undefined;
     if (key && !found)
         throw new Error("This ScriptNote is no longer available.");
+    let node: XmlNode | undefined;
     if (!edit) {
         if (!found)
             return;
         found.parent.splice(found.index, 1);
     }
     else {
-        let node: XmlNode;
         if (found)
             node = found.node;
         else {
@@ -352,5 +546,11 @@ export function changeScriptNote(doc: ScreenplayDoc, key: string | null, edit: N
     for (const p of source.paragraphs)
         if (JSON.stringify(p.fdx) !== JSON.stringify(doc.paragraph(p.id).fdx))
             doc.setField(p.id, "fdx", p.fdx);
-    captureScriptNotes(doc);
+    const after = findNotes(source), renamed = new Map<string, string>();
+    for (const n of after) {
+        const previous = before.get(n.node);
+        if (n.node !== node && previous !== undefined && previous !== n.key)
+            renamed.set(n.key, previous);
+    }
+    recaptureEdited(doc, node && after.find((n) => n.node === node)?.key, renamed);
 }

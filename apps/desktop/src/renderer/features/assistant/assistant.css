@@ -110,6 +110,7 @@
 :root[data-theme="dark"] .siwc-button .siwc-logo-on-black { display: none; }
 :root[data-theme="dark"] .siwc-button .siwc-logo-on-white { display: inline; }
 .ai-setup { display: grid; gap: 16px; line-height: 1.5; }
+.ai-setup-purpose { font-weight: 600; color: var(--ink); }
 .ai-setup > p, .ai-setup h3 { margin: 0; }
 .ai-setup .rewrite-item { padding: 16px; }
 .ai-setup .rewrite-item > p { margin: 8px 0 12px; }

@@ -1,10 +1,16 @@
 import { expect, test } from "@playwright/test";
-import { close, confirmNextPrompt, launch } from "./helpers.ts";
+import { close, confirmNextPrompt, launch, stubFormatterReadiness } from "./helpers.ts";
 
 type Run = Awaited<ReturnType<typeof launch>>;
 
 async function stubDictation(run: Run): Promise<void> {
+  await stubFormatterReadiness(run.electronApp);
   await run.electronApp.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler("dictation:model-status");
+    ipcMain.handle("dictation:model-status", () => ({
+      installed: true, bundled: false, required: false, downloading: false,
+      totalBytes: 632_169_729, diskBytes: 632_169_729, license: "cc-by-4.0", licenseUrl: "", provenance: "",
+    }));
     ipcMain.removeHandler("dictation:prepare");
     ipcMain.handle("dictation:prepare", () => ({ engine: "parakeet", speechMs: 1 }));
     for (const channel of ["dictation:process", "dictation:format"]) {

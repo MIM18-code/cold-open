@@ -8,7 +8,10 @@ export function plainSpeechError(error: unknown): string {
     return "Cold Open can't use the microphone. Allow it in System Settings > Privacy & Security > Microphone.";
   }
   if (name === "NotFoundError" || name === "OverconstrainedError") return "No microphone found. Connect one and try again.";
-  if (/speech helper|ENOENT|EACCES|not downloaded|Prepare .* first/i.test(message)) {
+  if (/Download the offline speech engine|weights are not downloaded/i.test(message)) {
+    return "Download the offline speech engine in the Dictate panel first, or just type.";
+  }
+  if (/speech helper|ENOENT|EACCES|Prepare .* first/i.test(message)) {
     return "Dictation isn't set up. Choose the speech helper in Settings > Dictation, or just type.";
   }
   if (/No speech/i.test(message)) return "No speech heard. Try again closer to the microphone.";

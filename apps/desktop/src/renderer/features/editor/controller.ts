@@ -18,8 +18,13 @@ import { app, matchesAccelerator, type Command } from "../../core/app.ts";
 import type {
   Decoration as Highlight, EditorBridge, GhostText, NewParagraph, PageBreakMark, Position, RemoteCursor, Selection,
 } from "../../core/editor-bridge.ts";
+import type { RichClipboard } from "../../../shared/api.ts";
+import { desktop, isDesktop } from "../../core/platform.ts";
 import type { DocumentSession } from "../../core/session.ts";
-import { CLIPBOARD_TYPE, clipboardJson, clipboardText, readClipboard, selectedParagraphs, type Pasted } from "./clipboard.ts";
+import {
+  CLIPBOARD_TYPE, clipboardJson, clipboardText, leavesDualBlock, pasteTarget, readClipboard, readClipboardWithMeta, selectedParagraphs,
+  type Pasted, type RichClipboardData,
+} from "./clipboard.ts";
 import { charactersAt, liveRanges, relativeAt } from "./positions.ts";
 import { deleteInDocument, replaceInDocument } from "./replace.ts";
 import {
@@ -149,6 +154,13 @@ export class EditorController implements EditorBridge {
   private readonly smartListeners = new Set<() => void>();
   private unbind: (() => void) | null = null;
   private readonly offSession: () => void;
+  /** The mouse button went down in the script and is still down: a selection may be being dragged out. */
+  private mouseSelecting = false;
+  private readonly mouseUp = () => {
+    if (!this.mouseSelecting) return;
+    this.mouseSelecting = false;
+    this.emitSelection();
+  };
 
   constructor(mount: HTMLElement, session: DocumentSession, options: EditorOptions) {
     this.options = options;
@@ -174,10 +186,21 @@ export class EditorController implements EditorBridge {
         },
         blur: () => {
           this.closeSmart();
+          // Controls that float beside the selection go away with focus (selectionRectAt).
+          this.emitSelection();
+          return false;
+        },
+        focus: () => {
+          this.emitSelection();
+          return false;
+        },
+        mousedown: (_view, event) => {
+          if ((event as MouseEvent).button === 0) this.mouseSelecting = true;
           return false;
         },
       },
     });
+    window.addEventListener("mouseup", this.mouseUp);
     this.bind(session);
     this.offSession = app.onSession((next) => this.bind(next));
     this.offFlush = app.onFlush(() => this.commitComposition());
@@ -239,6 +262,7 @@ export class EditorController implements EditorBridge {
     this.offFlush();
     this.unbind?.();
     this.offSession();
+    window.removeEventListener("mouseup", this.mouseUp);
     this.view.destroy();
     this.selectionListeners.clear();
     this.plainTextPasteListeners.clear();
@@ -829,13 +853,65 @@ export class EditorController implements EditorBridge {
     const data = event.clipboardData;
     if (!data) return false;
     event.preventDefault();
-    this.pasteData(data.getData(CLIPBOARD_TYPE) || undefined, data.getData("text/plain") || undefined);
+    if (this.session.readOnly) return true;
+    const json = data.getData(CLIPBOARD_TYPE) || undefined;
+    const rtf = data.getData("text/rtf") || undefined;
+    const html = data.getData("text/html") || undefined;
+    const text = data.getData("text/plain") || undefined;
+    // Chromium on macOS often omits text/rtf from DataTransfer even when apps like Final Draft place
+    // public.rtf on NSPasteboard. Read native clipboard flavors via main-process Electron on multi-line
+    // (or plain-text-empty) trusted pastes so single-word pastes stay synchronous and never race typing.
+    if (isDesktop && !json && !rtf && event.isTrusted && (!text || text.includes("\n") || text.includes("\r"))) {
+      const session = this.session;
+      const version = session.version;
+      const selection = this.getSelection();
+      const samePoint = (a: Position | undefined, b: Position | undefined) =>
+        !!a && !!b && a.paragraphId === b.paragraphId && a.offset === b.offset;
+      const selectionUnchanged = () => {
+        const now = this.getSelection();
+        return !selection || (samePoint(now?.anchor, selection.anchor) && samePoint(now?.head, selection.head));
+      };
+      void desktop.invoke<RichClipboard>("clipboard:read-rich").then((native) => {
+        if (this.view.isDestroyed || this.session !== session || session.readOnly || session.version !== version || !selectionUnchanged()) return;
+        let finalRtf = rtf;
+        let finalHtml = html;
+        let finalText = text;
+        if (native) {
+          const norm = (value: string) => value.replace(/\r\n?/g, "\n").replace(/\u00a0/g, " ").trim();
+          const sameText = !text || !native.text || norm(text) === norm(native.text);
+          if (sameText) {
+            if (native.rtf) finalRtf = native.rtf;
+            if (!finalHtml && native.html) finalHtml = native.html;
+            if (!finalText && native.text) finalText = native.text;
+          }
+        }
+        this.pasteData(json, finalText, finalRtf || finalHtml ? { rtf: finalRtf, html: finalHtml } : undefined);
+      }, () => {
+        if (this.view.isDestroyed || this.session !== session || session.readOnly || session.version !== version || !selectionUnchanged()) return;
+        this.pasteData(json, text, html ? { html } : undefined);
+      });
+      return true;
+    }
+    this.pasteData(json, text, rtf || html ? { rtf, html } : undefined);
     return true;
   }
 
+  pasteLiteral(text: string): void {
+    if (this.session.readOnly) return;
+    const range = this.range();
+    if (!range) return;
+    const normalized = text.replace(/\r\n?/g, "\n");
+    this.change((doc) => {
+      if (!range.collapsed) doc.deleteRange(range.from, range.to);
+      return this.insertRuns(doc, range.from, [{ text: normalized }]);
+    });
+    this.closeSmart();
+  }
+
   /** Paste clipboard contents at the selection: runs into the paragraph, or whole paragraphs. */
-  pasteData(json: string | undefined, text: string | undefined): void {
-    if (!json && text && !this.session.readOnly) {
+  pasteData(json: string | undefined, text: string | undefined, rich?: RichClipboardData): void {
+    const resolved = readClipboardWithMeta(json, text, this.session.script(), rich);
+    if (!resolved?.structured && !json && text && !this.session.readOnly) {
       for (const listener of this.plainTextPasteListeners) {
         if (listener(text)) {
           this.closeSmart();
@@ -843,19 +919,28 @@ export class EditorController implements EditorBridge {
         }
       }
     }
-    const pasted = readClipboard(json, text, this.session.script());
+    const pasted = resolved?.pasted ?? null;
     const range = this.range();
     if (!pasted || !range) return;
     this.change((doc) => {
+      const stay = !range.collapsed && leavesDualBlock(doc.paragraphs(), range.from, range.to);
       if (!range.collapsed) doc.deleteRange(range.from, range.to);
-      return this.insertPasted(doc, range.from, pasted);
+      return this.insertPasted(doc, range.from, pasted, stay);
     });
     this.closeSmart();
   }
 
-  private insertPasted(doc: ScreenplayDoc, at: TextPosition, pasted: Pasted): TextPosition {
+  /** `stay` keeps whole paragraphs at `at` even inside a dual-dialogue block (see leavesDualBlock). */
+  private insertPasted(doc: ScreenplayDoc, at: TextPosition, pasted: Pasted, stay = false): TextPosition {
     if ("runs" in pasted) return this.insertRuns(doc, at, pasted.runs);
-    const ids = doc.insertParagraphsAt(at, pasted.paragraphs);
+    let target = stay ? at : pasteTarget(doc.paragraphs(), at);
+    if (target.paragraphId !== at.paragraphId) {
+      // Moved after the block onto its empty last line: insertParagraphsAt would fill that line, which belongs to the
+      // block and is not where the caret was, so the paste goes on a new line below it.
+      const index = doc.indexOf(target.paragraphId);
+      if (!plainText(doc.paragraphs()[index]!.runs)) target = { paragraphId: doc.insertParagraph(index + 1, { type: "action" }), offset: 0 };
+    }
+    const ids = doc.insertParagraphsAt(target, pasted.paragraphs);
     const last = ids.at(-1);
     return last ? { paragraphId: last, offset: plainText(doc.paragraphs()[doc.indexOf(last)]!.runs).length } : at;
   }
@@ -881,16 +966,22 @@ export class EditorController implements EditorBridge {
         event.dataTransfer?.getData(CLIPBOARD_TYPE) || undefined,
         event.dataTransfer?.getData("text/plain") || undefined,
         this.session.script(),
+        {
+          rtf: event.dataTransfer?.getData("text/rtf") || undefined,
+          html: event.dataTransfer?.getData("text/html") || undefined,
+        },
       );
     }
     if (!pasted) return false;
     const content = pasted;
     this.change((engine) => {
       const anchor = Y.createRelativePositionFromTypeIndex(engine.body, engine.bodyIndex(target));
+      const leaves = !!range && !range.collapsed && leavesDualBlock(engine.paragraphs(), range.from, range.to);
       if (range && !range.collapsed) engine.deleteRange(range.from, range.to);
       const index = Y.createAbsolutePositionFromRelativePosition(anchor, engine.ydoc)?.index;
       const at = index === undefined ? null : engine.positionAt(index);
-      return at ? this.insertPasted(engine, at, content) : undefined;
+      // Dropped on the line the move just joined outside text onto: it stays at the drop point, as a paste does.
+      return at ? this.insertPasted(engine, at, content, leaves && at.paragraphId === range!.from.paragraphId) : undefined;
     });
     return true;
   }
@@ -1256,6 +1347,24 @@ export class EditorController implements EditorBridge {
 
   deleteParagraphs(paragraphIds: readonly string[]): void {
     deleteInDocument(this.session, paragraphIds);
+  }
+
+  hasFocus(): boolean {
+    return this.view.hasFocus();
+  }
+
+  selectionRectAt(position: Position): { left: number; top: number; bottom: number; areaTop: number; areaRight: number } | null {
+    const { selection, doc } = this.view.state;
+    const pos = this.pmPosition(doc, position);
+    if (this.mouseSelecting || selection.empty || pos === null || !this.hasFocus()) return null;
+    const area = (this.view.dom.closest(".editor-scroll") ?? this.view.dom).getBoundingClientRect();
+    try {
+      const at = this.view.coordsAtPos(pos, 1);
+      if (at.bottom <= area.top || at.top >= area.bottom || at.left < area.left || at.left > area.right) return null;
+      return { left: at.left, top: at.top, bottom: at.bottom, areaTop: area.top, areaRight: area.right };
+    } catch {
+      return null;
+    }
   }
 
   onSelectionChange(listener: (selection: Selection | null) => void): () => void {

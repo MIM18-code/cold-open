@@ -74,7 +74,7 @@ export class DocumentSession {
     this.name = options.name ?? "Untitled";
     this.historyId = options.historyId !== undefined ? options.historyId : validHistoryId(doc.meta.get(HISTORY_ID_KEY));
     // Only edits made through edit() are undoable; updates from sync or files arrive with other origins.
-    this.undo = new Y.UndoManager([doc.body, doc.meta], { trackedOrigins: new Set([LOCAL_ORIGIN]), captureTimeout: 600 });
+    this.undo = new Y.UndoManager([doc.body, doc.meta, doc.scriptNoteAnchors], { trackedOrigins: new Set([LOCAL_ORIGIN]), captureTimeout: 600 });
     doc.body.observe(this.observeMoves);
     doc.meta.observe(this.observeMoveKnowledge);
     doc.ydoc.on("update", (_update, origin) => {

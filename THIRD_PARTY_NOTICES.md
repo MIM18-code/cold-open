@@ -23,8 +23,16 @@ OpenAI's ChatGPT logo, unchanged from developers.openai.com/assets/siwc/sign-in-
 ChatGPT" button that OpenAI's Sign in with ChatGPT guidelines call for. The logo is OpenAI's trademark and is not
 covered by Cold Open's license.
 
-Cold Open includes the default Parakeet dictation weights by NVIDIA, converted to Core ML by FluidInference.
-The model, vocabulary and attribution ship in `Contents/Resources/parakeet-tdt-0.6b-v3`. [Original model](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), [Core ML conversion](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml/tree/7dd20fe6b1797d35f5e3307e8b1732d9a178edfe), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+The Rhymes panel's dictionary is built from the Carnegie Mellon University Pronouncing Dictionary (CMUdict,
+Copyright (C) 1993-2015 Carnegie Mellon University, BSD-2-Clause, [cmusphinx/cmudict](https://github.com/cmusphinx/cmudict))
+and marks words as common or rare with a word list derived from ESDB/SCOWL (Copyright 2000-2026 by Kevin Atkinson,
+permissive license, [en-wl/wordlist](https://github.com/en-wl/wordlist)). Both ship inside the app. Their full
+notices are in `licenses/cmudict-LICENSE` and `licenses/scowl-Copyright`, and in the release's `licenses/` folder;
+`apps/desktop/data/rhymes/README.md` records the exact versions.
+
+Cold Open's default offline dictation uses Parakeet TDT 0.6B v3 weights by NVIDIA, converted to Core ML by
+FluidInference. Cold Open downloads the pinned model, vocabulary and CC BY 4.0 attribution on demand into
+application data on first dictation setup. [Original model](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), [Core ML conversion](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml/tree/7dd20fe6b1797d35f5e3307e8b1732d9a178edfe), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 Additional voice packs and local writing models are separate downloads. Cold Open downloads them only when
 the writer asks, from pinned revisions, and keeps each one's license and attribution beside it; see

@@ -1,9 +1,16 @@
-import { plainText, type Paragraph, type ScreenplayDoc, type TextPosition } from "@screenplay/engine";
+import { plainText, resolveTextAnchor, type Paragraph, type ScreenplayDoc, type TextPosition } from "@screenplay/engine";
 import * as Y from "yjs";
 import { simpleDiffString } from "lib0/diff";
 
 export const RECORD_PREFIX = "workbench.record.";
 export const DRAFT_TEXT_PREFIX = "workbench.dialogueText.";
+/**
+ * Where a split puts a record's moved anchor: its own entry, `{ anchor, base }`, so moving the anchor never rewrites
+ * the record a co-writer may be editing at the same moment. `base` is the digest of the record's own anchor when the
+ * entry was written. While the record still has that anchor, the entry is the newer one; once anyone saves the record
+ * with another anchor (an edit, a reattach, an older build), the record's own anchor is.
+ */
+export const RECORD_ANCHOR_PREFIX = "workbench.anchor.";
 export type RecordKind = "note" | "bookmark" | "cut" | "alternative" | "beat";
 export interface Anchor { paragraphId: string; from: number; to: number; quote: string; start: number[]; end: number[]; }
 export interface ProjectRecord {
@@ -13,7 +20,21 @@ export interface ProjectRecord {
   anchor?: Anchor; author?: string; resolved?: boolean; parentId?: string; paragraphs?: Paragraph[];
 }
 const kinds = new Set<RecordKind>(["note", "bookmark", "cut", "alternative", "beat"]);
-function recordText(doc: ScreenplayDoc, record: ProjectRecord): ProjectRecord {
+const isAnchor = (value: unknown): value is Anchor => {
+  const a = value as Partial<Anchor> | null;
+  return !!a && typeof a === "object" && typeof a.paragraphId === "string" && Number.isSafeInteger(a.from) && Number.isSafeInteger(a.to)
+    && typeof a.quote === "string" && [a.start, a.end].every((bytes) => Array.isArray(bytes) && bytes.length <= 1000 && bytes.every((b) => Number.isInteger(b) && b >= 0 && b <= 255));
+};
+const anchorDigest = (anchor: Anchor | undefined) => textDigest(JSON.stringify(anchor ?? null));
+/** The record's anchor as it stands: a split's entry while the record still has the anchor the split moved. */
+function currentAnchor(doc: ScreenplayDoc, record: ProjectRecord): Anchor | undefined {
+  const entry = doc.meta.get(RECORD_ANCHOR_PREFIX + record.id) as { anchor?: unknown; base?: unknown } | undefined;
+  return entry && isAnchor(entry.anchor) && entry.base === anchorDigest(record.anchor) ? entry.anchor : record.anchor;
+}
+function recordText(doc: ScreenplayDoc, stored: ProjectRecord): ProjectRecord {
+  if (!stored || typeof stored !== "object") return stored;
+  const anchor = typeof stored.id === "string" ? currentAnchor(doc, stored) : stored.anchor;
+  const record = anchor === stored.anchor ? stored : { ...stored, anchor };
   const key = record?.dialogueDraft?.textKey;
   const text = key ? doc.meta.get(DRAFT_TEXT_PREFIX + key) : undefined;
   // Snapshot restoration may have copied meta.toJSON(), which flattens Y.Text to a string.
@@ -69,8 +90,24 @@ export function putRecord(doc: ScreenplayDoc, record: ProjectRecord, expectedRev
   }
   doc.meta.set(RECORD_PREFIX + record.id, structuredClone({
     ...record, text: record.dialogueDraft?.textKey ? "" : record.text,
+    anchor: newerAnchor(doc, current && currentAnchor(doc, current), record.anchor),
     revision: crypto.randomUUID(), updated: new Date().toISOString(),
   }));
+  doc.meta.delete(RECORD_ANCHOR_PREFIX + record.id);
+}
+/**
+ * A split moves a note's anchor without changing the note, so an edit form opened before it still holds the old
+ * anchor. When that copy points at the same words as the stored one, or at nothing, it is out of date: keep the
+ * stored anchor. An anchor on other words is a deliberate reattachment.
+ * Keeping the stored anchor also writes a split's move into the record itself. This build doesn't need that, since
+ * it resolves by relative position first, but builds before the anchor entry read only the record's own anchor and
+ * would otherwise show every moved note as lost.
+ */
+function newerAnchor(doc: ScreenplayDoc, stored: Anchor | undefined, incoming: Anchor | undefined): Anchor | undefined {
+  if (!stored || !incoming || JSON.stringify(stored) === JSON.stringify(incoming)) return incoming;
+  const mine = resolveAnchor(doc, incoming), theirs = resolveAnchor(doc, stored);
+  if (!theirs) return incoming;
+  return !mine || (mine.paragraphId === theirs.paragraphId && mine.from === theirs.from && mine.to === theirs.to) ? stored : incoming;
 }
 export function createRecord(kind: RecordKind, title: string, text: string, extra: Partial<ProjectRecord> = {}): ProjectRecord {
   const now = new Date().toISOString();
@@ -82,22 +119,60 @@ export function anchorAt(doc: ScreenplayDoc, from: TextPosition, to = from): Anc
   const b = to.paragraphId === p.id ? Math.max(a, Math.min(to.offset, text.length)) : text.length;
   return { paragraphId: p.id, from: a, to: b, quote: text.slice(a,b),
     start: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(doc.body, doc.bodyIndex({ paragraphId:p.id, offset:a }), 1))),
-    end: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(doc.body, doc.bodyIndex({ paragraphId:p.id, offset:b }), -1))) };
+    // Both ends of a zero-width anchor follow the same character, so they cannot drift apart into different
+    // paragraphs when text is inserted or a paragraph splits there.
+    end: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(doc.body, doc.bodyIndex({ paragraphId:p.id, offset:b }), a === b ? 1 : -1))) };
 }
-/** Resolve relative positions only inside their original paragraph. A moved paragraph can recover an exact,
- * unique quote; ambiguous or deleted text becomes an explicit orphan instead of a guessed attachment. */
+/** Where an anchor is now: the engine's shared resolver (the relative positions wherever they are, then the stored
+ * paragraph, then the exact quote once in that paragraph or its scene). As a last resort a zero-width anchor whose
+ * character is gone keeps the start of its paragraph. Ambiguous or deleted text is an explicit orphan. */
 export function resolveAnchor(doc: ScreenplayDoc, anchor?: Anchor): { paragraphId: string; from: number; to: number } | null {
-  if (!anchor || !doc.has(anchor.paragraphId)) return null;
-  try {
-    const a = Y.createAbsolutePositionFromRelativePosition(Y.decodeRelativePosition(Uint8Array.from(anchor.start)), doc.ydoc);
-    const b = Y.createAbsolutePositionFromRelativePosition(Y.decodeRelativePosition(Uint8Array.from(anchor.end)), doc.ydoc);
-    if (a?.type === doc.body && b?.type === doc.body) {
-      const start = doc.positionAt(a.index), end = doc.positionAt(b.index);
-      if (start?.paragraphId === anchor.paragraphId && end?.paragraphId === anchor.paragraphId && end.offset >= start.offset && (end.offset > start.offset || !anchor.quote)) return { paragraphId: anchor.paragraphId, from: start.offset, to: end.offset };
+  if (!anchor) return null;
+  const found = resolveTextAnchor(doc, { start: anchor.start, end: anchor.end, quote: anchor.quote, startParagraph: anchor.paragraphId, endParagraph: anchor.paragraphId });
+  if (found) return found.from.paragraphId === found.to.paragraphId ? { paragraphId: found.from.paragraphId, from: found.from.offset, to: found.to.offset } : null;
+  return !anchor.quote && doc.has(anchor.paragraphId) ? { paragraphId: anchor.paragraphId, from: 0, to: 0 } : null;
+}
+/** The paragraph an alternative swaps into: where its anchor resolves now, not the paragraph its record names. */
+export function swapSource(doc: ScreenplayDoc, record: ProjectRecord): Paragraph {
+  const source = resolveAnchor(doc, record.anchor);
+  if (!source) throw new Error("The source paragraph was deleted. Reattach this alternative before using it.");
+  const p = doc.paragraph(source.paragraphId);
+  if (!["action", "dialogue", "parenthetical", "lyrics"].includes(p.type)) throw new Error("The source is no longer a compatible writing element.");
+  return p;
+}
+/** Swap an alternative into its paragraph; the paragraph's wording becomes the stored alternative. Call in session.edit. */
+export function swapAlternative(doc: ScreenplayDoc, record: ProjectRecord): void {
+  const p = swapSource(doc, record), before = plainText(p.runs);
+  const latest = doc.meta.get(RECORD_PREFIX + record.id) as ProjectRecord | undefined;
+  if (latest?.revision !== record.revision) throw new Error("The alternative changed. Reopen it first.");
+  doc.replaceText(p.id, 0, before.length, record.text);
+  putRecord(doc, { ...record, text: before, anchor: anchorAt(doc, { paragraphId: p.id, offset: 0 }, { paragraphId: p.id, offset: record.text.length }) }, record.revision);
+}
+/**
+ * Before splitParagraph(paragraphId, offset): find the notes on the text that will move into the new paragraph,
+ * wherever each one resolves now (relative positions, or the unique quote a moved scene falls back to). Call the
+ * result with the new paragraph's ID after the split, in the same transaction, and those notes point at the same
+ * words there. A zero-width note at the split goes with the text after it. A note across the split keeps the part
+ * before it, since an anchor covers one paragraph; one ending at the split stays where it is.
+ */
+export function planParagraphSplit(doc: ScreenplayDoc, paragraphId: string, offset: number): (created: string) => void {
+  const plans: { record: ProjectRecord; from: number; to: number; moves: boolean }[] = [];
+  for (const [key, value] of doc.meta.entries()) {
+    const record = value as ProjectRecord;
+    if (!key.startsWith(RECORD_PREFIX) || !record || typeof record.id !== "string") continue;
+    const anchor = currentAnchor(doc, record), target = anchor && resolveAnchor(doc, anchor);
+    if (target?.paragraphId !== paragraphId) continue;
+    if (target.from >= offset) plans.push({ record, from: target.from - offset, to: target.to - offset, moves: true });
+    else if (target.to > offset) plans.push({ record, from: target.from, to: offset, moves: false });
+  }
+  return (created) => {
+    for (const { record, from, to, moves } of plans) {
+      const id = moves ? created : paragraphId;
+      // Only the anchor entry: the record itself (its text, title and revision) is a co-writer's to edit, and a
+      // form editing it saves without a conflict. putRecord keeps this anchor over the older copy such a form holds.
+      doc.meta.set(RECORD_ANCHOR_PREFIX + record.id, {
+        anchor: anchorAt(doc, { paragraphId: id, offset: from }, { paragraphId: id, offset: to }), base: anchorDigest(record.anchor),
+      });
     }
-  } catch { /* Invalid or obsolete references never mutate the document. */ }
-  const text = plainText(doc.paragraph(anchor.paragraphId).runs);
-  if (!anchor.quote) return { paragraphId: anchor.paragraphId, from: 0, to: 0 };
-  const at = text.indexOf(anchor.quote);
-  return at >= 0 && text.indexOf(anchor.quote, at + 1) < 0 ? { paragraphId: anchor.paragraphId, from: at, to: at + anchor.quote.length } : null;
+  };
 }

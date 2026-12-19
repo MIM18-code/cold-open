@@ -509,3 +509,57 @@ test("the permission handlers decide the microphone and still let the page use t
   expect(["yes", "NotAllowedError"]).toContain(result.wrote);
   await finish(electronApp, page);
 });
+
+test("first-time Dictate opens the inline offline speech engine download card and clears it after download", async () => {
+  const { electronApp, page } = await launch();
+  // Click Dictate without a downloaded Parakeet model: opens the Dictate panel with the inline download card.
+  await page.getByRole("button", { name: /^Dictate/ }).click();
+  const card = page.getByRole("region", { name: "Offline speech engine download" });
+  await expect(card).toBeVisible();
+  await expect(card.getByRole("button", { name: "Download offline speech engine" })).toBeVisible();
+  await expect(page.locator(".dictation-error")).toHaveCount(0);
+
+  // Stub the download handler to report progress and complete.
+  await electronApp.evaluate(({ ipcMain, BrowserWindow }) => {
+    let installed = false;
+    ipcMain.removeHandler("dictation:model-status");
+    ipcMain.handle("dictation:model-status", () => ({
+      installed, bundled: false, required: !installed, downloading: false,
+      totalBytes: 632_169_729, diskBytes: installed ? 632_169_729 : 0,
+      license: "cc-by-4.0", licenseUrl: "https://creativecommons.org/licenses/by/4.0/", provenance: "Parakeet",
+    }));
+    ipcMain.removeHandler("dictation:download-model");
+    ipcMain.handle("dictation:download-model", async () => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        win.webContents.send("dictation:model-progress", { completedBytes: 300_000_000, totalBytes: 632_169_729 });
+      }
+      installed = true;
+      for (const win of BrowserWindow.getAllWindows()) win.webContents.send("dictation:model-changed");
+      return {
+        installed: true, bundled: false, required: false, downloading: false,
+        totalBytes: 632_169_729, diskBytes: 632_169_729,
+        license: "cc-by-4.0", licenseUrl: "https://creativecommons.org/licenses/by/4.0/", provenance: "Parakeet",
+      };
+    });
+    ipcMain.removeHandler("dictation:prepare");
+    ipcMain.handle("dictation:prepare", () => ({ engine: "parakeet", speechMs: 1 }));
+  });
+
+  await card.getByRole("button", { name: "Download offline speech engine" }).click();
+  await expect(card).toBeHidden();
+
+  // Regression check: a passive window receiving broadcast progress clears busy state when modelChanged fires.
+  await electronApp.evaluate(({ BrowserWindow }) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      win.webContents.send("dictation:model-progress", { completedBytes: 100, totalBytes: 1000 });
+    }
+  });
+  await expect(page.locator(".dictation-mic")).toBeDisabled();
+  await electronApp.evaluate(({ BrowserWindow }) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      win.webContents.send("dictation:model-changed");
+    }
+  });
+  await expect(page.locator(".dictation-mic")).toBeEnabled();
+  await finish(electronApp, page);
+});

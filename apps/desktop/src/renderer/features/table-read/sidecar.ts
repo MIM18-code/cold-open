@@ -12,7 +12,7 @@ import {
 
 import { isReadEngine } from "../../../shared/channels/table-read.ts";
 import type { DocumentSession } from "../../core/session.ts";
-import { anchorAt, createRecord, putRecord, records, type ProjectRecord } from "../rewrite/records.ts";
+import { anchorAt, createRecord, putRecord, records, resolveAnchor, type ProjectRecord } from "../rewrite/records.ts";
 import { readStoredCast, writeCast, type StoredCast, type StoredCharacter } from "./cast-store.ts";
 import { parsePronunciations, PRONUNCIATION_KEY, type Pronunciation } from "./pronunciation.ts";
 
@@ -185,10 +185,16 @@ function listeningNotes(doc: ScreenplayDoc): SidecarNote[] {
     const record = raw as ReadSessionRecord;
     const session = record.readSession, anchor = record.anchor;
     if (!session || !anchor || typeof anchor.paragraphId !== "string" || typeof anchor.quote !== "string") return [];
+    // Where the note is now, with the words it covers now, so a reopen finds them. A note that no longer resolves
+    // keeps what it stored, which is all there is to reattach by.
+    const at = resolveAnchor(doc, anchor);
     const out: SidecarNote = {
       title: record.title.slice(0, 160), text: record.text.slice(0, 20_000),
       created: record.created, updated: record.updated,
-      anchor: {
+      anchor: at ? {
+        paragraphId: at.paragraphId, from: at.from, to: at.to,
+        quote: plainText(doc.paragraph(at.paragraphId).runs).slice(at.from, at.to).slice(0, 20_000),
+      } : {
         paragraphId: anchor.paragraphId,
         from: Math.max(0, Math.min(anchor.from, anchor.to)),
         to: Math.max(0, Math.max(anchor.from, anchor.to)),

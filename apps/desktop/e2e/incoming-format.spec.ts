@@ -1,10 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
-import { close, launch } from "./helpers.ts";
+import { close, launch, stubFormatterReadiness } from "./helpers.ts";
 
 const FIRST = "Lena says, Keep the light on.";
 const SECOND = "Lena says, Close the door.";
 type Run = Awaited<ReturnType<typeof launch>>;
 async function setup(run: Run): Promise<void> {
+  await stubFormatterReadiness(run.electronApp);
   await run.electronApp.evaluate(({ ipcMain }) => {
     (globalThis as any).__incomingRequests = [];
     ipcMain.removeHandler("dictation:format");

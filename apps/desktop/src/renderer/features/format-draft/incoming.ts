@@ -123,7 +123,8 @@ export class IncomingFormatter {
             this.held = { session: job.session, target: job.target, continuationId: job.continuationId, take };
           }
           if (take.needsFormatterSetup) {
-            this.deps.notify("Incoming text kept. Set up a formatter in Settings > Dictation, or switch Auto-format off.", true);
+            // Main replaces the error with the exact cause, such as Ollama not running, and where to fix it.
+            this.deps.notify(`Incoming text kept. ${take.error || "Set up a formatter in Settings > Dictation, or switch Auto-format off."}`, true);
             continue;
           }
           const reason = hold.replace(/\.$/, "")

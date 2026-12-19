@@ -2,17 +2,20 @@
    blue lines for the synopsis. A scene color shows as a tab along the top edge. */
 
 .cards {
-  --card-width: 228px; --card-height: 156px; --card-lh: 18px;
+  --card-width: 228px; --card-height: 156px; --card-lh: 18px; --preview-lines: 4;
   display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--bg);
 }
-.cards[data-size="small"] { --card-width: 168px; --card-height: 116px; --card-lh: 16px; }
-.cards[data-size="large"] { --card-width: 304px; --card-height: 212px; --card-lh: 20px; }
+.cards[data-size="small"] { --card-width: 168px; --card-height: 116px; --card-lh: 16px; --preview-lines: 2; }
+.cards[data-size="large"] { --card-width: 304px; --card-height: 212px; --card-lh: 20px; --preview-lines: 6; }
 
 .cards-toolbar {
   display: flex; align-items: center; justify-content: space-between; padding: 7px 16px; border-bottom: 1px solid var(--line);
   background: var(--bg-raised);
 }
 .cards-count { color: var(--ink-2); font-size: var(--text-s); font-variant-numeric: tabular-nums; }
+.cards-toolbar-end { display: flex; align-items: center; gap: 12px; }
+.cards-toolbar .button { font-size: var(--text-s); padding: 2px 10px; }
+.cards-batch { display: flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: var(--text-s); font-variant-numeric: tabular-nums; }
 .cards-toolbar .segmented button { font-size: var(--text-s); padding: 2px 10px; }
 .cards-scroll { flex: 1; overflow: auto; padding: 8px 24px 32px; }
 .cards-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--card-width), 1fr)); gap: 18px 16px; align-items: start; }
@@ -37,13 +40,51 @@
 }
 .cards-head .structure-color { padding-top: 1px; }
 
-/* The synopsis writes on the card's blue lines. The lines are drawn on the field so they scroll with its text. */
-.cards-card .cards-synopsis, .cards-card .cards-synopsis:focus, .cards-card .cards-synopsis:hover {
-  flex: 1; min-height: calc(var(--card-lh) * 3); margin: 0 -4px; padding: 0 4px; border-radius: 0; border-color: transparent;
-  font-size: var(--text-s); line-height: var(--card-lh); color: var(--ink);
-  background-color: transparent;
+/* The body stacks the synopsis field and, while the scene has none, the opening-action preview in one grid cell, so
+   the preview sits on the same blue lines and the card grows to whichever is taller. */
+.cards-body {
+  position: relative; flex: 1; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); margin: 0 -4px; padding: 0 4px;
   background-image: repeating-linear-gradient(to bottom, transparent 0 calc(var(--card-lh) - 1px), var(--card-line) calc(var(--card-lh) - 1px) var(--card-lh));
-  background-attachment: local;
+  background-position: 0 1px; background-repeat: repeat-x;
+}
+.cards-body > .cards-synopsis, .cards-body > .cards-preview { grid-area: 1 / 1; }
+.cards-preview {
+  margin: 0; padding: 1px 1px 0; align-self: start; pointer-events: none; color: var(--ink-3); font-size: var(--text-s); line-height: var(--card-lh);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--preview-lines); overflow: hidden; overflow-wrap: anywhere;
+}
+.cards[data-size="small"] .cards-preview { font-size: var(--text-xs); }
+.cards[data-size="large"] .cards-preview { font-size: var(--text-m); }
+/* Typing replaces the preview at once, before the synopsis reaches the document. */
+.cards-synopsis:focus ~ .cards-preview, .cards-synopsis:not(:placeholder-shown) ~ .cards-preview { visibility: hidden; }
+.cards-card:hover .cards-body:has(.cards-preview) .cards-synopsis:not(:focus)::placeholder { opacity: 0; }
+
+/* The AI control: a small chip in the body's lower right, shown on hover or focus and always while it works. */
+.cards-ai, .cards-ai-menu { position: absolute; right: -4px; bottom: 2px; z-index: 2; }
+.cards-ai {
+  display: inline-flex; align-items: center; gap: 6px; padding: 1px 8px; border: 1px solid var(--line-strong); border-radius: 999px;
+  background: var(--paper); color: var(--ink-2); font-size: var(--text-xs); line-height: 16px; box-shadow: var(--shadow-1);
+  opacity: 0; transition: opacity 120ms var(--ease);
+}
+.cards-ai-menu .cards-ai { position: static; }
+button.cards-ai:hover, .cards-ai-more[aria-expanded="true"] { color: var(--ink); border-color: var(--ink-3); }
+.cards-card:hover .cards-ai, .cards-card:focus-within .cards-ai, .cards-ai-busy, .cards-ai-more[aria-expanded="true"] { opacity: 1; }
+.cards-ai-more { padding: 0 7px; letter-spacing: 0.05em; }
+.cards-ai-cancel { border: 0; padding: 0; background: transparent; color: var(--accent); font-size: inherit; }
+.cards-ai-cancel:hover { text-decoration: underline; }
+.cards-body.busy .cards-preview { opacity: 0.6; }
+.cards-ai-popup {
+  position: absolute; right: 0; bottom: calc(100% + 4px); display: flex; flex-direction: column; gap: 4px; width: max-content; max-width: 200px;
+  padding: 6px; background: var(--bg-raised); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-2);
+}
+.cards-ai-popup button { border: 0; border-radius: 4px; padding: 4px 8px; background: transparent; color: var(--ink); text-align: left; font-size: var(--text-s); }
+.cards-ai-popup button:hover, .cards-ai-popup button:focus-visible { background: var(--bg-hover); }
+.cards-ai-note { padding: 0 8px 2px; color: var(--ink-3); font-size: var(--text-xs); }
+
+/* The synopsis writes on the card's blue lines, drawn on the body behind it. The field grows with its text, so it never scrolls. */
+.cards-card .cards-synopsis, .cards-card .cards-synopsis:focus, .cards-card .cards-synopsis:hover {
+  flex: 1; min-height: calc(var(--card-lh) * 3); margin: 0 -4px; padding: 0 4px 20px; border-radius: 0; border-color: transparent;
+  font-size: var(--text-s); line-height: var(--card-lh); color: var(--ink);
+  background: transparent;
 }
 .cards-card .cards-synopsis:focus { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--focus) 45%, transparent); border-radius: 2px; }
 .cards-card .cards-synopsis::placeholder { opacity: 0; }

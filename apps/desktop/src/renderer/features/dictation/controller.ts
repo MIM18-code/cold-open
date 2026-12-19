@@ -1,7 +1,7 @@
 // Record into the main script. Selections, uncertain formatting and edit commands need review.
 import {
-  autoApplySafe, DICTATION, formattedByText, type FormatTextRequest, type MicStatus, type PrepareResult, type ProcessAudioRequest, type TakeContext, type TakeProgress,
-  type TakeResult,
+  autoApplySafe, DICTATION, formattedByText, type FormatTextRequest, type MicStatus, type PrepareResult, type ProcessAudioRequest, type SpeechModelProgress,
+  type SpeechModelStatus, type TakeContext, type TakeProgress, type TakeResult,
 } from "../../../shared/channels/dictation.ts";
 import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
@@ -49,21 +49,79 @@ export function tapKind(): string {
   return lastTapKind;
 }
 
+function preserved() {
+  const { prepare, draft, speechModel, modelDownload } = store.state;
+  return { prepare, draft, speechModel, modelDownload };
+}
+
 export function startListening(): void {
   desktop.on(DICTATION.progress, (payload) => {
     const progress = payload as TakeProgress;
     if (progress.takeId === currentTake && store.state.phase === "working") store.set({ stage: STAGES[progress.stage] });
   });
+  desktop.on(DICTATION.modelProgress, (payload) => {
+    const progress = payload as SpeechModelProgress;
+    store.set({ modelDownload: { state: "busy", progress, message: "" } });
+  });
+  desktop.on(DICTATION.modelChanged, () => {
+    void refreshSpeechModel();
+  });
+}
+
+export async function refreshSpeechModel(): Promise<SpeechModelStatus | null> {
+  try {
+    const speechModel = await desktop.invoke<SpeechModelStatus | null>(DICTATION.modelStatus);
+    const current = store.state.modelDownload;
+    let nextDownload = current;
+    if (speechModel?.downloading) {
+      nextDownload = { state: "busy", progress: speechModel.progress ?? current.progress, message: "" };
+    } else if (current.state === "busy" || (speechModel?.installed && current.state === "error")) {
+      nextDownload = { state: "idle", progress: null, message: "" };
+    }
+    store.set({ speechModel, modelDownload: nextDownload });
+    return speechModel;
+  } catch {
+    return null;
+  }
+}
+
+export async function downloadSpeechModel(): Promise<boolean> {
+  if (store.state.modelDownload.state === "busy") return false;
+  store.set({ modelDownload: { state: "busy", progress: store.state.speechModel?.progress ?? null, message: "" } });
+  try {
+    const speechModel = await desktop.invoke<SpeechModelStatus>(DICTATION.downloadModel);
+    warmed = null;
+    store.set({ speechModel, modelDownload: { state: "idle", progress: null, message: "" }, error: null });
+    app.toast(app.ui.modal ? "Offline speech engine ready." : "Offline speech engine ready. Click Start dictation to begin.", "success");
+    void warmUp();
+    return true;
+  } catch (error) {
+    const msg = errorMessage(error);
+    if (/^Download cancelled\.?$|operation was aborted/i.test(msg)) {
+      store.set({ modelDownload: { state: "idle", progress: null, message: "Download paused. Resume keeps what already downloaded." } });
+    } else {
+      const sentence = /[.!?]$/.test(msg) ? msg : `${msg}.`;
+      const keepNote = /disk space|verification|discarded/i.test(msg) ? "" : " Retry keeps what already downloaded.";
+      store.set({ modelDownload: { state: "error", progress: null, message: `${sentence}${keepNote}` } });
+    }
+    void refreshSpeechModel();
+    return false;
+  }
+}
+
+export async function cancelSpeechModelDownload(): Promise<void> {
+  await desktop.invoke(DICTATION.cancelModelDownload).catch(() => undefined);
+}
+
+export async function removeSpeechModel(): Promise<void> {
+  const speechModel = await desktop.invoke<SpeechModelStatus>(DICTATION.removeModel);
+  warmed = null;
+  store.set({ speechModel, modelDownload: { state: "idle", progress: null, message: "" } });
 }
 
 export function caretParagraph(): string | null {
   const editor = app.editor;
   return editor?.getSelection()?.head.paragraphId ?? editor?.currentParagraphId() ?? null;
-}
-
-/** What the model is told: the current scene up to the caret, the cast, and who has been introduced. */
-export function currentContext(): TakeContext {
-  return buildTakeContext(app.session.script(), caretParagraph(), app.editor?.getSelection()?.head.offset);
 }
 
 function microphoneError(error: unknown): string {
@@ -95,6 +153,12 @@ export async function startRecording(): Promise<void> {
   starting = true;
   stopWhenReady = false;
   try {
+    const speechModel = await refreshSpeechModel();
+    if (stopWhenReady || app.session.id !== session.id) return;
+    if (speechModel?.required) {
+      app.togglePanel(PANEL, true);
+      return;
+    }
     await openMicrophone(session.id);
   } finally {
     starting = false;
@@ -123,7 +187,7 @@ async function openMicrophone(sessionId: string): Promise<void> {
     if (!delivery?.replacement) continueAtEnd();
     else app.editor?.focus();
   }
-  store.set({ ...INITIAL_STATE, prepare: store.state.prepare, draft: store.state.draft, phase: "recording", replacing: !!delivery?.replacement });
+  store.set({ ...INITIAL_STATE, ...preserved(), phase: "recording", replacing: !!delivery?.replacement });
   ticker = setInterval(tick, 50);
   void warmUp();
 }
@@ -184,7 +248,7 @@ export async function processAudio(wav: Uint8Array, extractCommands = true, dire
   currentTake = takeId;
   lastAudio = wav;
   if (!direct) app.togglePanel(PANEL, true);
-  store.set({ ...INITIAL_STATE, prepare: store.state.prepare, draft: store.state.draft, phase: "working", stage: "Saving the recording" });
+  store.set({ ...INITIAL_STATE, ...preserved(), phase: "working", stage: "Saving the recording" });
   try {
     const request: ProcessAudioRequest = { takeId, audio: wav, context: deliveryContext(), extractCommands };
     const take = await desktop.invoke<TakeResult>(DICTATION.process, request);
@@ -220,7 +284,7 @@ export async function formatText(text: string, extractCommands = true): Promise<
   const takeId = ++takeCounter;
   currentTake = takeId;
   app.togglePanel(PANEL, true);
-  store.set({ ...INITIAL_STATE, prepare: store.state.prepare, draft: store.state.draft, phase: "working", stage: "Formatting" });
+  store.set({ ...INITIAL_STATE, ...preserved(), phase: "working", stage: "Formatting" });
   try {
     const request: FormatTextRequest = { takeId, text, context: deliveryContext(), extractCommands };
     const take = await desktop.invoke<TakeResult>(DICTATION.format, request);
@@ -253,7 +317,7 @@ function show(take: TakeResult, submittedDraft?: string): void {
 
 /** Back to idle once the writer has dealt with everything in the take. */
 function settle(): void {
-  if (!unresolved()) store.set({ ...INITIAL_STATE, prepare: store.state.prepare, draft: store.state.draft });
+  if (!unresolved()) store.set({ ...INITIAL_STATE, ...preserved() });
 }
 
 /** Insert the formatted elements directly into the script. */
@@ -311,7 +375,7 @@ export function discardTake(): void {
   lastAudio = null;
   delivery = null;
   directDelivery = false;
-  store.set({ ...INITIAL_STATE, prepare: store.state.prepare, draft: store.state.draft });
+  store.set({ ...INITIAL_STATE, ...preserved() });
 }
 
 /**

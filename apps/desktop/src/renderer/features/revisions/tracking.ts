@@ -15,7 +15,7 @@
 // Remote edits, undo and redo are left alone: they carry their own marks. After undo and redo, locked pages
 // anchored to text the undo brought back are moved onto it (reanchorPageLocks).
 import {
-  DELETION_NODE, addDeletionMark, anchorFdxLocks, currentRevisionSet, deletionMarks, fdxLocksNeedAnchors, isOmitted,
+  DELETION_NODE, addDeletionMark, anchorFdxLocks, currentRevisionSet, deletionMarks, fdxLocksNeedAnchors, hasSceneNumbers, isOmitted,
   keepOmittedScenes, markInserted, numberAddedScenes, plainText, reanchorPageLocks, restoreOmittedScenes, revisionState, sceneNumbersLocked,
   type Paragraph, type ScreenplayDoc,
 } from "@screenplay/engine";
@@ -284,7 +284,7 @@ export function trackSession(session: DocumentSession): () => void {
       && !(omitted && atBoundary(doc, index)));
     const restore = locked && returned(snapshot);
     const unnumbered = locked && snapshot.some((p) => p.type === "sceneHeading" && p.sceneNumber === undefined && text(p))
-      && snapshot.some((p) => p.sceneNumber !== undefined);
+      && hasSceneNumbers(snapshot);
     if (!marks.size && !inserted.length && !deleted.length && !omitted && !restore && !unnumbered && !anchorLocks) {
       sleepIfIdle(snapshot);
       return;

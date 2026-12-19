@@ -50,10 +50,6 @@ export function useTray(): TrayState {
   return useSyncExternalStore((onChange) => (listeners.add(onChange), () => listeners.delete(onChange)), () => state);
 }
 
-export function trayState(): TrayState {
-  return state;
-}
-
 export function rememberOwn(id: string): void {
   own.add(id);
   if (bound) refresh(bound);

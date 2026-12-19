@@ -19,6 +19,9 @@ export interface DraftFormatDeps {
   alwaysReview(): boolean;
   review(): void;
   offerFormatterSetup(): void;
+  /** Resolves true when a formatter can run now. Otherwise the writer is sent to set one up, and `resume` runs if they do. */
+  ensureReady?(resume: () => void): Promise<boolean>;
+  cancelReady?(): void;
   notify(message: string, error?: boolean): void;
   takeHeld?(session: DocumentSession, target: DraftTarget): TakeResult | null;
   heldContinuation?(session: DocumentSession, selection: Selection | null, caret: string | null): DraftTarget | null;
@@ -39,6 +42,7 @@ export class DraftFormatController {
   cancel(): void {
     const target = this.state.target;
     this.generation++;
+    this.deps.cancelReady?.();
     if (this.activeId !== undefined) void this.deps.invoke(DICTATION.cancelFormat, this.activeId).catch(() => undefined);
     this.activeId = undefined;
     this.deps.clearHeld?.(target);
@@ -49,11 +53,37 @@ export class DraftFormatController {
     const generation = ++this.generation;
     const session = this.deps.session();
     const editor = this.deps.editor();
+    let target: DraftTarget, cached: TakeResult | null;
     try {
       const selection = editor?.getSelection() ?? null;
       const caret = editor?.currentParagraphId() ?? null;
-      const target = this.deps.heldContinuation?.(session, selection, caret) ?? captureDraftTarget(session, selection, caret);
-      const cached = this.deps.takeHeld?.(session, target) ?? null;
+      target = this.deps.heldContinuation?.(session, selection, caret) ?? captureDraftTarget(session, selection, caret);
+      cached = this.deps.takeHeld?.(session, target) ?? null;
+    } catch (error) {
+      this.deps.notify(errorMessage(error), true);
+      return;
+    }
+    // A held Auto-format take needs no model. Anything else checks the formatter first, so a missing one opens setup
+    // before any request is sent.
+    if (!cached && this.deps.ensureReady) {
+      this.set({ phase: "working", target });
+      const ready = await this.deps.ensureReady(() => this.resume(session, target));
+      if (generation !== this.generation) return;
+      if (!ready) { this.set({ phase: "idle" }); return; }
+    }
+    await this.run(generation, session, target, cached);
+  }
+  /** Format Draft after AI setup finished: the passage the writer asked for, if it is still there unchanged. */
+  private resume(session: DocumentSession, target: DraftTarget): void {
+    if (this.state.phase !== "idle") return;
+    if (this.deps.session() !== session || !targetIsCurrent(session, target)) {
+      this.deps.notify("The passage changed before formatting started, so it wasn't formatted. Run Format Draft again.", false);
+      return;
+    }
+    void this.run(++this.generation, session, target, null);
+  }
+  private async run(generation: number, session: DocumentSession, target: DraftTarget, cached: TakeResult | null): Promise<void> {
+    try {
       let take: TakeResult;
       if (cached) {
         take = cached;

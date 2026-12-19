@@ -1,0 +1,68 @@
+/* Reference script panel: a read-only script beside the one being written. */
+.reference { display: flex; flex-direction: column; height: 100%; min-height: 0; position: relative; }
+.reference-dropping::after {
+  content: ""; position: absolute; inset: 4px; border: 2px dashed var(--accent); border-radius: var(--radius);
+  background: var(--accent-soft); opacity: 0.6; pointer-events: none;
+}
+
+.reference-head {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px;
+  padding: 8px var(--panel-pad) 6px;
+}
+.reference-file { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 170px; }
+.reference-file strong {
+  font-size: var(--text-m); font-weight: 600; color: var(--ink); min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.reference-badge {
+  flex: none; font-size: var(--text-xs); color: var(--ink-2); background: var(--bg-sunken);
+  border: 1px solid var(--line); border-radius: var(--radius-s); padding: 0 5px; line-height: 16px;
+}
+.reference-actions { display: flex; gap: 6px; flex: none; }
+.reference-actions .button { font-size: var(--text-s); height: var(--control-height-small); padding: 2px 8px; }
+
+.reference-jump { padding: 0 var(--panel-pad) 8px; border-bottom: 1px solid var(--line); }
+.reference-jump select { width: 100%; font-size: var(--text-s); }
+
+.reference-error { margin: 8px var(--panel-pad) 0; color: var(--error); font-size: var(--text-s); display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.reference-error .button { flex: none; font-size: var(--text-xs); height: 22px; padding: 0 7px; }
+
+/* The script itself: the panel's own paper, Courier, the file's element indents. */
+.reference-scroll { position: relative; flex: 1; min-height: 0; overflow: auto; background: var(--paper); }
+.reference-page {
+  container-type: inline-size; padding: 14px var(--panel-pad) 28px; outline: none;
+  user-select: text; cursor: text;
+}
+.reference-page:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }
+.reference-text {
+  --reference-line: 1.3333em;
+  font-family: var(--script-font); line-height: var(--reference-line); color: var(--ink);
+  overflow-wrap: break-word;
+}
+.reference-p { margin: 0; min-height: var(--reference-line); white-space: pre-wrap; unicode-bidi: plaintext; }
+.reference-text > .reference-p:first-child, .reference-text > .reference-dual:first-child { margin-top: 0; }
+.reference-p[data-scene-number]::before {
+  content: attr(data-scene-number) "\00a0\00a0"; color: var(--ink-2); user-select: none;
+}
+.reference-t-section { color: var(--ink-3); font-family: var(--ui-font); font-weight: 600; }
+.reference-t-synopsis, .reference-t-note { color: var(--ink-3); }
+.reference-note { background: color-mix(in srgb, var(--warn) 20%, var(--paper)); color: var(--ink-2); border-radius: 2px; }
+.reference-allcaps { text-transform: uppercase; }
+
+.reference-dual { display: flex; gap: 4%; margin-top: var(--reference-line); }
+.reference-column { flex: 1 1 0; min-width: 0; }
+.reference-dual .reference-p { margin-left: 0; width: auto; text-indent: 0; }
+.reference-column > .reference-p:first-child { margin-top: 0; }
+.reference-dual .reference-t-character { padding-left: 25%; }
+.reference-dual .reference-t-parenthetical { padding-left: 12%; }
+
+.reference-empty { padding: var(--panel-pad); display: grid; gap: 10px; justify-items: start; }
+.reference-empty p { margin: 0; font-size: var(--text-m); color: var(--ink-2); }
+.reference-empty .reference-drop-note { font-size: var(--text-s); color: var(--ink-3); }
+
+.reference-loading {
+  display: flex; align-items: center; gap: 8px; padding: 6px var(--panel-pad);
+  font-size: var(--text-s); color: var(--ink-2);
+}
+.reference-empty .reference-loading { padding: 0; }
+.reference-loading .button { font-size: var(--text-s); height: var(--control-height-small); padding: 2px 8px; }

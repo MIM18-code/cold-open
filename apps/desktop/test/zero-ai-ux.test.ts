@@ -247,9 +247,24 @@ function text(node: unknown): string {
 }
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 10));
 
-test("Format Draft opens Set up AI modal (not Formatting models) and notifies when formatter setup is needed", async () => {
+test("Format Draft with no AI opens Set up AI (not Formatting models) before sending any text", async () => {
+  const { api, fixture, modals, toasts } = load();
+  const sent: string[] = [];
+  fixture.invoke = async (channel) => {
+    sent.push(channel);
+    if (channel === DICTATION.readiness) return { state: "setup", message: "Formatting needs AI." };
+    return undefined;
+  };
+  await api.draftFormatter.format();
+  assert.deepEqual(modals.map((m) => m.id), ["ai.setup"]);
+  assert.equal(sent.includes(DICTATION.format), false);
+  assert.equal(toasts.length, 0, "no failure toast: nothing failed");
+});
+
+test("Format Draft that finds the formatter gone mid-request opens Set up AI and notifies", async () => {
   const { api, fixture, modals, toasts } = load();
   fixture.invoke = async (channel) => {
+    if (channel === DICTATION.readiness) return { state: "ready" };
     if (channel === DICTATION.format) {
       return {
         takeId: 1, source: "text", transcript: "A figure sits alone.", elements: [], diagnostics: [], warnings: [], commands: [],

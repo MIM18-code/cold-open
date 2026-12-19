@@ -3,7 +3,7 @@
 // so tests can supply fake transports and account state.
 import { createHash } from "node:crypto";
 import {
-  AI_SETTINGS, type ChatgptStatus, DEFAULT_OLLAMA_ENDPOINT, PROVIDER_LABELS, PROVIDERS, type AiEvent, type AiModelList, type AiRequest, type AiStarted, type AiStatus, type AiTestResult,
+  AI_SETTINGS, type ChatgptStatus, DEFAULT_OLLAMA_ENDPOINT, PROVIDER_LABELS, PROVIDERS, sameOllamaModel, type AiEvent, type AiModelList, type AiRequest, type AiStarted, type AiStatus, type AiTestResult,
   type AiTier, type KeyedProvider, type ProviderId, type ProductionData,
 } from "../../shared/channels/ai.ts";
 import { readBacklot } from "./backlot.ts";
@@ -29,6 +29,11 @@ export interface RunnerDeps {
  * (chatgpt-direct.ts). It never runs through Codex, whose threads cannot be limited to the text a request carries.
  */
 export const CHATGPT_OFF = "Sign in with ChatGPT is not available in this build. Choose another provider in Settings > AI.";
+
+export const ENDPOINT_CHANGED = "The Ollama address changed in Settings > AI, so nothing was sent. Try again.";
+
+/** An Ollama address as requests use it: the setting, or the default when it is empty. */
+const ollamaUrl = (value: unknown) => (typeof value === "string" ? value.trim() : "") || DEFAULT_OLLAMA_ENDPOINT;
 
 const MAX_CHARS = 2_500_000;
 const DEFAULT_MAX_TOKENS = 4096;
@@ -116,8 +121,7 @@ export class AiRunner {
   }
 
   private endpoint(): string {
-    const value = this.deps.setting<string>(AI_SETTINGS.ollamaEndpoint)?.trim();
-    return value || DEFAULT_OLLAMA_ENDPOINT;
+    return ollamaUrl(this.deps.setting<string>(AI_SETTINGS.ollamaEndpoint));
   }
 
   private chosenModel(provider: ProviderId): string | undefined {
@@ -252,6 +256,8 @@ export class AiRunner {
       if (controller.signal.aborted) throw new AiError("cancelled", "Cancelled.");
       const chat = { model, tier, system, messages, maxTokens: clampTokens(request.maxTokens), json: !!request.json, ...(tools ? { tools } : {}) } as const;
       if (allow && !allow()) throw new AiError("cancelled", "Cancelled.");
+      // Checked in the same turn as run() reads the address, so nothing goes to an address the writer didn't approve.
+      if (provider === "ollama" && request.ollamaEndpoint !== undefined && ollamaUrl(request.ollamaEndpoint) !== this.endpoint()) throw new AiError("failed", ENDPOINT_CHANGED);
       void this.run(key, provider, chat, apiKey, request.id, emit, builtin !== model ? builtin : undefined);
       return { id: request.id, provider, model };
     } catch (error) {
@@ -369,10 +375,14 @@ export class AiRunner {
     const selected = this.provider();
     const chatgpt: ChatgptStatus = await this.deps.chatgpt?.status()
       ?? { available: false, signedIn: false, pending: false, note: CHATGPT_OFF };
-    // Only the local model's own requests wait for the probe; a cloud request reads the last answer.
-    const local = selected === "ollama" ? await this.localReadiness() : this.localReadiness(true);
+    const chatgptReady = chatgpt.signedIn && !!chatgpt.planUsageGranted && !chatgpt.paused;
+    const selectedCloudReady = selected === "chatgpt"
+      ? chatgptReady
+      : selected !== "ollama" && this.deps.keys.has(selected) && !this.deps.keys.locked(selected);
+    // Avoid pinging Ollama when a ready cloud provider is selected; otherwise probe Ollama so fallback status is accurate.
+    const local = selectedCloudReady ? this.localReadiness(true) : await this.localReadiness();
     const providers = PROVIDERS.map((provider) => {
-      if (provider === "chatgpt") return { provider, ready: chatgpt.signedIn && !!chatgpt.planUsageGranted && !chatgpt.paused, note: chatgpt.note };
+      if (provider === "chatgpt") return { provider, ready: chatgptReady, note: chatgpt.note };
       if (provider === "ollama") return { provider, ready: local ? local.running && local.model : true };
       const keySet = this.deps.keys.has(provider);
       if (keySet && this.deps.keys.locked(provider)) return { provider, ready: false, keySet, note: new KeyUnlockError().message };
@@ -418,7 +428,7 @@ export class AiRunner {
       if (provider === "ollama") {
         const chosen = this.chosenModel("ollama");
         if (!models.length) return { ok: false, message: "Ollama is running, but no writing model is installed. Choose Set up AI… above to download one." };
-        if (chosen && !models.includes(chosen)) return { ok: false, message: `Ollama is running, but ${chosen} is not installed.` };
+        if (chosen && !models.some((m) => sameOllamaModel(m, chosen))) return { ok: false, message: `Ollama is running, but ${chosen} is not installed.` };
         const used = chosen ?? pickOllamaModel(models.map((name) => ({ name }))) ?? models[0]!;
         return { ok: true, message: `Connected. ${models.length} model${models.length === 1 ? "" : "s"} installed.`, model: used };
       }

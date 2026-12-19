@@ -299,6 +299,8 @@ const commandTerms: Record<string, string> = {
   "reports.sides": "make editable scene sides final draft",
   "backlot.handoff": "send to backlot connect production schedule shoot day handoff",
   "phone.open": "pair iphone connect phone",
+  "reference.open": "side by side split compare read reference script",
+  "rhymes.find": "rhyme rhyming dictionary lyrics song poem music",
 };
 
 function CommandPalette() {

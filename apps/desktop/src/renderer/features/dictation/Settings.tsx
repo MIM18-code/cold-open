@@ -10,10 +10,10 @@ import {
 import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useSetting } from "../../core/hooks.ts";
-import { desktop } from "../../core/platform.ts";
+import { desktop, messageBox } from "../../core/platform.ts";
 import { openAiSetup } from "../assistant/setup.ts";
-import { prepareEngine } from "./controller.ts";
-import { useDictation } from "./store.ts";
+import { cancelSpeechModelDownload, downloadSpeechModel, prepareEngine, refreshSpeechModel, removeSpeechModel } from "./controller.ts";
+import { formatDownloadSize, useDictation } from "./store.ts";
 
 /** A text setting that is saved when the field loses focus, not on every keystroke. */
 function TextSetting({ label, settingKey, fallback, placeholder, hint }: {
@@ -148,12 +148,72 @@ function FormatWithSetting() {
   );
 }
 
+function ParakeetModelSetting() {
+  const { speechModel, modelDownload } = useDictation();
+  const [removeError, setRemoveError] = useState("");
+  useEffect(() => { void refreshSpeechModel(); }, []);
+  if (!speechModel) return null;
+  const downloading = modelDownload.state === "busy" || speechModel.downloading;
+  const completedBytes = modelDownload.progress?.completedBytes ?? speechModel.progress?.completedBytes ?? 0;
+  const remove = async () => {
+    const response = await messageBox({
+      type: "warning",
+      message: "Remove offline speech engine?",
+      detail: `This deletes ${formatDownloadSize(speechModel.diskBytes)} of downloaded speech files from this Mac; you can download them again later.`,
+      buttons: ["Keep", "Remove"],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (response !== 1) return;
+    setRemoveError("");
+    try { await removeSpeechModel(); }
+    catch (error) { setRemoveError(errorMessage(error)); }
+  };
+  return (
+    <div className="dictation-model-card">
+      <div className="dictation-model-title">
+        Offline speech model · {speechModel.installed ? "Installed" : speechModel.diskBytes > 0 ? "Incomplete" : "Not downloaded"}
+      </div>
+      <p className="dictation-hint" title={speechModel.provenance}>
+        Parakeet offline speech · {formatDownloadSize(speechModel.installed && speechModel.diskBytes ? speechModel.diskBytes : speechModel.totalBytes)} ·{" "}
+        <button type="button" className="link-button" onClick={() => void desktop.invoke(CHANNELS.openExternal, speechModel.licenseUrl)}>CC BY 4.0</button>
+      </p>
+      {downloading ? (
+        <div className="dictation-model-progress" role="status">
+          <progress aria-label="Offline speech engine download" value={completedBytes} max={speechModel.totalBytes || 1} />
+          <div className="dictation-row">
+            <span className="dictation-hint">{formatDownloadSize(completedBytes)} / {formatDownloadSize(speechModel.totalBytes)}</span>
+            <button type="button" className="button" onClick={() => void cancelSpeechModelDownload()}>Cancel</button>
+          </div>
+        </div>
+      ) : (
+        <div className="dictation-row">
+          {!speechModel.installed ? (
+            <button type="button" className="button primary" onClick={() => void downloadSpeechModel()}>
+              {speechModel.diskBytes > 0 ? "Resume download" : "Download offline speech engine"}
+            </button>
+          ) : null}
+          {speechModel.diskBytes > 0 && !speechModel.bundled ? (
+            <button type="button" className="button" onClick={() => void remove()}>Remove</button>
+          ) : null}
+        </div>
+      )}
+      {modelDownload.message ? (
+        <p className={modelDownload.state === "error" ? "dictation-note-error" : "dictation-hint"} role={modelDownload.state === "error" ? "alert" : "status"}>
+          {modelDownload.message}
+        </p>
+      ) : null}
+      {removeError ? <p className="dictation-note-error" role="alert">{removeError}</p> : null}
+    </div>
+  );
+}
+
 export function DictationSettings() {
   const [engine, setEngine] = useSetting<SpeechEngineName>(SETTING_KEYS.engine, SETTING_DEFAULTS.engine);
   const [mode, setMode] = useSetting(SETTING_KEYS.mode, SETTING_DEFAULTS.mode);
   const [provider, setProvider] = useSetting(SETTING_KEYS.provider, SETTING_DEFAULTS.provider);
   const [confirmed, setConfirmed] = useSetting(SETTING_KEYS.localConfirmed, SETTING_DEFAULTS.localConfirmed);
-  const { prepare } = useDictation();
+  const { prepare, speechModel } = useDictation();
   const [checking, setChecking] = useState(false);
   const [result, setResult] = useState<CheckResult | null>(null);
   const [checkError, setCheckError] = useState("");
@@ -178,6 +238,7 @@ export function DictationSettings() {
           {SPEECH_ENGINES.map((e) => <option key={e.id} value={e.id}>{e.label}</option>)}
         </select>
       </label>
+      {engine === "parakeet" ? <ParakeetModelSetting /> : null}
       <HelperPath />
       {engine === "whisper" ? (
         <TextSetting label="Whisper model file" settingKey={SETTING_KEYS.whisperModel} fallback="" placeholder="Path to a ggml model" />
@@ -190,7 +251,7 @@ export function DictationSettings() {
         </select>
       </label>
       <div className="dictation-row">
-        <button className="button" disabled={prepare.state === "busy"} onClick={() => void prepareEngine()}>Prepare engine</button>
+        <button className="button" disabled={prepare.state === "busy" || (engine === "parakeet" && !!speechModel?.required)} onClick={() => void prepareEngine()}>Prepare engine</button>
         {prepare.message ? <span className={`dictation-hint ${prepare.state === "error" ? "dictation-note-error" : ""}`} role="status">{prepare.message}</span> : null}
       </div>
 

@@ -1,6 +1,7 @@
 // Dictation: turns a recorded take or a pasted transcript into proposed screenplay elements. The work is in
 // src/main/dictation; this file owns the IPC channels, progress events and the microphone permission.
 import { app, dialog, session, systemPreferences } from "electron";
+import { join } from "node:path";
 
 import { AI_SETTINGS } from "../../shared/channels/ai.ts";
 import {
@@ -10,6 +11,7 @@ import type { ServiceContext } from "../context.ts";
 import { isAppPage } from "../renderer-url.ts";
 import { allowPermissionCheck, allowPermissionRequest, type PermissionDetails } from "../permissions.ts";
 import { chosenHelperProblem } from "../dictation/config.ts";
+import { ParakeetModelManager } from "../dictation/parakeet-model.ts";
 import type { DictationRuntime } from "../dictation/runtime.ts";
 import { aiRunner } from "./ai.ts";
 import { whenLocalRuntimeReady } from "./model-manager.ts";
@@ -58,11 +60,18 @@ export function register(ctx: ServiceContext): void {
   allowOwnMicrophone();
 
   let quitting = false;
+  const parakeet = new ParakeetModelManager({
+    root: join(ctx.paths.userData, "models", "parakeet-tdt-0.6b-v3"),
+    bundledDir: app.isPackaged ? join(process.resourcesPath, "parakeet-tdt-0.6b-v3") : undefined,
+  });
   let runtime: Promise<DictationRuntime> | undefined;
   const load = () => (runtime ??= import("../dictation/runtime.ts").then(({ DictationRuntime }) => new DictationRuntime({
     settings: () => ctx.settings.all(),
     lookup: { repoRoot: ctx.paths.repoRoot, env: process.env, resourcesPath: process.resourcesPath, packaged: app.isPackaged },
     ai: aiRunner,
+    parakeet,
+    // Tests run as if this Mac had no Ollama app, so the first-time setup path doesn't depend on the test machine.
+    ...(process.env.SCREENPLAY_E2E ? { ollamaInstalled: () => false } : {}),
   })));
   const warmInBackground = () => {
     if (quitting || process.env.SCREENPLAY_E2E) return;
@@ -78,13 +87,15 @@ export function register(ctx: ServiceContext): void {
     });
   });
   const stopSettingsWatch = ctx.settings.onChange((key, value) => {
-    if (key === AUTO_INCOMING_KEY && value === true) warmInBackground();
+    if (key === SETTING_KEYS.engine || key === SETTING_KEYS.helperPath) ctx.broadcast(DICTATION.modelChanged);
+    else if (key === AUTO_INCOMING_KEY && value === true) warmInBackground();
     else if (key === SETTING_KEYS.formatWith && value === "local") warmInBackground();
     else if (LOCAL_WARM_KEYS.has(key) && ctx.settings.get(AUTO_INCOMING_KEY) === true) warmInBackground();
   });
   ctx.onQuit(async () => {
     quitting = true;
     stopSettingsWatch();
+    parakeet.cancel();
     await (await runtime)?.close();
   });
 
@@ -133,6 +144,27 @@ export function register(ctx: ServiceContext): void {
   ctx.handle(DICTATION.check, async () => (await load()).check());
   ctx.handle(DICTATION.status, async () => (await load()).status());
   ctx.handle(DICTATION.formatter, async () => (await load()).formatter());
+  ctx.handle(DICTATION.readiness, async () => (await load()).readiness());
+  ctx.handle(DICTATION.modelStatus, async () => (await load()).modelStatus());
+  ctx.handle(DICTATION.downloadModel, async () => {
+    const rt = await load();
+    try {
+      const status = await rt.downloadModel((progress) => ctx.broadcast(DICTATION.modelProgress, progress));
+      ctx.broadcast(DICTATION.modelChanged);
+      return status;
+    } catch (error) {
+      ctx.broadcast(DICTATION.modelChanged);
+      throw error;
+    }
+  });
+  ctx.handle(DICTATION.cancelModelDownload, () => {
+    parakeet.cancel();
+  });
+  ctx.handle(DICTATION.removeModel, async () => {
+    const status = await (await load()).removeModel();
+    ctx.broadcast(DICTATION.modelChanged);
+    return status;
+  });
   ctx.handle(DICTATION.micAccess, () => micStatus());
   // The main process runs the helper, so only the writer's pick in this native dialog chooses it. The choice is kept
   // in a grants.* setting, which pages cannot set.

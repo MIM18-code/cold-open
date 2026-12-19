@@ -1,10 +1,10 @@
 // Check a prepared release before publishing: notices in the app and the source snapshot, no private material,
 // Electron fuses, Developer ID signatures, notarization tickets, the source manifest and the native source archives.
 // Writes SHA256SUMS.
-import { verifyParakeet } from "../apps/desktop/scripts/parakeet-resources.mjs";
 import { fuseProblems, sha256 } from "../apps/desktop/scripts/fuses.mjs";
+import { checkRhymeData } from "../apps/desktop/scripts/check-rhyme-data.mjs";
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, readFileSync, readdirSync, writeFileSync, mkdtempSync, rmSync, realpathSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync, mkdtempSync, rmSync, realpathSync } from 'node:fs';
 import { join, resolve, relative } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -56,15 +56,33 @@ function verifyNotarized(path, kind) {
   assert.equal(staple.status, 0, `No stapled ticket on ${path}: ${staple.stdout.trim()}`);
 }
 
-function checkNotices(tree) {
+/** Text a data source's notice must contain, so a stub or the wrong file can't stand in for it. */
+const NOTICE_TEXT = { cmudict: /Carnegie Mellon University/, scowl: /Kevin Atkinson/ };
+
+/** A notice file, or a folder of them, with something in it. */
+function nonEmptyNotice(path, label) {
+  assert.ok(existsSync(path), `Missing license file ${label}`);
+  if (statSync(path).isDirectory()) {
+    const inside = readdirSync(path);
+    assert.ok(inside.length, `Empty license folder ${label}`);
+    return inside.map((name) => nonEmptyNotice(join(path, name), join(label, name))).join('\n');
+  }
+  const text = readFileSync(path, 'utf8');
+  assert.ok(text.trim(), `Empty license file ${label}`);
+  return text;
+}
+
+export function checkNotices(tree) {
   for (const name of ['LICENSE', 'COPYRIGHT', 'THIRD_PARTY_NOTICES.md', 'licenses/electron-LICENSE', 'licenses/electron-LICENSES.chromium.html', 'licenses/components.json']) {
-    assert.ok(existsSync(join(tree, name)), `Missing ${join(tree, name)}`);
+    nonEmptyNotice(join(tree, name), join(tree, name));
   }
   const components = JSON.parse(readFileSync(join(tree, 'licenses/components.json')));
-  for (const name of ['react', 'react-dom', 'prosemirror-view', 'yjs', '@screenplay/engine', 'fluidaudio', 'mlx-swift']) {
+  for (const name of ['react', 'react-dom', 'prosemirror-view', 'yjs', '@screenplay/engine', 'fluidaudio', 'mlx-swift', 'cmudict', 'scowl']) {
     const component = components.packages.find((entry) => entry.name === name);
     assert.ok(component, `Missing component notice for ${name}`);
-    for (const file of component.files) assert.ok(existsSync(join(tree, 'licenses', file)), `Missing license file ${file}`);
+    assert.ok(Array.isArray(component.files) && component.files.length, `No license files listed for ${name}`);
+    const text = component.files.map((file) => nonEmptyNotice(join(tree, 'licenses', file), file)).join('\n');
+    if (NOTICE_TEXT[name]) assert.match(text, NOTICE_TEXT[name], `The ${name} notice is not its license text`);
   }
 }
 
@@ -85,12 +103,15 @@ async function checkApp(bundle, version) {
   const loaded = { exports: {} };
   process.dlopen(loaded, copy);
   assert.equal(typeof loaded.exports.tabState, 'function', 'window_tabs.node must load and export tabState');
-  await verifyParakeet(join(resources, 'parakeet-tdt-0.6b-v3'));
+  assert.ok(!existsSync(join(resources, 'parakeet-tdt-0.6b-v3')), 'Parakeet weights must be downloaded on demand, not bundled in Resources');
   const unpacked = mkdtempSync(join(tmpdir(), 'coldopen-asar-'));
   try {
     const extract = spawnSync(join(root, 'node_modules/.bin/asar'), ['extract', join(bundle, 'Contents/Resources/app.asar'), unpacked], { encoding: 'utf8' });
     assert.equal(extract.status, 0, `Cannot read ${bundle}'s app.asar: ${extract.stderr}`);
     assert.equal(JSON.parse(readFileSync(join(unpacked, 'package.json'))).version, version, `${bundle} is not version ${version}`);
+    const rhymes = join(unpacked, 'dist/renderer/rhymes/rhymes.bin');
+    assert.ok(existsSync(rhymes), 'The rhyming dictionary must ship inside app.asar');
+    checkRhymeData(readFileSync(rhymes));
     checkNotices(unpacked);
     checkContents(unpacked);
     checkContents(join(bundle, 'Contents/Resources'));

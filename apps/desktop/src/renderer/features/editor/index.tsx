@@ -2,8 +2,11 @@
 // Redo on the shared document, Find and Replace, dual dialogue, zoom, and the element picker.
 import { MARKS, type ElementType, type Mark } from "@screenplay/engine";
 
+import { CHANNELS } from "../../../shared/api.ts";
 import type { App, Command, Feature } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { useSetting } from "../../core/hooks.ts";
+import { desktop } from "../../core/platform.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import { inOtherTextField } from "../../core/keyboard.ts";
 import { find } from "./find.ts";
@@ -172,6 +175,23 @@ const feature: Feature = {
       editor = a.editor;
       watch();
       a.refreshMenu();
+    });
+    desktop.on(CHANNELS.pasteMatchStyle, () => {
+      const current = a.editor;
+      if (!current?.hasFocus?.() || !current.pasteLiteral || a.ui.modal || inOtherTextField()) {
+        void desktop.invoke("clipboard:paste-match-style-native");
+        return;
+      }
+      if (a.session.readOnly) return;
+      const session = a.session, version = session.version, selection = current.getSelection();
+      const samePoint = (x?: { paragraphId: string; offset: number }, y?: { paragraphId: string; offset: number }) =>
+        !!x && !!y && x.paragraphId === y.paragraphId && x.offset === y.offset;
+      void desktop.invoke<string>("clipboard:read-text").then((text) => {
+        const now = current.getSelection();
+        const unchanged = !selection || (samePoint(now?.anchor, selection.anchor) && samePoint(now?.head, selection.head));
+        if (!text || a.editor !== current || !current.hasFocus?.() || a.session !== session || session.readOnly || session.version !== version || !unchanged) return;
+        current.pasteLiteral!(text);
+      }, (error) => { a.toast(errorMessage(error), "error"); });
     });
     // A read-only follower leaves repairing repeated paragraph IDs to its writers (ScreenplayDoc.setRepairs). A
     // repair keeps both copies of the text, so the writer hears that something is in the script twice.

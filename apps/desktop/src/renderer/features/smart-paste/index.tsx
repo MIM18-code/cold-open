@@ -61,6 +61,6 @@ function PasteReview({ props, close }: ModalProps<Captured>) {
 }
 const feature: Feature = { id: "smart-paste", modals: [{ id: "paste.review", title: "Smart Paste / PDF text cleanup", width: 850, component: PasteReview }], commands: [
         { id: "paste.plain", label: "Paste Literal Text", menu: "Edit", group: "paste-modes", enabled: () => !!app.editor && !app.session.readOnly && !inOtherTextField(), run: () => open("plain", false) },
-        { id: "paste.smart", label: "Smart Paste / Clean PDF Text…", menu: "Edit", group: "paste-modes", accelerator: "CmdOrCtrl+Alt+Shift+V", enabled: () => !!app.editor && !app.session.readOnly && !inOtherTextField(), run: () => open("screenplay", true) },
+        { id: "paste.smart", label: "Smart Paste / Clean PDF Text…", menu: "Edit", group: "paste-modes", accelerator: desktop.platform === "darwin" ? "CmdOrCtrl+Shift+V" : "CmdOrCtrl+Alt+Shift+V", enabled: () => !!app.editor && !app.session.readOnly && !inOtherTextField(), run: () => open("screenplay", true) },
     ] };
 export default feature;

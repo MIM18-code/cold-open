@@ -6,7 +6,7 @@ import { useDocVersion, useSession, useSessionState } from "../../core/hooks.ts"
 import { messageBox } from "../../core/platform.ts";
 import { selectedParagraphs } from "../editor/clipboard.ts";
 import { inOtherTextField } from "../../core/keyboard.ts";
-import { anchorAt, createRecord, putRecord, records, resolveAnchor, RECORD_PREFIX, type ProjectRecord, type RecordKind } from "./records.ts";
+import { anchorAt, createRecord, putRecord, records, resolveAnchor, swapAlternative, swapSource, RECORD_ANCHOR_PREFIX, RECORD_PREFIX, type ProjectRecord, type RecordKind } from "./records.ts";
 import { revealScene } from "../navigator/structure-data.ts";
 import { openQuickNote } from "../quick-notes/box.ts";
 import "./rewrite.css";
@@ -60,18 +60,12 @@ export function ProjectItem({ record }: { record:ProjectRecord }) {
   const run = (fn:()=>void) => { try { if (app.session!==session) throw new Error("The open document changed."); fn(); } catch(e){setError(errorMessage(e));} };
   const update = (next:ProjectRecord) => { session.undo.stopCapturing();session.edit(()=>putRecord(session.doc,next,record.revision));session.undo.stopCapturing(); };
   const swap = async () => {
-    if (!record.anchor || !session.doc.has(record.anchor.paragraphId)) throw new Error("The source paragraph was deleted. Reattach this alternative before using it.");
-    const p = session.doc.paragraph(record.anchor.paragraphId), before = plainText(p.runs), version=session.version;
-    if (!["action","dialogue","parenthetical","lyrics"].includes(p.type)) throw new Error("The source is no longer a compatible writing element.");
+    swapSource(session.doc, record);
+    const version=session.version;
     const answer = await messageBox({ type:"question",message:"Swap this alternative into the screenplay?",detail:"The current wording will become the stored alternative. This is one undoable edit.",buttons:["Swap","Cancel"],defaultId:1,cancelId:1 });
     if(answer!==0)return;
     if(app.session!==session || session.version!==version)throw new Error("The draft changed. Review the current wording before swapping.");
-    session.undo.stopCapturing();session.edit(()=>{
-      const latest=session.doc.meta.get(RECORD_PREFIX+record.id) as ProjectRecord|undefined;
-      if(latest?.revision!==record.revision)throw new Error("The alternative changed. Reopen it first.");
-      session.doc.replaceText(p.id,0,before.length,record.text);
-      putRecord(session.doc,{...record,text:before,anchor:anchorAt(session.doc,{paragraphId:p.id,offset:0},{paragraphId:p.id,offset:record.text.length})},record.revision);
-    });session.undo.stopCapturing();
+    session.undo.stopCapturing();session.edit(()=>swapAlternative(session.doc,record));session.undo.stopCapturing();
   };
   return <article className={`rewrite-item ${record.resolved ? "resolved" : ""}`}>
     <h3>{record.title || (record.kind === "note" ? "Note" : record.kind === "cut" ? "Saved passage" : "Untitled")}</h3>
@@ -87,7 +81,7 @@ export function ProjectItem({ record }: { record:ProjectRecord }) {
       {record.kind === "cut" && <button className="button" disabled={session.readOnly || !app.editor} onClick={()=>run(()=>{ if(!record.paragraphs?.length || !app.editor) return;app.editor.insertParagraphs(record.paragraphs.map((p)=>({type:p.type,runs:p.runs})));app.toast("Inserted a copy. The saved cut is still kept.","success"); })}>Insert copy at caret</button>}
       <button className="button" disabled={session.readOnly} onClick={()=>void (async()=>{
         const answer=await messageBox({type:"warning",message:"Remove this project item?",detail:"The screenplay text will not be changed. Undo can restore the item.",buttons:["Keep","Remove"],defaultId:0,cancelId:0});
-        if(answer===1)run(()=>{session.undo.stopCapturing();session.edit(()=>{ const current=session.doc.meta.get(RECORD_PREFIX+record.id) as ProjectRecord|undefined;if(current?.revision!==record.revision)throw new Error("This item changed; review it again.");session.doc.meta.delete(RECORD_PREFIX+record.id);});session.undo.stopCapturing();});
+        if(answer===1)run(()=>{session.undo.stopCapturing();session.edit(()=>{ const current=session.doc.meta.get(RECORD_PREFIX+record.id) as ProjectRecord|undefined;if(current?.revision!==record.revision)throw new Error("This item changed; review it again.");session.doc.meta.delete(RECORD_PREFIX+record.id);session.doc.meta.delete(RECORD_ANCHOR_PREFIX+record.id);});session.undo.stopCapturing();});
       })().catch((e)=>setError(errorMessage(e)))}>Remove…</button>
     </div>{error && <p role="alert">{error}</p>}
     {record.kind === "note" && records(session.doc,"note").filter((r)=>r.parentId===record.id).map((reply)=><div className="rewrite-reply" key={reply.id}><strong>{reply.author||"Writer"}</strong><p>{reply.text}</p></div>)}

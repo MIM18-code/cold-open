@@ -1,0 +1,28 @@
+.rhymes-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; font-size: var(--text-s); }
+.rhymes-panel p { margin: 0; overflow-wrap: anywhere; }
+.rhymes-controls { padding: var(--panel-pad); display: grid; gap: 8px; flex-shrink: 0; border-bottom: 1px solid var(--line); }
+.rhymes-controls .input { width: 100%; min-width: 0; }
+.rhymes-toggle { display: flex; align-items: center; gap: 6px; }
+.rhymes-note { color: var(--ink-2); font-size: var(--text-xs); line-height: 1.45; }
+.rhymes-results { padding: var(--panel-pad); overflow-y: auto; flex: 1; min-height: 0; display: grid; align-content: start; gap: 14px; }
+/* Results for an earlier search, while the answer to the current one is on its way. The delay keeps quick answers
+   from flickering. */
+.rhymes-results.stale { opacity: 0.55; transition: opacity 0.1s 0.15s; }
+.rhymes-status { color: var(--ink-2); line-height: 1.45; }
+.rhymes-status .button { margin-top: 8px; }
+.rhymes-pronunciations { display: grid; gap: 6px; color: var(--ink-2); }
+.rhymes-pronunciations .segmented { justify-self: start; flex-wrap: wrap; }
+.rhymes-results section { display: grid; gap: 8px; }
+.rhymes-results h3 { font-size: var(--text-m); margin: 0; }
+.rhymes-group { display: grid; gap: 5px; }
+.rhymes-group h4 { font-size: var(--text-xs); font-weight: 500; color: var(--ink-2); margin: 0; }
+.rhymes-words { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px; }
+.rhymes-word { display: inline-flex; align-items: stretch; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--paper); }
+.rhymes-word button { border: 0; background: transparent; color: var(--ink); font: inherit; cursor: default; }
+.rhymes-word button:hover { background: var(--bg-hover); }
+.rhymes-word button:active { background: var(--bg-press); }
+.rhymes-word button:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
+.rhymes-copy { padding: 2px 7px; border-radius: var(--radius-s); }
+.rhymes-word .rhymes-insert { padding: 2px 6px 2px 4px; color: var(--ink-3); border-left: 1px solid var(--line); border-radius: 0 var(--radius-s) var(--radius-s) 0; }
+.rhymes-word .rhymes-insert:hover, .rhymes-word .rhymes-insert:focus-visible { color: var(--accent-line); }
+.rhymes-word.rare .rhymes-copy { font-style: italic; color: var(--ink-2); }

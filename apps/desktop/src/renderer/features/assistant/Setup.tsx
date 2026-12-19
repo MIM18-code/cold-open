@@ -8,7 +8,7 @@ import { ChatgptRow } from "./Settings.tsx";
 import { aiSetupReady } from "./setup.ts";
 import { chatgptReady, setupStep } from "./setup-state.ts";
 
-export function AiSetup({ close }: ModalProps) {
+export function AiSetup({ close, props }: ModalProps<{ purpose?: string } | undefined>) {
   const [local, setLocal] = useState<LocalAiSetup | null>(null), [status, setStatus] = useState<AiStatus | null>(null);
   const [progress, setProgress] = useState<ModelProgress | null>(null), [busy, setBusy] = useState(false);
   const [canPause, setCanPause] = useState(false), [error, setError] = useState("");
@@ -67,7 +67,7 @@ export function AiSetup({ close }: ModalProps) {
         const chosen = app.setting<string>(AI_SETTINGS.model("ollama"), "");
         if (chosen) {
           const models = await desktop.invoke<{ models: string[] }>(AI_CHANNELS.models, "ollama");
-          if (!models.models.includes(chosen)) await app.setSetting(AI_SETTINGS.model("ollama"), "");
+          if (!models.models.some((m) => sameOllamaModel(m, chosen))) await app.setSetting(AI_SETTINGS.model("ollama"), "");
         }
       }
       if (!mounted.current || notified.current !== step) return;
@@ -91,6 +91,7 @@ export function AiSetup({ close }: ModalProps) {
   const pausing = useRef(false);
   const percent = progress?.total && progress.completed !== undefined ? Math.min(100, Math.round(progress.completed / progress.total * 100)) : undefined;
   return <div className="ai-setup">
+    {props?.purpose && <p className="ai-setup-purpose">{props.purpose}</p>}
     <p>Writing, saving and exporting never need AI. To use the AI features, choose one:</p>
     <section className="rewrite-item" aria-label="Use your ChatGPT plan">
       <h3>Use your ChatGPT plan</h3>

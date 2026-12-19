@@ -10,21 +10,21 @@ export function helperMissingMessage(_path?: string): string {
   return "The speech helper is missing. Choose it in Settings > Dictation, or reinstall Cold Open.";
 }
 
-export function serverDownMessage(config: DictationConfig): string {
+export function serverDownMessage(config: Pick<DictationConfig, "formatter">): string {
   return `Could not reach the model server at ${config.formatter.endpoint}. Start Ollama (open the Ollama app, or run "ollama serve" `
     + `in Terminal) and try again, or change the endpoint in Settings > Dictation.`;
 }
 
-function isDefaultLocalFormatter(config: DictationConfig): boolean {
+function isDefaultLocalFormatter(config: Pick<DictationConfig, "formatter">): boolean {
   const { formatter } = config;
   return formatter.provider === SETTING_DEFAULTS.provider
     && formatter.endpoint.replace(/\/+$/, "") === SETTING_DEFAULTS.endpoint
     && formatter.model === SETTING_DEFAULTS.model;
 }
 
-export function modelMissingMessage(config: DictationConfig): string {
+export function modelMissingMessage(config: Pick<DictationConfig, "formatter">): string {
   if (isDefaultLocalFormatter(config)) {
-    return "The formatting model is not installed yet. Choose Set up formatting on this Mac… above to download it.";
+    return "The formatting model is not installed yet. Open Settings > Dictation and choose Set up formatting on this Mac… to download it.";
   }
   return `The model server does not have ${config.formatter.model}. Run "ollama pull ${config.formatter.model}" in Terminal, `
     + `or choose another model in Settings > Dictation.`;
@@ -35,7 +35,8 @@ export function diagnoseTake(error: unknown, config: DictationConfig): { error: 
   if (error instanceof CloudFormatError) return { error: message };
   if (/Speech helper could not start|ENOENT|EACCES/.test(message)) return { error: helperMissingMessage(config.helperPath) };
   if (/weights are not downloaded/i.test(message)) {
-    return { error: `The ${config.engine} speech model is not ready yet. Open Settings > Dictation and choose Prepare engine, then try again.` };
+    const engine = config.engine === "parakeet" ? "Parakeet" : config.engine;
+    return { error: `The ${engine} speech model is not downloaded yet. Download it in the Dictate panel or Settings > Dictation, then try again.` };
   }
   if (/timeout|timed out|aborted/i.test(message) && /model server/i.test(message)) {
     return { error: `The model server at ${config.formatter.endpoint} did not answer in time. The first take after starting Ollama can be slow; try again.` };

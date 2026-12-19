@@ -187,6 +187,24 @@ test("a caller's last check runs after the key is unlocked, and a no there sends
   assert.deepEqual(requests.filter((url) => url.includes("/v1/responses")), []);
 });
 
+test("an Ollama request approved for one address is refused once Settings names another, and sends nothing", async () => {
+  const settings: Record<string, unknown> = { "ai.ollama.endpoint": "http://127.0.0.1:9", "ai.model.ollama": "m" };
+  const chats: string[] = [];
+  const runner = new AiRunner({ setting: (key) => settings[key] as never, keys: new KeyStore(join(folder(), "keys.json"), cipher),
+    fetch: async (url) => { if (url.endsWith("/api/chat")) chats.push(url); return ndjson("ok"); } });
+  const sink = collect();
+  await runner.start("w", request({ id: "same", ollamaEndpoint: "http://127.0.0.1:9 " }), sink.emit);
+  await sink.finished;
+  settings["ai.ollama.endpoint"] = "http://192.168.1.20:11434";
+  await assert.rejects(runner.start("w", request({ id: "moved", ollamaEndpoint: "http://127.0.0.1:9" }), () => undefined), /Ollama address changed/);
+  assert.deepEqual(chats, ["http://127.0.0.1:9/api/chat"]);
+  // Without an approved address (the assistant panel, which asks nothing), the current address is used.
+  const plain = collect();
+  await runner.start("w", request({ id: "plain" }), plain.emit);
+  await plain.finished;
+  assert.deepEqual(chats, ["http://127.0.0.1:9/api/chat", "http://192.168.1.20:11434/api/chat"]);
+});
+
 test("a provider without a key refuses to start", async () => {
   const { runner } = runnerWith({ "ai.provider": "openai" }, async () => new Response("{}"));
   await assert.rejects(runner.start("w1", request(), () => undefined), /No API key is set for OpenAI \(API key\)/);

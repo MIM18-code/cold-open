@@ -7,6 +7,7 @@
 // Layout inside the Y.Doc (schema 2):
 //   meta  Y.Map   schema, titlePage, fdx (document-level FDX data kept for export); the production state
 //                 (revisions, pageLocks, fdxDeletedText) has keys of its own, see revisions.ts
+//   scriptNoteAnchors  Y.Map  one Final Draft ScriptNote anchor per note key (script-notes.ts)
 //   body  Y.Text  "\n" + text for each paragraph. Characters carry run attributes (bold, italic,
 //                 underline, strikeout, allCaps, styleExtra, note, "fdx:<attr>"); each leading "\n"
 //                 carries paragraph attributes (id, type, sceneId, sceneNumber, dual, alignment,
@@ -87,7 +88,7 @@ import {
   MARKS, type ElementType, type Paragraph, type Run, type Scene, type Script, isElementType, normalizeRuns, plainText, scenesOf,
 } from "./model.ts";
 import { fdxExtras } from "./revisions.ts";
-import { captureScriptNotes, projectScriptNotes, SCRIPT_NOTE_ANCHORS } from "./script-notes.ts";
+import { captureScriptNotes, prepareScriptNoteAnchors, projectScriptNotes, SCRIPT_NOTE_ANCHOR_MAP } from "./script-notes.ts";
 import { asTitlePage, paragraphField, paragraphFields } from "./shapes.ts";
 import { isTemplateId } from "./template-rules.ts";
 import { isXmlName } from "./xml.ts";
@@ -349,12 +350,17 @@ export class ScreenplayDoc {
   static fromUpdate(update: Uint8Array): ScreenplayDoc {
     const doc = new ScreenplayDoc();
     doc.applyUpdate(update);
-    if (!doc.meta.has(SCRIPT_NOTE_ANCHORS)) captureScriptNotes(doc);
+    prepareScriptNoteAnchors(doc);
     return doc;
   }
 
   get meta(): Y.Map<unknown> {
     return this.ydoc.getMap("meta");
+  }
+
+  /** Final Draft ScriptNote anchors, one entry per note (script-notes.ts). Undo tracks it with body and meta. */
+  get scriptNoteAnchors(): Y.Map<unknown> {
+    return this.ydoc.getMap(SCRIPT_NOTE_ANCHOR_MAP);
   }
 
   /** The script text. Editor bindings attach here. */

@@ -10,7 +10,7 @@ import { desktop, messageBox } from "../../core/platform.ts";
 import { AiClientError, runAi, type AiRun } from "../assistant/client.ts";
 import { openAiSetup } from "../assistant/setup.ts";
 import { AI_SETUP_MESSAGE, needsAiSetup } from "../assistant/setup-state.ts";
-import { preferredProvider as castingProvider, providerName as castingLabel } from "../assistant/provider.ts";
+import { approvalKey, destinationName, preferredProvider as castingProvider, providerName as castingLabel, sendTo, staysOnMac } from "../assistant/provider.ts";
 import { AliasList, CastRow } from "./cast-panel.tsx";
 import { accentName, assignEnsemble, castAccent, recastCharacter, subjectFromPacket, voiceInfos } from "./cast-ensemble.ts";
 import { castable, castForScript, castGenders, CastingProposalError, currentCast, fillCast, mergeAiCast, requestCastProposal, voiceMap, type CastSuggestion, type ModelRequest, type ProposalContext } from "./casting.ts";
@@ -138,23 +138,24 @@ export function ReaderPanel() {
   const aiCast = async (open: CastBinding[], op: number): Promise<AiPick | null> => {
     setAiSetup(false);
     const ai = await desktop.invoke<AiStatus>(AI_CHANNELS.status);
-    const provider = castingProvider(ai), label = castingLabel(provider);
+    const provider = castingProvider(ai), endpoint = app.setting<string>(AI_SETTINGS.ollamaEndpoint, "");
+    const label = destinationName(provider, endpoint), key = approvalKey(provider, endpoint);
     setAiProvider(provider);
     setAiReady(Boolean(ai.providers.find((p) => p.provider === provider)?.ready));
-    if (provider !== "ollama" && !approvedCloud.includes(provider)) {
+    if (!staysOnMac(provider, endpoint) && !approvedCloud.includes(key)) {
       const answer = await messageBox({ type: "question", message: `Cast with ${label}?`,
         detail: `Each speaking character's lines and descriptions, up to a size limit, and the installed voice list go to ${label}. Script notes stay out. Speech is still generated on this Mac. You won't be asked again for ${label}.`,
         buttons: [`Cast with ${label}`, "Match by name and pronouns", "Cancel"], defaultId: 0, cancelId: 2 });
       if (answer === 2) return null;
       if (answer === 1) return { note: "" };
-      setApprovedCloud([...approvedCloud, provider]);
+      setApprovedCloud([...approvedCloud, key]);
     }
     const original = session;
     const identities = registry.characters.filter((identity) => open.some((binding) => binding.id === identity.id));
     const context: ProposalContext = { accent, cast: open, inventory: automaticPool(), packets: evidenceCache.build(original.script(), identities).packets };
     const ask = async (request: ModelRequest) => {
       if (op !== castingOp) throw new AiClientError("cancelled", "Cancelled.");
-      const run = runAi({ provider, tier: "fast", json: true, maxTokens: 3000, system: request.system, messages: request.messages }, undefined, { quiet: true });
+      const run = runAi({ ...sendTo(provider, endpoint), tier: "fast", json: true, maxTokens: 3000, system: request.system, messages: request.messages }, undefined, { quiet: true });
       castingRun = run;
       return run.done;
     };

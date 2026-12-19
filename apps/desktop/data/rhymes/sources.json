@@ -1,0 +1,20 @@
+{
+  "sources": [
+    {
+      "name": "cmudict",
+      "version": "74790861f652b15e4ac49015a90074ad62a27690",
+      "license": "BSD-2-Clause",
+      "repository": "https://github.com/cmusphinx/cmudict",
+      "files": ["cmudict.dict"],
+      "notice": "licenses/cmudict-LICENSE"
+    },
+    {
+      "name": "scowl",
+      "version": "rel-2026.02.25",
+      "license": "SCOWL (permissive, see notice)",
+      "repository": "https://github.com/en-wl/wordlist",
+      "files": ["common-words.txt"],
+      "notice": "licenses/scowl-Copyright"
+    }
+  ]
+}

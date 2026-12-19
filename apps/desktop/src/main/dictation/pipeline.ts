@@ -19,7 +19,7 @@ import { diagnoseTake, explainError } from "./errors.ts";
 import { wavInfo } from "./wav-info.ts";
 
 export interface PipelineDeps {
-  speech(config: DictationConfig): SpeechEngine;
+  speech(config: DictationConfig): SpeechEngine | Promise<SpeechEngine>;
   /** May decide asynchronously (is the writer's AI provider ready?). A `formattedBy` on it is reported with the take. */
   formatter(config: DictationConfig): (Formatter & { formattedBy?: FormattedBy }) | Promise<Formatter & { formattedBy?: FormattedBy }>;
   now?: () => number;
@@ -60,18 +60,30 @@ export class DictationPipeline {
     let pending = this.prepared.get(key);
     if (!pending) {
       const start = this.now();
-      pending = this.deps.speech(config).prepare().then(() => this.now() - start);
+      pending = Promise.resolve(this.deps.speech(config)).then((engine) => engine.prepare()).then(() => this.now() - start);
       this.prepared.set(key, pending);
       pending.catch(() => this.prepared.delete(key));
     }
     return pending;
   }
 
+  /** Forget cached preparation state (for example after a speech model is removed or re-downloaded). */
+  resetPrepared(engine?: string): void {
+    if (!engine) {
+      this.prepared.clear();
+      return;
+    }
+    for (const key of this.prepared.keys()) {
+      if (key.split("|")[1] === engine) this.prepared.delete(key);
+    }
+  }
+
   private async transcribe(file: string, config: DictationConfig): Promise<Transcript> {
     for (let attempt = 0; ; attempt++) {
       try {
         await this.prepare(config);
-        return await this.deps.speech(config).transcribe(file);
+        const engine = await this.deps.speech(config);
+        return await engine.transcribe(file);
       } catch (error) {
         // The helper restarted and forgot its engines: load again, once.
         const lost = /Prepare .* first|Speech helper exited/.test((error as Error).message);

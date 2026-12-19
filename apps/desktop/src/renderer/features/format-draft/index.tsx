@@ -4,22 +4,39 @@ import { useEditor, useSessionState, useSetting } from "../../core/hooks.ts";
 import { desktop } from "../../core/platform.ts";
 import { inOtherTextField } from "../../core/keyboard.ts";
 import { buildTakeContext } from "../dictation/context.ts";
-import { openAiSetup } from "../assistant/setup.ts";
+import { cancelAiRetry, openAiSetup, openAiSetupFor, retryWhenAiReady } from "../assistant/setup.ts";
 import { ELEMENT_LABELS } from "../editor/rules.ts";
-import { formattedByText } from "../../../shared/channels/dictation.ts";
+import { DICTATION, formattedByText, type FormatterFix, type FormatterReadiness } from "../../../shared/channels/dictation.ts";
 import { formatAccelerator } from "../../shell/Shell.tsx";
 import { DraftFormatController } from "./controller.ts";
 import { hasSelection } from "./target.ts";
 import { AUTO_INCOMING, AUTO_INCOMING_DEFAULT, IncomingFormatter } from "./incoming.ts";
+import { FormatterGate, type FormatterProblem } from "./gate.ts";
 import "./format-draft.css";
 
 const SHORTCUT = "CmdOrCtrl+Shift+Enter";
+export const formatterGate = new FormatterGate({
+  check: () => desktop.invoke<FormatterReadiness>(DICTATION.readiness),
+  openSetup: (purpose) => purpose ? openAiSetupFor(purpose) : openAiSetup(),
+  showProblem: (problem, purpose) => app.openModal("format-draft.problem", { ...problem, purpose }),
+  modalOpen: () => !!app.ui.modal,
+  subscribe: (listener) => app.subscribe(listener),
+  whenSetupDone: retryWhenAiReady,
+  cancelSetupWait: cancelAiRetry,
+});
+/** Turns Auto-format on only with a formatter that can run; otherwise setup comes first and Auto-format stays off. */
+export async function turnOnAutoFormat(): Promise<void> {
+  const on = () => void app.setSetting(AUTO_INCOMING, true);
+  if (await formatterGate.ensure(on, "Auto-format needs AI to format incoming text.")) on();
+}
 export const draftFormatter = new DraftFormatController({
   session: () => app.session, editor: () => app.editor,
   context: (target) => buildTakeContext(app.session.script(), target.from.paragraphId, target.from.offset),
   invoke: (...args) => desktop.invoke(...args),
   alwaysReview: () => app.setting("draftFormat.alwaysReview", false),
-  offerFormatterSetup: () => openAiSetup(),
+  offerFormatterSetup: () => openAiSetupFor("Format Draft needs AI to format your draft."),
+  ensureReady: (resume) => formatterGate.ensure(resume, "Format Draft needs AI to format your draft."),
+  cancelReady: () => formatterGate.cancel(),
   review: () => app.openModal("format-draft.review"),
   notify: (message, error) => app.toast(message, error === true ? "error" : error === false ? "info" : "success"),
   takeHeld: (session, target) => incomingFormatter.takeHeld(session, target),
@@ -39,6 +56,7 @@ function FormatButton() {
   const editor = useEditor();
   const { readOnly } = useSessionState();
   const [automatic, setAutomatic] = useSetting(AUTO_INCOMING, AUTO_INCOMING_DEFAULT);
+  const [checkingAuto, setCheckingAuto] = useState(false);
   const pending = useSyncExternalStore(incomingFormatter.subscribe, incomingFormatter.snapshot);
   const [scope,setScope] = useState("current paragraph");
   useEffect(() => {
@@ -55,11 +73,16 @@ function FormatButton() {
       <kbd>{formatAccelerator(app.commands.find((c)=>c.id==="draftFormat.run")?.accelerator ?? SHORTCUT)}</kbd><small className="draft-target-label">{scope}</small>
     </button>
     {state.phase === "working" ? <button className="icon-button" onClick={() => draftFormatter.cancel()}>Cancel</button> : null}
-    <button className="button" aria-label={`Auto-format ${automatic ? "on" : "off"} incoming text`} aria-pressed={automatic}
+    <button className="button" disabled={checkingAuto} aria-label={`Auto-format ${automatic ? "on" : "off"} incoming text`} aria-pressed={automatic}
       title="Automatically format new text from Wispr Flow and plain-text paste. Earlier writing stays outside the formatting range."
       onMouseDown={event => event.preventDefault()} onClick={() => {
-        if (automatic) incomingFormatter.cancel();
-        setAutomatic(!automatic);
+        if (!automatic) {
+          setCheckingAuto(true);
+          void turnOnAutoFormat().finally(() => setCheckingAuto(false));
+          return;
+        }
+        incomingFormatter.cancel();
+        setAutomatic(false);
       }}>Auto-format {automatic ? "on" : "off"}</button>
     {pending ? <span className="incoming-format-status" role="status">Formatting incoming text…</span> : null}
   </div>;
@@ -79,13 +102,29 @@ function Review({ close }: ModalProps) {
     <div className="modal-actions"><button className="button" onClick={close}>Keep original</button><button className="button primary" disabled={readOnly} onClick={() => { if (draftFormatter.apply()) close(); }}>Apply formatting</button></div>
   </div>;
 }
+const FIXES: Record<FormatterFix, { label: string; run(purpose?: string): void }> = {
+  "ai-setup": { label: "Set up AI…", run: (purpose) => purpose ? openAiSetupFor(purpose) : openAiSetup() },
+  "ai-settings": { label: "Open Settings > AI", run: () => app.openModal("workspace.settings", { section: "ai" }) },
+  "dictation-settings": { label: "Open Settings > Dictation", run: () => app.openModal("workspace.settings", { section: "dictation" }) },
+  "formatting-models": { label: "Open Settings > Formatting models", run: () => app.openModal("workspace.settings", { section: "modelManager" }) },
+};
+/** A formatter that was set up and stopped working: what is wrong, and the one place that fixes it. */
+function Problem({ close, props }: ModalProps<FormatterProblem & { purpose?: string }>) {
+  const fix = FIXES[props.fix];
+  return <div className="draft-format-problem">
+    <p role="alert">{props.message}</p>
+    <div className="modal-actions"><button className="button" onClick={close}>Not now</button>
+      <button className="button primary" onClick={() => fix.run(props.purpose)}>{fix.label}</button></div>
+  </div>;
+}
 function FormatSettings() {
   const [review, setReview] = useSetting("draftFormat.alwaysReview", false);
   const [automatic, setAutomatic] = useSetting(AUTO_INCOMING, AUTO_INCOMING_DEFAULT);
   return <div><p>Dictate with Wispr Flow, paste a rough passage, or type directly on the page. Select the text and use <strong>Format Draft</strong>.</p>
     <label className="field"><span><input type="checkbox" checked={automatic} onChange={e => {
-      if (!e.target.checked) incomingFormatter.cancel();
-      setAutomatic(e.target.checked);
+      if (e.target.checked) return void turnOnAutoFormat();
+      incomingFormatter.cancel();
+      setAutomatic(false);
     }} /> Automatically format incoming text from Wispr Flow and plain-text paste</span></label>
     <p>Incoming text gets its own paragraph and formats directly while you keep writing on the next line. Only that new passage can change. Missing times of day are inferred from context, and speech with no named speaker uses UNKNOWN. Only an unavailable formatter or damage to the words leaves the passage unchanged. When a held take is ready, Format Draft opens it for review without running the model again. After a formatter failure, select the passage and run Format Draft once the formatter is ready. Switching this off keeps pending text in the draft.</p>
     <p>A highlighted selection uses normal paste and manual Format Draft. Text copied within Cold Open keeps its existing screenplay formatting.</p>
@@ -101,7 +140,8 @@ const feature: Feature = {
     enabled: (a) => !!a.editor && a.ui.view === "script" && !a.session.readOnly && !a.ui.modal && !inOtherTextField() && draftFormatter.snapshot().phase === "idle",
     run: () => draftFormatter.format() }],
   toolbar: [{ id: "format-draft", order: 30, component: FormatButton }],
-  modals: [{ id: "format-draft.review", title: "Review draft formatting", width: 920, component: Review }],
+  modals: [{ id: "format-draft.review", title: "Review draft formatting", width: 920, component: Review },
+    { id: "format-draft.problem", title: "Formatting can't run", width: 480, component: Problem }],
   settings: [{ id: "format-draft", title: "Draft formatting", order: 35, component: FormatSettings }],
   activate(a) {
     const off = a.onSession(() => { draftFormatter.cancel(); incomingFormatter.cancel(); });

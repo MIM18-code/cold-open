@@ -1,4 +1,4 @@
-import { parseFountain, plainText, type Paragraph } from "@screenplay/engine";
+import { parseScreenplayText, plainText, type Paragraph } from "@screenplay/engine";
 import type { Selection } from "../../core/editor-bridge.ts";
 import type { DocumentSession } from "../../core/session.ts";
 export type PasteMode = "plain" | "screenplay";
@@ -46,7 +46,7 @@ export function preparePaste(text: string, removed: ReadonlySet<number>, unwrap:
     return lines.join("\n");
 }
 export function screenplayPaste(text: string): Paragraph[] {
-    return parseFountain(normalizeClipboard(text)).paragraphs.map((p) => ({ id: "", type: p.type, runs: p.runs, ...(p.dual ? { dual: p.dual } : {}), ...(p.depth ? { depth: p.depth } : {}) }));
+    return parseScreenplayText(normalizeClipboard(text)).map((p) => ({ id: "", type: p.type, runs: p.runs, ...(p.dual ? { dual: p.dual } : {}), ...(p.alignment ? { alignment: p.alignment } : {}), ...(p.startsNewPage ? { startsNewPage: p.startsNewPage } : {}), ...(p.depth ? { depth: p.depth } : {}) }));
 }
 export function applyPaste(session: DocumentSession, revision: number, selection: Selection, text: string, mode: PasteMode): string[] {
     if (session.version !== revision)

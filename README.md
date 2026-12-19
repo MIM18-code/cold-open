@@ -15,7 +15,8 @@ What's in it:
 - Templates for features, one-hour drama, half-hour single-camera, multi-camera and stage plays.
 - Story Map and Structure Points, reports, cross-script search, compare and history.
 - Live co-writing over the local network or a relay, with presence and conflict notices.
-- Dictation that formats screenplay elements as you speak, using the Parakeet speech model included in the Mac app. You can also dictate into the editor with Wispr Flow or paste rough text, with optional Auto-format or manual Format Draft. Screenplay formatting uses your selected AI model when one is set up, or a local writing model on this Mac (configurable under Settings > Dictation).
+- Dictation that formats screenplay elements as you speak, using the Parakeet speech model (downloaded once on demand inside the Mac app so the installer stays small, and kept across updates). You can also dictate into the editor with Wispr Flow or paste rough text, with optional Auto-format or manual Format Draft. Screenplay formatting uses your selected AI model when one is set up, or a local writing model on this Mac (configurable under Settings > Dictation).
+- Side-by-side read-only Reference script panel, offline rhyming dictionary for lyrics, Final Draft / multi-app paste formatting, New Scene at Selection, and index card scene previews with optional AI summaries.
 - Table reads with local voices (Phonon, Kokoro and others, downloaded on request), casting from the script.
 - Optional AI: proofreading suggestions, questions about the script, casting help and sentence completion. It runs
   on a local model through Ollama, or on ChatGPT (Sign in with ChatGPT) or your own Anthropic, OpenAI or Google key.
@@ -103,7 +104,7 @@ notarization credentials (`APPLE_KEYCHAIN_PROFILE`). `npm run release:prepare` b
 snapshot and the native source archives, and checks the result. While packaging it runs the packaged-app
 test (`apps/desktop/scripts/test-packaged-basic.mjs`) against the assembled app in disposable profiles,
 before the Electron fuses that shut out debuggers are set and the app is signed. That gate exercises core
-file/PDF workflows and bundled speech inference with network access and the user's FluidAudio cache denied
+file/PDF workflows and on-demand speech inference with network access and the user's FluidAudio cache denied
 to the speech helper. `npm run test:packaged` then checks the signed app without a debugger. The screenplay
 fixtures and attributed speech sample are included with this source.
 

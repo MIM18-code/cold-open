@@ -2,7 +2,7 @@
 // all see the same state.
 import { useSyncExternalStore } from "react";
 
-import type { EditCommand, PrepareResult, TakeResult } from "../../../shared/channels/dictation.ts";
+import type { EditCommand, PrepareResult, SpeechModelProgress, SpeechModelStatus, TakeResult } from "../../../shared/channels/dictation.ts";
 
 export type Phase = "idle" | "recording" | "working" | "review";
 
@@ -36,12 +36,19 @@ export interface DictationState {
   /** The recording that failed to process, kept so the writer can try again. */
   retryable: boolean;
   prepare: { state: "idle" | "busy" | "done" | "error"; message: string };
+  speechModel: SpeechModelStatus | null;
+  modelDownload: { state: "idle" | "busy" | "error"; progress: SpeechModelProgress | null; message: string };
 }
 
 export const INITIAL_STATE: DictationState = {
   phase: "idle", level: 0, seconds: 0, stage: "", take: null, inserted: false, replacing: false, selectedText: "", suggestions: [], draft: "", editing: false,
   editText: "", error: null, retryable: false, prepare: { state: "idle", message: "" },
+  speechModel: null, modelDownload: { state: "idle", progress: null, message: "" },
 };
+
+export function formatDownloadSize(bytes: number): string {
+  return bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(2)} GB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+}
 
 export function prepareMessage(result: PrepareResult): string {
   const seconds = result.speechMs / 1000;

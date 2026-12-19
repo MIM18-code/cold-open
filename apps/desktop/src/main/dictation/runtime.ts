@@ -5,13 +5,18 @@
 import { LocalFormatter, SpeechHelper } from "@screenplay/dictation";
 import { execFile } from "node:child_process";
 import { accessSync, constants, existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 import type {
-  CheckResult, FormattedBy, FormatTextRequest, HelperStatus, PrepareResult, ProcessAudioRequest, ServerStatus, TakeResult,
+  CheckResult, FormattedBy, FormatterReadiness, FormatTextRequest, HelperStatus, PrepareResult, ProcessAudioRequest, ServerStatus, SpeechModelProgress, SpeechModelStatus, TakeResult,
 } from "../../shared/channels/dictation.ts";
+import { sameOllamaModel } from "../../shared/channels/ai.ts";
 import { chooseFormatter, type FormatRunner } from "./ai-formatter.ts";
 import { type DictationConfig, type HelperLookup, helperPathProblem, readConfig, trustedHelper } from "./config.ts";
 import { explainError, helperMissingMessage, modelMissingMessage } from "./errors.ts";
+import { classifyFormatter } from "./readiness.ts";
+import type { ParakeetModelManager } from "./parakeet-model.ts";
 import { DictationPipeline, type Progress } from "./pipeline.ts";
 
 export interface RuntimeOptions {
@@ -20,7 +25,15 @@ export interface RuntimeOptions {
   lookup: HelperLookup;
   /** The app's AI runner, for formatting with the writer's selected provider. Without it, formatting stays local. */
   ai?: () => FormatRunner | undefined;
+  /** Manages verified on-demand Parakeet Core ML weights under userData. */
+  parakeet?: ParakeetModelManager;
+  /** Whether Ollama is on this Mac, running or not. Tests stand in for the file check. */
+  ollamaInstalled?: () => boolean;
 }
+
+/** Set by Settings > AI's "Set up local AI for me": Cold Open starts its own Ollama at launch. */
+const MANAGED_OLLAMA = "grants.startLocalAI";
+const ollamaAppInstalled = () => existsSync("/Applications/Ollama.app") || existsSync(join(homedir(), "Applications/Ollama.app"));
 
 export function checkHelper(path: string): Promise<HelperStatus> {
   return new Promise((resolve) => {
@@ -45,10 +58,10 @@ export function checkHelper(path: string): Promise<HelperStatus> {
 export async function checkServer(config: DictationConfig): Promise<ServerStatus> {
   try {
     const models = await new LocalFormatter({ ...config.formatter, timeoutSeconds: 5 }).models();
-    if (!models.includes(config.formatter.model)) return { ok: false, models, message: modelMissingMessage(config) };
-    return { ok: true, models, message: `Model server answered. ${config.formatter.model} is installed.` };
+    if (!models.some((name) => sameOllamaModel(name, config.formatter.model))) return { ok: false, reachable: true, models, message: modelMissingMessage(config) };
+    return { ok: true, reachable: true, models, message: `Model server answered. ${config.formatter.model} is installed.` };
   } catch (error) {
-    return { ok: false, models: [], message: explainError(error, config) };
+    return { ok: false, reachable: false, models: [], message: explainError(error, config) };
   }
 }
 
@@ -63,6 +76,8 @@ export class DictationRuntime {
   private readonly warmedAt = new Map<string, number>();
   private readonly warmAbort = new AbortController();
   private activeFormats = 0;
+  private activeAudio = 0;
+  private removingModel = false;
   private readonly pipeline: DictationPipeline;
   private readonly options: RuntimeOptions;
 
@@ -84,10 +99,20 @@ export class DictationRuntime {
     return config.helperGranted ? helperPathProblem(config.helperPath) : null;
   }
 
-  private speech(config: DictationConfig) {
+  /** True when the writer or a test explicitly chose an external/fake speech helper binary. */
+  private isCustomHelper(config: DictationConfig): boolean {
+    return config.helperGranted || (!this.options.lookup.packaged && !!this.options.lookup.env?.SCREENPLAY_SPEECH_HELPER);
+  }
+
+  private async speech(config: DictationConfig) {
     const refused = this.refusal(config);
     if (refused) throw new Error(refused);
     if (!existsSync(config.helperPath)) throw new Error(helperMissingMessage(config.helperPath));
+    const engineOptions: Record<string, string> = {};
+    if (config.whisperModel) engineOptions["whisper-model"] = config.whisperModel;
+    if (config.engine === "parakeet" && this.options.parakeet && !this.isCustomHelper(config)) {
+      engineOptions["model-dir"] = await this.options.parakeet.verifiedDirectory();
+    }
     if (!this.helper || this.helperPath !== config.helperPath) {
       const closing = this.helper?.close();
       if (closing) {
@@ -97,7 +122,47 @@ export class DictationRuntime {
       this.helper = new SpeechHelper(config.helperPath);
       this.helperPath = config.helperPath;
     }
-    return this.helper.engine(config.engine, config.whisperModel ? { "whisper-model": config.whisperModel } : {});
+    return this.helper.engine(config.engine, engineOptions);
+  }
+
+  async modelStatus(): Promise<SpeechModelStatus | null> {
+    if (!this.options.parakeet) return null;
+    const config = this.config();
+    const needsParakeet = config.engine === "parakeet" && !this.isCustomHelper(config);
+    if (!needsParakeet) return this.options.parakeet.idleStatus();
+    return this.options.parakeet.status(true);
+  }
+
+  async downloadModel(onProgress?: (progress: SpeechModelProgress) => void): Promise<SpeechModelStatus> {
+    if (!this.options.parakeet) throw new Error("Parakeet downloads are not configured.");
+    await this.options.parakeet.download(onProgress);
+    this.pipeline.resetPrepared("parakeet");
+    const config = this.config();
+    return this.options.parakeet.status(config.engine === "parakeet" && !this.isCustomHelper(config));
+  }
+
+  async removeModel(): Promise<SpeechModelStatus> {
+    if (!this.options.parakeet) throw new Error("Parakeet downloads are not configured.");
+    if (this.removingModel) throw new Error("The speech model is already being removed.");
+    if (this.activeAudio > 0) {
+      throw new Error("Wait for the current dictation recording to finish before removing the speech model.");
+    }
+    this.removingModel = true;
+    try {
+      await this.options.parakeet.remove();
+      this.pipeline.resetPrepared("parakeet");
+      if (this.helper && this.activeAudio === 0) {
+        const closing = this.helper.close();
+        this.helper = undefined;
+        this.helperPath = "";
+        this.closing.add(closing);
+        void closing.finally(() => this.closing.delete(closing));
+      }
+      const config = this.config();
+      return this.options.parakeet.status(config.engine === "parakeet" && !this.isCustomHelper(config));
+    } finally {
+      this.removingModel = false;
+    }
   }
 
   private warmKey(config: DictationConfig): string {
@@ -131,14 +196,19 @@ export class DictationRuntime {
   }
 
   async processAudio(request: ProcessAudioRequest, progress: Progress): Promise<TakeResult> {
-    const config = await trustedHelper(this.config());
+    if (this.removingModel) {
+      throw new Error("The offline speech engine is being removed. Try again in a moment.");
+    }
     this.activeFormats++;
+    this.activeAudio++;
     try {
+      const config = await trustedHelper(this.config());
       const take = await this.pipeline.processAudio(request, config, progress);
       this.markWarmed(config, take);
-      return take;
+      return await this.explainSetup(take);
     } finally {
       this.activeFormats--;
+      this.activeAudio--;
     }
   }
 
@@ -148,7 +218,7 @@ export class DictationRuntime {
     try {
       const take = await this.pipeline.processText(request, config, progress, signal);
       this.markWarmed(config, take);
-      return take;
+      return await this.explainSetup(take);
     } finally {
       this.activeFormats--;
     }
@@ -197,6 +267,34 @@ export class DictationRuntime {
     return result;
   }
 
+  /** Whether a take can be formatted now, without sending any text. Checked before Format Draft and Auto-format. */
+  async readiness(): Promise<FormatterReadiness> {
+    const config = this.config();
+    const runner = this.options.ai?.();
+    const aiProvider = runner?.provider() ?? "ollama";
+    let cloud: { ready: boolean; note?: string } | undefined;
+    if (runner && aiProvider !== "ollama") {
+      const status = (await runner.status()).providers.find((p) => p.provider === aiProvider);
+      cloud = { ready: !!status?.ready, ...(status?.note ? { note: status.note } : {}) };
+      if (cloud.ready && config.formatWith !== "local") return { state: "ready" };
+    }
+    const server = await checkServer(config);
+    const ollamaKnown = (this.options.ollamaInstalled ?? ollamaAppInstalled)() || this.options.settings()[MANAGED_OLLAMA] === true;
+    return classifyFormatter({ config, aiProvider, ...(cloud ? { cloud } : {}), server: { ok: server.ok, reachable: server.reachable === true, models: server.models }, ollamaKnown });
+  }
+
+  /** A take that needs a formatter set up says exactly what is wrong, such as Ollama not running. */
+  private async explainSetup(take: TakeResult): Promise<TakeResult> {
+    if (!take.needsFormatterSetup) return take;
+    try {
+      const readiness = await this.readiness();
+      if (readiness.state !== "ready") take.error = readiness.message;
+    } catch {
+      // The pipeline's own message stays.
+    }
+    return take;
+  }
+
   /** Which model the next take would be formatted with, for Settings. */
   async formatter(): Promise<FormattedBy> {
     return (await chooseFormatter(this.config(), this.options.ai?.())).formattedBy;
@@ -221,6 +319,7 @@ export class DictationRuntime {
   /** Settles once the speech helper, and any it replaced, has exited or been killed. */
   async close(): Promise<void> {
     this.warmAbort.abort();
+    this.options.parakeet?.cancel();
     await Promise.all([this.helper?.close(), ...this.closing]);
   }
 }

@@ -4,6 +4,7 @@ export * from "./ids.ts";
 export * from "./doc.ts";
 export * from "./fdx.ts";
 export * from "./fountain.ts";
+export * from "./paste.ts";
 export * from "./sex.ts";
 export { fountainRuns, readInline, writeInline } from "./inline.ts";
 export { XmlError, parseXml, serializeXml } from "./xml.ts";
@@ -25,7 +26,8 @@ export * from "./styles.ts";
 export * from "./template-rules.ts";
 export * from "./templates.ts";
 
-export { captureScriptNotes, scriptNotes, changeScriptNote, SCRIPT_NOTE_ANCHORS, ORPHAN_NOTE_ATTR, type ScriptNoteInfo, type NoteEdit } from "./script-notes.ts";
+export { resolveTextAnchor, textBetween, type TextAnchorRef, type ResolvedRange } from "./anchors.ts";
+export { captureScriptNotes, planParagraphSplit, prepareScriptNoteAnchors, hasScriptNoteAnchors, scriptNotes, changeScriptNote, SCRIPT_NOTE_ANCHORS, SCRIPT_NOTE_ANCHOR_MAP, ORPHAN_NOTE_ATTR, type ScriptNoteInfo, type NoteEdit } from "./script-notes.ts";
 export * from "./tags.ts";
 export * from "./breakdown-suggest.ts";
 

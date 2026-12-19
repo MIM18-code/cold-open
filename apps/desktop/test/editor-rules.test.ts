@@ -5,7 +5,7 @@ import { test } from "node:test";
 
 import { ScreenplayDoc, parseFountain, plainText, type Paragraph } from "@screenplay/engine";
 
-import { clipboardText, readClipboard, selectedParagraphs, clipboardJson } from "../src/renderer/features/editor/clipboard.ts";
+import { clipboardText, readClipboard, readClipboardWithMeta, selectedParagraphs, clipboardJson } from "../src/renderer/features/editor/clipboard.ts";
 import {
   DEFAULT_NEXT, EMPTY_ENTER, characterNames, enterContext, dualDialogueChanges, findMatches, nextElement, parentheticalInput, sceneLocations,
   repairMessage, suggestions, tabAction, typedText, unwrapParenthetical, wrapParenthetical, writingTip,
@@ -231,4 +231,38 @@ test("paste drops tag references missing from the target while retaining known t
   });
   assert.deepEqual(readClipboard(json, undefined, known.toScript()), { runs: source[0]!.runs });
   known.ydoc.destroy();
+});
+
+test("paste reads Final Draft RTF, HTML and compact plain text and marks structured scripts", () => {
+  const rtf = String.raw`{\rtf1\ansi\margl2160
+\pard\li0 INT. OFFICE - DAY\par
+\pard\li0 Sarah enters.\par
+\pard\li2880 SARAH\par
+\pard\li2160\fi-144 (beat)\par
+\pard\li1440 {\i Hello} there.\par
+\pard\qr CUT TO:\par
+}`;
+  const plain = "INT. OFFICE - DAY\nSarah enters.\nSARAH\n(beat)\nHello there.\nCUT TO:";
+  const res = readClipboardWithMeta(undefined, plain, undefined, { rtf });
+  assert.ok(res && res.structured && "paragraphs" in res.pasted);
+  assert.deepEqual(res.pasted.paragraphs.map((p) => [p.type, plainText(p.runs)]), [
+    ["sceneHeading", "INT. OFFICE - DAY"],
+    ["action", "Sarah enters."],
+    ["character", "SARAH"],
+    ["parenthetical", "(beat)"],
+    ["dialogue", "Hello there."],
+    ["transition", "CUT TO:"],
+  ]);
+  assert.equal(res.pasted.paragraphs[4]!.runs[0]!.italic, true);
+
+  // Even without RTF, compact single-newline Final Draft plain text formats cleanly.
+  const fromPlain = readClipboardWithMeta(undefined, plain);
+  assert.ok(fromPlain && !fromPlain.structured && "paragraphs" in fromPlain.pasted);
+  assert.deepEqual(fromPlain.pasted.paragraphs.map((p) => p.type), [
+    "sceneHeading", "action", "character", "parenthetical", "dialogue", "transition",
+  ]);
+
+  // Single-line dictation prose stays unstructured so Auto-format can handle it.
+  const dictation = readClipboardWithMeta(undefined, "Sarah says, Hello there.");
+  assert.ok(dictation && !dictation.structured && "runs" in dictation.pasted);
 });

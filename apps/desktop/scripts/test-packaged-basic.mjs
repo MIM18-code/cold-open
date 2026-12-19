@@ -9,7 +9,7 @@
 // with Chromium's page debugger switched on.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -67,34 +67,65 @@ const plantOllama = (profile, link = false) => {
 const ollamaAnswers = () => fetch('http://127.0.0.1:11434/api/tags', { signal: AbortSignal.timeout(2000) }).then(() => true, () => false);
 const OLLAMA_SKIP = 'SKIP planted Ollama check: a server already answers on 127.0.0.1:11434. Quit Ollama to run it.';
 
+function findCachedParakeet(manifest) {
+  const candidates = [
+    join(userInfo().homedir, 'Library/Application Support/Cold Open/models/parakeet-tdt-0.6b-v3'),
+    join(userInfo().homedir, 'Library/Application Support/FluidAudio/Models/parakeet-tdt-0.6b-v3-coreml'),
+    join(userInfo().homedir, 'Library/Application Support/FluidAudio/Models/parakeet-tdt-0.6b-v3'),
+  ];
+  for (const dir of candidates) {
+    if (!existsSync(dir)) continue;
+    let ok = true;
+    for (const [name, expected] of Object.entries(manifest.files)) {
+      const p = join(dir, name);
+      if (!existsSync(p)) { ok = false; break; }
+      const expectedSize = manifest.sizes?.[name];
+      if (expectedSize !== undefined && statSync(p).size !== expectedSize) { ok = false; break; }
+      if (sha(readFileSync(p)) !== expected) { ok = false; break; }
+    }
+    if (ok) return dir;
+  }
+  return null;
+}
+
 function verifyModelAndInference() {
   check(existsSync(binary) && existsSync(helper), `Packaged app or speech helper is missing: ${appPath}`);
-  const manifest = JSON.parse(fileText(join(here, 'parakeet-files.json')));
-  for (const [name, expected] of Object.entries(manifest.files)) {
-    const path = join(model, name);
-    check(existsSync(path), `Bundled Parakeet file missing: ${name}`);
-    assert.equal(sha(readFileSync(path)), expected, `Bundled Parakeet checksum mismatch: ${name}`);
-  }
+  check(!existsSync(model), `Parakeet weights should be downloaded on demand, not bundled in ${model}`);
+  const engines = spawnSync(helper, ['engines'], { env, encoding: 'utf8', timeout: 15000 });
+  check(engines.status === 0 && /"parakeet"/.test(engines.stdout), `Bundled speech helper did not list parakeet: ${engines.stdout} ${engines.stderr}`);
   // Swift resolves Application Support independently of HOME. Deny the real user's FluidAudio
   // cache and all network access in this child only; no files or OS permissions are changed.
   const cache = join(userInfo().homedir, 'Library/Application Support/FluidAudio');
   const paths = [...new Set([cache, existsSync(cache) ? realpathSync(cache) : cache])];
   const sbString = s => `"${s.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`;
   const profile = `(version 1)\n(allow default)\n(deny network*)\n${paths.map(p => `(deny file-read* (subpath ${sbString(p)}))`).join('\n')}\n`;
-  const run = exe => spawnSync('/usr/bin/sandbox-exec', ['-p', profile, exe, 'transcribe', '--engine', 'parakeet', join(fixtures, 'jfk.flac')], { env, encoding: 'utf8', timeout: 180000, maxBuffer: 4 * 1024 * 1024 });
-  // A helper with no model next to it must fail. This control proves the cache denial actually matters.
-  const isolated = output('speech-helper-without-model');
-  copyFileSync(helper, isolated);
-  const negative = run(isolated);
+  const run = (exe, extraArgs = []) => spawnSync('/usr/bin/sandbox-exec', ['-p', profile, exe, 'transcribe', '--engine', 'parakeet', ...extraArgs, join(fixtures, 'jfk.flac')], { env, encoding: 'utf8', timeout: 180000, maxBuffer: 4 * 1024 * 1024 });
+  // With no model-dir and cache denied, the helper must refuse rather than hit the network.
+  const negative = run(helper);
   check(!negative.error, `No-model control could not run: ${negative.error}`);
-  check(negative.status !== 0 && /weights are not downloaded/i.test(negative.stdout + negative.stderr), `No-model control did not reject cached weights: ${negative.stdout} ${negative.stderr}`);
-  const positive = run(helper);
-  check(!positive.error && positive.status === 0, `Bundled Parakeet inference failed: ${positive.error ?? ''} ${positive.stdout} ${positive.stderr}`);
+  check(negative.status !== 0 && /weights are not downloaded/i.test(negative.stdout + negative.stderr), `No-model control did not reject missing weights: ${negative.stdout} ${negative.stderr}`);
+  const manifest = JSON.parse(fileText(join(here, 'parakeet-files.json')));
+  const cached = findCachedParakeet(manifest);
+  if (!cached) {
+    if (full || process.env.SCREENPLAY_RELEASE === '1') {
+      throw new Error('No verified Parakeet weights found for the full packaged gate. Provision them first via Cold Open or `native/speech-helper/.build/release/speech-helper download --engine parakeet`.');
+    }
+    console.log('SKIP Parakeet offline inference check: no verified local Parakeet cache on this Mac');
+    return;
+  }
+  const staged = output('parakeet-test-model');
+  for (const name of Object.keys(manifest.files)) {
+    const dest = join(staged, name);
+    mkdirSync(dirname(dest), { recursive: true });
+    copyFileSync(join(cached, name), dest, constants.COPYFILE_FICLONE);
+  }
+  const positive = run(helper, ['--model-dir', staged]);
+  check(!positive.error && positive.status === 0, `Offline Parakeet inference failed: ${positive.error ?? ''} ${positive.stdout} ${positive.stderr}`);
   const rows = positive.stdout.trim().split('\n').flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } });
-  check(rows.some(row => row.event === 'loaded' && row.engine === 'parakeet-coreml-int8-v2'), 'Bundled Parakeet did not load');
+  check(rows.some(row => row.event === 'loaded' && row.engine === 'parakeet-coreml-int8-v2'), 'Parakeet did not load from --model-dir');
   const transcript = rows.find(row => typeof row.text === 'string');
   check(transcript && /fellow\s+americans/i.test(transcript.text) && /country/i.test(transcript.text), `Speech fixture transcription did not contain expected words: ${JSON.stringify(rows)}`);
-  console.log('PASS bundled Parakeet checksums and offline licensed speech fixture, with user cache denied');
+  console.log('PASS speech helper (on-demand Parakeet --model-dir, offline licensed speech fixture, user cache denied)');
 }
 
 /** `Cold Open export`, as scripts and agents run it: headless from the bundle, sealed or not. It writes what it reports,

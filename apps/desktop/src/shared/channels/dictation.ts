@@ -28,6 +28,20 @@ export const DICTATION = {
   progress: "dictation:progress",
   /** renderer → main: which model the next take would be formatted with (FormattedBy). */
   formatter: "dictation:formatter",
+  /** renderer → main: whether a take can be formatted now, and if not, what fixes it (FormatterReadiness). */
+  readiness: "dictation:readiness",
+  /** renderer → main: whether the offline Parakeet speech model is downloaded and ready. */
+  modelStatus: "dictation:model-status",
+  /** renderer → main: download and verify the offline Parakeet speech model. */
+  downloadModel: "dictation:download-model",
+  /** renderer → main: cancel an in-progress Parakeet model download (keeps partial files for resume). */
+  cancelModelDownload: "dictation:cancel-model-download",
+  /** renderer → main: delete the downloaded Parakeet model from app data. */
+  removeModel: "dictation:remove-model",
+  /** main → renderer: progress bytes while downloading Parakeet. */
+  modelProgress: "dictation:model-progress",
+  /** main → renderer: Parakeet install/remove state changed. */
+  modelChanged: "dictation:model-changed",
 } as const;
 
 export type SpeechEngineName = "parakeet" | "apple" | "whisper";
@@ -66,6 +80,15 @@ export const SETTING_DEFAULTS = {
 };
 
 export type FormatWith = "selected" | "local";
+
+/** Where the writer fixes a formatter that isn't ready: the AI setup sheet, or a Settings section. */
+export type FormatterFix = "ai-setup" | "ai-settings" | "dictation-settings" | "formatting-models";
+export type FormatterReadiness =
+  | { state: "ready" }
+  /** Nothing is set up: no ready cloud provider and no AI on this Mac. The AI setup sheet is the fix. */
+  | { state: "setup"; message: string }
+  /** Something was set up but can't format now (Ollama stopped, a model or key is missing). */
+  | { state: "broken"; message: string; fix: FormatterFix };
 
 /** Who formats a take: the writer's selected cloud provider, or the local formatter on this Mac. */
 export type FormattedBy =
@@ -306,12 +329,6 @@ export function withCheckNotes(take: TakeResult): { elements: ProposedElement[];
   return { elements, marked: marks.size };
 }
 
-/** What an automatic apply tells the writer about its notes. Empty when there is nothing to check. */
-export function checkNotice(marked: number): string {
-  if (!marked) return "";
-  return `${marked === 1 ? "1 line is" : `${marked} lines are`} marked CHECK in the script. Delete each note when you've dealt with it.`;
-}
-
 export type ProgressStage = "saved" | "transcribing" | "formatting" | "done";
 
 export interface TakeProgress {
@@ -337,6 +354,8 @@ export interface HelperStatus {
 
 export interface ServerStatus {
   ok: boolean;
+  /** The server answered its model list. False when it is not running or not reachable. */
+  reachable?: boolean;
   models: string[];
   message: string;
 }
@@ -344,6 +363,26 @@ export interface ServerStatus {
 export interface CheckResult {
   helper: HelperStatus;
   server: ServerStatus;
+}
+
+export interface SpeechModelProgress {
+  completedBytes: number;
+  totalBytes: number;
+}
+
+export interface SpeechModelStatus {
+  installed: boolean;
+  /** True when the weights came from the app bundle instead of a user download (cannot be removed from app data). */
+  bundled: boolean;
+  /** True when the active engine needs Parakeet downloaded before recording can begin. */
+  required: boolean;
+  downloading: boolean;
+  totalBytes: number;
+  diskBytes: number;
+  progress?: SpeechModelProgress;
+  license: string;
+  licenseUrl: string;
+  provenance: string;
 }
 
 export type MicStatus = "granted" | "denied" | "restricted" | "not-determined" | "unknown";

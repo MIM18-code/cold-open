@@ -94,8 +94,19 @@ export interface EditorBridge {
   /** Show or clear a suggestion. → accepts it while the caret sits at its position, as one undoable edit. */
   setGhostText(ghost: GhostText | null): void;
   setPageBreaks(breaks: PageBreakMark[]): void;
+  /**
+   * Where a text position inside a selection is drawn, in window coordinates, for a control that floats beside the
+   * selection. Null with nothing selected, while the script does not have focus, while the writer is still dragging
+   * a selection out with the mouse, and when the position is scrolled out of the script's visible area, whose top is
+   * `areaTop`. onSelectionChange fires when the drag ends and when the script gains or loses focus.
+   */
+  /** Whether the script itself has keyboard focus. */
+  hasFocus?(): boolean;
+  selectionRectAt?(at: Position): { left: number; top: number; bottom: number; areaTop: number; areaRight?: number } | null;
   /** The caret or selection moved, the text under it changed, or a mark was toggled at the caret. */
   onSelectionChange(listener: (selection: Selection | null) => void): () => void;
+  /** Insert plain text literally into the current element without parsing or Auto-format. */
+  pasteLiteral?(text: string): void;
   /** Handle incoming plain text before normal paste. Return true when the text was inserted. */
   onPlainTextPaste(listener: (text: string) => boolean): () => void;
 }

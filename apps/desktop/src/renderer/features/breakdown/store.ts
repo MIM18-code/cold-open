@@ -1,11 +1,11 @@
 import { castSuggestions, normalizeSuggestions, scenesOf, type BreakdownSuggestion, type Script } from "@screenplay/engine";
-import { AI_CHANNELS, judgesWholeScript, WHOLE_SCRIPT_NEEDS, type AiStatus, type ProviderId } from "../../../shared/channels/ai.ts";
+import { AI_CHANNELS, AI_SETTINGS, judgesWholeScript, WHOLE_SCRIPT_NEEDS, type AiStatus, type ProviderId } from "../../../shared/channels/ai.ts";
 import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import type { EditorBridge } from "../../core/editor-bridge.ts";
 import { desktop, messageBox } from "../../core/platform.ts";
 import { AiClientError, runAi, type AiRun } from "../assistant/client.ts";
-import { preferredProvider, providerName } from "../assistant/provider.ts";
+import { approvalKey, destinationName, preferredProvider, sendTo, staysOnMac } from "../assistant/provider.ts";
 import { cancelAiRetry, retryWhenAiReady } from "../assistant/setup.ts";
 import { needsAiSetup } from "../assistant/setup-state.ts";
 import { breakdownHighlights } from "./highlights.ts";
@@ -143,13 +143,15 @@ export class BreakdownStore {
       this.emit();
       if (all && !judgesWholeScript(provider)) throw new Error(WHOLE_SCRIPT_NEEDS);
       const approved = app.setting<string[]>("breakdown.cloudApproved", []);
-      if (provider !== "ollama" && !approved.includes(provider)) {
-        const name = providerName(provider);
+      const endpoint = app.setting<string>(AI_SETTINGS.ollamaEndpoint, "");
+      const key = approvalKey(provider, endpoint);
+      if (!staysOnMac(provider, endpoint) && !approved.includes(key)) {
+        const name = destinationName(provider, endpoint);
         const answer = await messageBox({ type: "question", message: `Suggest breakdown tags with ${name}?`,
           detail: `Each scene's text goes to ${name}. Script notes stay out. You won't be asked again for ${name}.`,
           buttons: [`Use ${name}`, "Cancel"], defaultId: 0, cancelId: 1 });
         if (!current() || answer !== 0) return;
-        await app.setSetting("breakdown.cloudApproved", [...approved, provider]);
+        await app.setSetting("breakdown.cloudApproved", [...approved, key]);
         if (!current()) return;
       }
       const script = session.script(), scenes = scenesOf(script.paragraphs);
@@ -164,7 +166,7 @@ export class BreakdownStore {
         const request = breakdownRequest(script, index);
         let parsed: ReturnType<typeof parseBreakdown> | undefined;
         for (let attempt = 0; attempt < 2; attempt++) {
-          this.run = runAi({ provider, tier: "fast", json: true, maxTokens: 2000, ...request });
+          this.run = runAi({ ...sendTo(provider, endpoint), tier: "fast", json: true, maxTokens: 2000, ...request });
           const answer = await this.run.done;
           if (!current()) return;
           try { parsed = parseBreakdown(answer); break; }

@@ -585,6 +585,175 @@ test("dragging text to another paragraph moves only that text and keeps every pa
   expect(await rows(page)).toEqual([["action", "Take this word away."], ["action", "Middle one."], ["action", "Middle two."], ["action", "Put it here:"]]);
 });
 
+// Pastes and drops of whole paragraphs into a dual-dialogue block go after the block (pasteTarget), so the
+// block is never split. These check what that move touches: the block's own lines, the caret, Undo and drags.
+const DUAL_BLOCK: Row[] = [["action", "Before."], ["character", "MARA"], ["dialogue", "No."], ["character", "NELL"], ["dialogue", "Yes."], ["action", "After."]];
+const DUAL_SIDES = { 1: { dual: { block: "d1", side: 1 } }, 2: { dual: { block: "d1", side: 1 } }, 3: { dual: { block: "d1", side: 2 } }, 4: { dual: { block: "d1", side: 2 } } };
+const PASTED = JSON.stringify({ version: 1, paragraphs: [
+  { id: "x1", type: "action", runs: [{ text: "Door opens." }] },
+  { id: "x2", type: "sceneHeading", runs: [{ text: "INT. HALL - DAY" }] },
+] });
+
+/** Rows with their dual side, blocks lettered in order of appearance ("a1" is block a, left). */
+async function dualRows(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const blocks: string[] = [];
+    return (window as any).__app.session.script().paragraphs.map((p: any) => {
+      const text = p.runs.map((r: any) => r.text).join("");
+      if (!p.dual) return `${p.type}: ${text}`;
+      if (!blocks.includes(p.dual.block)) blocks.push(p.dual.block);
+      return `${p.type}: ${text} [${"abcdef"[blocks.indexOf(p.dual.block)]}${p.dual.side}]`;
+    });
+  });
+}
+
+async function pasteParagraphs(page: Page): Promise<void> {
+  await page.evaluate((json) => (window as any).__app.editor.pasteData(json, "Door opens.\n\nINT. HALL - DAY"), PASTED);
+}
+
+/** Drag the selection from `from` to `to` and drop it at `target`, as a move within the editor. */
+async function drag(page: Page, from: [string, number], to: [string, number], target: [string, number]): Promise<void> {
+  await page.evaluate(({ from, to, target }) => {
+    const editor = (window as any).__app.editor, view = editor.view;
+    editor.focus();
+    editor.setSelection({ paragraphId: target[0], offset: target[1] });
+    const box = view.coordsAtPos(view.state.selection.head);
+    editor.setSelection({ paragraphId: from[0], offset: from[1] }, { paragraphId: to[0], offset: to[1] });
+    view.dragging = { slice: view.state.selection.content(), move: true };
+    const point = { clientX: box.left + 0.5, clientY: (box.top + box.bottom) / 2 };
+    view.dom.dispatchEvent(new DragEvent("drop", { dataTransfer: new DataTransfer(), ...point, bubbles: true, cancelable: true }));
+  }, { from, to, target });
+}
+
+test("a paste moved out of a dual block leaves the block's empty last line alone and puts the caret after it", async () => {
+  const rows0: Row[] = DUAL_BLOCK.map(([type, text], i) => [type, i === 4 ? "" : text]);
+  const list = await load(page, rows0, DUAL_SIDES);
+  const before = await dualRows(page);
+  await select(page, [list[2]!, 1]);
+  await pasteParagraphs(page);
+  expect(await dualRows(page)).toEqual([
+    "action: Before.", "character: MARA [a1]", "dialogue: No. [a1]", "character: NELL [a2]", "dialogue:  [a2]",
+    "action: Door opens.", "sceneHeading: INT. HALL - DAY", "action: After.",
+  ]);
+  const after = await ids(page);
+  expect(list.every((id) => after.includes(id))).toBe(true);
+  expect(await selection(page)).toEqual({ anchor: { paragraphId: after[6], offset: 15 }, head: { paragraphId: after[6], offset: 15 } });
+  await command(page, "editor.undo");
+  expect(await dualRows(page)).toEqual(before);
+  expect(await ids(page)).toEqual(list);
+});
+
+test("a paste moved out of a dual block at the end of the script goes below its empty last line", async () => {
+  const list = await load(page, DUAL_BLOCK.slice(0, 5).map(([type, text], i) => [type, i === 4 ? "" : text]), DUAL_SIDES);
+  await select(page, [list[3]!, 2]);
+  await pasteParagraphs(page);
+  expect(await dualRows(page)).toEqual([
+    "action: Before.", "character: MARA [a1]", "dialogue: No. [a1]", "character: NELL [a2]", "dialogue:  [a2]",
+    "action: Door opens.", "sceneHeading: INT. HALL - DAY",
+  ]);
+  const after = await ids(page);
+  expect(after.slice(0, 5)).toEqual(list);
+  expect((await selection(page)).head).toEqual({ paragraphId: after[6], offset: 15 });
+  await command(page, "editor.undo");
+  expect(await ids(page)).toEqual(list);
+});
+
+test("a paste on the empty last line of a dual block fills that line", async () => {
+  const list = await load(page, DUAL_BLOCK.map(([type, text], i) => [type, i === 4 ? "" : text]), DUAL_SIDES);
+  await select(page, [list[4]!, 0]);
+  await pasteParagraphs(page);
+  expect(await dualRows(page)).toEqual([
+    "action: Before.", "character: MARA [a1]", "dialogue: No. [a1]", "character: NELL [a2]",
+    "action: Door opens.", "sceneHeading: INT. HALL - DAY", "action: After.",
+  ]);
+  const after = await ids(page);
+  expect(after[4]).toBe(list[4]);
+  expect((await selection(page)).head).toEqual({ paragraphId: after[5], offset: 15 });
+});
+
+test("a paste replacing a selection inside a dual block goes after the block; one running out of it stays in place", async () => {
+  let list = await load(page, DUAL_BLOCK, DUAL_SIDES);
+  await select(page, [list[2]!, 1], [list[4]!, 1]);
+  await pasteParagraphs(page);
+  expect(await dualRows(page)).toEqual([
+    "action: Before.", "character: MARA [a1]", "dialogue: Nes. [a1]", "action: Door opens.", "sceneHeading: INT. HALL - DAY", "action: After.",
+  ]);
+  expect((await selection(page)).head).toEqual({ paragraphId: (await ids(page))[4], offset: 15 });
+  await command(page, "editor.undo");
+  expect(await ids(page)).toEqual(list);
+
+  // Within one line of the block: the rest of that line is the block's own, so the paste still goes after the block.
+  list = await load(page, DUAL_BLOCK, DUAL_SIDES);
+  await select(page, [list[2]!, 1], [list[2]!, 2]);
+  await pasteParagraphs(page);
+  expect(await dualRows(page)).toEqual([
+    "action: Before.", "character: MARA [a1]", "dialogue: N. [a1]", "character: NELL [a2]", "dialogue: Yes. [a2]",
+    "action: Door opens.", "sceneHeading: INT. HALL - DAY", "action: After.",
+  ]);
+
+  // From inside the block to past its end: the text after the selection came from outside the block, so it stays
+  // after the pasted paragraphs, as with any replaced selection.
+  list = await load(page, DUAL_BLOCK, DUAL_SIDES);
+  await select(page, [list[2]!, 1], [list[5]!, 2]);
+  await pasteParagraphs(page);
+  const texts = (await rows(page)).map(([, text]) => text);
+  expect(texts).toEqual(["Before.", "MARA", "N", "Door opens.", "INT. HALL - DAY", "ter."]);
+  expect((await selection(page)).head).toEqual({ paragraphId: (await ids(page))[4], offset: 15 });
+  await command(page, "editor.undo");
+  expect(await ids(page)).toEqual(list);
+  expect(await rows(page)).toEqual(DUAL_BLOCK);
+});
+
+test("dragging paragraphs onto a dual block or its edges moves them after or before it, with nothing lost, in one Undo", async () => {
+  const script: Row[] = [...DUAL_BLOCK, ["sceneHeading", "INT. HALL - DAY"], ["action", "Later."]];
+  for (const [label, target, expected] of [
+    ["middle of a speech", (l: string[]) => [l[2]!, 1], [
+      "action: Before.", "character: MARA [a1]", "dialogue: No. [a1]", "character: NELL [a2]", "dialogue: Yes. [a2]",
+      "action: After.", "sceneHeading: INT. HALL - DAY", "action: ", "action: Later."]],
+    ["end of the block, next to the dragged text", (l: string[]) => [l[4]!, 4], [
+      "action: Before.", "character: MARA [a1]", "dialogue: No. [a1]", "character: NELL [a2]", "dialogue: Yes. [a2]",
+      "action: After.", "sceneHeading: INT. HALL - DAY", "action: ", "action: Later."]],
+    ["start of the block", (l: string[]) => [l[1]!, 0], [
+      "action: Before.", "action: After.", "sceneHeading: INT. HALL - DAY", "character: MARA [a1]", "dialogue: No. [a1]",
+      "character: NELL [a2]", "dialogue: Yes. [a2]", "action: ", "action: Later."]],
+  ] as const) {
+    const list = await load(page, script, DUAL_SIDES);
+    const before = await dualRows(page);
+    await drag(page, [list[5]!, 0], [list[6]!, 15], target(list) as [string, number]);
+    expect(await dualRows(page), label).toEqual(expected);
+    await command(page, "editor.undo");
+    expect(await dualRows(page), `${label}: one Undo`).toEqual(before);
+    expect(await ids(page), label).toEqual(list);
+  }
+});
+
+test("dragging dual lines out of their block, or to its end, keeps every word once, in one Undo", async () => {
+  for (const [label, target, expected] of [
+    ["out of the block", (l: string[]) => [l[5]!, 6], [
+      "action: Before.", "character: MARA [a1]", "dialogue: Ns. [a1]", "action: After.",
+      "dialogue: o. [b1]", "character: NELL [b2]", "dialogue: Ye [b2]"]],
+    ["to the end of the same block", (l: string[]) => [l[1]!, 2], [
+      "action: Before.", "character: MARA [a1]", "dialogue: Ns. [a1]",
+      "dialogue: o. [b1]", "character: NELL [b2]", "dialogue: Ye [b2]", "action: After."]],
+  ] as const) {
+    const list = await load(page, DUAL_BLOCK, DUAL_SIDES);
+    const before = await dualRows(page);
+    await drag(page, [list[2]!, 1], [list[4]!, 2], target(list) as [string, number]);
+    expect(await dualRows(page), label).toEqual(expected);
+    await command(page, "editor.undo");
+    expect(await dualRows(page), `${label}: one Undo`).toEqual(before);
+  }
+
+  // A move running out of the block joins "ter." onto "No"; dropped earlier on that line, the text goes where it
+  // was dropped, ahead of "ter.", rather than after the block.
+  const list = await load(page, DUAL_BLOCK, DUAL_SIDES);
+  const before = await dualRows(page);
+  await drag(page, [list[2]!, 2], [list[5]!, 2], [list[2]!, 1]);
+  expect((await rows(page)).map(([, text]) => text)).toEqual(["Before.", "MARA", "N", ".", "NELL", "Yes.", "Af", "oter."]);
+  await command(page, "editor.undo");
+  expect(await dualRows(page)).toEqual(before);
+});
+
 test("undo takes back Bold and Make Dual Dialogue, which only change formatting", async () => {
   const list = await load(page, [["action", "Nell waits."], ["character", "MARA"], ["dialogue", "No."], ["character", "NELL"], ["dialogue", "Yes."]]);
   await select(page, [list[0]!, 0], [list[0]!, 4]);

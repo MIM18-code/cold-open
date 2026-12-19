@@ -729,6 +729,16 @@ export function numberAddedScenes(doc: ScreenplayDoc): number {
   });
 }
 
+/**
+ * A numbered draft: any scene heading carries a scene number. Revision tracking and the scene operations both go by
+ * it, so one numbered scene makes the whole draft a numbered production draft. A number on another paragraph (a
+ * Final Draft shot number) does not count: Remove Scene Numbers leaves it, so it would block the scene operations
+ * for good, and numbering added scenes reads heading numbers only.
+ */
+export function hasSceneNumbers(paragraphs: readonly Paragraph[]): boolean {
+  return paragraphs.some((p) => p.type === "sceneHeading" && p.sceneNumber !== undefined);
+}
+
 /** Clear every scene number. Returns how many headings changed. Refuses while scene numbers are locked. */
 export function removeSceneNumbers(doc: ScreenplayDoc): number {
   if (sceneNumbersLocked(doc)) throw new RangeError("Scene numbers are locked. Unlock them first.");

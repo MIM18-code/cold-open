@@ -81,4 +81,15 @@
 .dictation-helper { display: grid; gap: 6px; justify-items: start; }
 .dictation-helper > .field { justify-self: stretch; }
 .dictation-helper-path { overflow-wrap: anywhere; font-size: var(--text-s); }
-.dictation-formatter .link-button { background: none; border: 0; padding: 0; color: var(--link); text-decoration: underline; cursor: pointer; font: inherit; }
+.dictation-formatter .link-button,
+.dictation-model-card .link-button { background: none; border: 0; padding: 0; color: var(--link); text-decoration: underline; cursor: pointer; font: inherit; }
+
+.dictation-model-card {
+  display: grid; gap: 8px; padding: 10px 12px; border-radius: var(--radius);
+  border: 1px solid var(--line); background: var(--bg-raised); box-shadow: var(--shadow-1);
+}
+.dictation-settings .dictation-model-card { margin: 10px 0 14px; }
+.dictation-model-card p { margin: 0; }
+.dictation-model-title { font-weight: 600; font-size: var(--text-s); }
+.dictation-model-progress { display: grid; gap: 6px; }
+.dictation-model-progress progress { width: 100%; }

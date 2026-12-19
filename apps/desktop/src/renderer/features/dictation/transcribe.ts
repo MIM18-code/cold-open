@@ -1,7 +1,8 @@
 // Record one spoken passage and return what was heard, for text fields outside the script (the quick note box).
 // It reuses the dictation microphone capture and the speech helper behind DICTATION.process, with transcribeOnly
 // so the local formatting model is never involved: the writer gets the words, not screenplay elements.
-import { DICTATION, EMPTY_CONTEXT, type MicStatus, type ProcessAudioRequest, type TakeResult } from "../../../shared/channels/dictation.ts";
+import { DICTATION, EMPTY_CONTEXT, type MicStatus, type ProcessAudioRequest, type SpeechModelStatus, type TakeResult } from "../../../shared/channels/dictation.ts";
+import { app } from "../../core/app.ts";
 import { desktop } from "../../core/platform.ts";
 import { MAX_SECONDS, Recorder } from "./capture.ts";
 import { plainSpeechError } from "./messages.ts";
@@ -39,6 +40,11 @@ export class Transcriber {
     this.cancelled = false;
     active++;
     try {
+      const model = await desktop.invoke<SpeechModelStatus | null>(DICTATION.modelStatus).catch(() => null);
+      if (model?.required) {
+        app.togglePanel("dictation", true);
+        throw new Error("Download the offline speech engine in the Dictate panel first, or just type.");
+      }
       const access = await desktop.invoke<MicStatus>(DICTATION.micAccess).catch((): MicStatus => "unknown");
       if (access === "denied" || access === "restricted") throw Object.assign(new Error("denied"), { name: "NotAllowedError" });
       const next = new Recorder();

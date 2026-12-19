@@ -20,7 +20,7 @@ function LocalFeatures(){
   useEffect(()=>{void refresh();},[]);
   return <div className="local-features"><p>Writing, saving and ordinary exports work without an AI account. These optional tools run locally unless you choose a cloud provider in Settings &gt; AI.</p>
     <h3>Table-read voices</h3><VoicePacks/>
-    <h3>Draft formatting and dictation</h3><p>Format Draft and dictation use your selected AI model when one is set up, otherwise the local formatting model. Choose Only a model on this Mac under Dictation to keep formatting local. Microphone access is needed only for recording, not for formatting pasted text.</p>
+    <h3>Draft formatting and dictation</h3><p>Offline dictation uses Parakeet (a one-time download in Dictate or Settings &gt; Dictation). Format Draft and dictation use your selected AI model when one is set up, otherwise the local formatting model. Choose Only a model on this Mac under Dictation to keep formatting local. Microphone access is needed only for recording, not for formatting pasted text.</p>
     <button className="button" onClick={()=>app.openModal("workspace.settings",{section:"modelManager"})}>Download / manage formatting model</button><button className="button" onClick={()=>app.openModal("workspace.settings",{section:"dictation"})}>Configure formatter and microphone</button>
     <details><summary>Speech-helper diagnostic status</summary><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{speech?JSON.stringify(speech,null,2):"Not available"}</pre></details>
     <h3>Optional AI analysis</h3>{ai?(()=>{

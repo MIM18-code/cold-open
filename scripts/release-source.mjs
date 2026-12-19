@@ -21,6 +21,42 @@ export function publicPath(path) {
   return ['LICENSE', 'COPYRIGHT', 'THIRD_PARTY_NOTICES.md', 'package.json', 'package-lock.json', '.gitignore'].includes(path);
 }
 
+// Files that hold credentials or local config by their name. One that is tracked under a public path stops the export instead of
+// being skipped: it means a secret was committed, and the release waits until someone removes it from the repository.
+export function secretPath(path) {
+  const name = path.split('/').pop();
+  if (/^\.env(\..+)?$/.test(name)) return !/\.(example|sample|template)$/.test(name);
+  if (/\.(pem|key|p8|p12|pfx|keystore|jks|mobileprovision|provisionprofile|ppk)$/i.test(name)) return true;
+  if (/^id_(rsa|dsa|ecdsa|ed25519)$/.test(name)) return true;
+  if (/^(credentials|service-account|client_secret).*\.json$/i.test(name) || /^\.?secrets?(\.(json|ya?ml|toml|txt|env))?$/i.test(name)) return true;
+  return ['.npmrc', '.netrc', '.pypirc', 'settings.local.json', 'private-text.json'].includes(name);
+}
+
+// Text that looks like a live credential: a private key with its body, and OpenAI, Anthropic, AWS, GitHub, Slack and Google keys.
+// Each pattern needs the key material itself, so a placeholder such as a bare key header in a test does not count.
+export const SECRET_TEXT = new RegExp([
+  '-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----\\s+[A-Za-z0-9+/=]{40}',
+  '\\bsk-(?:ant-[a-z0-9]+-|proj-)?[A-Za-z0-9_-]{32,}',
+  '\\bAKIA[0-9A-Z]{16}\\b',
+  '\\bgh[pousr]_[A-Za-z0-9]{36,}',
+  '\\bgithub_pat_[A-Za-z0-9_]{40,}',
+  '\\bxox[abprs]-[0-9]{6,}-[A-Za-z0-9-]{10,}',
+  '\\bAIza[0-9A-Za-z_-]{35}\\b',
+].join('|'));
+const BINARY = /\.(png|jpe?g|gif|icns|ico|webp|wasm|dylib|node|metallib|mlmodelc|bin|flac|wav|mp3|m4a|zip|gz|ttf|otf|woff2?|pdf|docx|onnx)$/i;
+
+/** Public files under `base` that are credentials by name or hold text that looks like a live key. */
+export function findSecrets(base, files) {
+  const found = [];
+  for (const file of files) {
+    if (secretPath(file)) { found.push(`${file} (a credentials or local config file)`); continue; }
+    if (BINARY.test(file)) continue;
+    const match = readFileSync(join(base, file), 'latin1').match(SECRET_TEXT);
+    if (match) found.push(`${file} (text that looks like a key: ${match[0].slice(0, 12)}…)`);
+  }
+  return found;
+}
+
 export function sourceVersion() {
   return JSON.parse(readFileSync(join(root, 'apps/desktop/package.json'))).version;
 }
@@ -35,8 +71,13 @@ export async function releaseSource() {
   mkdirSync(stage);
   // Only committed files are candidates: nothing untracked, ignored or local, and no Git metadata or history.
   const candidates = execFileSync('git', ['ls-files', '--cached', '-z'], { cwd: root }).toString().split('\0').filter(Boolean);
-  for (const file of new Set(candidates)) {
-    if (!publicPath(file) || !existsSync(join(root, file))) continue;
+  const files = [...new Set(candidates)].filter((file) => publicPath(file) && existsSync(join(root, file)));
+  const secrets = findSecrets(root, [...files, 'docs/PUBLIC_README.md']);
+  if (secrets.length) {
+    rmSync(stage, { recursive: true, force: true });
+    throw new Error(`The public source would publish credentials. Remove these from the repository (git rm --cached) and rotate any real key:\n  ${secrets.join('\n  ')}`);
+  }
+  for (const file of files) {
     const to = join(stage, file);
     mkdirSync(resolve(to, '..'), { recursive: true });
     cpSync(join(root, file), to, { dereference: false });

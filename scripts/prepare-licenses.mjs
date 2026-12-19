@@ -1,11 +1,13 @@
 // Collect the license and notice files of everything the app bundles into <destination>/licenses: the JavaScript
-// packages in the renderer and main bundles, the Swift packages compiled into the native helpers, and Electron's
-// own license and Chromium notices. Fails when a bundled component has no license text.
+// packages in the renderer and main bundles, the data files it ships (the rhyming dictionary), the Swift packages
+// compiled into the native helpers, and Electron's own license and Chromium notices. Fails when a bundled
+// component has no license text.
 import { createRequire } from 'node:module';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { downloadArtifact } from '@electron/get';
+import { writeRhymeNotices } from '../apps/desktop/scripts/rhyme-data.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const NOTICE = /^(licen[cs]e|copying|copyright|notice|third.?party)/i;
@@ -79,6 +81,9 @@ export async function prepareLicenses(destination) {
   }
   visit('@screenplay/desktop', root);
 
+  // Data the app ships that is not a package: the rhyming dictionary's sources (apps/desktop/data/rhymes).
+  entries.push(...writeRhymeNotices(folder));
+
   // Swift packages pinned in each helper's Package.resolved, read from the checkouts the release build compiled.
   for (const helper of ['speech-helper', 'voice-helper']) {
     const base = join(root, 'native', helper);
@@ -106,7 +111,7 @@ export async function prepareLicenses(destination) {
     writeFileSync(join(folder, `electron-${name}`), data);
   }
   writeFileSync(join(folder, 'components.json'), JSON.stringify({ electron: version, packages: entries }, null, 2) + '\n');
-  writeFileSync(join(folder, 'README.md'), '# Third-party software licenses\n\nElectron and Chromium notices are in electron-LICENSE and electron-LICENSES.chromium.html. JavaScript and Swift package notices are in the named folders; components.json records each version, license and upstream source.\n');
+  writeFileSync(join(folder, 'README.md'), '# Third-party software licenses\n\nElectron and Chromium notices are in electron-LICENSE and electron-LICENSES.chromium.html. JavaScript and Swift package and data notices are in the named folders; components.json records each version, license and upstream source.\n');
   return entries;
 }
 if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {

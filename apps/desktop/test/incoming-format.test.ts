@@ -394,7 +394,7 @@ test("held cache invalidates on discard, edit, cancel, disabling Auto-format, do
     h.requests[0]!.finish(extra);
     await until(() => h.controller.snapshot() === 0);
     if ("needsFormatterSetup" in extra) {
-      assert.deepEqual(h.notices, ["Incoming text kept. Set up a formatter in Settings > Dictation, or switch Auto-format off."]);
+      assert.deepEqual(h.notices, ["Incoming text kept. Set up the local formatting model, then try again."]);
     }
     const heldId = h.s.script().paragraphs[1]!.id;
     h.select({ anchor: { paragraphId: heldId, offset: 0 }, head: { paragraphId: heldId, offset: 0 } });

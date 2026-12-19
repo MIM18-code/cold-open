@@ -1,7 +1,7 @@
 // The Dictate panel: the record button and meter, the proposal for the last take, and a box for text
 // dictated somewhere else.
 import { ELEMENT_LAYOUT, type ElementType } from "@screenplay/engine";
-import { useMemo, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 
 import { CHANNELS } from "../../../shared/api.ts";
 import { CHATGPT_USAGE_URL, PLAN_LIMIT_MESSAGE } from "../../../shared/channels/ai.ts";
@@ -11,11 +11,11 @@ import { desktop, messageBox } from "../../core/platform.ts";
 import { formatAccelerator } from "../../shell/Shell.tsx";
 import { openAiSetup } from "../assistant/setup.ts";
 import {
-  acceptSuggestion, discardTake, formatText, ignoreSuggestion, insertPlainTranscript, insertTake, keepCommandsAsText, pushStart, pushStop, retryAudio, setEditing,
-  setScope, toggleRecording, caretParagraph, unresolved,
+  acceptSuggestion, cancelSpeechModelDownload, discardTake, downloadSpeechModel, formatText, ignoreSuggestion, insertPlainTranscript, insertTake,
+  keepCommandsAsText, pushStart, pushStop, refreshSpeechModel, retryAudio, setEditing, setScope, toggleRecording, caretParagraph, unresolved,
 } from "./controller.ts";
 import { findMatches } from "./edits.ts";
-import { store, useDictation, type Suggestion } from "./store.ts";
+import { formatDownloadSize, store, useDictation, type Suggestion } from "./store.ts";
 
 export const SHORTCUT = "CmdOrCtrl+Shift+D";
 
@@ -36,11 +36,49 @@ export function MicIcon() {
   );
 }
 
+function SpeechModelCard() {
+  const { speechModel, modelDownload } = useDictation();
+  useEffect(() => { void refreshSpeechModel(); }, []);
+  const downloading = modelDownload.state === "busy" || !!speechModel?.downloading;
+  if (!speechModel?.required && !downloading) return null;
+  const totalBytes = speechModel?.totalBytes ?? modelDownload.progress?.totalBytes ?? 0;
+  const completedBytes = modelDownload.progress?.completedBytes ?? speechModel?.progress?.completedBytes ?? 0;
+  const hasPartial = (speechModel?.diskBytes ?? 0) > 0;
+  return (
+    <section className="dictation-model-card" aria-label="Offline speech engine download">
+      <div className="dictation-model-title">Offline speech engine</div>
+      <p className="dictation-hint">
+        One-time {formatDownloadSize(totalBytes)} download for private offline dictation on this Mac. It stays installed across Cold Open updates.
+      </p>
+      {downloading ? (
+        <div className="dictation-model-progress" role="status">
+          <progress aria-label="Offline speech engine download" value={completedBytes} max={totalBytes || 1} />
+          <div className="dictation-row">
+            <span className="dictation-hint">{formatDownloadSize(completedBytes)} / {formatDownloadSize(totalBytes)}</span>
+            <button type="button" className="button" onClick={() => void cancelSpeechModelDownload()}>Cancel</button>
+          </div>
+        </div>
+      ) : (
+        <div className="dictation-row">
+          <button type="button" className="button primary" onClick={() => void downloadSpeechModel()}>
+            {hasPartial ? "Resume download" : "Download offline speech engine"}
+          </button>
+        </div>
+      )}
+      {modelDownload.message ? (
+        <p className={modelDownload.state === "error" ? "dictation-note-error" : "dictation-hint"} role={modelDownload.state === "error" ? "alert" : "status"}>
+          {modelDownload.message}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
 function Capture() {
-  const { phase, level, seconds: elapsed } = useDictation();
+  const { phase, level, seconds: elapsed, speechModel, modelDownload } = useDictation();
   const [mode] = useSetting(SETTING_KEYS.mode, SETTING_DEFAULTS.mode);
   const recording = phase === "recording";
-  const busy = phase === "working";
+  const busy = phase === "working" || modelDownload.state === "busy" || !!speechModel?.downloading || !!speechModel?.required;
   const push = mode === "push";
   const label = recording ? (push ? "Release to stop" : "Stop") : push ? "Hold to talk" : "Start dictation";
   const space = (event: KeyboardEvent, down: boolean) => {
@@ -50,6 +88,7 @@ function Capture() {
   };
   return (
     <section className="dictation-capture">
+      <SpeechModelCard />
       <button className={`dictation-mic ${recording ? "on" : ""}`} disabled={busy} aria-pressed={recording}
         onClick={push ? undefined : () => void toggleRecording()}
         onPointerDown={push ? () => void pushStart() : undefined}
