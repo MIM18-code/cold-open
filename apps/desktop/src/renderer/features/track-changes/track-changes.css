@@ -1,0 +1,39 @@
+.tracked-author-0 { --writer: #2884d1; }
+.tracked-author-1 { --writer: #cd6b26; }
+.tracked-author-2 { --writer: #398b59; }
+.tracked-author-3 { --writer: #9961c4; }
+.tracked-author-4 { --writer: #ce496e; }
+.tracked-author-5 { --writer: #148c92; }
+.tracked-author-6 { --writer: #a57c19; }
+.tracked-author-7 { --writer: #666bce; }
+.editor-pm .tracked-add {
+  background: color-mix(in srgb, var(--writer) 14%, transparent);
+  box-shadow: inset 0 -2px var(--writer);
+}
+.editor-pm .tracked-add.tracked-current { background: color-mix(in srgb, var(--writer) 29%, transparent); }
+.editor-pm .tracked-gap, .editor-pm .tracked-break { box-shadow: inset 3px 0 var(--writer); }
+.editor-pm .tracked-end { box-shadow: inset -3px 0 var(--writer); }
+
+.track-review { display: grid; gap: 12px; padding: 12px 14px; line-height: 1.4; overflow-wrap: anywhere; }
+.track-review .field, .track-review p { margin: 0; }
+.track-review p, .track-review small, .track-nav span { color: var(--ink-2); font-size: var(--text-s); }
+.track-review [role="alert"] { color: var(--error); }
+.track-toggle { display: flex; gap: 7px; align-items: center; }
+.track-toggle:first-child { font-weight: 600; }
+.track-toggle input { margin: 0; }
+.track-nav, .track-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+.track-nav { border-top: 1px solid var(--line); padding-top: 12px; }
+.track-nav .button, .track-actions .button { font-size: var(--text-s); padding-inline: 8px; }
+.track-actions .button { flex: 1; }
+.track-entry { padding: 12px; border-radius: 7px; background: var(--paper); border: 1px solid var(--line); min-width: 0; }
+.track-entry strong { display: flex; align-items: center; gap: 7px; }
+.track-entry strong::before { content: ""; width: 9px; height: 9px; flex: none; background: var(--writer); border-radius: 50%; }
+.track-entry small { display: block; margin-block: 3px; }
+.track-entry > div, .track-jump, .track-entry > p { margin-top: 12px; }
+.track-entry del, .track-entry ins { display: block; max-height: 28vh; overflow: auto; font: 14px/1.45 var(--script-font); user-select: text; white-space: pre-wrap; }
+.track-entry del { text-decoration-color: var(--error); }
+.track-entry ins { text-decoration-color: var(--writer); text-underline-offset: 3px; }
+.track-jump { border: 0; background: none; color: var(--link); padding: 0; cursor: pointer; font: inherit; }
+.track-jump:hover { text-decoration: underline; }
+.track-empty { border-top: 1px solid var(--line); padding-top: 14px; }
+.track-empty p { margin-top: 5px; }

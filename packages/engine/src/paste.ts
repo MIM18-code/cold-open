@@ -48,7 +48,7 @@ function stripNumberedHeading(text: string): { heading: string; leadChars: numbe
   return { heading: inner, leadChars: lead, trailChars: trail };
 }
 
-function isSceneHeadingText(text: string): boolean {
+export function isSceneHeadingText(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
   if (!HEADING_RE.test(trimmed)) return false;
@@ -56,7 +56,7 @@ function isSceneHeadingText(text: string): boolean {
   return firstWord === firstWord.toUpperCase();
 }
 
-function isTransitionText(text: string): boolean {
+export function isTransitionText(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed || trimmed.length > 48) return false;
   if (trimmed !== trimmed.toUpperCase() || !/\p{L}/u.test(trimmed)) return false;
@@ -67,7 +67,7 @@ function stripDualCaret(text: string): string | null {
   return text.endsWith("^") ? text.slice(0, -1).trimEnd() : null;
 }
 
-function isLikelyCharacterCue(text: string, allowMixedCase = false): boolean {
+export function isLikelyCharacterCue(text: string, allowMixedCase = false): boolean {
   const trimmed = text.trim();
   if (!trimmed || trimmed.length > 52) return false;
   if (FORCE_CHARS_RE.test(trimmed) || isSceneHeadingText(trimmed) || isTransitionText(trimmed)) return false;

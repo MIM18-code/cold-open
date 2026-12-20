@@ -10,7 +10,14 @@ import { prepareNativeSource, nativeSources } from './prepare-native-source.mjs'
 const root = resolve(import.meta.dirname, '..');
 const PUBLIC_DOCS = ['NATIVE_SOURCE.md', 'OPTIONAL_DOWNLOADS.md', 'app-architecture.md', 'sync-protocol.md', 'templates.md', 'table-read.md'];
 
+// Only these two published guide samples double as fixtures for the desktop tests.
+export const GUIDE_SAMPLES = new Map([
+  ['docs/guide/sample/Night-Ferry.fountain', '61db5aa7ab2141f48568dbe0446be6e922e8b944d22e153a3f1316e64b441826'],
+  ['docs/guide/sample/Night-Ferry-tagged.fdx', '12ba3c98353cfbe4ec31a5027905680733e21543c696b55d8c8f4283fb6e46d5'],
+]);
+
 export function publicPath(path) {
+  if (GUIDE_SAMPLES.has(path)) return true;
   const parts = path.split('/');
   if (parts.some((part) => ['.git', 'node_modules', 'dist', 'release', '.build', 'test-results', 'playwright-report', '.claude', '__pycache__'].includes(part))) return false;
   if (/\.(tsbuildinfo|log)$/.test(path)) return false;
@@ -72,18 +79,26 @@ export async function releaseSource() {
   // Only committed files are candidates: nothing untracked, ignored or local, and no Git metadata or history.
   const candidates = execFileSync('git', ['ls-files', '--cached', '-z'], { cwd: root }).toString().split('\0').filter(Boolean);
   const files = [...new Set(candidates)].filter((file) => publicPath(file) && existsSync(join(root, file)));
+  for (const [file, hash] of GUIDE_SAMPLES) {
+    if (!files.includes(file) || createHash('sha256').update(readFileSync(join(root, file))).digest('hex') !== hash) {
+      throw new Error(`Missing or changed public guide sample: ${file}. Check it against the published guide before updating its hash.`);
+    }
+  }
   const secrets = findSecrets(root, [...files, 'docs/PUBLIC_README.md']);
   if (secrets.length) {
     rmSync(stage, { recursive: true, force: true });
     throw new Error(`The public source would publish credentials. Remove these from the repository (git rm --cached) and rotate any real key:\n  ${secrets.join('\n  ')}`);
   }
+  // prepareLicenses rebuilds licenses/ from scratch. Add the tracked notices used by source
+  // builds afterwards, keeping any freshly generated files when rebuilding a public checkout.
+  await prepareLicenses(stage);
   for (const file of files) {
     const to = join(stage, file);
+    if (file.startsWith('licenses/') && existsSync(to)) continue;
     mkdirSync(resolve(to, '..'), { recursive: true });
     cpSync(join(root, file), to, { dereference: false });
   }
   cpSync(join(root, 'docs/PUBLIC_README.md'), join(stage, 'README.md'));
-  await prepareLicenses(stage);
   await prepareNativeSource(join(root, 'release/upstream-source'));
   for (const file of [...nativeSources.map((source) => source.file), 'sources.json']) {
     rmSync(join(output, file), { force: true });

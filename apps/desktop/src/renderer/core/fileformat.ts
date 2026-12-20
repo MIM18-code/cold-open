@@ -34,7 +34,12 @@ export function encodeNative(doc: ScreenplayDoc, title?: string, historyId?: str
     ...(title ? { title } : {}), ...(historyId !== undefined ? { historyId } : {}),
   };
   const json = new TextEncoder().encode(JSON.stringify(header));
-  const state = doc.encodeState();
+  // Local Undo retains every replaced proposal, including rejected wording. A fresh replica drops
+  // those payloads while keeping the IDs and deletion history needed to merge with other writers.
+  const copy = new Y.Doc();
+  Y.applyUpdate(copy, doc.encodeState());
+  const state = Y.encodeStateAsUpdate(copy);
+  copy.destroy();
   const out = new Uint8Array(MAGIC.length + 4 + json.length + state.length);
   out.set(MAGIC, 0);
   new DataView(out.buffer).setUint32(MAGIC.length, json.length, false);

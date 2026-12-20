@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, expect, type Page } from "@playwright/test";
+import type { Script } from "@screenplay/engine";
 import { close, launch, runCommand } from "./helpers.ts";
 
 const axeSource = readFileSync(createRequire(import.meta.url).resolve("axe-core/axe.min.js"), "utf8");
@@ -15,7 +16,7 @@ interface NodeFinding { target: string[]; html: string; failureSummary?: string 
 interface Violation { id: string; impact: string | null; help: string; helpUrl: string; nodes: NodeFinding[] }
 interface StateResult { state: string; theme: string; status: "ran" | "could-not-open"; error?: string; violations: Violation[]; incomplete: string[]; passes: number }
 
-const SCRIPT = { titlePage: [], paragraphs: [
+const SCRIPT: Script = { titlePage: [], paragraphs: [
   { id: "h1", sceneId: "s1", type: "sceneHeading", runs: [{ text: "INT. DINER - NIGHT" }] },
   { id: "a1", type: "action", runs: [{ text: "Rain on the window. MARA (30s) stirs cold coffee and watches the door." }] },
   { id: "c1", type: "character", runs: [{ text: "MARA" }] },
@@ -62,6 +63,34 @@ async function reset(page: Page): Promise<void> {
 }
 
 const settle = (page: Page) => page.waitForTimeout(500);
+
+test("the scene rewrite editor and its partial replacement dialog pass the accessibility scan", async () => {
+  const { electronApp, page } = await launch();
+  try {
+    await page.evaluate(script => {
+      const a = window.__app;
+      a.session.edit(() => a.session.doc.load(script));
+      a.editor!.setSelection({ paragraphId: "a1", offset: 0 });
+    }, SCRIPT);
+    for (const theme of THEMES) {
+      await page.evaluate(t => window.__app.setSetting("appearance.theme", t), theme);
+      const next = electronApp.waitForEvent("window");
+      await runCommand(page, "scenes.rewrite");
+      const rewrite = await next;
+      await expect(rewrite.locator(".editor-pm")).toBeFocused();
+      expect((await scan(rewrite, "rewrite", theme)).violations).toEqual([]);
+      await rewrite.keyboard.type("Mara takes a seat.");
+      await rewrite.getByRole("button", { name: "Review rewrite…" }).click();
+      await rewrite.getByRole("radio", { name: "Opening only" }).check();
+      expect((await scan(rewrite, "replace opening", theme)).violations).toEqual([]);
+      await rewrite.getByRole("button", { name: "Keep writing" }).click();
+      await rewrite.getByRole("button", { name: "Close", exact: true }).click();
+      await expect.poll(() => rewrite.isClosed()).toBe(true);
+    }
+  } finally {
+    await close(electronApp, page);
+  }
+});
 
 test("axe-core WCAG 2.x A/AA scan of every view, panel and common dialog", async () => {
   test.setTimeout(600_000);

@@ -133,6 +133,13 @@ export interface TextPosition {
   offset: number;
 }
 
+/** A range of the body. The first runs are in the existing paragraph. Each following paragraph
+ * includes its leading break (ID, element type and other fields), even if it has no text. */
+export interface BodyFragment {
+  runs: Run[];
+  paragraphs: Paragraph[];
+}
+
 function runAttributes(run: Run): Attributes {
   const attributes: Attributes = {};
   for (const mark of MARKS) if (run[mark]) attributes[mark] = true;
@@ -816,6 +823,26 @@ export class ScreenplayDoc {
       this.body.applyDelta([...(at > 0 ? [{ retain: at }] : []), ...textInserts(text, attributes)]);
       const runs = normalizeRuns([...cutRuns(paragraph.runs, 0, offset), toRun(text, attributes), ...cutRuns(paragraph.runs, offset)]);
       this.patch(index, { ...paragraph, runs }, text.length);
+    });
+  }
+
+  /** Restore a formatted range at body offsets. Callers verify the range and IDs against the live document. */
+  replaceFragment(from: number, to: number, fragment: BodyFragment): void {
+    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to < from || to > this.body.length) {
+      throw new RangeError("The text is no longer in this script.");
+    }
+    const delta: { insert: string; attributes: Attributes }[] = [];
+    const append = (runs: Run[]) => {
+      for (const run of runs) for (const part of textInserts(run.text, runAttributes(run))) delta.push(part);
+    };
+    append(fragment.runs);
+    for (const paragraph of fragment.paragraphs) {
+      delta.push({ insert: "\n", attributes: paragraphAttributes(paragraph) });
+      append(paragraph.runs);
+    }
+    this.ydoc.transact(() => {
+      if (from < to) this.body.delete(from, to - from);
+      if (delta.length) this.body.applyDelta(from ? [{ retain: from }, ...delta] : delta);
     });
   }
 

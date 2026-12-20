@@ -7,6 +7,7 @@ export type SourceFormat = "screenplay" | "fdx" | "fountain";
 
 /** Transaction origin for edits made in this window. Remote sync updates use their own origins and are not undoable. */
 export const LOCAL_ORIGIN = Symbol("local");
+const FOLLOW_UP = Symbol("follow-up");
 
 /** Transaction origin for the renumbering after a merge: synced to every co-writer, and not an edit Undo takes back. */
 export const SCENE_NUMBERS_ORIGIN = Symbol("scene-numbers");
@@ -75,6 +76,12 @@ export class DocumentSession {
     this.historyId = options.historyId !== undefined ? options.historyId : validHistoryId(doc.meta.get(HISTORY_ID_KEY));
     // Only edits made through edit() are undoable; updates from sync or files arrive with other origins.
     this.undo = new Y.UndoManager([doc.body, doc.meta, doc.scriptNoteAnchors], { trackedOrigins: new Set([LOCAL_ORIGIN]), captureTimeout: 600 });
+    // Observers run after the edit. Join their marks and review data to its Undo step even if a slow
+    // listener took longer than the capture timeout. The two updates must travel together through Undo.
+    this.undo.captureTransaction = transaction => {
+      if (this.isFollowUp(transaction) && this.undo.undoStack.length) this.undo.lastChange = Date.now();
+      return true;
+    };
     doc.body.observe(this.observeMoves);
     doc.meta.observe(this.observeMoveKnowledge);
     doc.ydoc.on("update", (_update, origin) => {
@@ -141,6 +148,18 @@ export class DocumentSession {
       result = change();
     }, LOCAL_ORIGIN);
     return result;
+  }
+
+  /** A local observer's bookkeeping, never another edit by the writer. */
+  followEdit(change: () => void): void {
+    this.edit(() => {
+      this.doc.ydoc._transaction?.meta.set(FOLLOW_UP, true);
+      change();
+    });
+  }
+
+  isFollowUp(transaction: Y.Transaction): boolean {
+    return transaction.meta.has(FOLLOW_UP);
   }
 
   /** The plain script, rebuilt at most once per document change. */

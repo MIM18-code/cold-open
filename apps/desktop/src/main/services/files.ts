@@ -10,6 +10,7 @@ import type { ServiceContext } from "../context.ts";
 import { registerRecentFiles } from "../recent-files.ts";
 import { fileWriter } from "../file-writer.ts";
 import { readChosenFile } from "../safe-fs.ts";
+import { checkRewriteDestination } from "../scene-rewrite.ts";
 
 const digest = (data: Uint8Array | string): string => createHash("sha256").update(data).digest("hex");
 let offeredRecovery = false;
@@ -82,6 +83,20 @@ async function readLimited(path: string, maximum: number): Promise<Uint8Array> {
   });
 }
 
+function readDocument(path: string, readOnly = false): Promise<Uint8Array> {
+  return readOnly || /\.pdf$/i.test(path) ? readLimited(path, MAX_READ_ONLY_OPEN_BYTES) : readChosenFile(path);
+}
+
+/** A PDF can travel to a fresh tab, but only an explicit Save dialog makes it writable. */
+export function allowDocumentOpen(ctx: ServiceContext, path: string): void {
+  if (/\.pdf$/i.test(path)) ctx.allowReadPath(path);
+  else ctx.allowPath(path);
+}
+
+export function canOpenDocument(ctx: ServiceContext, path: string): boolean {
+  return /\.pdf$/i.test(path) ? ctx.isReadablePath(path) : ctx.isAllowedPath(path);
+}
+
 export function register(ctx: ServiceContext): void {
   ctx.handle("clipboard:read-text", async () => { const text = await clipboard.readText(); if (text.length > 500_000) throw new Error("Paste up to 500,000 characters at a time."); return text; });
   ctx.handle("clipboard:read-rich", () => readRichClipboard());
@@ -101,8 +116,8 @@ export function register(ctx: ServiceContext): void {
     if (result.canceled) return [];
     const files: OpenedFile[] = [];
     for (const path of result.filePaths) {
-      if (options.readOnly !== true) ctx.allowPath(path);
-      const data = options.readOnly === true ? await readLimited(path, MAX_READ_ONLY_OPEN_BYTES) : await readChosenFile(path);
+      if (options.readOnly !== true) allowDocumentOpen(ctx, path);
+      const data = await readDocument(path, options.readOnly === true);
       files.push({ path: options.readOnly === true ? "" : path, name: basename(path), data, fileHash: digest(data) });
     }
     return files;
@@ -125,12 +140,16 @@ export function register(ctx: ServiceContext): void {
   });
 
   ctx.handle(CHANNELS.readFile, async (_event, path: string): Promise<OpenedFile> => {
-    if (!ctx.isAllowedPath(path)) throw new Error("That file was not opened through the app, or it was replaced by a link since. Open it again with File > Open.");
-    const data = await readChosenFile(path);
+    if (!canOpenDocument(ctx, path)) throw new Error("That file was not opened through the app, or it was replaced by a link since. Open it again with File > Open.");
+    const data = await readDocument(path);
     return { path, name: basename(path), data, fileHash: digest(data) };
   });
 
-  ctx.handle(CHANNELS.writeFile, fileWriter((path) => ctx.isAllowedPath(path)));
+  const write = fileWriter((path) => ctx.isAllowedPath(path));
+  ctx.handle(CHANNELS.writeFile, (event, path: string, data: Uint8Array | string, hash?: string) => {
+    checkRewriteDestination(event.sender, path);
+    return write(event, path, data, hash);
+  });
 
   // Crash-recovery copies. Backups found at launch belong to a previous run, so only the first request sees them;
   // File > Recover Unsaved Scripts… uses files:list-all-autosaves so "Keep for later" can be reopened any time.

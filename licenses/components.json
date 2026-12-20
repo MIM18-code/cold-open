@@ -232,6 +232,19 @@
     },
     {
       "kind": "npm",
+      "name": "pdfjs-dist",
+      "version": "6.5.438",
+      "license": "Apache-2.0",
+      "repository": {
+        "type": "git",
+        "url": "git+https://github.com/mozilla/pdf.js.git"
+      },
+      "files": [
+        "pdfjs-dist@6.5.438/LICENSE"
+      ]
+    },
+    {
+      "kind": "npm",
       "name": "prosemirror-model",
       "version": "1.25.12",
       "license": "MIT",

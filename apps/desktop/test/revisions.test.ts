@@ -78,7 +78,7 @@ test("with nothing to track, typing never makes Yjs work out the change's delta"
   const stop = trackSession(s);
   const computed: boolean[] = [];
   // Observers share the event; one registered after the tracker sees whether it read the delta.
-  s.doc.body.observe((event) => computed.push((event as unknown as { _delta: unknown })._delta != null));
+  s.doc.body.observeDeep(([event]) => computed.push((event as unknown as { _delta: unknown })._delta != null));
   s.edit(() => s.doc.insertText("a1", 0, "Then "));
   startTracking(s);
   s.edit(() => s.doc.insertText("a2", 0, "Far off, "));

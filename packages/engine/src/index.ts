@@ -5,9 +5,10 @@ export * from "./doc.ts";
 export * from "./fdx.ts";
 export * from "./fountain.ts";
 export * from "./paste.ts";
+export * from "./pdf-import.ts";
 export * from "./sex.ts";
 export { fountainRuns, readInline, writeInline } from "./inline.ts";
-export { XmlError, parseXml, serializeXml } from "./xml.ts";
+export { XmlError, parseXml, serializeXml, attr as xmlAttr, textOf as xmlText } from "./xml.ts";
 export * from "./layout.ts";
 export * from "./pagination.ts";
 export * from "./structure.ts";
@@ -17,7 +18,7 @@ export * from "./compare.ts";
 export * from "./proofread.ts";
 export * from "./revisions.ts";
 // For readers outside the engine that need the document's raw FDX data: the guarded read, never meta.get("fdx").
-export { storedFdx } from "./shapes.ts";
+export { storedFdx, asParagraph, asRun } from "./shapes.ts";
 
 export * from "./read-plan.ts";
 export * from "./characters.ts";

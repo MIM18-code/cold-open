@@ -7,6 +7,7 @@ import { NATIVE_EXTENSION } from "../../../shared/api.ts";
 import { decodeNative, isNative } from "../../core/fileformat.ts";
 import { DocumentSession, type SourceFormat } from "../../core/session.ts";
 import { titleFields } from "../title-page/titlepage.ts";
+import { openDialogueAlts, withDialogueAlts } from "./alternate-dialogue.ts";
 
 export function baseName(name: string): string {
   return name.replace(/\.[^.]+$/, "");
@@ -20,7 +21,12 @@ export function windowTitle(name: string, path: string | null): string {
   return file;
 }
 
+export function isPdf(name: string, data: Uint8Array): boolean {
+  return /\.pdf$/i.test(name) || new TextDecoder().decode(data.subarray(0, 5)) === "%PDF-";
+}
+
 export function formatOf(name: string, data: Uint8Array): SourceFormat {
+  if (isPdf(name, data)) throw new Error("Use File > Import PDF to open an editable copy of a PDF.");
   // A .screenplay file must decode as one; a damaged one is an error, never re-read as Fountain.
   if (isNative(data) || name.toLowerCase().endsWith(`.${NATIVE_EXTENSION}`)) return "screenplay";
   if (/\.fdx$/i.test(name)) return "fdx";
@@ -40,8 +46,8 @@ export function readSession(file: OpenedFile): { session: DocumentSession; warni
     session = new DocumentSession(doc, { path: file.path, format, name, historyId });
   } else {
     const text = new TextDecoder().decode(file.data);
-    const script: Script = format === "fdx" ? readFdx(text, warnings) : parseFountain(text);
-    session = new DocumentSession(ScreenplayDoc.fromScript(script), { path: file.path, format, name });
+    const doc = format === "fdx" ? openDialogueAlts(readFdx(text, warnings), warnings) : ScreenplayDoc.fromScript(parseFountain(text));
+    session = new DocumentSession(doc, { path: file.path, format, name });
   }
   session.undo.clear();
   session.dirty = false;
@@ -59,9 +65,9 @@ function readFdx(text: string, warnings: string[]): Script {
 }
 
 /** The script as Final Draft XML, with what Final Draft can't hold (notes, sections, synopses) listed in `warnings`. */
-export function fdxText(script: Script): { xml: string; warnings: string[] } {
+export function fdxText(session: DocumentSession): { xml: string; warnings: string[] } {
   const warnings: string[] = [];
-  return { xml: writeFdx(script, { warnings }), warnings };
+  return { xml: writeFdx(withDialogueAlts(session.script(), session.doc), { warnings }), warnings };
 }
 
 /** The script as Fountain. A script opened from Final Draft keeps its title page as Final Draft's XML; Fountain needs fields. */

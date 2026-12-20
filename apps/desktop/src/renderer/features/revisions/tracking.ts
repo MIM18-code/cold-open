@@ -1,6 +1,6 @@
 // Revision Mode and locked scene numbers, without touching the editor: the document's body is observed, and
 // after every local edit (origin LOCAL_ORIGIN, the only undoable kind) the follow-up changes run in their own
-// local transaction. That transaction always joins the edit's undo step (see joinEdit below; the capture timeout
+// local transaction. That transaction always joins the edit's undo step (see DocumentSession.followEdit; the capture timeout
 // alone would split them when a slow listener runs in between), so one Undo takes back the typing and its
 // revision marks together.
 //
@@ -220,8 +220,6 @@ export function trackSession(session: DocumentSession): () => void {
   // The paragraphs as they were before the edit being observed, to find scenes it removed.
   let snapshot: readonly Paragraph[] = [];
   let active = false;
-  // This tracker's own follow-up transactions: only the text they insert is marked.
-  const own = new WeakSet<Y.Transaction>();
   // A-numbers given out while this document was open. A scene numbered and removed in the same sitting was never
   // on a printed page, so it leaves no OMITTED placeholder.
   const assigned = new Set<string>();
@@ -257,7 +255,7 @@ export function trackSession(session: DocumentSession): () => void {
     const set = state.tracking ? currentRevisionSet(state) : undefined;
     const locked = sceneNumbersLocked(doc);
     // Pages an FDX file locked inside a paragraph get anchored to their text on the first edit.
-    const anchorLocks = !own.has(transaction) && fdxLocksNeedAnchors(doc);
+    const anchorLocks = !session.isFollowUp(transaction) && fdxLocksNeedAnchors(doc);
     const sleepIfIdle = (paragraphs: readonly Paragraph[]): void => {
       if (!set && !locked && !anchorLocks && !doc.meta.get("pageLocks") && !hasDeletionMarks(paragraphs)) {
         active = false;
@@ -271,8 +269,8 @@ export function trackSession(session: DocumentSession): () => void {
     }
     const edits = editsOf(event.delta);
     const inserted = set ? edits.filter((edit) => edit.insert !== undefined && edit.revision !== set.id) : [];
-    if (own.has(transaction)) {
-      if (inserted.length) follow(() => markAll(inserted));
+    if (session.isFollowUp(transaction)) {
+      if (inserted.length) session.followEdit(() => markAll(inserted));
       return;
     }
     // Deletion marks already in the script keep to their text.
@@ -289,7 +287,7 @@ export function trackSession(session: DocumentSession): () => void {
       sleepIfIdle(snapshot);
       return;
     }
-    follow(() => {
+    session.followEdit(() => {
       // First, while the body is as the edit left it.
       if (anchorLocks) anchorFdxLocks(doc, before, (index) => mapIndex(event.delta, index), (index) => deletedAt(event.delta, index));
       for (const [paragraphId, list] of marks) if (doc.has(paragraphId)) setMarks(doc, paragraphId, list);
@@ -316,31 +314,19 @@ export function trackSession(session: DocumentSession): () => void {
       for (const { index, insert } of list) markInserted(doc, index, insert!, set!.id);
     }
   };
-  function follow(change: () => void): void {
-    session.edit(() => {
-      if (doc.ydoc._transaction) own.add(doc.ydoc._transaction);
-      change();
-    });
-  }
-  // A follow-up belongs to the edit that caused it, however long other listeners took in between: the undo
-  // manager asks captureTransaction first when it records a transaction, and for a follow-up the answer comes
-  // with "the last change was just now", so it joins the edit's undo step instead of starting one.
-  const undo = session.undo;
-  const capture = undo.captureTransaction;
-  const joinEdit = (transaction: Y.Transaction) => {
-    if (own.has(transaction) && undo.undoStack.length) undo.lastChange = Date.now();
-    return capture(transaction);
-  };
-  undo.captureTransaction = joinEdit;
   const onMeta = (event: Y.YMapEvent<unknown>): void => {
     if (TRACKING_META_KEYS.some((key) => event.keysChanged.has(key))) sync();
   };
+  // Deep observers run after direct text observers. Let Track Changes anchor every splice before
+  // inserting OMITTED headings, which shift the positions of later edits in the same transaction.
+  const afterText = (events: Y.YEvent<Y.AbstractType<unknown>>[], transaction: Y.Transaction) => {
+    for (const event of events) if (event instanceof Y.YTextEvent && event.target === doc.body) observer(event, transaction);
+  };
   sync();
-  doc.body.observe(observer);
+  doc.body.observeDeep(afterText);
   doc.meta.observe(onMeta);
   return () => {
-    doc.body.unobserve(observer);
+    doc.body.unobserveDeep(afterText);
     doc.meta.unobserve(onMeta);
-    if (undo.captureTransaction === joinEdit) undo.captureTransaction = capture;
   };
 }

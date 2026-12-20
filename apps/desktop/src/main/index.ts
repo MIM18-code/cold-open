@@ -21,12 +21,13 @@ import { isScreenplayFile, reopenable, SCREENPLAY_EXTENSIONS } from "./recent-fi
 import { attachDocumentTab, loadNativeTabState, performTabAction, TabGroups } from "./native-tabs.ts";
 import { registerSystemAccent } from "./system-accent.ts";
 import { registerServices } from "./services/index.ts";
-import { resetRecoveryOffer } from "./services/files.ts";
+import { allowDocumentOpen, canOpenDocument, resetRecoveryOffer } from "./services/files.ts";
 import { openTakesFile } from "./services/phone.ts";
 import { isTakesFileName } from "./phone/takes.ts";
 import { isWebUrl, menuCommands, openFailedMessage, orderMenuSections, pickErrorRecipient } from "./page-input.ts";
 import { APP_PAGE, isAppPage } from "./renderer-url.ts";
 import { realLocation } from "./safe-fs.ts";
+import { registerSceneRewrites } from "./scene-rewrite.ts";
 import { legacyUserDataPath } from "./user-data.ts";
 import { windowBackground } from "./window-theme.ts";
 import { WINDOW_MEMORY_KEY, WorkspaceMemory, windowMemories, visibleBounds, type WindowMemory } from "./workspace/memory.ts";
@@ -63,7 +64,7 @@ let pendingOpen: string[] = process.argv.slice(app.isPackaged ? 1 : 2).filter(is
 let pendingTakes: string[] = process.argv.slice(app.isPackaged ? 1 : 2).filter(isTakesPath).map((path) => resolve(path));
 
 function isDocumentPath(path: string): boolean {
-  return /\.(screenplay|fdx|fountain|spmd|txt)$/i.test(path) && !path.startsWith("-");
+  return /\.(screenplay|fdx|fountain|spmd|txt|pdf)$/i.test(path) && !path.startsWith("-");
 }
 
 /** A batch of takes shared by AirDrop, not a screenplay to open in a window. */
@@ -144,18 +145,18 @@ function tabAction(window: BrowserWindow | null | undefined, action: unknown): v
   else if (action === "merge") tabGroups.merge(BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && w.tabbingIdentifier).map((w) => w.id));
 }
 
-type WindowMode = "open" | "recover";
+type WindowMode = "open" | "recover" | "rewrite";
 
 function createWindow(path?: string, mode: WindowMode = "open", tabParent?: BrowserWindow, restoredBounds?: WindowMemory["bounds"], template?: string, openerId?: number): BrowserWindow {
   const focused = BrowserWindow.getFocusedWindow();
   const window = new BrowserWindow({
-    width: 1280,
+    width: mode === "rewrite" ? 924 : 1280,
     height: 860,
     minWidth: 760,
     minHeight: 480,
     show: false,
     titleBarStyle: "hiddenInset",
-    ...(process.platform === "darwin" ? { tabbingIdentifier: "screenplay-documents" } : {}),
+    ...(process.platform === "darwin" && mode !== "rewrite" ? { tabbingIdentifier: "screenplay-documents" } : {}),
     trafficLightPosition: TRAFFIC_LIGHTS,
     backgroundColor: windowBackground(ctx.settings.get("appearance.theme"), nativeTheme.shouldUseDarkColors),
     ...(focused ? { x: focused.getBounds().x + 28, y: focused.getBounds().y + 28 } : {}),
@@ -184,6 +185,7 @@ function createWindow(path?: string, mode: WindowMode = "open", tabParent?: Brow
   // A tab attached before its window was shown, or a tab bar AppKit restored, gets its layout when the window appears.
   window.on("show", () => { if (nativeTabState || tabGroups.visible(windowId)) updateTabBar(windowId); });
   const query: Record<string, string> = {
+    ...(mode === "rewrite" ? { rewrite: "1" } : {}),
     ...(path ? { [mode]: path } : {}),
     ...(template ? { template } : {}),
   };
@@ -280,10 +282,10 @@ async function openWithoutWindow(): Promise<void> {
   const result = await dialog.showOpenDialog({
     title: "Open",
     properties: ["openFile"],
-    filters: [{ name: "Screenplays", extensions: [...SCREENPLAY_EXTENSIONS] }],
+    filters: [{ name: "Screenplays", extensions: [...SCREENPLAY_EXTENSIONS, "pdf"] }],
   });
   for (const path of result.filePaths) {
-    ctx.allowPath(path);
+    allowDocumentOpen(ctx, path);
     createWindow(path);
   }
 }
@@ -438,7 +440,7 @@ ctx.handle(CHANNELS.newWindow, async (event, path?: string, mode: WindowMode = "
     throw new Error("That file was not opened through the app.");
   }
   if (template !== undefined && !isTemplateId(template)) throw new Error("Unknown document template.");
-  if (path !== undefined && !ctx.isAllowedPath(path)) {
+  if (path !== undefined && !canOpenDocument(ctx, path)) {
     if (!(await confirmOpenForEditing(ctx.windowOf(event.sender), path))) return;
     // The file may have been swapped for a link while the dialog was open; the read grant is pinned to where the
     // path led when it was chosen, so recheck it before upgrading.
@@ -460,7 +462,7 @@ async function confirmOpenForEditing(window: BrowserWindow | null, path: string)
   return result.response === 0;
 }
 ctx.handle(CHANNELS.newTab, (event, path?: string) => {
-  if (path !== undefined && (typeof path !== "string" || !ctx.isAllowedPath(path))) throw new Error("That file was not opened through the app.");
+  if (path !== undefined && (typeof path !== "string" || !canOpenDocument(ctx, path))) throw new Error("That file was not opened through the app.");
   createWindow(path, "open", ctx.windowOf(event.sender) ?? undefined, undefined, undefined, event.sender.id);
 });
 ctx.handle(CHANNELS.openFailed, (event) => {
@@ -540,6 +542,7 @@ ctx.handle("shell:message-box", async (event, options: Electron.MessageBoxOption
 });
 
 registerServices(ctx);
+registerSceneRewrites(ctx, () => createWindow(undefined, "rewrite"), windowPaths);
 
 function openJoinWindow(join: JoinHandoff): void {
   const window = createWindow();
@@ -571,7 +574,7 @@ app.on("open-file", (event, path) => {
     else pendingTakes.push(path);
     return;
   }
-  ctx.allowPath(path);
+  allowDocumentOpen(ctx, path);
   if (app.isReady()) openInBestWindow(path);
   else pendingOpen.push(path);
 });
@@ -579,7 +582,7 @@ app.on("open-file", (event, path) => {
 app.on("second-instance", (_event, argv, workingDirectory) => {
   const args = argv.slice(1).filter((arg) => !arg.startsWith("-")).map((arg) => resolve(workingDirectory, arg));
   const documents = args.filter(isDocumentPath), takes = args.filter(isTakesPath);
-  for (const path of documents) { ctx.allowPath(path); openInBestWindow(path); }
+  for (const path of documents) { allowDocumentOpen(ctx, path); openInBestWindow(path); }
   for (const path of takes) openTakes(path);
   // Bring the app forward either way: the window that took the file, or the one the writer was last in.
   const window = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
@@ -602,7 +605,7 @@ app.whenReady().then(() => {
     copyright: "Free and open source.",
   });
   rebuildMenu();
-  if (pendingOpen.length) for (const path of pendingOpen) (ctx.allowPath(path), createWindow(path));
+  if (pendingOpen.length) for (const path of pendingOpen) (allowDocumentOpen(ctx, path), createWindow(path));
   else {
     const restore = ctx.settings.get("workspace.restoreWindows") === true ? previousWindows.filter((row) => reopenable(row.path, row.location)) : [];
     // Grant only the main-owned, validated saved-file list. Recovery remains a separate explicit prompt.

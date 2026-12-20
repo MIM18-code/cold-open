@@ -75,7 +75,6 @@ export async function runExport(options: ExportOptions, deps: ExportDeps): Promi
   }
 
   const files: { output: OutputResult; data: Uint8Array | string }[] = [];
-  const lost = nativeOnlyFeatures(session.doc);
   for (const { format, path } of outputs) {
     if (format === "pdf") {
       const settings = readPrintSettings(printSettings(options));
@@ -104,9 +103,10 @@ export async function runExport(options: ExportOptions, deps: ExportDeps): Promi
       files.push({ output: { format, path, pages, titlePage: drawings[0]?.key === "title", fonts: system ? "system" : "courier",
         ...(unprintable.length ? { unprintable } : {}) }, data });
     } else {
-      if (lost.length) warnings.push(`Left out of ${basename(path)} (only a .screenplay file keeps them): ${lost.join(", ")}.`);
+      const lost = nativeOnlyFeatures(session.doc, format);
+      if (lost.length) warnings.push(`Left out of ${basename(path)}: ${lost.join(", ")}. Save a .screenplay master to keep these items.`);
       if (format === "fdx") {
-        const { xml, warnings: skipped } = fdxText(script);
+        const { xml, warnings: skipped } = fdxText(session);
         if (skipped.length) warnings.push(`Final Draft can't hold ${plural(skipped.length, "item")}, left out of ${basename(path)}: ${skipped.join("; ")}`);
         files.push({ output: { format, path }, data: xml });
       } else files.push({ output: { format, path }, data: fountainText(script) });

@@ -1,8 +1,9 @@
-import { plainText, resolveTextAnchor, type Paragraph, type ScreenplayDoc, type TextPosition } from "@screenplay/engine";
+import { asParagraph, plainText, resolveTextAnchor, type Paragraph, type ScreenplayDoc, type TextPosition } from "@screenplay/engine";
 import * as Y from "yjs";
 import { simpleDiffString } from "lib0/diff";
 
 export const RECORD_PREFIX = "workbench.record.";
+export const SWAPPED_ALTERNATIVE = Symbol("swapped-alternative");
 export const DRAFT_TEXT_PREFIX = "workbench.dialogueText.";
 /**
  * Where a split puts a record's moved anchor: its own entry, `{ anchor, base }`, so moving the anchor never rewrites
@@ -17,6 +18,8 @@ export interface ProjectRecord {
   id: string; revision: string; kind: RecordKind; title: string; text: string; created: string; updated: string;
   phoneReceipt?: string;
   dialogueDraft?: { paragraphId: string; base: string; textKey?: string };
+  /** Position among the speech's takes, and the formatted wording from its last swap or FDX import. */
+  take?: { slot: number; fdxId?: string; paragraph: Paragraph };
   anchor?: Anchor; author?: string; resolved?: boolean; parentId?: string; paragraphs?: Paragraph[];
 }
 const kinds = new Set<RecordKind>(["note", "bookmark", "cut", "alternative", "beat"]);
@@ -69,11 +72,14 @@ export function records(doc: ScreenplayDoc, kind?: RecordKind, includeUnchangedD
       && (includeUnchangedDrafts || !r.dialogueDraft || r.text !== r.dialogueDraft.base))
     .sort((a, b) => b.updated.localeCompare(a.updated));
 }
-export function putRecord(doc: ScreenplayDoc, record: ProjectRecord, expectedRevision?: string): void {
+function checkRecord(record: ProjectRecord): void {
   if (!record || !/^[a-zA-Z0-9_-]{12,80}$/.test(record.id) || !kinds.has(record.kind)
     || record.title.length > 160 || record.text.length > 20000 || JSON.stringify(record).length > 500_000) {
     throw new Error("This project item is too large or invalid.");
   }
+}
+export function putRecord(doc: ScreenplayDoc, record: ProjectRecord, expectedRevision?: string): void {
+  checkRecord(record);
   const current = doc.meta.get(RECORD_PREFIX + record.id) as ProjectRecord | undefined;
   if (expectedRevision !== undefined && (current && recordText(doc, current))?.revision !== expectedRevision) {
     throw new Error("This item changed in another window. Reopen it before applying your edits.");
@@ -140,13 +146,44 @@ export function swapSource(doc: ScreenplayDoc, record: ProjectRecord): Paragraph
   if (!["action", "dialogue", "parenthetical", "lyrics"].includes(p.type)) throw new Error("The source is no longer a compatible writing element.");
   return p;
 }
+/** Final Draft numbers the takes from zero. Only the inactive ones are stored separately. */
+export function activeSlot(items: ProjectRecord[]): number {
+  const used = new Set(items.map(item => item.take?.slot));
+  let index = 0;
+  while (used.has(index)) index++;
+  return index;
+}
+
+export function takeParagraph(record: ProjectRecord): Paragraph | undefined {
+  const p = asParagraph(record.take?.paragraph);
+  return p && plainText(p.runs) === record.text ? p : undefined;
+}
+
 /** Swap an alternative into its paragraph; the paragraph's wording becomes the stored alternative. Call in session.edit. */
 export function swapAlternative(doc: ScreenplayDoc, record: ProjectRecord): void {
   const p = swapSource(doc, record), before = plainText(p.runs);
   const latest = doc.meta.get(RECORD_PREFIX + record.id) as ProjectRecord | undefined;
-  if (latest?.revision !== record.revision) throw new Error("The alternative changed. Reopen it first.");
-  doc.replaceText(p.id, 0, before.length, record.text);
-  putRecord(doc, { ...record, text: before, anchor: anchorAt(doc, { paragraphId: p.id, offset: 0 }, { paragraphId: p.id, offset: record.text.length }) }, record.revision);
+  if (!latest || recordText(doc, latest).revision !== record.revision) throw new Error("The alternative changed. Reopen it first.");
+  const takes = records(doc, "alternative").filter(item => !item.dialogueDraft && resolveAnchor(doc, item.anchor)?.paragraphId === p.id);
+  const next = { ...record, text: before };
+  if (p.type === "dialogue" && !record.dialogueDraft) {
+    next.take = { slot: activeSlot(takes), fdxId: record.take?.fdxId, paragraph: { id: record.id, type: "general", fdx: { type: null }, runs: p.runs } };
+  } else delete next.take;
+  checkRecord(next);
+  const formatted = takeParagraph(record);
+  if (formatted) {
+    const start = doc.bodyIndex({ paragraphId: p.id, offset: 0 });
+    doc.replaceFragment(start, start + before.length, { runs: formatted.runs, paragraphs: [] });
+  } else doc.replaceText(p.id, 0, before.length, record.text);
+  const anchor = anchorAt(doc, { paragraphId: p.id, offset: 0 }, { paragraphId: p.id, offset: p.type === "dialogue" ? 0 : record.text.length });
+  putRecord(doc, { ...next, anchor }, record.revision);
+  doc.ydoc._transaction?.meta.set(SWAPPED_ALTERNATIVE, record.id);
+  // Replacing every character removes the other takes' anchor text. Keep them on this same speech.
+  for (const item of takes) {
+    if (item.id === record.id) continue;
+    const stored = doc.meta.get(RECORD_PREFIX + item.id) as ProjectRecord;
+    doc.meta.set(RECORD_ANCHOR_PREFIX + item.id, { anchor, base: anchorDigest(stored.anchor) });
+  }
 }
 /**
  * Before splitParagraph(paragraphId, offset): find the notes on the text that will move into the new paragraph,

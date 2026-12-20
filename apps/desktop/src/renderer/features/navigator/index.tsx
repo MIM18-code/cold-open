@@ -5,6 +5,8 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 
 import { app, type Feature, type ModalProps } from "../../core/app.ts";
 import { useSessionState } from "../../core/hooks.ts";
+import { isDesktop } from "../../core/platform.ts";
+import { rewriteHeading } from "../scene-rewrite/model.ts";
 import { reorderClass, useReorderItem, useReorderListEnd, useReorderMonitor } from "./reorder.ts";
 import {
   flattenOutline, moveByDrop, moveSceneBy, revealScene, useCaretScene, useStructure, type FlatItem, type Structure,
@@ -52,6 +54,7 @@ function Navigator() {
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const caret = useCaretScene(structure);
   const { readOnly } = useSessionState();
+  const canRewrite = isDesktop && !readOnly && caret && rewriteHeading(app.session.doc, app.editor?.currentParagraphId() ?? null);
   const filtering = query.trim() !== "";
   const listEnd = useReorderListEnd<HTMLDivElement>("navigator", !filtering && !readOnly);
   useReorderMonitor("navigator", moveByDrop);
@@ -121,6 +124,9 @@ function Navigator() {
       <div className="navigator-foot navigator-foot-actions">
         <span>{summary(structure)}</span>
         <span className="navigator-move-actions">
+          {isDesktop && <button type="button" className="navigator-rewrite" disabled={!canRewrite}
+            title="Rewrite the current scene on a blank page in a new window"
+            onClick={() => void app.runCommand("scenes.rewrite")}>Rewrite scene…</button>}
           <button type="button" title="Move focused scene earlier (Option+↑)" aria-label="Move focused scene earlier" disabled={filtering || readOnly || focusedIndex <= 0}
             onClick={() => move(tabStop, -1)}>↑</button>
           <button type="button" title="Move focused scene later (Option+↓)" aria-label="Move focused scene later" disabled={filtering || readOnly || focusedIndex < 0 || focusedIndex >= structure.summaries.length - 1}

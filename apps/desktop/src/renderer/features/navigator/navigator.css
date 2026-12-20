@@ -37,6 +37,10 @@
 .navigator-section::after { content: ""; flex: 1; height: 1px; background: var(--line); min-width: 12px; }
 .navigator-list > .navigator-section:first-child { padding-top: 6px; }
 .navigator-foot { padding: 7px 14px; border-top: 1px solid var(--line); color: var(--ink-3); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.navigator .navigator-foot-actions { flex-wrap: wrap; }
+.navigator .navigator-move-actions { flex-grow: 1; justify-content: flex-end; }
+.navigator .navigator-rewrite { padding: 0 6px; margin-right: auto; }
+.navigator .navigator-rewrite:enabled:hover { background: var(--bg-hover); }
 
 .navigator-goto { display: grid; gap: 8px; margin: calc(-1 * var(--modal-pad-y)) calc(-1 * var(--modal-pad-x)) -20px; }
 .navigator-goto input { border: 0; border-bottom: 1px solid var(--line); background: transparent; padding: 12px 14px; font-size: 15px; outline: none; }

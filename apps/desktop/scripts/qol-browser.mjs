@@ -65,6 +65,7 @@ try {
         if (channel === "files:autosave-dir") return "/tmp/screenplay-fixture";
         if (channel === "ai:status") return { providers: [], active: { provider: "ollama", model: "fixture", contextChars: 36000 }, chatgpt: {}, encryption: true };
         if (channel === "dictation:formatter") return { where: "local", model: "fixture" };
+        if (channel === "dictation:readiness") return { state: "ready" };
         if (channel === "dictation:check") return { server: { ok: true, models: ["fixture"] } };
         if (channel === "dictation:format") {
           window.__requests.push(args[0]);

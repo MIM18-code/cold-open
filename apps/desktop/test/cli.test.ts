@@ -208,6 +208,6 @@ test("a .screenplay file exports, and what FDX and Fountain can't keep is named"
   const { dir, options, deps } = setup({ fountain: "out.fountain", pdf: "out.pdf" }, encodeNative(doc, "Native"), "Native.screenplay");
   const result = await runExport({ ...options, input: "Native.screenplay" }, deps);
   assert.ok(result.outputs[0]!.pages! >= 2);
-  assert.deepEqual(result.warnings, ["Left out of out.fountain (only a .screenplay file keeps them): Anchored notes and replies."]);
+  assert.deepEqual(result.warnings, ["Left out of out.fountain: Anchored notes and replies. Save a .screenplay master to keep these items."]);
   assert.match(readFileSync(join(dir, "out.fountain"), "utf8"), /INT\. ROOM 2 - DAY/);
 });

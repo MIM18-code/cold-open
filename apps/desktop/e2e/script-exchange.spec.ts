@@ -1,0 +1,132 @@
+import { expect, test, type ElectronApplication } from "@playwright/test";
+import { PDFDocument, StandardFonts } from "pdf-lib";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { close, launch, runCommand } from "./helpers.ts";
+import type { App } from "../src/renderer/core/app.ts";
+
+declare global {
+  interface Window { __app: App }
+}
+
+async function openNext(app: ElectronApplication, file: string) {
+  await app.evaluate(({ dialog }, path) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+  }, file);
+}
+
+async function makePdf(blank = false) {
+  const pdf = await PDFDocument.create();
+  const font = await pdf.embedFont(StandardFonts.Courier);
+  const title = pdf.addPage([612, 792]);
+  if (!blank) {
+    title.drawText("LAST BOAT", { font, size: 12, x: 274, y: 540 });
+    title.drawText("Written by Ana Bell", { font, size: 12, x: 240, y: 500 });
+    const page = pdf.addPage([612, 792]);
+    page.drawText("1.", { font, size: 12, x: 510, y: 750 });
+    page.drawText("EXT. HARBOR - NIGHT", { font, size: 12, x: 108, y: 712 });
+    page.drawText("A horn sounds.", { font, size: 12, x: 108, y: 688 });
+    page.drawText("RUTH", { font, size: 12, x: 252, y: 664 });
+    page.drawText("Wait for me.", { font, size: 12, x: 180, y: 652 });
+  }
+  return Buffer.from(await pdf.save());
+}
+
+test("Import PDF previews the title and layout, then saves and reopens a new editable copy", async () => {
+  const { electronApp, page, userData } = await launch();
+  const pdf = join(userData, "Last boat.pdf"), native = join(userData, "Harbor.screenplay");
+  const original = await makePdf();
+  writeFileSync(pdf, original);
+  try {
+    await openNext(electronApp, pdf);
+    await runCommand(page, "file.importPdf");
+    const preview = page.getByRole("region", { name: "Screenplay preview" });
+    await expect(preview).toContainText("Ana Bell");
+    await expect(preview).not.toContainText("1.");
+    await page.getByLabel(/Remove page numbers/).uncheck();
+    await expect(preview).toContainText("1.");
+    await page.getByLabel(/Remove page numbers/).check();
+    await page.getByRole("button", { name: "Open editable copy" }).click();
+    await expect(page.locator(".editor-pm")).toContainText("Wait for me.");
+    expect(await page.evaluate(() => {
+      const s = window.__app.session;
+      const result = { path: s.path, dirty: s.dirty, types: s.script().paragraphs.map(p => p.type) };
+      s.edit(() => s.doc.insertText(s.script().paragraphs[1]!.id, 0, "Outside. "));
+      return result;
+    })).toEqual({ path: null, dirty: true, types: ["sceneHeading", "action", "character", "dialogue"] });
+    await electronApp.evaluate(({ dialog }, path) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath: path });
+    }, native);
+    await runCommand(page, "file.save");
+    await expect(page.evaluate(path => window.desktop!.invoke("files:write", path, "copy"), pdf)).rejects.toThrow(/Save dialog/);
+    expect(readFileSync(pdf).equals(original)).toBe(true);
+    expect(await page.evaluate(() => window.__app.session.path)).toBe(native);
+  } finally { await close(electronApp, page); }
+  const again = await launch([native]);
+  try {
+    await expect(again.page.locator(".editor-pm")).toContainText("Outside. A horn sounds.");
+    expect(await again.page.evaluate(() => window.__app.session.script().titlePage)).toContainEqual({ key: "Author", values: ["Ana Bell"] });
+  } finally { await close(again.electronApp, again.page); }
+});
+
+test("File > Open explains scanned and damaged PDFs and Cancel leaves the draft untouched", async () => {
+  const { electronApp, page, userData } = await launch();
+  const path = join(userData, "Scan.pdf");
+  const draft = await page.evaluate(() => window.__app.session.id);
+  try {
+    await openNext(electronApp, path);
+    for (const [bytes, expected] of [[await makePdf(true), /OCR/], [Buffer.from("%PDF-1.7\nbroken"), /damaged/], [await makePdf(), null]] as const) {
+      writeFileSync(path, bytes);
+      await runCommand(page, "file.open");
+      if (expected) {
+        await expect(page.locator(".pdf-import")).toContainText(expected);
+        await expect(page.getByRole("button", { name: "Open editable copy" })).toBeDisabled();
+      } else await expect(page.getByRole("button", { name: "Open editable copy" })).toBeEnabled();
+      await page.getByRole("button", { name: "Cancel", exact: true }).click();
+      expect(await page.evaluate(() => [window.__app.session.id, window.__app.session.pristine])).toEqual([draft, true]);
+    }
+  } finally { await close(electronApp, page); }
+});
+
+test("opening a PDF beside a dirty script leaves its unsaved text in the original window", async () => {
+  const { electronApp, page, userData } = await launch();
+  try {
+    const path = join(userData, "Harbor.pdf");
+    writeFileSync(path, await makePdf());
+    await page.locator(".editor-pm").focus();
+    await page.keyboard.type("INT. DEPOT - NIGHT");
+    await openNext(electronApp, path);
+    const next = electronApp.waitForEvent("window");
+    await runCommand(page, "file.open");
+    const copy = await next;
+    await copy.getByRole("button", { name: "Open editable copy" }).click();
+    await expect(copy.locator(".editor-pm")).toContainText("Wait for me.");
+    await expect(page.locator(".editor-pm")).toContainText("INT. DEPOT - NIGHT");
+    expect(await page.evaluate(() => window.__app.session.dirty)).toBe(true);
+    await copy.evaluate(() => { window.__app.session.dirty = false; });
+  } finally { await close(electronApp, page); }
+});
+
+test("an alternate imported from Final Draft swaps into the script and ordinary Save keeps both takes", async () => {
+  const path = join(mkdtempSync(join(tmpdir(), "cold-open-dialogue-")), "Gate.fdx");
+  writeFileSync(path, '<FinalDraft DocumentType="Script" Version="5"><Content>' +
+    '<Paragraph Type="Character"><Text>AVA</Text></Paragraph>' +
+    '<Paragraph Type="Dialogue"><Text>Save a seat.</Text><Alts Current="1"><AltId>1</AltId></Alts></Paragraph>' +
+    '</Content><AltCollection><Alt Id="1"><Paragraph><Text>Wait for me.</Text></Paragraph></Alt></AltCollection></FinalDraft>');
+  const { electronApp, page } = await launch([path]);
+  try {
+    await expect(page.locator(".editor-pm")).toContainText("Save a seat.");
+    await runCommand(page, "rewrite.alternatives");
+    await expect(page.getByLabel("Rewrite material type")).toHaveValue("alternative");
+    await expect(page.locator(".rewrite-item")).toContainText("AVA");
+    await expect(page.locator(".rewrite-item")).toContainText("Wait for me.");
+    await electronApp.evaluate(() => { (globalThis as { e2eMessageBox?: () => number }).e2eMessageBox = () => 0; });
+    await page.getByRole("button", { name: "Swap into draft…" }).click();
+    await expect(page.locator(".editor-pm")).toContainText("Wait for me.");
+    await runCommand(page, "file.save");
+    const xml = readFileSync(path, "utf8");
+    expect(xml).toMatch(/Wait for me\.[\s\S]+<Alts Current="0">[\s\S]+<AltCollection>[\s\S]+Save a seat\./);
+    expect(await page.evaluate(() => window.__app.session.dirty)).toBe(false);
+  } finally { await close(electronApp, page); }
+});

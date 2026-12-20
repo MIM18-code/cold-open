@@ -21,6 +21,7 @@ export const MENU_SECTIONS: Record<MenuName, readonly (readonly string[])[]> = {
     ["paste-modes"],
     ["selection"],
     ["find"],
+    ["review"],
     ["ai"],
   ],
   Format: [

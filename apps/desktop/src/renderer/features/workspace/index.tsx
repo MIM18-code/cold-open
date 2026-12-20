@@ -4,7 +4,7 @@ import { useState } from "react";
 import { app, type Command, type Feature, type ModalProps } from "../../core/app.ts";
 import { useApp, useSetting } from "../../core/hooks.ts";
 
-function applyTheme(theme: string) {
+export function applyTheme(theme: string) {
   if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
   else delete document.documentElement.dataset.theme;
 }

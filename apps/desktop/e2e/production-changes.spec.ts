@@ -42,20 +42,20 @@ test("production panel navigates scenes and advances only the successfully captu
     await panel.getByRole("button", { name: /EXT. ROAD/ }).click();
     await expect.poll(() => page.evaluate(() => (window as any).__app.editor.getSelection()?.head.paragraphId)).toBe("h2");
     await runCommand(page, "backlot.handoff");
-    await page.getByRole("button", { name: "Choose open Backlot project…" }).click();
-    await page.getByRole("button", { name: "Preview captured draft" }).click();
-    await page.getByRole("button", { name: "Apply reviewed import…" }).click();
+    await page.getByRole("button", { name: /^Choose (?:Backlot|another) folder…$/ }).click();
+    await page.getByRole("button", { name: "Preview changes" }).click();
+    await page.getByRole("button", { name: "Update Backlot…" }).click();
     expect(await page.evaluate(() => [...(window as any).__app.session.doc.meta.keys()].some(key => key.startsWith("backlot.handoffBaseline")))).toBe(false);
     await electronApp.evaluate(() => { (globalThis as any).handoffOutcome = "fail"; });
-    await page.getByRole("button", { name: "Apply reviewed import…" }).click();
+    await page.getByRole("button", { name: "Update Backlot…" }).click();
     await expect(page.getByRole("alert")).toContainText("Backlot changed since preview");
     expect(await page.evaluate(() => [...(window as any).__app.session.doc.meta.keys()].some(key => key.startsWith("backlot.handoffBaseline")))).toBe(false);
     // Continue writing after capture. Success must retain these later changes in the panel.
     await page.evaluate(() => { const s = (window as any).__app.session; s.edit(() => s.doc.replaceText("h1", 0, 15, "INT. KITCHEN - NIGHT")); });
     await electronApp.evaluate(() => { (globalThis as any).handoffOutcome = "success"; });
     // A refused apply used up its plan, so the writer previews the same captured draft again before applying.
-    await page.getByRole("button", { name: "Review revised choices" }).click();
-    await page.getByRole("button", { name: "Apply reviewed import…" }).click();
+    await page.getByRole("button", { name: "Update preview" }).click();
+    await page.getByRole("button", { name: "Update Backlot…" }).click();
     await expect(page.getByRole("status").filter({ hasText: "Applied to Film" })).toBeVisible();
     await page.locator(".modal-actions").getByRole("button", { name: "Close", exact: true }).click();
     await expect(panel.getByText("Heading: INT. ROOM - DAY → INT. KITCHEN - NIGHT")).toBeVisible();
@@ -91,9 +91,9 @@ test("a Finder-renamed FDX starts fresh in the production panel", async () => {
       } }));
     });
     await runCommand(instance.page, "backlot.handoff");
-    await instance.page.getByRole("button", { name: "Choose open Backlot project…" }).click();
-    await instance.page.getByRole("button", { name: "Preview captured draft" }).click();
-    await instance.page.getByRole("button", { name: "Apply reviewed import…" }).click();
+    await instance.page.getByRole("button", { name: /^Choose (?:Backlot|another) folder…$/ }).click();
+    await instance.page.getByRole("button", { name: "Preview changes" }).click();
+    await instance.page.getByRole("button", { name: "Update Backlot…" }).click();
     await expect(instance.page.getByRole("status").filter({ hasText: "Applied to Film" })).toBeVisible();
     await close(instance.electronApp, instance.page);
     await rename(original, renamed);
@@ -136,9 +136,9 @@ for (const format of ["fdx", "fountain"] as const) test(`${format} handoff basel
       } }));
     });
     await runCommand(instance.page, "backlot.handoff");
-    await instance.page.getByRole("button", { name: "Choose open Backlot project…" }).click();
-    await instance.page.getByRole("button", { name: "Preview captured draft" }).click();
-    await instance.page.getByRole("button", { name: "Apply reviewed import…" }).click();
+    await instance.page.getByRole("button", { name: /^Choose (?:Backlot|another) folder…$/ }).click();
+    await instance.page.getByRole("button", { name: "Preview changes" }).click();
+    await instance.page.getByRole("button", { name: "Update Backlot…" }).click();
     await expect(instance.page.getByRole("status").filter({ hasText: "Applied to Film" })).toBeVisible();
     await instance.page.locator(".modal-actions").getByRole("button", { name: "Close", exact: true }).click();
     await instance.page.evaluate(() => {

@@ -1,0 +1,14 @@
+.pdf-import { overflow-wrap: anywhere; }
+.pdf-import > p { color: var(--ink-2); line-height: 1.45; margin: 8px 0 12px; }
+.pdf-import > label { display: flex; align-items: center; gap: 6px; margin-block: 7px; }
+.pdf-import [role="alert"] { color: var(--error); }
+.pdf-import-preview {
+  margin-top: 14px; padding: 14px; background: var(--paper);
+  border: 1px solid var(--line-strong); border-radius: var(--radius-s);
+  overflow-y: auto; max-height: min(38vh, 350px);
+}
+.pdf-import-preview > div {
+  display: grid; grid-template-columns: 120px 1fr; gap: 12px; font: 13px/1.45 "Courier Prime", monospace; white-space: pre-wrap;
+}
+.pdf-import-preview > div + div { margin-top: 10px; }
+.pdf-import-preview > div > span { font: 500 var(--text-s)/1.55 system-ui; color: var(--ink-2); }

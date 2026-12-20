@@ -42,8 +42,8 @@ export function useCaretScene(structure: Structure): string | null {
  * mounted by the switch or may already exist from before it, so the reveal waits for the view change and then
  * runs twice: once straight away and once after the editor has had time to lay out.
  */
-export function revealScene(headingId: string): void {
-  const reveal = () => app.editor?.revealParagraph(headingId, { select: true });
+export function revealScene(paragraphId: string, offset?: number): void {
+  const reveal = () => app.editor?.revealParagraph(paragraphId, offset === undefined ? { select: true } : { select: true, offset });
   const hasScriptView = app.views.some((view) => view.id === "script");
   if (app.ui.view === "script" && app.editor) return reveal();
   if (app.ui.view === "script" || !hasScriptView) return;

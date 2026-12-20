@@ -1,5 +1,5 @@
 // The document chrome stays separate from the writing tools, so a visual redesign can reuse either.
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
 import { app, type Command } from "../core/app.ts";
 import { useApp, useSessionState, useSetting } from "../core/hooks.ts";
 import { desktop } from "../core/platform.ts";
@@ -14,7 +14,7 @@ import { PanelTabs } from "./PanelTabs.tsx";
 import { PageRoomContext } from "./PageRoomContext.ts";
 import { needsSceneCollapse } from "./page-room.ts";
 
-export function Shell() {
+export function Shell({ titleBar }: { titleBar?: ReactNode }) {
   const views = useApp((a) => a.views);
   const view = useApp((a) => a.ui.view);
   const focus = useApp((a) => !!a.ui.focusMode);
@@ -54,7 +54,7 @@ export function Shell() {
   return (
     <div className="shell" data-focus={focus}>
       <div className="shell-workspace" inert={blocked}>
-        <TitleBar leftVisible={!!left && !collapsed && !focus} toggleScenes={toggleScenes} />
+        {titleBar ?? <TitleBar leftVisible={!!left && !collapsed && !focus} toggleScenes={toggleScenes} />}
         <WritingBar />
         <div className="shell-body" ref={body}>
           <SidePanel side="left" collapsed={collapsed} onWidthChange={setLeftWidth} />
@@ -286,6 +286,7 @@ function unavailableReason(command: Command): string {
   if (app.session.readOnly) return "This script is read-only.";
   if (!app.editor || app.ui.view !== "script") return "Open the Write view first.";
   if (command.id === "draftFormat.run") return "Close any active text field or wait for formatting to finish.";
+  if (command.id === "scenes.rewrite") return "Place the cursor in a scene that hasn't been omitted.";
   return "Unavailable in the current context.";
 }
 // Menu names describe the result. These additional search terms describe the task that led the writer here.
@@ -301,6 +302,7 @@ const commandTerms: Record<string, string> = {
   "phone.open": "pair iphone connect phone",
   "reference.open": "side by side split compare read reference script",
   "rhymes.find": "rhyme rhyming dictionary lyrics song poem music",
+  "scenes.rewrite": "blank page pop out fresh start replace scene",
 };
 
 function CommandPalette() {

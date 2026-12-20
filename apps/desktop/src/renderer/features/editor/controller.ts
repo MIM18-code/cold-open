@@ -174,7 +174,7 @@ export class EditorController implements EditorBridge {
       decorations: (state) => this.withPlaceholder(state.doc),
       // A read-only session (a read-only co-writing invite) shows the script but takes no typing.
       editable: () => !this.session?.readOnly,
-      attributes: { class: "editor-pm", spellcheck: "true", autocorrect: "off", autocapitalize: "off", role: "textbox", "aria-multiline": "true", "aria-label": "Script" },
+      attributes: { class: "editor-pm", tabindex: "0", spellcheck: "true", autocorrect: "off", autocapitalize: "off", role: "textbox", "aria-multiline": "true", "aria-label": "Script" },
       handleDOMEvents: {
         beforeinput: (_view, event) => this.beforeInput(event as InputEvent),
         copy: (_view, event) => this.copy(event as ClipboardEvent, false),

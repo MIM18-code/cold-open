@@ -1,12 +1,24 @@
 import { type ScreenplayDoc, structurePoints } from "@screenplay/engine";
+import { dialogueAlts } from "./alternate-dialogue.ts";
+import { RECORD_PREFIX } from "../rewrite/records.ts";
+import { CHANGE, TRACKING } from "../track-changes/model.ts";
 /**
  * Native project records are intentionally not screenplay paragraphs. Name them before an exchange save. The local
  * history ID is not listed: every native save writes one, and an exchange copy has no use for it.
  */
-export function nativeOnlyFeatures(doc: ScreenplayDoc): string[] {
+export function nativeOnlyFeatures(doc: ScreenplayDoc, format: "fdx" | "fountain" = "fountain"): string[] {
   const out = new Set<string>();
+  const exchanged = new Set<string>();
+  if (format === "fdx") {
+    for (const group of dialogueAlts(doc).values()) for (const item of group) {
+      exchanged.add(RECORD_PREFIX + item.id);
+      if (item.author || item.title && item.title !== "Alternate dialogue") out.add("Names and authors of alternate dialogue");
+    }
+  }
   for (const [key, value] of doc.meta.entries()) {
-    if (key.startsWith("workbench.record.") && value) {
+    if (exchanged.has(key)) continue;
+    if (key.startsWith(CHANGE) || key === TRACKING && value === true) out.add("Track Changes and review history");
+    else if (key.startsWith(RECORD_PREFIX) && value) {
       const kind = (value as { kind?: string }).kind;
       out.add(kind === "note" ? "Anchored notes and replies" : kind === "alternative" ? "Alternate dialogue / action" : kind === "cut" ? "Saved Cuts" : kind === "beat" ? "Unassigned planning beats" : "Bookmarks");
     } else if (key.startsWith("workbench.canvas.")) out.add("Beat canvas positions and links");

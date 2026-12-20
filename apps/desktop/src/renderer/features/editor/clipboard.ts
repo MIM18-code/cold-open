@@ -73,6 +73,11 @@ function validParagraph(value: unknown, own: boolean, tags: ReturnType<typeof ta
   return [clean];
 }
 
+/** Text from a different window keeps screenplay formatting, never that window's raw FDX or tag data. */
+export function foreignParagraph(value: unknown): Paragraph | undefined {
+  return validParagraph(value, false, [])[0];
+}
+
 /** What a paste inserts: runs into the current paragraph, or whole paragraphs. */
 export type Pasted = { runs: Run[] } | { paragraphs: Paragraph[] };
 

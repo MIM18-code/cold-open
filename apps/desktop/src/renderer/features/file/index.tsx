@@ -7,7 +7,8 @@ import { CHANNELS, NATIVE_EXTENSION, type OpenedFile } from "../../../shared/api
 import { app, type App, type Feature, type ModalProps } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useSession, useSessionState } from "../../core/hooks.ts";
-import { baseName, fdxText, fountainText, readSession, windowTitle } from "./formats.ts";
+import { baseName, fdxText, fountainText, isPdf, readSession, windowTitle } from "./formats.ts";
+import { PdfImport } from "./pdf-import.tsx";
 import { nativeOnlyFeatures } from "./preflight.ts";
 import { decodeNative, encodeNative, mergeNativeFromDisk, sharesHistory } from "../../core/fileformat.ts";
 import { desktop, isDesktop, messageBox } from "../../core/platform.ts";
@@ -20,7 +21,7 @@ import { persistProductionBaseline, prepareProductionBaselineSave, productionHea
 import { DocumentSession, LOCAL_ORIGIN, type SourceFormat } from "../../core/session.ts";
 
 const OPEN_FILTERS = [
-  { name: "Screenplays", extensions: [NATIVE_EXTENSION, "fdx", "fountain", "spmd", "txt"] },
+  { name: "Screenplays", extensions: [NATIVE_EXTENSION, "fdx", "fountain", "spmd", "txt", "pdf"] },
   { name: "All files", extensions: ["*"] },
 ];
 const NATIVE_FILTER = [{ name: "Screenplay", extensions: [NATIVE_EXTENSION] }];
@@ -45,7 +46,7 @@ export function serialize(session: DocumentSession, format: SourceFormat): Uint8
   if (format === "screenplay") return encodeNative(session.doc, session.name, session.historyId);
   const script = session.script();
   if (format === "fdx") {
-    const { xml, warnings } = fdxText(script);
+    const { xml, warnings } = fdxText(session);
     if (warnings.length) {
       const items = `${warnings.length} item${warnings.length === 1 ? "" : "s"}`;
       // Skipped notes, sections and synopses are the usual reason; anything else (control characters, a locked
@@ -86,19 +87,23 @@ function checkReadable(file: OpenedFile): void {
   session.doc.ydoc.destroy();
 }
 
-async function openFile(file: OpenedFile): Promise<void> {
+async function openFile(file: OpenedFile, waitingIn = app.session): Promise<void> {
   app.flushPending();
-  if (!takesFile(app.session, file.path)) {
-    checkReadable(file);
+  const pdf = isPdf(file.name, file.data);
+  if (app.session !== waitingIn || !takesFile(waitingIn, file.path) || app.ui.modal?.id === "file.importPdf") {
+    if (!pdf) checkReadable(file);
     await desktop.invoke(nextDocumentChannel(), file.path);
     return;
   }
-  const waitingIn = app.session;
+  if (pdf) {
+    app.openModal("file.importPdf", { file, session: waitingIn });
+    return;
+  }
   const opened = await restoredSessionFromFile(file);
-  if (app.session !== waitingIn || !takesFile(app.session, file.path)) {
+  if (app.session !== waitingIn || !takesFile(app.session, file.path) || app.ui.modal?.id === "file.importPdf") {
     opened.destroy();
     opened.doc.ydoc.destroy();
-    await desktop.invoke(nextDocumentChannel(), file.path);
+    if (app.session.path !== file.path) await desktop.invoke(nextDocumentChannel(), file.path);
     return;
   }
   app.setSession(opened);
@@ -114,31 +119,15 @@ export function openFailed(path: string, error: unknown): string {
 export async function openPath(path: string): Promise<void> {
   if (app.session.path === path) return;
   app.flushPending();
-  if (!takesFile(app.session, path)) {
-    const file = await desktop.invoke<OpenedFile>(CHANNELS.readFile, path);
-    checkReadable(file);
-    await desktop.invoke(nextDocumentChannel(), path);
-    return;
-  }
   const waitingIn = app.session;
   const file = await desktop.invoke<OpenedFile>(CHANNELS.readFile, path);
-  const opened = await restoredSessionFromFile(file);
-  // The writer may have started typing, or another open may have landed, while the file was read.
-  if (app.session !== waitingIn || !takesFile(app.session, path)) {
-    opened.destroy();
-    opened.doc.ydoc.destroy();
-    if (app.session.path !== path) await desktop.invoke(nextDocumentChannel(), path);
-    return;
-  }
-  app.setSession(opened);
-  await desktop.invoke(CHANNELS.addRecent, path);
-  await restoreAfterOpen(app.session);
+  if (app.session.path !== path) await openFile(file, waitingIn);
 }
 
 const exchangeAcknowledgments = new WeakMap<DocumentSession, Set<string>>();
 async function confirmExchange(session: DocumentSession, format: SourceFormat): Promise<boolean> {
   if (format === "screenplay") return true;
-  const lost = nativeOnlyFeatures(session.doc);
+  const lost = nativeOnlyFeatures(session.doc, format);
   if (!lost.length) return true;
   const key = format + ":" + lost.join("|");
   if (exchangeAcknowledgments.get(session)?.has(key)) return true;
@@ -334,6 +323,8 @@ async function exportSex(): Promise<void> {
 
 /** Close requests this window has started, and whether one is being handled now. */
 let closesStarted = 0, closing = false;
+export function isClosing(): boolean { return closing; }
+const isRewriteWindow = () => app.features.some(f => f.id === "rewrite-window");
 /** Scripts whose last close was kept open by an edit made after the writer answered; the next close asks even if that edit was saved. */
 const askOnNextClose = new WeakSet<DocumentSession>();
 /**
@@ -349,7 +340,9 @@ export async function confirmDiscard(action = "closing", answered?: () => void):
     type: "warning",
     message: `Save changes to "${session.name}" before ${action}?`,
     // Asked again after a late edit kept the last close open (E25): that edit may already be saved.
-    detail: session.dirty ? "Your changes are lost if you don't save them." : "You typed while it was closing. That edit is saved.",
+    detail: isRewriteWindow()
+      ? "Save keeps this scene in a separate file. To update the original script, cancel and choose Review rewrite."
+      : session.dirty ? "Your changes are lost if you don't save them." : "You typed while it was closing. That edit is saved.",
     buttons: ["Save", "Don't Save", "Cancel"],
     defaultId: 0,
     cancelId: 2,
@@ -437,7 +430,7 @@ async function runBackup(session: DocumentSession): Promise<void> {
 // One cleanup per session at a time. Save starts one without waiting; the close that follows must wait for that
 // same cleanup, and the backup write it waits on, before the window goes.
 const backupCleanups = new Map<string, Promise<void>>();
-function clearBackup(session: DocumentSession): Promise<void> {
+export function clearBackup(session: DocumentSession): Promise<void> {
   const running = backupCleanups.get(session.id);
   if (running) return running;
   const cleanup = removeBackup(session).finally(() => backupCleanups.delete(session.id));
@@ -589,6 +582,12 @@ const feature: Feature = {
       const [file] = await desktop.invoke<OpenedFile[]>(CHANNELS.openDialog, { title: "Open", filters: OPEN_FILTERS });
       if (file) await openFile(file).catch((error) => { throw new Error(openFailed(file.name, error)); });
     } },
+    { id: "file.importPdf", label: "Import PDF…", menu: "File", group: "open", run: async () => {
+      const [file] = await desktop.invoke<OpenedFile[]>(CHANNELS.openDialog, {
+        title: "Import PDF", filters: [{ name: "PDF", extensions: ["pdf"] }],
+      });
+      if (file) await openFile(file);
+    } },
     { id: "file.recent", label: "Open Recent…", menu: "File", group: "open", run: (a) => a.openModal("file.recent") },
     { id: "file.save", label: "Save", menu: "File", group: "save", accelerator: "CmdOrCtrl+S", run: (a) => save(a) },
     { id: "file.saveAs", label: "Save As…", menu: "File", group: "save", accelerator: "CmdOrCtrl+Shift+S", run: (a) => saveAs(a) },
@@ -627,6 +626,7 @@ const feature: Feature = {
   ],
   status: [{ id: "file.recovery", order: 5, component: RecoveryStatus }],
   modals: [
+    { id: "file.importPdf", title: "Import PDF", width: 640, component: PdfImport },
     { id: "file.recent", title: "Open Recent", width: 520, component: RecentModal },
     { id: "file.recover", title: "Recover unsaved scripts", width: 520, component: RecoverModal },
   ],
@@ -646,11 +646,19 @@ const feature: Feature = {
     });
     syncTitle();
 
-    desktop.on(CHANNELS.openPath, (path) => void openPath(path as string).catch((error) => a.toast(openFailed(path as string, error), "error")));
+    const rewriting = isRewriteWindow();
+    desktop.on(CHANNELS.openPath, (path) => {
+      const opening = rewriting ? desktop.invoke(CHANNELS.newWindow, path) : openPath(path as string);
+      void opening.catch((error) => a.toast(openFailed(path as string, error), "error"));
+    });
     desktop.on(CHANNELS.showError, (message) => {
       if (typeof message === "string" && message) a.toast(message, "error");
     });
     desktop.on(CHANNELS.closeRequested, async () => {
+      if (rewriting && a.session.readOnly) {
+        await desktop.invoke("shell:close-cancelled");
+        return;
+      }
       // The main process ignores further close requests until it hears back, so every path must answer.
       // The writer can still type, undo or redo after answering the sheet, while Save and the backup cleanup run.
       // That edit would go with the window, so it keeps the window open and the next close asks again.
@@ -725,9 +733,16 @@ const feature: Feature = {
 
     setInterval(() => void runBackup(a.session), BACKUP_INTERVAL);
     // Only the first window at launch (or after a crash reload) gets the one-shot recovery list.
-    if (isDesktop && !recovering) {
+    if (isDesktop && !recovering && !rewriting) {
       void opening.then(() => closedOnFailure ? [] : desktop.invoke<string[]>("files:list-autosaves")).then((files) => {
-        if (files.length) a.openModal("file.recover", { files });
+        if (!files.length) return;
+        if (!a.ui.modal) return a.openModal("file.recover", { files });
+        // A PDF can open straight into its preview. Offer recovery once the writer finishes there.
+        const off = a.subscribe(() => {
+          if (a.ui.modal) return;
+          off();
+          a.openModal("file.recover", { files });
+        });
       });
     }
   },

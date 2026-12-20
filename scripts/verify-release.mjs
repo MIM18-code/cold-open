@@ -3,12 +3,14 @@
 // Writes SHA256SUMS.
 import { fuseProblems, sha256 } from "../apps/desktop/scripts/fuses.mjs";
 import { checkRhymeData } from "../apps/desktop/scripts/check-rhyme-data.mjs";
+import { rhymeSources } from "../apps/desktop/scripts/rhyme-data.mjs";
 import assert from 'node:assert/strict';
 import { cpSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync, mkdtempSync, rmSync, realpathSync } from 'node:fs';
 import { join, resolve, relative } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
+import { GUIDE_SAMPLES } from './release-source.mjs';
 import { nativeSources, verifyNativeSource, sha256File } from './prepare-native-source.mjs';
 
 const root = resolve(import.meta.dirname, '..');
@@ -32,7 +34,11 @@ export function checkContents(tree) {
   for (const path of files(tree)) {
     const rel = relative(tree, path);
     assert.ok(!rel.split('/').some((part) => ['.git', 'node_modules', '.build', 'bench'].includes(part)), `Excluded directory in ${path}`);
-    assert.ok(!/\.(fdx|fountain|screenplay)$/i.test(rel) || /\/test\/fixtures\//.test(rel) || /^apps\/desktop\/scripts\/fixtures\/basic\/edge\.(fdx|fountain)$/.test(rel), `Script file outside test fixtures: ${path}`);
+    if (GUIDE_SAMPLES.has(rel)) {
+      assert.equal(sha256(path), GUIDE_SAMPLES.get(rel), `Unexpected guide sample: ${path}`);
+    } else if (/\.(fdx|fountain|screenplay)$/i.test(rel)) {
+      assert.ok(/\/test\/fixtures\//.test(rel) || /^apps\/desktop\/scripts\/fixtures\/basic\/edge\.(fdx|fountain)$/.test(rel), `Script file outside test fixtures: ${path}`);
+    }
     if (!privateText || BINARY.test(rel)) continue;
     assert.ok(!privateText.test(readFileSync(path, 'latin1')), `Private text in ${path}`);
   }
@@ -170,6 +176,10 @@ async function verifyRelease() {
     for (const item of manifest) assert.equal(createHash('sha256').update(readFileSync(join(tree, item.path))).digest('hex'), item.sha256, `tarball ${item.path}`);
     assert.equal(files(tree).length, manifest.length + 1, 'The source tarball holds files outside its manifest');
     checkContents(tree);
+    // Rebuilding from the tarball needs the original notices as well as the bundled copies.
+    for (const notice of ['licenses/saxes-LICENSE', ...rhymeSources().map(s => s.notice)]) {
+      assert.deepEqual(readFileSync(join(tree, notice)), readFileSync(join(root, notice)), notice);
+    }
     assert.equal(JSON.parse(readFileSync(join(tree, 'apps/desktop/package.json'))).version, version, 'The source tarball is for another version');
   } finally { rmSync(extracted, { recursive: true, force: true }); }
 
