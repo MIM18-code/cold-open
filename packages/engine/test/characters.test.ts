@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  buildCharacterRegistry, characterEvidence, EvidenceCache, mergeIdentities, NARRATOR,
+  buildCharacterRegistry, characterEvidence, EvidenceCache, NARRATOR,
   type CharacterIdentity, type Script,
 } from "../src/index.ts";
 import { readRoles, reconcileCast } from "../src/read-plan.ts";
@@ -33,6 +33,15 @@ test("the registry keeps every cue name separate until the writer confirms an al
   assert(pairs.includes("HALE->h1"));
   // Detection never merges: the cue names remain distinct identities.
   assert.equal(registry.characters.length, 4);
+});
+
+test("a cue for several people is never suggested as another name for one of them", () => {
+  const cues = ["MAYA", "DEREK", "MAYA & DEREK", "MAYA AND DEREK", "ALL", "ALL FOUR", "ALL RIDERS", "BOTH", "ANDY", "ANDY ROSS"];
+  const registry = buildCharacterRegistry({ titlePage: [], paragraphs: [
+    p("s", "sceneHeading", "INT. BARN - DAY"),
+    ...cues.flatMap((name, i) => [p(`c${i}`, "character", name), p(`d${i}`, "dialogue", "Go.")]),
+  ] });
+  assert.deepEqual(registry.suggestions.map((s) => s.name), ["ANDY ROSS"]);
 });
 
 test("confirmed aliases group cues into one character without losing the old name", () => {
@@ -171,16 +180,6 @@ test("a cue retyped to a new name becomes a new character with its own ID", () =
   assert.deepEqual(rows(registry), [["a1~2", "CAROL", [], ["a1"]], ["a1", "ALICE", [], ["a2"]]]);
   const roles = readRoles(next, registry.characters);
   assert.deepEqual(roles.map((r) => [r.id, r.cueIds, r.sample]), [["a1~2", ["a1"], "Line a1."], ["a1", ["a2"], "Line a2."]]);
-});
-
-test("merging two identities folds aliases and cue IDs into the kept character", () => {
-  const registry = buildCharacterRegistry(script);
-  const merged = mergeIdentities(registry.characters, "n1", "n2");
-  const nora = merged.find((c) => c.id === "n2")!;
-  assert.equal(nora.displayName, "NORA");
-  assert.deepEqual(nora.aliases.sort(), ["OLD NORA"]);
-  assert.deepEqual(nora.cueIds.sort(), ["n1", "n2"]);
-  assert.equal(merged.length, 3);
 });
 
 test("evidence spans the whole script, not only the nearest scene", () => {

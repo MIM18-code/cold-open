@@ -70,11 +70,6 @@ export const ELEMENT_LAYOUT: Record<ElementType, ElementLayout> = {
 /** Where the page number ends, from the left edge: Final Draft right-aligns it to the header's right indent. */
 export const PAGE_NUMBER_RIGHT = 7.25;
 
-/** Characters that fit on one line of an element (after its first line, which may hang). */
-export function lineWidth(layout: ElementLayout, page: PageLayout = PAGE): number {
-  return Math.max(1, Math.floor((layout.right - layout.left) * page.charsPerInch + 1e-6));
-}
-
 /** Text lines that fit between the top and bottom margins. A partial line does not fit. */
 export function linesPerPage(page: PageLayout = PAGE): number {
   return Math.floor((page.height - page.top - page.bottom) * page.linesPerInch + 1e-6);

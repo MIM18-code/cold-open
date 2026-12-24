@@ -54,7 +54,7 @@ test("editing a highlighted source, changing documents or becoming read-only ref
   const target = captureDelivery(s, editor({ anchor: { paragraphId: "first", offset: 0 }, head: { paragraphId: "first", offset: 8 } }));
   s.edit(() => s.doc.insertText("first", 0, "Changed. "));
   const before = structuredClone(s.script());
-  assert.throws(() => deliverElements(s, target, elements), /source passage changed/);
+  assert.throws(() => deliverElements(s, target, elements), /passage changed/);
   assert.deepEqual(s.script(), before);
   assert.throws(() => deliverElements(session(), target, elements), /document changed/);
   s.setReadOnly(true);

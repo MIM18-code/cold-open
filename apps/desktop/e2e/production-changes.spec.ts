@@ -42,7 +42,7 @@ test("production panel navigates scenes and advances only the successfully captu
     await panel.getByRole("button", { name: /EXT. ROAD/ }).click();
     await expect.poll(() => page.evaluate(() => (window as any).__app.editor.getSelection()?.head.paragraphId)).toBe("h2");
     await runCommand(page, "backlot.handoff");
-    await page.getByRole("button", { name: /^Choose (?:Backlot|another) folder…$/ }).click();
+    await page.getByRole("button", { name: /^Choose (?:Backlot project|another folder)…$/ }).click();
     await page.getByRole("button", { name: "Preview changes" }).click();
     await page.getByRole("button", { name: "Update Backlot…" }).click();
     expect(await page.evaluate(() => [...(window as any).__app.session.doc.meta.keys()].some(key => key.startsWith("backlot.handoffBaseline")))).toBe(false);
@@ -91,7 +91,7 @@ test("a Finder-renamed FDX starts fresh in the production panel", async () => {
       } }));
     });
     await runCommand(instance.page, "backlot.handoff");
-    await instance.page.getByRole("button", { name: /^Choose (?:Backlot|another) folder…$/ }).click();
+    await instance.page.getByRole("button", { name: /^Choose (?:Backlot project|another folder)…$/ }).click();
     await instance.page.getByRole("button", { name: "Preview changes" }).click();
     await instance.page.getByRole("button", { name: "Update Backlot…" }).click();
     await expect(instance.page.getByRole("status").filter({ hasText: "Applied to Film" })).toBeVisible();
@@ -136,7 +136,7 @@ for (const format of ["fdx", "fountain"] as const) test(`${format} handoff basel
       } }));
     });
     await runCommand(instance.page, "backlot.handoff");
-    await instance.page.getByRole("button", { name: /^Choose (?:Backlot|another) folder…$/ }).click();
+    await instance.page.getByRole("button", { name: /^Choose (?:Backlot project|another folder)…$/ }).click();
     await instance.page.getByRole("button", { name: "Preview changes" }).click();
     await instance.page.getByRole("button", { name: "Update Backlot…" }).click();
     await expect(instance.page.getByRole("status").filter({ hasText: "Applied to Film" })).toBeVisible();

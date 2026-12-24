@@ -36,12 +36,11 @@ export function nextElement(type: ElementType, overrides: Partial<Record<Element
 export function writingTip(type: ElementType, empty: boolean, overrides: Partial<Record<ElementType, ElementType>>): string | null {
   const next = ELEMENT_LABELS[nextElement(type, overrides)].toLowerCase();
   switch (type) {
-    case "sceneHeading": return "Finish the scene heading, then press Return for " + next + ".";
+    case "sceneHeading":
+    case "character": return "Press Return for " + next + ".";
     case "action": return empty
-      ? "Describe what happens, or press Tab to enter a character’s name."
-      : "Press Return for " + next + ". On a blank action line, press Tab to enter a character’s name.";
-    case "character": return "Type the speaker’s name, then press Return for " + next + ".";
-    case "dialogue": return empty ? "Type what the character says." : null;
+      ? "Press Tab for a character’s name."
+      : "Press Return for " + next + ". Tab on a blank action line starts a character cue.";
     default: return null;
   }
 }
@@ -111,12 +110,6 @@ export function parentheticalInput(text: string, offset: number, typed: string):
 export function enterContext(type: ElementType, text: string, offset: number): { empty: boolean; atEnd: boolean } {
   if (type !== "parenthetical") return { empty: !text, atEnd: offset >= text.length };
   return { empty: /^\s*\(?\s*\)?\s*$/.test(text), atEnd: /^\s*\)?\s*$/.test(text.slice(offset)) };
-}
-
-export function wrapParenthetical(text: string): string {
-  const inner = text.trim();
-  if (!inner) return "()";
-  return `${inner.startsWith("(") ? "" : "("}${inner}${inner.endsWith(")") ? "" : ")"}`;
 }
 
 export function unwrapParenthetical(text: string): string {
@@ -274,8 +267,8 @@ export function repairMessage(report: RepairReport): string | null {
   const scenes = [...new Set(report.headings.map((heading) => heading.trim() || "an untitled scene"))];
   if (scenes.length) {
     const names = scenes.length === 1 ? `"${scenes[0]}"` : `${scenes.length} scenes (${scenes.map((name) => `"${name}"`).join(", ")})`;
-    return `Co-writers moved ${names} at the same time, so the script has two copies. Nothing was deleted: remove the copy you don't want.`;
+    return `Co-writers moved ${names} at the same time, so the script has two copies. Nothing was deleted. Remove the copy you don't want.`;
   }
-  if (report.copies.length) return "A co-writer's change left some text in the script twice. Nothing was deleted: remove the copy you don't want.";
+  if (report.copies.length) return "A co-writer's change left some text in the script twice. Nothing was deleted. Remove the copy you don't want.";
   return null;
 }

@@ -8,6 +8,29 @@ import { HISTORY_ID_KEY, validHistoryId } from "./session.ts";
 
 const MAGIC = new TextEncoder().encode("SCRNPLY1");
 
+// Each launch uses a fresh Yjs client ID. Remember the old ones on this Mac only, so the Mac
+// where offline typing started can still take it along with an incoming scene move after a restart.
+const WRITERS = "screenplay.localWriters";
+function localWriters(doc: ScreenplayDoc, saving: boolean): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    const { store, clientID } = doc.ydoc, clock = Y.getState(store, clientID);
+    const entries: unknown = JSON.parse(localStorage.getItem(WRITERS) ?? "[]");
+    const writers = new Map<number, number>();
+    if (Array.isArray(entries)) for (const pair of entries) {
+      if (Array.isArray(pair) && pair.length === 2 && pair.every(Number.isSafeInteger)) writers.set(pair[0], pair[1]);
+    }
+    if (saving) {
+      if (!clock || writers.get(clientID) === clock) return;
+      writers.delete(clientID);
+      writers.set(clientID, clock);
+      localStorage.setItem(WRITERS, JSON.stringify([...writers].slice(-1024)));
+    } else {
+      for (const [id, end] of writers) if (store.clients.has(id)) doc.previousWrites.set(id, Math.min(end, Y.getState(store, id)));
+    }
+  } catch { /* Local storage can be unavailable. The file itself still opens and saves. */ }
+}
+
 export interface FileHeader {
   format: 1;
   schema: number;
@@ -29,6 +52,7 @@ export interface FileHeader {
  * merges, so two windows with their own IDs would overwrite the shared value, and grow the document, on each save.
  */
 export function encodeNative(doc: ScreenplayDoc, title?: string, historyId?: string | null): Uint8Array {
+  localWriters(doc, true);
   const header: FileHeader = {
     format: 1, schema: SCHEMA_VERSION, savedAt: new Date().toISOString(), app: "screenplay-desktop 0.1",
     ...(title ? { title } : {}), ...(historyId !== undefined ? { historyId } : {}),
@@ -61,10 +85,11 @@ export function decodeNative(data: Uint8Array): { header: FileHeader; doc: Scree
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const length = view.getUint32(MAGIC.length, false);
   const headerEnd = MAGIC.length + 4 + length;
-  if (headerEnd > data.length) throw new Error("The file is damaged: its header runs past the end.");
+  if (headerEnd > data.length) throw new Error("This file is damaged and can't be opened.");
   const header = JSON.parse(new TextDecoder().decode(data.subarray(MAGIC.length + 4, headerEnd))) as FileHeader;
-  if (header.schema > SCHEMA_VERSION) throw new Error("This file was saved by a newer version of the app.");
+  if (header.schema > SCHEMA_VERSION) throw new Error("This file was saved by a newer version of Cold Open. Update Cold Open to open it.");
   const doc = ScreenplayDoc.fromUpdate(data.subarray(headerEnd));
+  localWriters(doc, false);
   const historyId = validHistoryId(Object.hasOwn(header, "historyId") ? header.historyId : doc.meta.get(HISTORY_ID_KEY));
   return { header, doc, historyId };
 }

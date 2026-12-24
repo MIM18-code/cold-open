@@ -1,7 +1,6 @@
 // Controls for keeping a table read beside an FDX or Fountain file, and for moving one between writers as a
 // single portable bundle. The review dialog is shared by sidecars and bundles: the writer chooses each destination.
 import { useState } from "react";
-import "./restore.css";
 
 import { CHANNELS, type OpenedFile } from "../../../shared/api.ts";
 import { TABLE_READ, type ShareableReference } from "../../../shared/channels/table-read.ts";
@@ -9,6 +8,7 @@ import { app, type ModalProps } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useSession } from "../../core/hooks.ts";
 import { desktop } from "../../core/platform.ts";
+import { chooseDestination } from "../../core/save-sheet.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import {
   BUNDLE_EXTENSION, BUNDLE_IMPORT_EXTENSIONS, bytesToBase64, createBundle, MAX_BUNDLE_BYTES, MAX_RENDERED_BYTES, parseBundle,
@@ -83,7 +83,7 @@ export function RestoreReview({ props, close }: ModalProps<RestoreProps | Bundle
     <p>{props.match.message}</p>
     {unresolved > 0 && <p className="reader-note">
       {unresolved} character{unresolved === 1 ? " has" : "s have"} no clear match. Leave them unattached unless you
-      recognise the name.
+      recognize the name.
     </p>}
     {props.match.pairs.length > 0 && <div className="reader-cast-list">{props.match.pairs.map((pair) =>
       <label key={pair.storedId} className="reader-cast-row">
@@ -140,8 +140,8 @@ export function ReaderPersistence({ session, writable }: { session: DocumentSess
   const exportBundle = () => run(async () => {
     const path = session.path;
     if (!path || !format) throw new Error("Open an FDX or Fountain script before exporting a table read.");
-    const destination = await desktop.invoke<string | null>(CHANNELS.saveDialog, {
-      title: "Export table read bundle", defaultPath: `${session.name}.${BUNDLE_EXTENSION}`,
+    const destination = await chooseDestination(session, {
+      title: "Export Table Read Bundle", defaultPath: `${session.name}.${BUNDLE_EXTENSION}`,
       filters: [{ name: "Table read bundle", extensions: [BUNDLE_EXTENSION] }],
     });
     if (!destination) return;
@@ -155,7 +155,7 @@ export function ReaderPersistence({ session, writable }: { session: DocumentSess
     const rendered: BundleAudio[] = [];
     if (includeWave) {
       const files = await desktop.invoke<OpenedFile[]>(CHANNELS.openDialog, {
-        title: "Choose a rendered WAV", filters: [{ name: "WAV audio", extensions: ["wav"] }],
+        title: "Choose a Rendered WAV", filters: [{ name: "WAV audio", extensions: ["wav"] }],
       });
       const file = files?.[0];
       if (file) {
@@ -172,7 +172,7 @@ export function ReaderPersistence({ session, writable }: { session: DocumentSess
   const importFromFile = () => run(async () => {
     if (!writable) throw new Error("This script is read-only. A bundle cannot be attached.");
     const files = await desktop.invoke<OpenedFile[]>(CHANNELS.openDialog, {
-      title: "Import table read bundle", filters: [{ name: "Table read bundle", extensions: BUNDLE_IMPORT_EXTENSIONS }],
+      title: "Import Table Read Bundle", filters: [{ name: "Table read bundle", extensions: BUNDLE_IMPORT_EXTENSIONS }],
     });
     const file = files?.[0];
     if (!file) return;
@@ -184,10 +184,10 @@ export function ReaderPersistence({ session, writable }: { session: DocumentSess
   if (!format) return null;
   return <section className="reader-persistence" aria-label="Table-read storage">
     <p className="reader-note">{mode === "sidecar"
-      ? "This table read is saved beside the script as a versioned table-read file."
+      ? "This table read is saved in a table-read file next to the script."
       : mode === "master"
-        ? "You chose a .screenplay master. This FDX or Fountain file does not carry the table read."
-        : "This file does not store the table read. Keep it beside the script or save a .screenplay master."}</p>
+        ? "You chose a Cold Open copy. This Final Draft or Fountain file does not carry the table read."
+        : "This file does not store the table read. Keep it beside the script or save a Cold Open copy."}</p>
     <div className="reader-footer">
       <button className="button" disabled={busy || !writable || !hasData} onClick={() => void saveSidecar()}>
         {mode === "sidecar" ? "Update table-read file" : "Save table-read file next to this script"}

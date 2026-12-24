@@ -12,8 +12,10 @@ import { basename, join, resolve } from "node:path";
 
 import { parseInvite } from "@screenplay/relay/protocol";
 import { SYNC, type JoinHandoff } from "../shared/channels/sync.ts";
+import { ownTemplateName } from "../shared/channels/templates.ts";
 import { isTemplateId } from "@screenplay/engine";
 
+import { EDITOR_IMPORTS, editorFormat } from "../shared/import-formats.ts";
 import { matchesKey } from "../shared/accelerator.ts";
 import { CHANNELS, MENUS, type MenuCommand } from "../shared/api.ts";
 import { createContext } from "./context.ts";
@@ -23,11 +25,13 @@ import { registerSystemAccent } from "./system-accent.ts";
 import { registerServices } from "./services/index.ts";
 import { allowDocumentOpen, canOpenDocument, resetRecoveryOffer } from "./services/files.ts";
 import { openTakesFile } from "./services/phone.ts";
+import { checkForUpdatesWithoutWindow } from "./services/updates.ts";
 import { isTakesFileName } from "./phone/takes.ts";
-import { isWebUrl, menuCommands, openFailedMessage, orderMenuSections, pickErrorRecipient } from "./page-input.ts";
+import { isWebUrl, menuCommands, openFailedMessage, orderMenuSections, pickErrorRecipient, SUBMENUS } from "./page-input.ts";
 import { APP_PAGE, isAppPage } from "./renderer-url.ts";
 import { realLocation } from "./safe-fs.ts";
 import { registerSceneRewrites } from "./scene-rewrite.ts";
+import { ShortcutRecording } from "./shortcut-recording.ts";
 import { legacyUserDataPath } from "./user-data.ts";
 import { windowBackground } from "./window-theme.ts";
 import { WINDOW_MEMORY_KEY, WorkspaceMemory, windowMemories, visibleBounds, type WindowMemory } from "./workspace/memory.ts";
@@ -55,6 +59,7 @@ const queuedErrors = new Map<number, string[]>();
 // Windows created for an initial ?open= file that has not loaded yet (mapped to its file name), and who opened them.
 const openingWindows = new Map<number, string>();
 const openerOf = new Map<number, number>();
+const recording = new ShortcutRecording();
 let showingOpenError = 0;
 // Quit asks each window in turn (unsaved changes); after a window agrees and closes, quitting continues.
 let quitRequested = false;
@@ -64,7 +69,7 @@ let pendingOpen: string[] = process.argv.slice(app.isPackaged ? 1 : 2).filter(is
 let pendingTakes: string[] = process.argv.slice(app.isPackaged ? 1 : 2).filter(isTakesPath).map((path) => resolve(path));
 
 function isDocumentPath(path: string): boolean {
-  return /\.(screenplay|fdx|fountain|spmd|txt|pdf)$/i.test(path) && !path.startsWith("-");
+  return !path.startsWith("-") && (/\.(screenplay|fdx|fountain|spmd|txt|pdf)$/i.test(path) || !!editorFormat(path));
 }
 
 /** A batch of takes shared by AirDrop, not a screenplay to open in a window. */
@@ -145,7 +150,8 @@ function tabAction(window: BrowserWindow | null | undefined, action: unknown): v
   else if (action === "merge") tabGroups.merge(BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && w.tabbingIdentifier).map((w) => w.id));
 }
 
-type WindowMode = "open" | "recover" | "rewrite";
+/** "draft" opens a copy from Draft History as a new, unsaved script. */
+type WindowMode = "open" | "recover" | "draft" | "rewrite";
 
 function createWindow(path?: string, mode: WindowMode = "open", tabParent?: BrowserWindow, restoredBounds?: WindowMemory["bounds"], template?: string, openerId?: number): BrowserWindow {
   const focused = BrowserWindow.getFocusedWindow();
@@ -208,14 +214,14 @@ function createWindow(path?: string, mode: WindowMode = "open", tabParent?: Brow
     if (url !== window.webContents.getURL()) event.preventDefault();
   });
   // A reloaded page never answers a close request sent to the page it replaced, so forget that request too.
-  window.webContents.on("did-start-loading", () => { ready.delete(id); closing.delete(id); });
+  window.webContents.on("did-start-loading", () => { ready.delete(id); closing.delete(id); recording.stop(id); });
   // One key press runs one command. A menu command's key could otherwise reach both the page (the editor runs
   // its own shortcuts, and Chromium turns Cmd+B in editable text into its own bold) and the menu. Electron emits
   // before-input-event ahead of the page's keydown and the menu's key equivalents, and preventDefault here stops
   // both, so the command is sent from here once. Keys that never pass through here (CDP input in tests) reach
   // the page, which runs the command and cancels the key, so the menu does not run it either.
   window.webContents.on("before-input-event", (event, input) => {
-    if (input.type !== "keyDown" || (!input.meta && !input.control)) return;
+    if (recording.active(id) || input.type !== "keyDown" || (!input.meta && !input.control)) return;
     const press = { key: input.key, code: input.code, meta: input.meta, control: input.control, alt: input.alt, shift: input.shift, composing: input.isComposing };
     const command = commands.get(id)?.find((c) => c.accelerator && c.enabled !== false && matchesKey(press, c.accelerator, process.platform === "darwin"));
     if (!command) return;
@@ -225,7 +231,7 @@ function createWindow(path?: string, mode: WindowMode = "open", tabParent?: Brow
   window.webContents.on("render-process-gone", (_event, details) => {
     console.error(`Renderer for window ${id} exited: ${details.reason} (${details.exitCode})`);
     // A gone renderer cannot answer a close request or receive messages.
-    ready.delete(id); closing.delete(id);
+    ready.delete(id); closing.delete(id); recording.stop(id);
     if (details.reason !== "clean-exit" && !window.isDestroyed()) {
       resetRecoveryOffer();
       void dialog.showMessageBox(window, {
@@ -250,7 +256,9 @@ function createWindow(path?: string, mode: WindowMode = "open", tabParent?: Brow
     closing.add(id);
     ctx.send(window, CHANNELS.closeRequested);
   });
+  window.on("blur", () => recording.stop(id));
   window.on("closed", () => {
+    recording.stop(id);
     commands.delete(id);
     closable.delete(id);
     closing.delete(id);
@@ -282,7 +290,7 @@ async function openWithoutWindow(): Promise<void> {
   const result = await dialog.showOpenDialog({
     title: "Open",
     properties: ["openFile"],
-    filters: [{ name: "Screenplays", extensions: [...SCREENPLAY_EXTENSIONS, "pdf"] }],
+    filters: [{ name: "Screenplays", extensions: [...SCREENPLAY_EXTENSIONS, "pdf", ...EDITOR_IMPORTS] }],
   });
   for (const path of result.filePaths) {
     allowDocumentOpen(ctx, path);
@@ -318,6 +326,15 @@ function rebuildMenu(): void {
     label: app.name,
     submenu: [
       { role: "about" },
+      {
+        label: "Check for Updates…",
+        click: () => {
+          const window = BrowserWindow.getFocusedWindow();
+          // A scene rewrite window has no Settings and no update dialog, so it takes the native one too.
+          if (window && settingsCommand) ctx.send(window, CHANNELS.runCommand, "updates.check");
+          else void checkForUpdatesWithoutWindow();
+        },
+      },
       { type: "separator" },
       {
         label: settingsCommand?.label ?? "Settings…",
@@ -342,7 +359,18 @@ function rebuildMenu(): void {
   for (const menu of MENUS) {
     const filtered = list.filter((c) => c.menu === menu && !(process.platform === "darwin" && menu === "Tools" && c.id === "workspace.settings"));
     const commandSections = orderMenuSections(menu, filtered);
-    const sections: MenuItemConstructorOptions[][] = commandSections.map((section) => section.map(toItem));
+    const sections: MenuItemConstructorOptions[][] = commandSections.map((section) => {
+      const items: MenuItemConstructorOptions[] = [];
+      const nested = new Map<string, MenuItemConstructorOptions[]>();
+      for (const command of section) {
+        const title = SUBMENUS[menu]?.[command.group ?? ""];
+        if (!title) { items.push(toItem(command)); continue; }
+        let submenu = nested.get(title);
+        if (!submenu) { nested.set(title, submenu = []); items.push({ label: title, submenu }); }
+        submenu.push(toItem(command));
+      }
+      return items;
+    });
     if (menu === "File") {
       const newWindowItem: MenuItemConstructorOptions = { label: "New Window", accelerator: "CmdOrCtrl+Shift+N", click: () => createWindow() };
       if (!list.length) {
@@ -409,6 +437,10 @@ ctx.handle(CHANNELS.setMenu, (event, list: unknown) => {
   commands.set(event.sender.id, menuCommands(list));
   if (BrowserWindow.fromWebContents(event.sender) === BrowserWindow.getFocusedWindow()) rebuildMenu();
 });
+ctx.handle(CHANNELS.recordShortcut, (event, on: unknown) => {
+  if (on === true) recording.start(event.sender);
+  else recording.stop(event.sender.id);
+});
 ctx.handle(CHANNELS.setWindowState, (event, state: { title: string; edited: boolean; path?: string }) => {
   const window = ctx.windowOf(event.sender);
   if (!window) return;
@@ -439,7 +471,7 @@ ctx.handle(CHANNELS.newWindow, async (event, path?: string, mode: WindowMode = "
   if (path !== undefined && (typeof path !== "string" || !ctx.isReadablePath(path))) {
     throw new Error("That file was not opened through the app.");
   }
-  if (template !== undefined && !isTemplateId(template)) throw new Error("Unknown document template.");
+  if (template !== undefined && !isTemplateId(template) && ownTemplateName(template) === null) throw new Error("Unknown document template.");
   if (path !== undefined && !canOpenDocument(ctx, path)) {
     if (!(await confirmOpenForEditing(ctx.windowOf(event.sender), path))) return;
     // The file may have been swapped for a link while the dialog was open; the read grant is pinned to where the
@@ -447,7 +479,7 @@ ctx.handle(CHANNELS.newWindow, async (event, path?: string, mode: WindowMode = "
     if (!ctx.isReadablePath(path)) throw new Error("That file changed while you were deciding. Search for it again.");
     ctx.allowPath(path);
   }
-  createWindow(path, mode === "recover" ? "recover" : "open", undefined, undefined, template, event.sender.id);
+  createWindow(path, mode === "recover" || mode === "draft" ? mode : "open", undefined, undefined, template as string | undefined, event.sender.id);
 });
 async function confirmOpenForEditing(window: BrowserWindow | null, path: string): Promise<boolean> {
   const options: Electron.MessageBoxOptions = {

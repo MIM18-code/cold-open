@@ -6,7 +6,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { close, launch, runCommand } from "./helpers.ts";
+import { close, launch, runCommand, openSettings } from "./helpers.ts";
 
 const OUT = process.env.SCREENPLAY_SCREENSHOTS;
 const SIZES = [[1280, 860], [900, 700]] as const;
@@ -73,8 +73,7 @@ test("screenshots of every surface", async () => {
         }
         await page.evaluate(() => (window as any).__app.openModal("workspace.settings"));
         for (const section of sections) {
-          const title = await page.evaluate((id) => (window as any).__app.settingsSections.find((s: any) => s.id === id).title, section);
-          await page.locator(".workspace-settings nav .list-row", { hasText: title }).first().click();
+          await openSettings(page, section);
           await shot(page, name(`settings-${section}`));
         }
         await page.evaluate(() => (window as any).__app.closeModal());

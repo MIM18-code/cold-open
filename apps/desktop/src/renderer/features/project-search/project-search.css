@@ -1,0 +1,13 @@
+.project-search form { display: flex; align-items: center; gap: 12px; }
+.project-search input[type="search"] { flex: 1; min-width: 0; }
+.project-search .check { margin: 0; white-space: nowrap; }
+.project-search-files { display: flex; align-items: center; gap: 12px; margin-top: 10px; color: var(--ink-2); font-size: var(--text-s); }
+.project-search-files span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-search-count { margin: 10px 0 0; color: var(--ink-2); font-size: var(--text-s); }
+.project-search-results { max-height: 52vh; margin: 8px -20px -20px; padding: 0 12px 12px; overflow: auto; border-top: 1px solid var(--line); }
+.project-search-results h3 { position: sticky; top: 0; margin: 0; padding: 10px 8px 4px; background: var(--bg-raised); font-size: var(--text-s); font-weight: 600; }
+.project-search-results button { display: grid; gap: 1px; width: 100%; padding: 6px 8px; border: 0; border-radius: var(--radius-s); background: transparent; color: var(--ink); text-align: left; }
+.project-search-results button:hover { background: var(--bg-hover); }
+.project-search-results small { color: var(--ink-2); font-size: var(--text-xs); }
+.project-search-results button span { font: var(--text-s)/1.45 var(--script-font); overflow-wrap: anywhere; }
+.project-search-results mark { border-radius: 2px; background: color-mix(in srgb, var(--accent) 30%, transparent); color: inherit; }

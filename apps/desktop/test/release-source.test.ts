@@ -11,13 +11,14 @@ import { join, dirname } from "node:path";
 test("the public source snapshot takes the app, packages, helpers and notices, not internal notes or build output", () => {
   for (const path of ["apps/desktop/src/main/index.ts", "apps/desktop/test/autocomplete.test.ts", "packages/engine/src/fdx.ts",
     "packages/engine/test/fixtures/synthetic.fdx", "native/voice-helper/Package.swift", "LICENSE", "THIRD_PARTY_NOTICES.md",
-    "docs/guide/sample/Night-Ferry.fountain", "docs/guide/sample/Night-Ferry-tagged.fdx",
+    "docs/guide/sample/Night-Ferry.fountain", "docs/guide/sample/Night-Ferry-tagged.fdx", "docs/guide/videos/cowriting-tailscale.mp4",
     "docs/NATIVE_SOURCE.md", "docs/sync-protocol.md", "docs/phone-remote/script-light.png", "scripts/verify-release.mjs", "scripts/build-helpers.sh",
     "apps/desktop/data/rhymes/cmudict.dict", "apps/desktop/data/rhymes/common-words.txt", "apps/desktop/data/rhymes/sources.json",
     "apps/desktop/scripts/rhyme-data.mjs", "apps/desktop/scripts/check-rhyme-data.mjs", "licenses/cmudict-LICENSE", "licenses/scowl-Copyright"]) assert.ok(publicPath(path), path);
   for (const path of ["docs/product-decisions.md", "docs/Backlot_Writers_Block_integration_plan.docx", "docs/verification/consolidation.json",
     "docs/guide/sample/other.fdx", "docs/guide/sample/Night-Ferry-draft.fountain", "docs/guide/sample/local.screenplay",
-    "bench/e2e.ts", "terra-prompt-new-features.md", "apps/desktop/release/ColdOpen.dmg", "apps/desktop/dist/main/index.js",
+    "docs/guide/videos/other.mp4", "docs/guide/videos/cowriting-tailscale.narration-draft.m4a",
+    "bench/e2e.ts", "apps/desktop/bench/editing.mjs", "terra-prompt-new-features.md", "apps/desktop/release/ColdOpen.dmg", "apps/desktop/dist/main/index.js",
     "native/voice-helper/.build/release/voice-helper", ".claude/worktrees/x/README.md", "scripts/private-text.json", "README.md"]) assert.ok(!publicPath(path), path);
 });
 
@@ -29,7 +30,13 @@ test("only the published copies of the guide samples pass the release check", ()
     for (const file of ["Night-Ferry.fountain", "Night-Ferry-tagged.fdx"]) {
       copyFileSync(new URL(`../../../docs/guide/sample/${file}`, import.meta.url), join(samples, file));
     }
+    const video = "docs/guide/videos/cowriting-tailscale.mp4";
+    mkdirSync(dirname(join(tree, video)), { recursive: true });
+    copyFileSync(new URL(`../../../${video}`, import.meta.url), join(tree, video));
     checkContents(tree);
+    writeFileSync(join(tree, video), "unreviewed footage");
+    assert.throws(() => checkContents(tree), /Unexpected guide sample/);
+    rmSync(join(tree, video));
     writeFileSync(join(samples, "other.fdx"), "unpublished");
     assert.throws(() => checkContents(tree), /Script file outside test fixtures/);
     rmSync(join(samples, "other.fdx"));

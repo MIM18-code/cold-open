@@ -9,7 +9,7 @@ import { ScreenplayDoc } from "@screenplay/engine";
 import * as Y from "yjs";
 import {
   castForScript, fillCast, parseCast, parseCastProposal, requestCastProposal, voiceMap,
-  CastingProposalError, castingRequest, CAST_PROPOSAL_SCHEMA, type ProposalContext,
+  CastingProposalError, castingRequest, type ProposalContext,
 } from "../src/renderer/features/table-read/casting.ts";
 import {
   LEGACY_CAST_KEY, ignoreAlias, mergeStoredCharacters, readStoredCast, renameStoredName, writeCast, writeCastState,
@@ -223,7 +223,6 @@ function proposalFixture() {
 
 test("rows with unknown IDs, locked roles or uninstalled voices are dropped, and a proposal with none left is rejected", () => {
   const { state, context } = proposalFixture();
-  assert.equal(CAST_PROPOSAL_SCHEMA.properties.assignments.items.properties.reason.maxLength, 300);
   const valid = { assignments: [{ id: state.cast[0]!.id, voice: "Samantha", gender: "unclear", reason: "Low and plain.", evidence: [context.packets[0]!.anchors[0]!] }] };
   assert.equal(parseCastProposal(JSON.stringify(valid), context)[0]!.voice, "Samantha");
   const id = state.cast[0]!.id, anchor = context.packets[0]!.anchors[0]!;

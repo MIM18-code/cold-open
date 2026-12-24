@@ -46,6 +46,12 @@ const MAC_MODS: Record<string, string> = {
   CmdOrCtrl: "⌘", CommandOrControl: "⌘", Command: "⌘", Cmd: "⌘", Shift: "⇧", Alt: "⌥", Option: "⌥", Ctrl: "⌃", Control: "⌃",
 };
 
+/** The symbols the Mac's own menus use for named keys. */
+const MAC_KEYS: Record<string, string> = {
+  plus: "+", enter: "↩", return: "↩", tab: "⇥", up: "↑", down: "↓", left: "←", right: "→", backspace: "⌫", delete: "⌦",
+  esc: "⎋", escape: "⎋", home: "↖", end: "↘", pageup: "⇞", pagedown: "⇟",
+};
+
 /** Format an Electron accelerator string for display ("CmdOrCtrl+Shift+M" -> "⌘⇧M" on Mac, "Ctrl+Shift+M" elsewhere). */
 export function formatAccelerator(accelerator: string, mac: boolean): string {
   const parts = accelerator.split("+");
@@ -53,5 +59,5 @@ export function formatAccelerator(accelerator: string, mac: boolean): string {
   // "CmdOrCtrl++" names the plus key: the split leaves an empty string before it.
   if (key === "" && parts.at(-1) === "") { parts.pop(); key = "+"; }
   if (!mac) return [...parts.map((part) => part.replace(/^(CmdOrCtrl|CommandOrControl|Command|Cmd)$/, "Ctrl").replace(/^Option$/, "Alt")), key].join("+");
-  return parts.map((part) => MAC_MODS[part] ?? part).join("") + key;
+  return parts.map((part) => MAC_MODS[part] ?? part).join("") + (MAC_KEYS[key.toLowerCase()] ?? key);
 }

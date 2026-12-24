@@ -2,15 +2,15 @@
 // editor drew, found again in today's text, so text a co-writer typed between them survives.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { rangesOf, ScreenplayDoc } from "@screenplay/engine";
 import * as Y from "yjs";
 
-import { charactersAt, liveRanges, relativeAt } from "../src/renderer/features/editor/positions.ts";
+import { charactersAt, relativeAt } from "../src/renderer/features/editor/positions.ts";
 
 /** Replace drawn offsets [from, to) with text the way the editor's commit does, after `remote` changed the text. */
 function commitOver(initial: string, from: number, to: number, text: string, remote: (body: Y.Text) => void): string {
-  const ydoc = new Y.Doc();
+  const doc = new ScreenplayDoc(), { ydoc, body } = doc;
   ydoc.clientID = 1;
-  const body = ydoc.getText("body");
   body.insert(0, initial);
   const drawn = Y.snapshot(ydoc);
   const peer = new Y.Doc();
@@ -18,11 +18,11 @@ function commitOver(initial: string, from: number, to: number, text: string, rem
   Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
   remote(peer.getText("body"));
   Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer, Y.encodeStateVector(ydoc)));
-  const start = relativeAt(body, drawn, from);
+  const at = relativeAt(body, drawn, from);
   const replaced = charactersAt(body, drawn, from, to);
   ydoc.transact(() => {
-    for (const [a, b] of liveRanges(body, replaced).reverse()) body.delete(a, b - a);
-    body.insert(Y.createAbsolutePositionFromRelativePosition(start, ydoc)!.index, text);
+    for (const { start, end } of rangesOf(doc, replaced).reverse()) body.delete(start, end - start);
+    body.insert(Y.createAbsolutePositionFromRelativePosition(at, ydoc)!.index, text);
   });
   return body.toString();
 }
@@ -45,11 +45,10 @@ test("a co-writer's deletion that another co-writer's typing splits still counts
   // Yjs empties collected letters, and the right half of a split one is no longer counted as text: with
   // collection on, "cd" below resolves one letter late and the commit gives "ZcXf". The editor holds collection
   // while it has a drawn snapshot (controller.ts bind), as here.
-  const ydoc = new Y.Doc();
+  const doc = new ScreenplayDoc(), { ydoc, body } = doc;
   ydoc.clientID = 1;
   let drawing = false;
   ydoc.gcFilter = () => !drawing;
-  const body = ydoc.getText("body");
   body.insert(0, "abcdef");
   const drawn = Y.snapshot(ydoc);
   drawing = true;
@@ -64,18 +63,17 @@ test("a co-writer's deletion that another co-writer's typing splits still counts
   deleter.getText("body").delete(0, 2);
   Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(deleter));
   Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(typer));
-  const start = relativeAt(body, drawn, 2);
+  const at = relativeAt(body, drawn, 2);
   const replaced = charactersAt(body, drawn, 2, 4);
   ydoc.transact(() => {
-    for (const [a, b] of liveRanges(body, replaced).reverse()) body.delete(a, b - a);
-    body.insert(Y.createAbsolutePositionFromRelativePosition(start, ydoc)!.index, "X");
+    for (const { start, end } of rangesOf(doc, replaced).reverse()) body.delete(start, end - start);
+    body.insert(Y.createAbsolutePositionFromRelativePosition(at, ydoc)!.index, "X");
   });
   assert.equal(body.toString(), "ZXef");
 });
 
 test("characters are found across many items and paragraphs", () => {
-  const ydoc = new Y.Doc();
-  const body = ydoc.getText("body");
+  const doc = new ScreenplayDoc(), { body, ydoc } = doc;
   for (let i = 0; i < 200; i++) body.insert(body.length, `\nline ${i}`);
   const drawn = Y.snapshot(ydoc);
   const before = body.toString();
@@ -83,7 +81,7 @@ test("characters are found across many items and paragraphs", () => {
   // A co-writer adds a word in the middle of the range and deletes a line before it.
   body.insert(before.indexOf("line 51") + 4, " NEW");
   body.delete(before.indexOf("line 10"), 8);
-  const ranges = liveRanges(body, charactersAt(body, drawn, from, to));
+  const ranges = rangesOf(doc, charactersAt(body, drawn, from, to));
   assert.equal(ranges.length, 2);
-  assert.equal(ranges.map(([a, b]) => body.toString().slice(a, b)).join(""), before.slice(from, to));
+  assert.equal(ranges.map(({ start, end }) => body.toString().slice(start, end)).join(""), before.slice(from, to));
 });

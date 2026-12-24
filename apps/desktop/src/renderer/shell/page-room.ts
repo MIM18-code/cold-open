@@ -1,15 +1,20 @@
-/** Fit width may scroll, but must not turn the draft into a thumbnail. */
-// At 900px: 306px sidebar, 16px outer gutters, 10px scrollbar and 16px shadow slack.
-// The remaining 552px fits a letter page at 67% (816 * .67 = 546.72px).
-export const MIN_FIT_ZOOM = 0.67;
+/** Fit Width can trim blank paper but never changes the width of a script line. */
+export const MIN_FIT_ZOOM = 0.82;
 export const PAGE_SHADOW_ROOM = 16;
 
-export function readablePageRoom(paperWidth: number, gutters: number): number {
-  return paperWidth * 96 * MIN_FIT_ZOOM + gutters + PAGE_SHADOW_ROOM;
+/** Keep the gutters for scene numbers and revision marks. A4 has less paper on the right. */
+export function pageFit(room: number, paper: number, left = 0.92, right = 7.9) {
+  const available = Math.max(0, room - PAGE_SHADOW_ROOM);
+  const trimLeft = Math.max(0, Math.min(0.92, left)), trimRight = Math.max(0, paper - Math.max(7.9, right));
+  const narrow = paper - trimLeft - trimRight;
+  const zoom = Math.max(MIN_FIT_ZOOM, available / (paper * 96), Math.min(1, available / (narrow * 96)));
+  const fraction = Math.max(0, Math.min(1, (paper - available / 96) / (trimLeft + trimRight || 1)));
+  return { zoom: Math.min(2, zoom), left: fraction * trimLeft, right: fraction * trimRight };
 }
 
-export function fitPageZoom(room: number, paperWidth: number): number {
-  return Math.max(MIN_FIT_ZOOM, Math.min(2, (room - PAGE_SHADOW_ROOM) / (paperWidth * 96)));
+export function readablePageRoom(paper: number, gutters: number, left?: number, right?: number): number {
+  const trim = pageFit(0, paper, left, right);
+  return (paper - trim.left - trim.right) * 96 * MIN_FIT_ZOOM + gutters + PAGE_SHADOW_ROOM;
 }
 
 export function needsSceneCollapse(width: number, left: number, right: number, page: number): boolean {

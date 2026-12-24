@@ -18,14 +18,14 @@ function BreakdownPanel() {
   const checked = store.rows.filter(row => row.checked).length;
   return <div className="breakdown-panel">
     <div className="breakdown-controls">
-      <p className="breakdown-scene">{scene ? `Scene ${scene.number || store.sceneIndex + 1}: ${scene.heading || "Untitled scene"}` : "Place the caret in a scene."}</p>
-      <p className="breakdown-note">{store.resultProvider || store.providerReady ? `Suggestions from ${providerName(store.resultProvider ?? store.provider)}. Cast comes from character cues.` : "Cast comes from character cues. Optional AI suggestions use your configured provider."}</p>
+      <p className="breakdown-scene">{scene ? `Scene ${scene.number || store.sceneIndex + 1}: ${scene.heading || "Untitled scene"}` : "Place the cursor in a scene."}</p>
+      <p className="breakdown-note">{store.resultProvider || store.providerReady ? `Suggestions from ${providerName(store.resultProvider ?? store.provider)}.` : "AI suggestions use the provider in Settings > AI."}</p>
       {store.resultProvider && store.resultProvider !== store.provider && store.providerReady && <p className="breakdown-note">Next request uses {providerName(store.provider)}.</p>}
       <button className="button" disabled={!scene || store.busy} onClick={() => void store.suggest(false)}>Suggest for this scene</button>
       <button className="button" disabled={!scenes.length || store.busy || !judgesWholeScript(store.provider)} onClick={() => void store.suggest(true)}>Suggest for every scene</button>
       {!judgesWholeScript(store.provider) && <span className="assistant-needs">{WHOLE_SCRIPT_NEEDS}</span>}
       {store.busy && <div className="breakdown-progress" role="status"><span>{store.progress || "Preparing suggestions…"}</span><button className="button" onClick={store.cancel}>Cancel</button></div>}
-      {store.all && <p className="breakdown-note">Reviewing suggestions from all scenes. Tag selected applies checked elements across these scenes.</p>}
+      {store.all && <p className="breakdown-note">Reviewing suggestions from all scenes.</p>}
       {store.error && <p role="alert" className="breakdown-error">{store.error} {store.setupRequired && <button className="button" onClick={openAiSetup}>Set up AI…</button>}</p>}
       {store.message && <p role="status" className="breakdown-note">{store.message}</p>}
     </div>
@@ -42,7 +42,7 @@ function BreakdownPanel() {
           </div>
         </div>)}</section> : null;
       })}
-      {!store.rows.length && !store.busy && <p className="breakdown-note">Speaking cast appears here automatically. Suggest adds other production elements for review.</p>}
+      {!store.rows.length && !store.busy && <p className="breakdown-note">Cast comes from character cues.</p>}
     </div>
     <div className="breakdown-actions">
       {readOnly && <p className="breakdown-note">This script is read-only. Tagging is disabled.</p>}
@@ -58,7 +58,7 @@ const feature: Feature = {
   id: "breakdown",
   panels: [{ id: "breakdown", title: "Breakdown", side: "right", order: 55, component: Panel }],
   commands: [
-    { id: "breakdown.suggest", label: "Suggest Breakdown Tags…", menu: "Tools", group: "production", run: a => { a.flushPending(); a.togglePanel("breakdown", true); } },
+    { id: "breakdown.suggest", label: "Suggest Breakdown Tags", menu: "Tools", group: "production", run: a => { a.flushPending(); a.togglePanel("breakdown", true); } },
     { id: "breakdown.showTags", label: "Show Breakdown Tags", menu: "View", group: "production", checked: showTags, run: async a => { await a.setSetting("breakdown.showTags", !showTags()); a.refreshMenu(); } },
   ],
   activate: () => store.start(),

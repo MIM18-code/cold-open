@@ -62,7 +62,7 @@ test("a changed source is rejected; changes in other paragraphs are safe", () =>
   s.edit(() => s.doc.insertText("rough", 0, "Wait. "));
   assert.equal(targetIsCurrent(s, target), false);
   const before = structuredClone(s.script());
-  assert.throws(() => applyDraftFormatting(s, target, formatted), /source passage changed/);
+  assert.throws(() => applyDraftFormatting(s, target, formatted), /passage changed/);
   assert.deepEqual(s.script(), before);
 });
 test("document swap, read-only and production locking prevent late apply", () => {

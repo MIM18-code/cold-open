@@ -6,7 +6,7 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { close, launch, runCommand } from "./helpers.ts";
+import { close, launch, runCommand, openSettings } from "./helpers.ts";
 
 /** The tests edit the script, and a dirty document makes closing ask about saving in a window nobody sees. */
 async function closeApp(app: ElectronApplication, page: Page): Promise<void> {
@@ -101,7 +101,7 @@ test("an unavailable local provider opens setup once, becomes ready and retries 
     await openPanel(page, "assistant");
     await page.getByLabel("Ask about the script").fill("What happens in the kitchen?");
     await page.getByRole("button", { name: "Ask", exact: true }).click();
-    const sheet = page.getByRole("dialog", { name: "Set up AI", exact: true });
+    const sheet = page.getByRole("dialog", { name: "Set Up AI", exact: true });
     await expect(sheet).toBeVisible();
     await expect(page.locator(".assistant-error")).toContainText("Set up AI to use this feature.");
     await expect(page.locator(".assistant-error").getByRole("button", { name: "Set up AI…" })).toBeVisible();
@@ -136,9 +136,9 @@ test("asking for AI after signing out of the selected ChatGPT provider offers si
     await openPanel(page, "assistant");
     await page.getByLabel("Ask about the script").fill("What happens in the kitchen?");
     await page.getByRole("button", { name: "Ask", exact: true }).click();
-    const sheet = page.getByRole("dialog", { name: "Set up AI", exact: true });
+    const sheet = page.getByRole("dialog", { name: "Set Up AI", exact: true });
     await expect(sheet.getByRole("button", { name: /Sign in with ChatGPT/ })).toBeVisible();
-    await expect(sheet.getByRole("button", { name: "Set up local AI for me" })).toBeVisible();
+    await expect(sheet.getByRole("button", { name: "Set up local AI", exact: true })).toBeVisible();
     await sheet.getByRole("button", { name: "Not now" }).click();
     expect(await page.evaluate(() => (window as any).__app.setting("ai.provider"))).toBe("chatgpt");
   } finally { await close(electronApp, page); }
@@ -160,7 +160,7 @@ test("a signed-in ChatGPT never replaces the local model without a click", async
       });
     });
     await runCommand(page, "ai.setup");
-    const sheet = page.getByRole("dialog", { name: "Set up AI", exact: true });
+    const sheet = page.getByRole("dialog", { name: "Set Up AI", exact: true });
     await expect(sheet.getByRole("button", { name: "Use ChatGPT", exact: true })).toBeVisible();
     await page.screenshot({ path: "test-results/ai-setup-not-running.png" });
     await page.waitForTimeout(2500);
@@ -179,7 +179,7 @@ test("opening setup while on ChatGPT keeps ChatGPT even when AI on this Mac is r
     await useMock(page, mock);
     await page.evaluate(() => (window as any).__app.setSetting("ai.provider", "chatgpt"));
     await runCommand(page, "ai.setup");
-    const sheet = page.getByRole("dialog", { name: "Set up AI", exact: true });
+    const sheet = page.getByRole("dialog", { name: "Set Up AI", exact: true });
     await expect(sheet.getByRole("button", { name: "Use AI on this Mac", exact: true })).toBeVisible({ timeout: 10_000 });
     await page.waitForTimeout(2500);
     expect(await page.evaluate(() => (window as any).__app.setting("ai.provider", "ollama"))).toBe("chatgpt");
@@ -205,14 +205,14 @@ test("pause-mode completion stays silent until AI is ready", async () => {
     await page.evaluate(() => (window as any).__app.editor.setSelection({ paragraphId: "typing", offset: "Rain on the glass. Then a kn".length }));
     await page.keyboard.type("o");
     await page.waitForTimeout(4000);
-    await expect(page.getByRole("dialog", { name: "Set up AI", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("dialog", { name: "Set Up AI", exact: true })).toHaveCount(0);
     await expect(page.locator(".editor-ghost")).toHaveCount(0);
 
     mock.reply = JSON.stringify({ sentence: "Rain on the glass. Then a knock at the door." });
     await useMock(page, mock);
     await page.keyboard.type("c");
     await expect(page.locator(".editor-ghost")).toHaveText("k at the door.", { timeout: 8000 });
-    await expect(page.getByRole("dialog", { name: "Set up AI", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("dialog", { name: "Set Up AI", exact: true })).toHaveCount(0);
     expect(mock.chats).toHaveLength(1);
   } finally { await close(electronApp, page); await mock.close(); }
 });
@@ -244,7 +244,8 @@ test("proofreading lists findings, accept fixes them, ignore persists in the doc
   // Ignore hides the finding, stores its ID in the document and survives edits and a save round trip.
   await orphan.getByRole("button", { name: "Ignore" }).click();
   await expect(items).toHaveCount(0);
-  await expect(page.locator(".proofread-summary")).toContainText("1 ignored");
+  const restore = page.getByRole("button", { name: "Restore ignored (1)" });
+  await expect(restore).toBeVisible();
   const ignored = await page.evaluate(() => (window as any).__app.session.doc.meta.get("proofread.ignored"));
   expect(ignored).toHaveLength(1);
   await page.evaluate(() => {
@@ -258,7 +259,7 @@ test("proofreading lists findings, accept fixes them, ignore persists in the doc
     return doc.constructor.fromUpdate(doc.encodeState()).meta.get("proofread.ignored");
   });
   expect(reloaded).toEqual(ignored);
-  await page.getByRole("button", { name: /1 ignored/ }).click();
+  await restore.click();
   await expect(items).toHaveCount(1);
   await closeApp(electronApp, page);
 });
@@ -272,10 +273,9 @@ test("each kind of check can be switched off in Settings", async () => {
   await openPanel(page, "proofread");
   await expect(page.locator(".proofread-item")).toHaveCount(2);
 
-  await page.evaluate(() => (window as any).__app.openModal("workspace.settings"));
-  await page.locator(".workspace-settings nav .list-row", { hasText: "AI" }).click();
+  await openSettings(page, "ai");
   await expect(page.getByLabel("Provider")).toHaveValue("ollama");
-  await page.locator(".workspace-settings nav .list-row", { hasText: "Proofreading" }).click();
+  await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Spelling & SmartType" }).click();
   await page.getByLabel("Repeated words").uncheck();
   await expect(page.locator(".proofread-item")).toHaveCount(1);
   await expect(page.locator(".proofread-item")).toContainText("Two spaces");
@@ -354,7 +354,7 @@ test("Check with AI on this Mac keeps only typos whose quote is in the script an
   await mock.close();
 });
 
-test("the AI check shows what it covers and calls the script clean only once nothing is pending", async () => {
+test("Proofread shows the scope and waits for a successful check before reporting no suggestions", async () => {
   const mock = await mockOllama();
   const { electronApp, page } = await launch();
   try {
@@ -365,7 +365,7 @@ test("the AI check shows what it covers and calls the script clean only once not
     ]);
     await openPanel(page, "proofread");
     const clean = page.locator(".proofread-list .empty-note");
-    await expect(clean).toHaveText("The script looks clean.");
+    await expect(clean).toHaveText("No suggestions to review.");
     const scope = page.getByLabel("What to check");
     await expect(scope).toHaveValue("scene");
 
@@ -375,6 +375,7 @@ test("the AI check shows what it covers and calls the script clean only once not
     // As the Commands palette runs it; the command's promise waits for the held answer, so don't wait on it here.
     await page.evaluate(() => { void (window as any).__app.runCommand("proofread.checkScript"); });
     await expect(page.locator(".proofread-ai-status")).toContainText("Checking");
+    await expect(page.locator(".proofread")).not.toContainText("No suggestions");
     await expect(scope).toHaveValue("script");
     await expect(clean).toHaveCount(0);
 
@@ -382,13 +383,14 @@ test("the AI check shows what it covers and calls the script clean only once not
     await expect.poll(() => !!release).toBe(true);
     release!();
     await expect(page.locator(".proofread-error")).toContainText("could not be read");
+    await expect(page.locator(".proofread")).not.toContainText("No suggestions");
     await expect(clean).toHaveCount(0);
     await expect(scope).toHaveValue("script");
 
     mock.reply = JSON.stringify({ findings: [] });
     await page.getByRole("button", { name: "Check with AI" }).click();
     await expect(page.locator(".proofread-ai-status")).toContainText("0 found");
-    await expect(clean).toHaveText("The script looks clean.");
+    await expect(clean).toHaveText("No suggestions to review.");
     expect(mock.chats.at(-1).messages[1].content).toContain("Rain falls on the car.");
   } finally { await closeApp(electronApp, page); await mock.close(); }
 });
@@ -459,7 +461,7 @@ test("the assistant answers from the script and Backlot data, streams, applies s
 
   // Quick actions send a fixed question.
   mock.reply = "Two sentences about the scene.";
-  await page.getByRole("button", { name: "Summarize scene" }).click();
+  await page.getByRole("button", { name: "Summarize this scene" }).click();
   await expect(page.locator(".assistant-reply").last()).toContainText("Two sentences about the scene.");
   expect(mock.chats.at(-1).messages.at(-1).content).toMatch(/^Summarize Scene 1 \(INT\. KITCHEN - DAY\) in two or three sentences/);
   expect(mock.chats.at(-1).messages).toHaveLength(4);
@@ -546,7 +548,7 @@ test("a whole-speech cut: proposed through tools, applied, undone in one step; a
   await loadScript(page, KITCHEN);
   await openPanel(page, "assistant");
   // The local model may not check continuity across the script.
-  await expect(page.getByRole("button", { name: /Check continuity across the script/ })).toBeDisabled();
+  await expect(page.getByRole("button", { name: /Find continuity issues/ })).toBeDisabled();
   await expect(page.locator(".assistant-needs")).toHaveText("Needs ChatGPT or an API key");
 
   const turn = (message: Record<string, unknown>) => (res: http.ServerResponse) => res.end(JSON.stringify({ message: { role: "assistant", content: "", ...message }, done: true }));
@@ -680,8 +682,7 @@ test("Settings AI Automatic label uses the runner's cached pick on list failure 
       });
     });
     await page.evaluate(() => (window as any).__app.setSetting("ai.provider", "openai"));
-    await page.evaluate(() => (window as any).__app.openModal("workspace.settings"));
-    await page.locator(".workspace-settings nav .list-row", { hasText: "AI" }).click();
+    await openSettings(page, "ai");
     // Even though ai:models failed, Settings shows the runner's cached pick from ai:status.
     await expect(page.locator(".ai-settings")).toContainText("Blank means automatic: gpt-6.1-luna for proofreading, gpt-6.4-sol for questions.");
     // Replacing the API key re-fetches ai:models and updates the Automatic label without reopening Settings.

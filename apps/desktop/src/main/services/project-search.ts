@@ -16,7 +16,7 @@ export function register(ctx: ServiceContext): void {
             watched.add(id);
             event.sender.once("destroyed", () => { jobs.delete(id); chosen.delete(id); watched.delete(id); });
         }
-        const result = await dialog.showOpenDialog(w, { title: "Choose scripts to search locally", properties: ["openFile", "multiSelections"], filters: [{ name: "Screenplays", extensions: ["screenplay", "fdx", "fountain", "txt", "spmd"] }] });
+        const result = await dialog.showOpenDialog(w, { title: "Choose Scripts to Search Locally", properties: ["openFile", "multiSelections"], filters: [{ name: "Screenplays", extensions: ["screenplay", "fdx", "fountain", "txt", "spmd"] }] });
         if (result.canceled)
             return null;
         if (result.filePaths.length > 30)

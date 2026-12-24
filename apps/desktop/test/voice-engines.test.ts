@@ -61,7 +61,7 @@ test("installer requires consent, verifies every local file, reports disk use an
     assert.equal(state.license, "test-only"); assert.equal(state.minimumMacOS, 15);
     assert.match(await readFile(join(await manager.verifiedDirectory("phonon"), "notices/NOTICE.txt"), "utf8"), /License: test-only/);
     await manager.remove("phonon"); assert(!(await manager.states())[0]!.installed);
-    await assert.rejects(manager.verifiedDirectory("phonon"), /verification/);
+    await assert.rejects(manager.verifiedDirectory("phonon"), /not installed/);
     assert.deepEqual(await readdir(root), [], "listing states must not recreate pack folders");
   } finally { await rm(root, { recursive: true, force: true }); }
 });
@@ -86,13 +86,13 @@ test("checksum mismatch refuses installation and tampering refuses model load", 
   const root = await fixture();
   try {
     const bad = new VoiceModelManager(root, [pack()], async () => new Response(Buffer.alloc(bytes.length)));
-    await assert.rejects(bad.install("phonon", true, signal()), /checksum mismatch/);
-    await assert.rejects(bad.verifiedDirectory("phonon"), /verification/);
+    await assert.rejects(bad.install("phonon", true, signal()), /didn't verify/);
+    await assert.rejects(bad.verifiedDirectory("phonon"), /damaged or incomplete/);
     const good = new VoiceModelManager(root, [pack()], download);
     await good.install("phonon", true, signal());
     const directory = await good.verifiedDirectory("phonon");
     await writeFile(join(directory, "nested/weights.bin"), Buffer.alloc(bytes.length));
-    await assert.rejects(good.verifiedDirectory("phonon"), /verification/);
+    await assert.rejects(good.verifiedDirectory("phonon"), /damaged or incomplete/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -270,8 +270,8 @@ test("wrong resumed ranges never become usable models", async () => {
     const manager = new VoiceModelManager(root, [p], async () => new Response(bytes.subarray(4), {
       status: 206, headers: { "content-range": `bytes 0-${bytes.length - 1}/${bytes.length}` }
     }));
-    await assert.rejects(manager.install(p.id, true, signal()), /Invalid voice download range/);
-    await assert.rejects(manager.verifiedDirectory(p.id), /verification/);
+    await assert.rejects(manager.install(p.id, true, signal()), /unexpected file range/);
+    await assert.rejects(manager.verifiedDirectory(p.id), /damaged or incomplete/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -395,7 +395,7 @@ test("a pack installed under an older folder name is recognized in place, with i
     assert.deepEqual(await readdir(join(root, p.id)), [packChecksum(p)]);
     // Changed weights are still refused.
     await writeFile(join(directory, "nested/weights.bin"), "tampered fixture byte");
-    await assert.rejects(manager.verifiedDirectory(p.id), /verification/);
+    await assert.rejects(manager.verifiedDirectory(p.id), /damaged or incomplete/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -479,7 +479,7 @@ test("loading from the UI never repairs an absent or corrupt pack through an unc
   try {
     const directory = await f.runtime.models.verifiedDirectory("phonon");
     await writeFile(join(directory, "nested/weights.bin"), Buffer.alloc(bytes.length));
-    await assert.rejects(f.runtime.prepare("phonon", true, undefined, undefined, true), /failed verification/);
+    await assert.rejects(f.runtime.prepare("phonon", true, undefined, undefined, true), /missing or damaged/);
     assert.equal(f.network(), 0);
     await f.runtime.models.remove("phonon");
     await assert.rejects(f.runtime.prepare("phonon", true, undefined, undefined, true), /missing/);
@@ -508,8 +508,8 @@ test("remove holds the install lock until deletion completes and releases it aft
   try {
     await manager.install("phonon", true, signal());
     const removing = manager.remove("phonon");
-    const blocked = assert.rejects(manager.install("phonon", true, signal()), /already being changed/);
-    const second = assert.rejects(manager.remove("phonon"), /already being changed/);
+    const blocked = assert.rejects(manager.install("phonon", true, signal()), /already being downloaded or removed/);
+    const second = assert.rejects(manager.remove("phonon"), /already being downloaded or removed/);
     await Promise.all([removing, blocked, second]);
     await manager.install("phonon", true, signal());
     await manager.verifiedDirectory("phonon");
@@ -606,7 +606,7 @@ test("provisional designs stay outside every window's reference bank and catalog
     assert.deepEqual(await other.references.list(), []);
     await assert.rejects(other.references.get(kept.id), /ENOENT/);
     await other.prepare("qwen", true);
-    await assert.rejects(other.synthesize({ id: "eli", engine: "qwen", voice: kept.id, text: "Wait here." }), /catalogue/);
+    await assert.rejects(other.synthesize({ id: "eli", engine: "qwen", voice: kept.id, text: "Wait here." }), /voice list/);
     await f.runtime.discardDesign();
     assert.deepEqual(await other.references.list(), []);
 

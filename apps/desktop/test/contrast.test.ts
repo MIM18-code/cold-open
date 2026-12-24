@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import { accentText, normalizeAccent } from "../src/shared/accent.ts";
+import { accentFill, normalizeAccent } from "../src/shared/accent.ts";
 
 const css = readFileSync(new URL("../src/renderer/shell/styles.css", import.meta.url), "utf8");
 
@@ -54,9 +54,9 @@ test("system accents keep primary buttons and list selections readable in both t
     { name: "dark", ink: "#e9eaec", panel: "#1d1f22" },
   ]) {
     for (const accent of accents) {
-      const text = accentText(accent);
+      const { fill, text } = accentFill(accent);
       const shade = text === "#ffffff" ? "#000000" : "#ffffff";
-      for (const background of [accent, mix(accent, shade, 0.9), mix(accent, shade, 0.8)]) {
+      for (const background of [fill, mix(fill, shade, 0.9), mix(fill, shade, 0.8)]) {
         assert(contrast(text, background) >= 4.5, `${theme.name}: button ${accent} on ${background}`);
       }
       assert(contrast(theme.ink, mix(accent, theme.panel, 0.12)) >= 4.5,
@@ -65,22 +65,25 @@ test("system accents keep primary buttons and list selections readable in both t
         `${theme.name}: visible focus ring for ${accent}`);
     }
   }
-  assert.equal(accentText("#ffcc00"), "#000000");
-  assert.equal(accentText(fallback), "#ffffff");
+  assert.deepEqual(accentFill("#ffcc00"), { fill: "#ffcc00", text: "#000000" });
+  assert.deepEqual(accentFill(fallback), { fill: fallback, text: "#ffffff" });
+  // The Mac's own blue takes white text, as it does everywhere else on a Mac, on a barely darker blue.
+  assert.equal(accentFill("#007aff").text, "#ffffff");
+  assert(contrast(accentFill("#007aff").fill, "#007aff") < 1.2);
   for (const selector of [".button.primary"]) {
     const rule = css.slice(css.indexOf(selector + " {")).split("}")[0]!;
-    assert.match(rule, /background:\s*var\(--accent\)/);
+    assert.match(rule, /background:\s*var\(--accent-fill\)/);
     assert.match(rule, /color:\s*var\(--accent-ink\)/);
   }
-  assert.match(css, /--accent-hover: color-mix\(in srgb, var\(--accent\) 90%, var\(--accent-shade\)\)/);
-  assert.match(css, /--accent-pressed: color-mix\(in srgb, var\(--accent\) 80%, var\(--accent-shade\)\)/);
+  assert.match(css, /--accent-hover: color-mix\(in srgb, var\(--accent-fill\) 90%, var\(--accent-shade\)\)/);
+  assert.match(css, /--accent-pressed: color-mix\(in srgb, var\(--accent-fill\) 80%, var\(--accent-shade\)\)/);
 });
 
-test("selected toolbar segments use neutral surfaces with readable text", () => {
+test("selected views and panel tabs use neutral surfaces with readable text", () => {
   // ink on paper is also checked across explicit and automatic themes above.
-  for (const selector of [".panel-tab.on", ".write-primary.on, .plan-trigger.on"]) {
+  for (const [selector, surface] of [[".panel-tab.on", /background:\s*var\(--paper\)/], [".view-tab.on", /background:\s*var\(--bg-press\)/]] as const) {
     const rule = css.slice(css.indexOf(selector + " {")).split("}")[0]!;
-    assert.match(rule, /background:\s*var\(--paper\)/);
+    assert.match(rule, surface);
     assert.match(rule, /color:\s*var\(--ink\)/);
   }
 });

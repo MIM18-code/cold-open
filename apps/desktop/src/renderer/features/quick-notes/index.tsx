@@ -29,7 +29,7 @@ function QuickNoteBox() {
   const caret = (el: HTMLTextAreaElement): [number, number] => [el.selectionStart, el.selectionEnd];
   return <div className="quick-note" role="dialog" aria-modal="false" aria-label="Quick note">
     <div className="quick-note-head">
-      <strong>New note</strong>
+      <strong>Quick note</strong>
       <span className="quick-note-where" title={box.where}>{box.where}</span>
       <button className="icon-button" aria-label="Close quick note" title="Close (Esc)" onClick={() => void closeQuickNote()}>×</button>
     </div>
@@ -109,15 +109,15 @@ function SinceTray() {
   }, [tray.open, rightPanel, focus]);
   if (!tray.open) return null;
   const count = tray.items.length;
-  return <aside className="since-tray" aria-label="Since last time" style={{ right: inset }}
+  return <aside className="since-tray" aria-label="Notes Since Last Time" style={{ right: inset }}
     onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); closeTray(); } }}>
     <div className="since-head">
-      <h2>Since last time</h2>
+      <h2>Notes Since Last Time</h2>
       {count ? <span className="since-count">{count}</span> : null}
-      <button className="icon-button" aria-label="Close Since last time" title="Close" onClick={closeTray}>×</button>
+      <button className="icon-button" aria-label="Close Notes Since Last Time" title="Close" onClick={closeTray}>×</button>
     </div>
     <button className="button since-new" disabled={readOnly} title={readOnly ? "This script is read-only." : "Start a note you can type or dictate"}
-      onClick={() => void app.runCommand("rewrite.new.note")}>New note</button>
+      onClick={() => void app.runCommand("rewrite.new.note")}>Quick note</button>
     <div className="since-list">
       {count ? tray.items.map((record) => <TrayItem key={record.id} record={record} readOnly={readOnly} now={now} />)
         : <p className="since-empty">Nothing new since you last worked on this script.</p>}
@@ -137,9 +137,6 @@ function NewNotesStatus() {
 
 const feature: Feature = {
   id: "quick-notes",
-  commands: [
-    { id: "notes.since", label: "Notes Since Last Time", menu: "Tools", group: "rewrite", run: () => openTray() },
-  ],
   toolbar: [{ id: "quick-notes.overlays", order: 999, component: Overlays }],
   status: [{ id: "quick-notes.new", order: 45, component: NewNotesStatus }],
   activate(a) {

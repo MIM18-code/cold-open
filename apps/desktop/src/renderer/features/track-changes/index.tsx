@@ -98,8 +98,8 @@ function ReviewPanel() {
         const accepting = decision === "accept";
         const answer = await messageBox({
           message: (accepting ? "Accept" : "Reject") + " all " + items.length + " changes?",
-          detail: accepting ? "Keep the current wording and clear these review marks. One Undo restores them."
-            : "Restore the earlier wording for every pending change. One Undo brings the edits back.",
+          detail: accepting ? "Keep the script as it is and clear all review marks. One Undo restores them."
+            : "Restore the earlier wording and scene order for every pending change. One Undo brings the changes back.",
           buttons: ["Cancel", accepting ? "Accept All" : "Reject All"], defaultId: 0, cancelId: 0,
         });
         if (answer !== 1 || session !== app.session) return;
@@ -114,7 +114,7 @@ function ReviewPanel() {
       }
     } catch (reason) { setError(errorMessage(reason)); }
   };
-  return <section className="track-review" aria-label="Review changes">
+  return <section className="track-review" aria-label="Track Changes">
     <label className="track-toggle"><input type="checkbox" disabled={readOnly} checked={enabled} onChange={event => {
       app.flushPending();
       setTracking(session, event.target.checked);
@@ -124,7 +124,7 @@ function ReviewPanel() {
       <input value={name} placeholder={collab.name} onChange={event => setName(event.target.value)} maxLength={80} />
     </label>
     <label className="track-toggle"><input type="checkbox" checked={show} onChange={e => setShow(e.target.checked)} /> Show changes on page</label>
-    {format !== "screenplay" && <p>Use Save As to keep review marks and authors in a .screenplay file.</p>}
+    {format !== "screenplay" && <p>Choose File &gt; Save As… to keep review marks and authors in a Cold Open file.</p>}
     {current && previous && next ? <>
       <div className="track-nav">
         <button className="button" onClick={() => go(previous)} disabled={items.length === 1}>Previous</button>
@@ -135,6 +135,11 @@ function ReviewPanel() {
         <strong>{current.author}</strong>
         <small>{new Date(current.time).toLocaleString()}</small>
         {removed && <div><small>Removed</small><del>{wording(removed)}</del></div>}
+        {current.move && <div>
+          <small>Moved</small>
+          {current.move.headings.map((heading, i) => <span key={i} className="track-moved">{heading}</span>)}
+          <small>{current.move.after ? "Was after " + current.move.after : "Was first in the script"}</small>
+        </div>}
         {current.added && <div><small>Added</small><ins>{wording(current.added)}</ins></div>}
         {current.range
           ? <button className="track-jump" onClick={() => go(current)}>Go to change</button>
@@ -145,12 +150,10 @@ function ReviewPanel() {
         </div>
       </article>
       {items.length > 1 && <div className="track-actions">
-        <button className="button" disabled={readOnly || items.some(c => !c.range)} onClick={() => void review("reject", true)}>Reject All…</button>
-        <button className="button" disabled={readOnly} onClick={() => void review("accept", true)}>Accept All…</button>
+        <button className="button" disabled={readOnly || items.some(c => !c.range && !c.inside)} onClick={() => void review("reject", true)}>Reject all…</button>
+        <button className="button" disabled={readOnly} onClick={() => void review("accept", true)}>Accept all…</button>
       </div>}
-    </> : <div className="track-empty"><strong>No changes to review</strong>
-      <p>{enabled ? "New text and deletions will appear here with the writer’s name." : "Turn on tracking to review edits from everyone working on this script."}</p>
-    </div>}
+    </> : <p className="track-empty">No changes to review</p>}
     {error && <p role="alert">{error}</p>}
   </section>;
 }
@@ -158,7 +161,7 @@ function ReviewPanel() {
 const feature: Feature = {
   id: PANEL,
   panels: [{ id: PANEL, title: "Track Changes", side: "right", component: ReviewPanel }],
-  commands: [{ id: "trackChanges.open", label: "Track Changes…", menu: "Edit", group: "review", run: showReview }],
+  commands: [{ id: "trackChanges.open", label: "Track Changes", menu: "Edit", group: "review", run: showReview }],
   status: [{ id: "trackChanges.status", order: 55, component: Status }],
   activate(a) {
     const attach = (s: DocumentSession) => watchChanges(s, () => collab.name);

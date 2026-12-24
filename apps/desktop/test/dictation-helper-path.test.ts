@@ -51,7 +51,7 @@ test("a granted helper must still be a full path to an executable file", () => {
   const any = program(folder, "rm-everything");
   assert.equal(helperPathProblem(any), null, "a file picked in Choose may have any name");
   assert.match(helperPathProblem("speech-helper")!, /full path/);
-  assert.match(helperPathProblem(program(folder, "speech-helper-copy", 0o644))!, /not executable/);
+  assert.match(helperPathProblem(program(folder, "speech-helper-copy", 0o644))!, /can't run/);
   mkdirSync(join(folder, "dir"));
   assert.match(helperPathProblem(join(folder, "dir"))!, /not a file/);
   // A missing file is not refused here; the caller reports it as not found.

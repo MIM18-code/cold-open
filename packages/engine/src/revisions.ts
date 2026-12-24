@@ -27,6 +27,7 @@
 // it is headed with the latest set's name and date and may print on that set's paper color.
 import * as Y from "yjs";
 
+import { ANCHOR_MOVE, isClockId, movedAnchor, recordAnchorMove } from "./anchors.ts";
 import type { ScreenplayDoc } from "./doc.ts";
 import { DELETION_NODE, LOCK_OFFSET_ATTR, LOCK_PARAGRAPH_ATTR, OMITTED_NATIVE_ATTR, fdxPositionLookup, paragraphsFromFdxNodes } from "./fdx.ts";
 import { newId } from "./ids.ts";
@@ -388,41 +389,6 @@ export function addDeletionMark(doc: ScreenplayDoc, paragraphId: string, offset:
 }
 
 /**
- * Keep a paragraph's deletion marks where their text is after an edit inside the paragraph: `length` characters
- * inserted at `offset`, or (negative) deleted from it. Marks after the edit move with the text; marks inside
- * deleted text close up to where it was, and two marks of a set that land together become one.
- */
-export function adjustDeletionMarks(doc: ScreenplayDoc, paragraphId: string, offset: number, length: number): void {
-  if (!length || !doc.has(paragraphId)) return;
-  const paragraph = doc.paragraph(paragraphId);
-  const after = paragraph.fdx?.after;
-  if (!after?.some((node) => node.name === DELETION_NODE)) return;
-  const seen = new Set<string>();
-  let changed = false;
-  const next: XmlNode[] = [];
-  for (const node of after) {
-    if (node.name !== DELETION_NODE) {
-      next.push(node);
-      continue;
-    }
-    const was = Number.parseInt(attrOf(node, "Offset") ?? "0", 10) || 0;
-    const now = length > 0 ? (was > offset ? was + length : was) : was > offset - length ? was + length : Math.min(was, offset);
-    const key = `${attrOf(node, "RevisionID")}@${now}`;
-    if (seen.has(key)) {
-      changed = true;
-      continue;
-    }
-    seen.add(key);
-    if (now === was) next.push(node);
-    else {
-      changed = true;
-      next.push({ ...node, attrs: node.attrs.map(([name, value]): [string, string] => [name, name === "Offset" ? String(now) : value]) });
-    }
-  }
-  if (changed) doc.setField(paragraphId, "fdx", { ...paragraph.fdx, after: next });
-}
-
-/**
  * Clear revision marks: of one set, or of every set when setId is null. Revised text becomes unrevised and
  * deletion marks go, including the ones Final Draft wrote. Returns how many marks were cleared.
  */
@@ -467,6 +433,8 @@ export function clearRevisionMarks(doc: ScreenplayDoc, setId: string | null): nu
 export interface PageRevision {
   /** Indexes into the page's lines of the lines that get a revision mark. */
   marked: number[];
+  /** The latest set on each marked line, in the order of `marked`. */
+  markedSets: string[];
   /** The latest set with a mark on the page; undefined for an unrevised page. */
   set?: RevisionSet;
   /** The ID of that set, also when the set is not in the state (a file that lost its Revisions element). */
@@ -500,32 +468,30 @@ export function pageRevisions(script: Pick<Script, "paragraphs" | "fdx">, pagina
   }
   let previous: string | undefined;
   return pagination.pages.map((page) => {
-    const marked: number[] = [];
+    const marked: number[] = [], markedSets: string[] = [];
     let latest: string | undefined = page.added ? previous : undefined;
+    let onLine: string | undefined;
     const note = (id: string) => {
       if (latest === undefined || rank(id) > rank(latest)) latest = id;
+      if (onLine === undefined || rank(id) > rank(onLine)) onLine = id;
     };
     page.lines.forEach((line, index) => {
       if (line.generated) return;
-      let hit = false;
+      onLine = undefined;
       for (const run of line.runs) {
         const id = runRevision(run);
-        if (id) {
-          hit = true;
-          note(id);
-        }
+        if (id) note(id);
       }
       for (const mark of deletions.get(line.paragraphId) ?? []) {
-        if (mark.offset >= start.get(line)! && (mark.offset < line.to || last.get(line.paragraphId) === line)) {
-          hit = true;
-          note(mark.setId);
-        }
+        if (mark.offset >= start.get(line)! && (mark.offset < line.to || last.get(line.paragraphId) === line)) note(mark.setId);
       }
-      if (hit) marked.push(index);
+      if (onLine === undefined) return;
+      marked.push(index);
+      markedSets.push(onLine);
     });
     previous = latest;
     const set = latest !== undefined ? state.sets.find((candidate) => candidate.id === latest) : undefined;
-    return { marked, ...(set ? { set } : {}), ...(latest !== undefined ? { setId: latest } : {}) };
+    return { marked, markedSets, ...(set ? { set } : {}), ...(latest !== undefined ? { setId: latest } : {}) };
   });
 }
 
@@ -545,9 +511,6 @@ export interface StoredPageLock extends PageLock {
 export interface PageLocks {
   pages: StoredPageLock[];
 }
-
-const isClockId = (value: unknown) =>
-  isRecord(value) && Number.isSafeInteger(value.client) && (value.client as number) >= 0 && Number.isSafeInteger(value.clock) && (value.clock as number) >= 0;
 
 /**
  * A stored anchor as lockPages writes one: a relative position in the body, by character or (at its end) by the
@@ -614,33 +577,11 @@ function anchorAt(doc: ScreenplayDoc, paragraphId: string, offset: number): unkn
   return JSON.parse(JSON.stringify(Y.relativePositionToJSON(position)));
 }
 
-/**
- * Meta keys that say what Undo made of a locked page's first character: "pageLockMove:<client>:<clock>" holds the
- * ID of the character Undo brought back in its place. reanchorPageLocks writes each one once, on the replica that
- * ran the Undo, and nothing changes it. Each has a key of its own, so it never stands in the way of undoing a
- * change to "pageLocks" (Lock Pages, Unlock Pages).
- */
-const ANCHOR_MOVE = "pageLockMove:";
-const moveKey = (id: Y.ID) => `${ANCHOR_MOVE}${id.client}:${id.clock}`;
-
 /** How many anchor moves the document has; they are only ever added. */
 function anchorMoves(doc: ScreenplayDoc): number {
   let count = 0;
   for (const key of doc.meta.keys()) if (key.startsWith(ANCHOR_MOVE)) count++;
   return count;
-}
-
-/** An anchor as the character it stands for now: through every move Undo made of it (see ANCHOR_MOVE). */
-function movedAnchor(doc: ScreenplayDoc, position: Y.RelativePosition): Y.RelativePosition {
-  let id = position.item;
-  for (let guard = 0; id && guard < 1000; guard++) {
-    const next = doc.meta.get(moveKey(id));
-    if (!isClockId(next)) break;
-    const { client, clock } = next as { client: number; clock: number };
-    id = Y.createID(client, clock);
-  }
-  if (!id || id === position.item) return position;
-  return Y.createRelativePositionFromJSON({ ...(Y.relativePositionToJSON(position) as object), item: { client: id.client, clock: id.clock } });
 }
 
 /**
@@ -828,28 +769,28 @@ export function anchorFdxLocks(
 export function reanchorPageLocks(doc: ScreenplayDoc): boolean {
   const stored = storedLocks(doc);
   if (!stored?.pages.some((page) => page.anchor !== undefined)) return false;
-  const store = doc.ydoc.store;
   let moved = false;
   for (const page of stored.pages) {
     const position = anchorPosition(page.anchor);
-    const from = position && movedAnchor(doc, position).item;
-    if (!from || Y.getState(store, from.client) <= from.clock) continue;
-    const first = Y.getItem(store, from);
-    if (!(first instanceof Y.Item) || !first.deleted) continue;
-    // Follow what Undo made of the character, as far as it goes.
-    let id = from;
-    for (let guard = 0; guard < 1000; guard++) {
-      const item = Y.getItem(store, id);
-      if (!(item instanceof Y.Item) || !item.deleted || !item.redone) break;
-      id = Y.createID(item.redone.client, item.redone.clock + id.clock - item.id.clock);
-    }
-    if (id === from || Y.getState(store, id.client) <= id.clock) continue;
-    const item = Y.getItem(store, id);
-    if (!(item instanceof Y.Item) || item.deleted || item.parent !== doc.body) continue;
-    doc.meta.set(moveKey(from), { client: id.client, clock: id.clock });
-    moved = true;
+    if (position && recordAnchorMove(doc, position)) moved = true;
   }
   return moved;
+}
+
+/**
+ * After `doc` was loaded with the text of `source`, which gave every character a new ID: tie the locked pages copied
+ * from `source` to the characters they start with in `doc`.
+ */
+export function reanchorLoadedPageLocks(source: ScreenplayDoc, doc: ScreenplayDoc): void {
+  const stored = storedLocks(source);
+  if (!stored?.pages.some((page) => page.anchor !== undefined)) return;
+  const pages = stored.pages.map((lock): StoredPageLock => {
+    if (lock.anchor === undefined) return lock;
+    const { anchor: _old, ...plain } = lock, at = resolveLock(source, lock);
+    const anchor = anchorAt(doc, at.paragraphId, at.offset);
+    return anchor === undefined ? plain : { ...plain, anchor };
+  });
+  doc.meta.set("pageLocks", { pages } satisfies PageLocks);
 }
 
 /** Unlock Pages. Final Draft keeps an empty LockedPages element, so FDX export writes one. */

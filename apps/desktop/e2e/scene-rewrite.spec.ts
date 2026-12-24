@@ -32,7 +32,10 @@ test.afterEach(async () => close(electronApp, source));
 
 async function popOut(fromNavigator = false) {
   const next = electronApp.waitForEvent("window");
-  if (fromNavigator) await source.getByRole("button", { name: "Rewrite scene…" }).click();
+  if (fromNavigator) {
+    await source.getByRole("button", { name: "Scene actions" }).click();
+    await source.getByRole("menuitem", { name: /^Rewrite Scene/ }).click();
+  }
   else await runCommand(source, "scenes.rewrite");
   const rewrite = await next;
   await expect(rewrite.locator(".editor-pm")).toBeFocused();
@@ -54,7 +57,7 @@ test("the separate blank page uses the script's names and formatting, then repla
   const before = await rows(source);
   const rewrite = await popOut(true);
   await expect(review(rewrite)).toBeDisabled();
-  await expect(rewrite.locator(".navigator, .editor-welcome")).toHaveCount(0);
+  await expect(rewrite.locator(".navigator")).toHaveCount(0);
   expect(await rows(rewrite)).toMatchObject([
     { type: "sceneHeading", sceneNumber: "8A", runs: [{ text: "INT. BUS DEPOT - NIGHT" }] },
     { type: "action", runs: [] },

@@ -71,7 +71,7 @@ test("preview preference leaves the draft unchanged until Apply", async () => {
     }, model.endpoint);
     await draft(run.page);
     await run.page.getByRole("button", { name: /Format Draft/ }).click();
-    await expect(run.page.getByRole("dialog", { name: "Review draft formatting" })).toBeVisible();
+    await expect(run.page.getByRole("dialog", { name: "Review Draft Formatting" })).toBeVisible();
     expect(await texts(run.page)).toEqual([TEXT]);
     await run.page.getByRole("button", { name: "Keep original" }).click();
     expect(await texts(run.page)).toEqual([TEXT]);
@@ -101,8 +101,8 @@ test("shortcut reference, focus mode and page navigation work in the hidden app"
     await draft(run.page);
     await runCommand(run.page, "writing.shortcuts");
     await expect(run.page.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeVisible();
-    await run.page.getByRole("textbox", { name: "Search shortcuts" }).fill("dialogue");
-    await expect(run.page.locator(".writing-shortcuts tr").filter({ hasText: "Dialogue" }).first()).toBeVisible();
+    await run.page.getByRole("searchbox", { name: "Search shortcuts" }).fill("dialogue");
+    await expect(run.page.getByRole("button", { name: "Dialogue, ⌘5", exact: true })).toBeVisible();
     await run.page.keyboard.press("Escape");
     await runCommand(run.page, "writing.focus");
     await expect(run.page.locator(".sidepanel-left")).toBeHidden();
@@ -110,7 +110,7 @@ test("shortcut reference, focus mode and page navigation work in the hidden app"
     await expect(run.page.locator(".sidepanel-left")).toBeVisible();
     await runCommand(run.page, "writing.goToPage");
     await run.page.getByRole("textbox", { name: "Page number" }).fill("1");
-    await run.page.getByRole("button", { name: "Go to page", exact: true }).click();
+    await run.page.getByRole("button", { name: "Go", exact: true }).click();
     await expect(run.page.getByRole("dialog")).toHaveCount(0);
   } finally { await close(run.electronApp, run.page); }
 });

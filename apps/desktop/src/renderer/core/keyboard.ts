@@ -7,3 +7,15 @@ export function inOtherTextField(): boolean {
   if (focused instanceof HTMLInputElement) return TEXT_INPUTS.has(focused.type);
   return focused instanceof HTMLTextAreaElement || focused.isContentEditable;
 }
+
+/**
+ * Return and Escape pressed while an input method is composing belong to it: they choose or drop its suggestion. Text
+ * fields' own handlers never see them, so confirming a word cannot also replace a match or send a question.
+ */
+export function installComposition(target: Window = window): () => void {
+  const keydown = (event: KeyboardEvent) => {
+    if ((event.isComposing || event.keyCode === 229) && (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)) event.stopPropagation();
+  };
+  target.addEventListener("keydown", keydown, true);
+  return () => target.removeEventListener("keydown", keydown, true);
+}

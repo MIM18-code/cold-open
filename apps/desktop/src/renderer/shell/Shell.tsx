@@ -1,18 +1,23 @@
 // The document chrome stays separate from the writing tools, so a visual redesign can reuse either.
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
 import { app, type Command } from "../core/app.ts";
+import { takeEscape } from "../core/escape.ts";
 import { useApp, useSessionState, useSetting } from "../core/hooks.ts";
 import { desktop } from "../core/platform.ts";
 import { fileName } from "../core/session.ts";
 import { CHANNELS } from "../../shared/api.ts";
 import { formatAccelerator as formatAcceleratorForPlatform } from "../../shared/accelerator.ts";
+import { inMenuOrder } from "../../shared/menu-order.ts";
 
 // macOS draws its native tab bar over the top of the page while a window shows document tabs; styles.css makes room.
 desktop.on(CHANNELS.nativeTabBar, (visible) => document.documentElement.toggleAttribute("data-native-tab-bar", visible === true));
 import { ErrorBoundary } from "./ErrorBoundary.tsx";
+import { Chevron, MenuButton } from "./MenuButton.tsx";
+import { PanelPicker } from "./PanelPicker.tsx";
 import { PanelTabs } from "./PanelTabs.tsx";
 import { PageRoomContext } from "./PageRoomContext.ts";
 import { needsSceneCollapse } from "./page-room.ts";
+import { inScenePlan, SCENES_BESIDE_PLAN } from "./scenes-sidebar.ts";
 
 export function Shell({ titleBar }: { titleBar?: ReactNode }) {
   const views = useApp((a) => a.views);
@@ -32,7 +37,9 @@ export function Shell({ titleBar }: { titleBar?: ReactNode }) {
     bodyWidth, Math.min(leftWidth, bodyWidth * 0.34), Math.min(rightWidth, bodyWidth * 0.34), pageRoom,
   );
   const narrow = limitedRoom && !focus;
-  const collapsed = !!left && narrow && !forceScenes;
+  const [planScenes, setPlanScenes] = useSetting(SCENES_BESIDE_PLAN, false);
+  const listsScenes = inScenePlan({ leftPanel: left, view });
+  const collapsed = !!left && ((narrow && !forceScenes) || (listsScenes && !planScenes));
   useEffect(() => {
     const observer = new ResizeObserver(() => setBodyWidth(body.current!.clientWidth));
     observer.observe(body.current!);
@@ -41,6 +48,10 @@ export function Shell({ titleBar }: { titleBar?: ReactNode }) {
   useEffect(() => { if (!narrow) setForceScenes(false); }, [narrow]);
   const toggleScenes = () => {
     app.setFocusMode(false);
+    if (listsScenes) {
+      void setPlanScenes(focus || !planScenes);
+      return;
+    }
     if (collapsed || !left || focus) {
       setForceScenes(limitedRoom);
       if (!left) app.togglePanel(panels.find((panel) => panel.side === "left")?.id ?? "", true);
@@ -93,7 +104,7 @@ function TitleBar({ leftVisible, toggleScenes }: { leftVisible: boolean; toggleS
         <span className="titlebar-name" title={name}>{name}{dirty ? <span className="titlebar-dot" title="Unsaved changes">•</span> : null}</span>
         {readOnly ? <span className="titlebar-state">{opening ? "Opening…" : "Read-only"}</span> :
           <button className="save-state" data-pending={dirty || !path}
-            title={withShortcut(saveHelp, "file.save") + (source ? ". Choose File › Save As to make a separate Cold Open copy." : "")}
+            title={withShortcut(saveHelp, "file.save") + (source ? ". Choose File > Save As… to make a separate Cold Open copy." : "")}
             onClick={() => void app.runCommand("file.save")}>{saveLabel}</button>}
       </div>
       <WritingNavigation />
@@ -102,13 +113,13 @@ function TitleBar({ leftVisible, toggleScenes }: { leftVisible: boolean; toggleS
           aria-pressed={right === "tableRead" && !focus}
           className={`icon-button header-tool ${right === "tableRead" && !focus ? "on" : ""}`}
           onClick={() => void app.runCommand("tableRead.open")}
-          title={withShortcut("Table Read", "tableRead.open")}
+          title={withShortcut("Listen", "tableRead.open")}
         >Listen</button>
         <button className="icon-button header-tool" onClick={() => void app.runCommand("reports.open")} title="Script reports and exports">Reports</button>
-        <button className="command-trigger" title={`Find a command (${formatAccelerator("CmdOrCtrl+K")})`} aria-label={`Commands ${formatAccelerator("CmdOrCtrl+K")}`} onClick={() => app.setPalette(true)}>
-          <span>Commands</span><kbd>{formatAccelerator("CmdOrCtrl+K")}</kbd>
+        <button className="icon-button command-trigger" title={`Command Palette (${formatAccelerator("CmdOrCtrl+K")})`} aria-label={`Command Palette ${formatAccelerator("CmdOrCtrl+K")}`} onClick={() => app.setPalette(true)}>
+          <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><circle cx="6.75" cy="6.75" r="4.75" fill="none" stroke="currentColor" strokeWidth="1.5" /><path d="M10.4 10.4L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
         </button>
-        <button className="icon-button" aria-label="Settings" title={withShortcut("Settings", "workspace.settings")} onClick={() => app.openModal("workspace.settings")}><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12M5 2v4M11 6v4M6 10v4" fill="none" stroke="currentColor" strokeWidth="1.5" /></svg></button>
+        <button className="icon-button" aria-label="Settings" title={withShortcut("Settings", "workspace.settings")} onClick={() => app.openModal("workspace.settings")}><GearIcon /></button>
         <span className="titlebar-sep" aria-hidden="true" />
         <button className={`icon-button ${right && !focus ? "on" : ""}`} aria-label="Toggle right sidebar" aria-pressed={!!right && !focus} title={withShortcut("Right sidebar", "workspace.rightSidebar")}
           onClick={() => { app.setFocusMode(false); app.togglePanel(right ?? panels.find((p) => p.side === "right")?.id ?? ""); }}>
@@ -121,55 +132,54 @@ function TitleBar({ leftVisible, toggleScenes }: { leftVisible: boolean; toggleS
 
 const PLAN_VIEW_DESCRIPTIONS: Record<string, string> = {
   cards: "Arrange scenes as index cards",
-  outline: "Edit sections, scenes and synopses as a collapsible list",
-  storyMap: "Place structure points on the page timeline",
-  beats: "Keep a list of unassigned beats and ideas",
-  beatCanvas: "Arrange beat cards on a board and link them to scenes",
+  outline: "Edit sections, scenes and synopses as a list",
+  storyMap: "See every scene to scale, with structure points",
+  beats: "Collect story beats on a board or in a list and link them to scenes",
 };
 
+const COMPACT = "(max-width: 1040px)";
+function useCompact(): boolean {
+  return useSyncExternalStore((listener) => {
+    const query = window.matchMedia(COMPACT);
+    query.addEventListener("change", listener);
+    return () => query.removeEventListener("change", listener);
+  }, () => window.matchMedia(COMPACT).matches);
+}
+
+/** Every view one click away, or Brainstorm, Write and a Plan menu when the window is too narrow for the row. */
 function WritingNavigation() {
   const views = useApp((a) => a.views), current = useApp((a) => a.ui.view);
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null), trigger = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const frame = requestAnimationFrame(() => (ref.current?.querySelector<HTMLButtonElement>('[role="menuitemradio"][aria-checked="true"]')
-      ?? ref.current?.querySelector<HTMLButtonElement>('[role="menuitemradio"]'))?.focus());
-    const outside = (e: PointerEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
-    document.addEventListener("pointerdown", outside);
-    return () => { cancelAnimationFrame(frame); document.removeEventListener("pointerdown", outside); };
-  }, [open]);
+  const compact = useCompact();
   const plan = views.filter((v) => v.id !== "script" && v.id !== "brainstorm");
   const planning = plan.find((v) => v.id === current);
-  const brainstorm = views.some((v) => v.id === "brainstorm");
+  const tab = (id: string, label: string, title?: string) => <button key={id} type="button" className={`view-tab ${current === id ? "on" : ""}`}
+    aria-current={current === id ? "page" : undefined} title={title} onClick={() => app.setView(id)}>{label}</button>;
   return <nav className="writing-navigation" aria-label="Writing workspace">
-    {brainstorm && <button className={`brainstorm-primary ${current === "brainstorm" ? "on" : ""}`} aria-current={current === "brainstorm" ? "page" : undefined}
-      title="Type or dictate loose ideas as notes" onClick={() => { setOpen(false); app.setView("brainstorm"); }}>Brainstorm</button>}
-    <button className={`write-primary ${current === "script" ? "on" : ""}`} aria-current={current === "script" ? "page" : undefined} onClick={() => { setOpen(false); app.setView("script"); }}>Write</button>
-    <div className="planning-nav" ref={ref} onBlur={(e) => { if (open && !ref.current?.contains(e.relatedTarget as Node | null)) setOpen(false); }} onKeyDown={(e) => {
-      if (e.key === "Escape" && open) { e.preventDefault(); e.stopPropagation(); setOpen(false); trigger.current?.focus(); }
-      // Tab leaves a menu: close it and let the key continue from the trigger to the next control.
-      if (e.key === "Tab" && open && !e.shiftKey) { setOpen(false); trigger.current?.focus(); }
-      if (open && ["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
-        e.preventDefault(); const buttons = Array.from(ref.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? []);
-        if (!buttons.length) return;
-        const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
-        buttons[e.key === "Home" ? 0 : e.key === "End" ? buttons.length - 1 : (at + (e.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus();
-      }
-    }}>
-      <button ref={trigger} className={`plan-trigger ${planning ? "on" : ""}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>{planning?.title ?? "Plan"}<svg width="10" height="6" viewBox="0 0 10 6" aria-hidden="true">
-        <path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" />
-      </svg></button>
-      {open && <div className="planning-menu" role="menu" aria-label="Planning views">{plan.map((v) => <button key={v.id} role="menuitemradio" aria-checked={current === v.id} onClick={() => { setOpen(false); app.setView(v.id); trigger.current?.focus(); }}><strong>{v.title}</strong><small>{PLAN_VIEW_DESCRIPTIONS[v.id] ?? "Plan the script"}</small></button>)}</div>}
-    </div>
+    {views.some((v) => v.id === "brainstorm") && tab("brainstorm", "Brainstorm", "Type or dictate loose ideas as notes")}
+    {tab("script", "Write")}
+    {compact
+      ? <MenuButton className={`view-tab plan-trigger ${planning ? "on" : ""}`} menuLabel="Planning views"
+          groups={[{ items: plan.map((v) => ({ id: v.id, label: v.title, hint: PLAN_VIEW_DESCRIPTIONS[v.id], checked: v.id === current, run: () => app.setView(v.id) })) }]}>
+          {planning?.title ?? "Plan"}<Chevron />
+        </MenuButton>
+      : plan.map((v) => tab(v.id, v.title, PLAN_VIEW_DESCRIPTIONS[v.id]))}
   </nav>;
 }
 
 function WritingBar() {
   const toolbar = useApp((a) => a.toolbarItems);
+  // The tools stay mounted in every view (some of them draw over the page); the row itself shows only when it has any.
   return <div className="writingbar" role="toolbar" aria-label="Writing tools">
     {toolbar.map((item) => <ErrorBoundary key={item.id} name={item.id}><item.component /></ErrorBoundary>)}
   </div>;
+}
+
+function GearIcon() {
+  // Eight teeth around a ring, drawn as strokes so it matches the other title bar icons.
+  return <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5">
+    <circle cx="8" cy="8" r="4.6" /><circle cx="8" cy="8" r="1.6" />
+    {[0, 45, 90, 135, 180, 225, 270, 315].map((angle) => <path key={angle} d="M8 3.4V1.4" strokeWidth="2" transform={`rotate(${angle} 8 8)`} />)}
+  </svg>;
 }
 
 function SidebarIcon({ side }: { side: "left" | "right" }) {
@@ -203,8 +213,9 @@ function SidePanel({ side, collapsed = false, onWidthChange }: {
       onPointerMove={(e) => { if (drag.current) resize(drag.current.width + (e.clientX - drag.current.x) * (side === "left" ? 1 : -1)); }}
       onPointerUp={(e) => { if (!drag.current) return; drag.current = null; setStored(width); e.currentTarget.releasePointerCapture(e.pointerId); }}
       onPointerCancel={() => { drag.current = null; setWidth(stored); }} />
-    {panels.length > 1 ? <PanelTabs panels={panels} current={panel.id} side={side} />
-      : <div className="sidepanel-title">{panel.title}</div>}
+    {side === "right" ? <PanelPicker panels={panels} current={panel} />
+      : panels.length > 1 ? <PanelTabs panels={panels} current={panel.id} side={side} />
+        : <div className="sidepanel-title">{panel.title}</div>}
     <div className="sidepanel-body" id={`panel-${side}`} role="tabpanel" aria-label={panel.title}><ErrorBoundary key={panel.id} name={panel.title}><Panel /></ErrorBoundary></div>
   </aside>;
 }
@@ -221,7 +232,7 @@ function StatusBar() {
 /** Keep Tab inside a dialog; background chrome is inert while it is open. */
 function useDialogFocus(ref: RefObject<HTMLDivElement | null>, open: boolean, close: () => void) {
   const onClose = useRef(close); onClose.current = close;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     const previous = document.activeElement as HTMLElement | null;
     const frame = requestAnimationFrame(() => {
@@ -231,7 +242,12 @@ function useDialogFocus(ref: RefObject<HTMLDivElement | null>, open: boolean, cl
       (ref.current?.querySelector<HTMLElement>(`.modal-body ${focusable}`) ?? ref.current?.querySelector<HTMLElement>(focusable))?.focus();
     });
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose.current(); return; }
+      if (event.key === "Escape") {
+        if (event.isComposing) return;
+        event.preventDefault(); event.stopPropagation();
+        if (!takeEscape(event.target)) onClose.current();
+        return;
+      }
       if (event.key !== "Tab") return;
       const items = Array.from(ref.current?.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]),textarea:not([disabled]),select:not([disabled]),a[href],[tabindex="0"]') ?? []).filter((e) => e.getClientRects().length > 0);
       const first = items[0], last = items.at(-1);
@@ -272,11 +288,12 @@ function ModalHost() {
   const dismiss = useBackdropDismiss(() => app.closeModal());
   if (!modal || !def) return null;
   const Body = def.component;
+  const title = typeof def.title === "function" ? def.title(modal.props) : def.title;
   const style = def.width === "wide" ? { width: "min(1200px, calc(100vw - 48px))" } : { width: `min(${def.width ?? 560}px, calc(100vw - 48px))` };
   return <div className="modal-backdrop" {...dismiss}>
-    <div ref={ref} className="modal" role="dialog" aria-modal="true" aria-label={def.title} tabIndex={-1} style={style}>
-      <div className="modal-header"><h2>{def.title}</h2><button className="icon-button" aria-label="Close" onClick={() => app.closeModal()}>×</button></div>
-      <div className="modal-body"><ErrorBoundary key={modal.id} name={def.title}><Body key={modal.id + JSON.stringify(modal.props ?? null)} close={() => app.closeModal()} props={modal.props} /></ErrorBoundary></div>
+    <div ref={ref} className="modal" role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} style={style}>
+      <div className="modal-header"><h2>{title}</h2><button className="icon-button" aria-label="Close" onClick={() => app.closeModal()}>×</button></div>
+      <div className="modal-body"><ErrorBoundary key={modal.id} name={title}><Body key={modal.key} close={() => app.closeModal()} props={modal.props} /></ErrorBoundary></div>
     </div>
   </div>;
 }
@@ -287,11 +304,12 @@ function unavailableReason(command: Command): string {
   if (!app.editor || app.ui.view !== "script") return "Open the Write view first.";
   if (command.id === "draftFormat.run") return "Close any active text field or wait for formatting to finish.";
   if (command.id === "scenes.rewrite") return "Place the cursor in a scene that hasn't been omitted.";
-  return "Unavailable in the current context.";
+  return "Not available right now.";
 }
 // Menu names describe the result. These additional search terms describe the task that led the writer here.
 const commandTerms: Record<string, string> = {
   "file.open": "import script screenplay final draft fdx fountain",
+  "file.importEditor": "import screenplay script highland fade in fadein celtx osf open screenplay format",
   "file.saveAs": "save a copy duplicate screenplay master cold open",
   "file.exportFdx": "save as final draft",
   "file.exportFountain": "save as fountain",
@@ -302,11 +320,16 @@ const commandTerms: Record<string, string> = {
   "phone.open": "pair iphone connect phone",
   "reference.open": "side by side split compare read reference script",
   "rhymes.find": "rhyme rhyming dictionary lyrics song poem music",
+  "personal.wordGoal": "writing goal target sprint session progress count timer words",
   "scenes.rewrite": "blank page pop out fresh start replace scene",
 };
 
+/** Mounted afresh each time, so the last search is never still in the field when typing starts. */
 function CommandPalette() {
-  const open = useApp((a) => a.ui.paletteOpen);
+  return useApp((a) => a.ui.paletteOpen) ? <PaletteDialog /> : null;
+}
+
+function PaletteDialog() {
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const [hint, setHint] = useState("");
@@ -315,21 +338,26 @@ function CommandPalette() {
   const list = useRef<HTMLUListElement>(null);
   // Snapshot availability before palette input takes focus; commands continue to be rechecked on execution.
   // Unlike the old palette, disabled actions stay searchable and explain why they cannot run.
-  const commands = useMemo(() => open ? app.commands.filter((c) => !c.hidden).map((command) =>
-    ({ command, available: !command.enabled || command.enabled(app) })) : [], [open]);
+  const commands = useMemo(() => inMenuOrder(app.commands.filter((c) => !c.hidden)).map((command) =>
+    ({ command, available: !command.enabled || command.enabled(app) })), []);
   const matches = useMemo(() => {
-    const words = query.trim().toLowerCase().split(/\s+/);
+    const wanted = query.trim().toLowerCase(), words = wanted.split(/\s+/);
+    // A command named by what was typed comes before one found by its menu or a search term.
+    const rank = ({ command }: (typeof commands)[number]) => {
+      const label = command.label.toLowerCase();
+      return label.startsWith(wanted) ? 0 : words.every((word) => label.includes(word)) ? 1 : 2;
+    };
     return commands.filter(({ command }) => {
-      const terms = `${command.menu ?? ""} ${command.label} ${commandTerms[command.id] ?? ""}`.toLowerCase();
+      const terms = `${command.menu ?? ""} ${command.label} ${command.id.startsWith("panel.") ? "show panel sidebar" : ""} ${commandTerms[command.id] ?? ""}`.toLowerCase();
       return words.every(word => terms.includes(word));
-    });
+    }).sort((a, b) => rank(a) - rank(b));
   }, [commands, query]);
   const selected = Math.min(index, Math.max(0, matches.length - 1));
-  useDialogFocus(ref, open, () => app.setPalette(false));
+  useDialogFocus(ref, true, () => app.setPalette(false));
   const dismiss = useBackdropDismiss(() => app.setPalette(false));
-  useEffect(() => { if (open) { setQuery(""); setIndex(0); setHint(""); input.current?.focus(); } }, [open]);
+  // Before the next key can land in the script. useDialogFocus has noted where the caret was by now.
+  useLayoutEffect(() => input.current?.focus(), []);
   useEffect(() => { list.current?.children[selected]?.scrollIntoView({ block: "nearest" }); }, [selected]);
-  if (!open) return null;
   const choose = (item: (typeof matches)[number] | undefined) => {
     if (!item) return;
     if (!item.available) { setHint(unavailableReason(item.command)); return; }
@@ -337,7 +365,7 @@ function CommandPalette() {
     requestAnimationFrame(() => { app.editor?.focus(); void app.runCommand(item.command.id); });
   };
   return <div className="modal-backdrop palette-backdrop" {...dismiss}>
-    <div ref={ref} className="palette" role="dialog" aria-modal="true" aria-label="Command palette">
+    <div ref={ref} className="palette" role="dialog" aria-modal="true" aria-label="Command Palette">
       <input ref={input} value={query} placeholder="Type a command" aria-label="Command" role="combobox" aria-expanded="true" aria-controls="command-options" aria-activedescendant={matches.length ? `command-${selected}` : undefined} autoComplete="off"
         onChange={(event) => { setQuery(event.target.value); setIndex(0); setHint(""); }} onKeyDown={(event) => {
           if (event.isDefaultPrevented() || event.nativeEvent.isComposing) return;

@@ -8,7 +8,7 @@ import { ChatgptRow } from "./Settings.tsx";
 import { aiSetupReady } from "./setup.ts";
 import { chatgptReady, setupStep } from "./setup-state.ts";
 
-export function AiSetup({ close, props }: ModalProps<{ purpose?: string } | undefined>) {
+export function AiSetup({ close }: ModalProps) {
   const [local, setLocal] = useState<LocalAiSetup | null>(null), [status, setStatus] = useState<AiStatus | null>(null);
   const [progress, setProgress] = useState<ModelProgress | null>(null), [busy, setBusy] = useState(false);
   const [canPause, setCanPause] = useState(false), [error, setError] = useState("");
@@ -91,39 +91,35 @@ export function AiSetup({ close, props }: ModalProps<{ purpose?: string } | unde
   const pausing = useRef(false);
   const percent = progress?.total && progress.completed !== undefined ? Math.min(100, Math.round(progress.completed / progress.total * 100)) : undefined;
   return <div className="ai-setup">
-    {props?.purpose && <p className="ai-setup-purpose">{props.purpose}</p>}
-    <p>Writing, saving and exporting never need AI. To use the AI features, choose one:</p>
     <section className="rewrite-item" aria-label="Use your ChatGPT plan">
-      <h3>Use your ChatGPT plan</h3>
-      <p>Uses the ChatGPT plan you already pay for. Nothing to download.</p>
       {!status ? <p role="status">Checking ChatGPT sign-in…</p>
         : signedIn ? step !== "chatgpt-ready" && <button className="button" onClick={() => setUseChatgpt(true)}>Use ChatGPT</button>
         : <ChatgptRow status={status.chatgpt} refresh={() => void refresh()} setup onSignIn={() => { signingIn.current = true; sawPending.current = false; }} />}
       {step === "chatgpt-ready" && <p role="status">ChatGPT is ready.</p>}
     </section>
     <section className="rewrite-item" aria-label="Run on this Mac">
-      <h3>Run on this Mac</h3>
-      <p>Cold Open can install Ollama and a writing model for you. Allow about 4 GB for the download. If a usable model is already here, Cold Open can use it.</p>
       <div role="status" aria-live="polite">
         {step === "checking" && <p>Checking AI on this Mac…</p>}
         {(step === "not-installed" || step === "not-running") && <>
-          <p>{step === "not-installed" ? "Cold Open will download the tools, check the files and start AI on this Mac." : "Cold Open will start Ollama and get a writing model if you need one."} Your script stays on this Mac.</p>
+          <p>{step === "not-installed"
+            ? "Cold Open will install Ollama and a writing model (about 4 GB)."
+            : "Cold Open will start Ollama and download a writing model if needed (about 4 GB)."} Your script stays on this Mac.</p>
           {app.setting<string>(AI_SETTINGS.ollamaEndpoint, DEFAULT_OLLAMA_ENDPOINT).trim().replace(/\/+$/, "") !== DEFAULT_OLLAMA_ENDPOINT &&
             <p>This switches AI from the server in Settings to this Mac.</p>}
-          <button className="button primary" disabled={busy} onClick={() => void pull(true)}>Set up local AI for me</button></>}
-        {(step === "no-model" || step === "paused") && <><p>{step === "paused" ? "Download paused. Resume keeps what already downloaded." : "Ollama is running. Download the AI model to use it on this Mac."}</p>
+          <button className="button primary" disabled={busy} onClick={() => void pull(true)}>Set up local AI</button></>}
+        {(step === "no-model" || step === "paused") && <><p>{step === "paused" ? "Download paused. Completed files are saved." : "Ollama needs a writing model (about 4 GB)."}</p>
           <button className="button primary" disabled={busy} onClick={() => void pull()}>{step === "paused" ? "Resume model download" : error ? "Retry model download" : "Download writing model"}</button></>}
         {(step === "preparing" || step === "downloading") && <><progress aria-label="AI download" value={percent} max={100} />
           <p>{progress?.state === "preparing" ? progress.status : progress?.state === "verifying" ? "Checking the download…" : percent === undefined ? "Preparing download…" : `Downloading: ${percent}%`}</p>
           <button className="button" disabled={!canPause || pausing.current} onClick={() => {
             pausing.current = true;
             void desktop.invoke("models:cancel").catch(() => { pausing.current = false; setError("Could not pause the download. Try again."); });
-          }}>Pause</button><p className="ai-settings-hint">{canPause ? "You can pause setup. Completed model files are kept." : "This download started in another window. Pause it there."} Closing this sheet keeps the download running.</p></>}
+          }}>Pause</button><p className="ai-settings-hint">{canPause ? "Pausing keeps completed files." : "Pause this download in the window where it started."} The download continues if you close setup.</p></>}
         {step === "ready" && (localChosen ? <p>AI on this Mac is ready.</p>
-          : <><p>AI on this Mac is ready to use.</p><button className="button" onClick={local_}>Use AI on this Mac</button></>)}
+          : <button className="button" onClick={local_}>Use AI on this Mac</button>)}
       </div>
     </section>
-    <p className="ai-settings-hint">Have an API key? <button className="button" onClick={() => app.openModal("workspace.settings", { section: "ai" })}>Add it in Settings &gt; AI</button></p>
+    <div><button className="button" onClick={() => app.openModal("workspace.settings", { section: "ai" })}>Add an API key in Settings…</button></div>
     {error && <p className="ai-settings-error" role="alert">{error}</p>}
     <div className="ai-setup-actions"><button className="button" onClick={close}>{busy ? "Close setup" : "Not now"}</button>
       {((step === "ready" && localChosen) || step === "chatgpt-ready") && <button className="button primary" onClick={close}>Done</button>}</div>

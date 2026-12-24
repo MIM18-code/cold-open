@@ -1,25 +1,28 @@
 // The Script view: a sheet of paper drawn with the script's own geometry (its FDX element settings and page
 // margins, and the paper size chosen for printing, as printing resolves them), the find bar and the SmartType
 // popup. The ProseMirror view inside is owned by an EditorController.
-import { MARKS, resolveLayout, plainText, returnKeyFlow, storedFdx, type ElementType, type Mark, type Marks, type Pagination } from "@screenplay/engine";
+import { DUAL_COLUMN, MARKS, dualElement, paragraphOverrides, resolveLayout, plainText, returnKeyFlow, storedFdx, type ElementType, type Mark, type Marks, type Pagination } from "@screenplay/engine";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
 
 import { app } from "../../core/app.ts";
 import { fileName, type DocumentSession } from "../../core/session.ts";
 import type { Selection } from "../../core/editor-bridge.ts";
-import { useApp, useDocVersion, useEditor, useSession, useSessionState, useSetting } from "../../core/hooks.ts";
+import { useApp, useDocVersion, useEditor, useSession, useSessionState, useSetting, useScript } from "../../core/hooks.ts";
+import { takeReveal } from "../../core/reveal.ts";
 import { PageRoomContext } from "../../shell/PageRoomContext.ts";
-import { fitPageZoom, readablePageRoom } from "../../shell/page-room.ts";
+import { pageFit, readablePageRoom } from "../../shell/page-room.ts";
 import { formatAccelerator } from "../../shell/Shell.tsx";
 import { SETTINGS, printOptions, readPrintSettings } from "../print/options.ts";
 import { EditorController } from "./controller.ts";
 import { find } from "./find.ts";
 import type { SearchScope } from "./search-scope.ts";
-import { ELEMENT_LABELS, ELEMENT_SHORTCUTS, writingTip } from "./rules.ts";
+import { ELEMENT_LABELS, ELEMENT_SHORTCUTS, typedText, writingTip } from "./rules.ts";
 
 export const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 
 type Layout = Pagination["layout"];
+
+const inches = (value: number) => String(Math.round(value * 1e4) / 1e4);
 
 /**
  * Per-element CSS from a resolved layout: margins in inches from the paper edge, the first line's hang, blank
@@ -30,19 +33,38 @@ export function layoutCss(layout: Layout): string {
   for (const [type, element] of Object.entries(layout.elements) as [ElementType, Layout["elements"][ElementType]][]) {
     rules.push(`.editor-t-${type} {
       --editor-left: ${element.left};
-      margin-left: calc(var(--editor-in) * ${element.left});
-      width: calc(var(--editor-in) * ${element.right - element.left});
-      margin-top: calc(var(--editor-line) * ${element.spaceBefore});
+      margin-left: calc(var(--editor-in) * var(--editor-left));
+      width: calc(var(--editor-in) * var(--editor-width, ${element.right - element.left}));
+      margin-top: calc(var(--editor-line) * var(--editor-before, ${element.spaceBefore}));
       text-align: ${element.align};
-      ${element.firstIndent ? `text-indent: calc(var(--editor-in) * ${element.firstIndent});` : ""}
-      ${element.spacing && element.spacing !== 1 ? `line-height: calc(var(--editor-line) * ${element.spacing});` : ""}
+      text-indent: calc(var(--editor-in) * var(--editor-first, ${element.firstIndent ?? 0}));
+      line-height: calc(var(--editor-line) * var(--editor-spacing, ${element.spacing ?? 1}));
       ${element.caps ? "text-transform: uppercase;" : ""}
       ${element.bold ? "font-weight: bold;" : ""}
       ${element.italic ? "font-style: italic;" : ""}
       ${element.underline ? "text-decoration: underline;" : ""}
     }
-    .editor-t-${type} > .editor-pagebreak-inline { margin-left: calc(var(--editor-in) * -${element.left}); text-indent: 0; }`);
+    .editor-t-${type} > .editor-pagebreak-inline { margin-left: calc(var(--editor-in) * -1 * var(--editor-left)); text-indent: 0; }`);
+    // Dual dialogue: the same indents squeezed into each column, as pagination does. Each line keeps its column's
+    // full width, so a highlight behind a speech is one even band.
+    for (const side of [1, 2] as const) {
+      const dual = dualElement(element, side), origin = DUAL_COLUMN.left[side - 1]!;
+      const indent = dual.left - origin, outdent = Math.min(0, indent);
+      rules.push(`.editor-dual .editor-column-${side} .editor-t-${type} {
+        --editor-left: ${inches(origin + outdent)};
+        margin-left: calc(var(--editor-in) * ${inches(outdent)});
+        padding-left: calc(var(--editor-in) * ${inches(indent - outdent)});
+        padding-right: calc(var(--editor-in) * ${inches(origin + DUAL_COLUMN.width - dual.right)});
+      }
+      .editor-column-${side} .editor-t-${type} > .editor-pagebreak-inline { margin-left: calc(var(--editor-in) * ${inches(-dual.left)}); }`);
+    }
   }
+  const cue = layout.elements.character;
+  rules.push(`.editor-scene-bottom { width: calc(var(--editor-in) * ${layout.elements.transition.right}); text-align: right; }
+    .editor-scene-top { padding-left: calc(var(--editor-in) * ${layout.elements.action.left}); }`);
+  rules.push(`.editor-pagebreak-more, .editor-pagebreak-contd { padding-left: calc(var(--editor-in) * ${cue.left}); }`);
+  // A name at the left margin does not move for its automatic (CONT'D), which printing never wraps either.
+  if (cue.align === "left") rules.push(".editor-t-character[data-continued]::after { position: absolute; }");
   return rules.join("\n");
 }
 
@@ -73,8 +95,15 @@ export function ScriptView() {
   const [typewriter] = useSetting("editor.typewriter", false);
   const layout = useScriptLayout();
   const css = useMemo(() => layoutCss(layout), [layout]);
-  const fit = useFitZoom(scroller, layout.page.width, zoomMode === "fit");
+  const fit = useFitZoom(scroller, layout, zoomMode === "fit");
   const [controller, setController] = useState<EditorController | null>(null);
+
+  // Read before the page leaves the window: a detached element reports 0.
+  const leftAt = useRef(0);
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    return () => { leftAt.current = element?.scrollTop ?? 0; };
+  }, []);
 
   useEffect(() => {
     const editor = new EditorController(mount.current!, app.session, {
@@ -87,12 +116,17 @@ export function ScriptView() {
     if (saved?.selection && editor.session.doc.has(saved.selection.anchor.paragraphId) && editor.session.doc.has(saved.selection.head.paragraphId)) {
       editor.setSelection(saved.selection.anchor, saved.selection.head);
     }
+    // A jump from another view (revealScene) replaces the place the writer left.
+    const target = takeReveal(editor.session);
+    if (target) editor.revealParagraph(target.paragraphId, { select: true, ...(target.offset === undefined ? {} : { offset: target.offset }) });
     editor.focus();
-    const restore = requestAnimationFrame(() => { if (saved && scroller.current) scroller.current.scrollTop = saved.scrollTop; });
-    const scrollElement = scroller.current;
+    const restore = requestAnimationFrame(() => {
+      if (target) { if (editor.currentParagraphId() === target.paragraphId) editor.revealParagraph(target.paragraphId); }
+      else if (saved && scroller.current) scroller.current.scrollTop = saved.scrollTop;
+    });
     return () => {
       cancelAnimationFrame(restore);
-      viewPositions.set(editor.session, { selection: editor.getSelection(), scrollTop: scrollElement?.scrollTop ?? 0 });
+      viewPositions.set(editor.session, { selection: editor.getSelection(), scrollTop: leftAt.current });
       if (app.editor === editor) app.setEditor(null);
       editor.destroy();
     };
@@ -123,11 +157,14 @@ export function ScriptView() {
   const { readOnly, opening } = useSessionState();
   const style = {
     // Fixed zoom is an explicit readability choice; fit mode alone follows sidebar/window width.
-    "--editor-zoom": String(zoomMode === "fit" ? fit : zoom),
+    "--editor-zoom": String(zoomMode === "fit" ? fit.zoom : zoom),
+    "--editor-trim-left": String(zoomMode === "fit" ? fit.left : 0),
+    "--editor-trim-right": String(zoomMode === "fit" ? fit.right : 0),
     "--editor-paper-width": String(layout.page.width),
     "--editor-paper-height": String(layout.page.height),
     "--editor-top": String(layout.page.top),
     "--editor-bottom": String(layout.page.bottom),
+    "--editor-cpi": String(layout.page.charsPerInch),
   } as CSSProperties;
   return (
     <div className="editor-view" style={style}>
@@ -140,8 +177,10 @@ export function ScriptView() {
         // Clicks on the desk around the paper put the caret back in the script.
         if (event.target === event.currentTarget) (event.preventDefault(), controller?.focus());
       }}>
-        <div className="editor-sheet">
-          <div ref={mount} className="editor-mount" />
+        <div className="editor-frame">
+          <div className="editor-sheet">
+            <div ref={mount} className="editor-mount" />
+          </div>
         </div>
       </div>
       {controller ? <SmartTypePopup controller={controller} /> : null}
@@ -150,23 +189,35 @@ export function ScriptView() {
 }
 
 /** Fit the scrolling area, allowing horizontal scrolling below the readable width. */
-function useFitZoom(scroller: RefObject<HTMLDivElement | null>, paperWidth: number, enabled: boolean): number {
-  const [fit, setFit] = useState(1);
+function useFitZoom(scroller: RefObject<HTMLDivElement | null>, layout: Layout, enabled: boolean) {
+  const [fit, setFit] = useState({ zoom: 1, left: 0, right: 0 });
   const reportPageRoom = useContext(PageRoomContext);
+  const script = useScript();
+  const [left, right] = useMemo(() => {
+    const elements = Object.values(layout.elements);
+    let min = Math.min(...elements.map(e => e.left + Math.min(0, e.firstIndent ?? 0)));
+    let max = Math.max(...elements.map(e => e.right));
+    for (const p of script.paragraphs) if (p.fdx?.attrs) {
+      const e = { ...layout.elements[p.type], ...paragraphOverrides(p) };
+      min = Math.min(min, e.left + Math.min(0, e.firstIndent ?? 0));
+      max = Math.max(max, e.right);
+    }
+    return [min - 0.08, max + 0.12] as const;
+  }, [layout, script]);
   useLayoutEffect(() => {
     const element = scroller.current;
     if (!element) return;
     const measure = () => {
       const style = getComputedStyle(element);
       const gutters = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
-      reportPageRoom(enabled ? readablePageRoom(paperWidth, gutters) : 0);
-      setFit(fitPageZoom(element.clientWidth - gutters, paperWidth));
+      reportPageRoom(enabled ? readablePageRoom(layout.page.width, gutters, left, right) : 0);
+      setFit(pageFit(element.clientWidth - gutters, layout.page.width, left, right));
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => { observer.disconnect(); reportPageRoom(0); };
-  }, [scroller, paperWidth, enabled, reportPageRoom]);
+  }, [scroller, layout, left, right, enabled, reportPageRoom]);
   return fit;
 }
 
@@ -185,21 +236,12 @@ function StartWriting({ onFinish }: { onFinish(): void }) {
   const [tips, setTips] = useSetting("editor.writingTips", true);
   const finished = !startedBlank || (!empty && !tips) || paragraphs.length > 8 ||
     paragraphs.some((p) => p.type === "dialogue" && plainText(p.runs).trim());
-  const formatShortcut = useApp((a) => {
-    const command = a.commands.find((c) => c.id === "draftFormat.run");
-    return command ? (command.accelerator ?? "") : "CmdOrCtrl+Shift+Enter";
-  });
   useEffect(() => {
     if (finished) onFinish();
   }, [finished, onFinish]);
   if (finished) return null;
-  if (!empty) return <WritingTip hide={() => setTips(false)} />;
-  return (
-    <section className="editor-welcome" aria-label="Start writing">
-      <div><h2>Start on the page.</h2><p>Type a scene heading below, or open an existing script. Writing, saving, and exporting never need AI.</p><p>Optional: select rough or dictated text and {formatShortcut ? <>use <kbd>{formatAccelerator(formatShortcut)}</kbd> for Format Draft.</> : "choose Format Draft in the toolbar."}</p></div>
-      <div className="editor-welcome-actions"><button className="button" onClick={() => void app.runCommand("file.open")}>Open script…</button><button className="button" onClick={() => void app.runCommand("workspace.recentPinned")}>Recent / Pinned</button></div>
-    </section>
-  );
+  // A blank page is left blank. The page shows an example heading, and the Scenes sidebar lists recent scripts.
+  return empty ? null : <WritingTip hide={() => setTips(false)} />;
 }
 
 function WritingTip({ hide }: { hide(): void }) {
@@ -217,7 +259,7 @@ function WritingTip({ hide }: { hide(): void }) {
   const tip = writingTip(last.type, !length, { ...returnKeyFlow(script), ...next });
   return tip && <div className="editor-hint">
     <span role="status">{tip}</span>
-    <button className="button" title="Turn tips back on in Settings › Editor"
+    <button className="button" title="Turn tips back on in Settings > Writing"
       onMouseDown={(event) => event.preventDefault()} onClick={() => { hide(); editor?.focus(); }}>Hide tips</button>
   </div>;
 }
@@ -259,6 +301,7 @@ function useFind() {
 function FindBar() {
   const state = useFind();
   const input = useRef<HTMLInputElement>(null);
+  const [preview, setPreview] = useState(false);
   useEffect(() => {
     if (state.open) input.current?.select();
   }, [state.open, state.focusRequest]);
@@ -281,29 +324,42 @@ function FindBar() {
           onChange={(event) => find.update({ matchCase: event.target.checked })} />Match case</label>
         <label className="editor-find-option"><input type="checkbox" checked={state.wholeWord}
           onChange={(event) => find.update({ wholeWord: event.target.checked })} />Whole word</label>
-        <button className="icon-button" title={state.replacing ? "Hide replace" : "Replace…"} aria-expanded={state.replacing} onClick={() => find.update({ replacing: !state.replacing })}>
-          Replace…
-        </button>
+        <select aria-label="Search scope" title="Where to search" value={state.scope} onChange={(e) => find.update({ scope: e.target.value as SearchScope })}>
+          <option value="all">Whole script</option><option value="scene">This scene</option>{state.hasSelectionScope ? <option value="selection">Selected text</option> : null}<option value="dialogue">Dialogue</option><option value="character">One character’s dialogue</option><option value="action">Action</option>
+        </select>
+        {state.scope === "character" && <input className="input" aria-label="Search character" placeholder="Character" value={state.character} onChange={(e) => find.update({ character: e.target.value })} />}
+        <button className="icon-button" aria-expanded={state.replacing} onClick={() => find.update({ replacing: !state.replacing })}>Replace</button>
         <button className="icon-button" aria-label="Close find" title="Close" onClick={() => find.close()}>×</button>
       </div>
-      <div className="editor-find-row">
-        <label>Search in <select aria-label="Search scope" value={state.scope} onChange={(e) => find.update({ scope: e.target.value as SearchScope })}>
-          <option value="all">Whole script</option><option value="scene">Scene where search opened</option><option value="selection" disabled={!state.hasSelectionScope}>Original selection{state.hasSelectionScope ? "" : " (no text selected)"}</option><option value="character">One character's dialogue</option><option value="dialogue">All dialogue</option><option value="action">Action only</option>
-        </select></label>
-        {state.scope === "character" && <input aria-label="Search character" placeholder="Character name" value={state.character} onChange={(e) => find.update({ character: e.target.value })}/>}
-        <small>Scope stays pinned while you move between matches.</small>
-      </div>
-      {state.replacing ? (
+      {state.replacing ? <>
         <div className="editor-find-row">
           <input className="input editor-find-input" placeholder="Replace with" aria-label="Replace with" value={state.replacement}
             onChange={(event) => find.update({ replacement: event.target.value })} onKeyDown={(event) => keys(event, () => find.replace())} />
           <button className="button" disabled={!count} onClick={() => find.replace()}>Replace</button>
-          <button className="button" disabled={!count} onClick={() => find.replaceAll()}>Replace All</button>
-          <details className="replace-preview"><summary>Preview {count} replacement{count === 1 ? "" : "s"}</summary><ul>{state.matches.slice(0,40).map((match,i) => <li key={`${match.paragraphId}:${match.from}:${i}`}>{app.session.doc.has(match.paragraphId) ? plainText(app.session.doc.paragraph(match.paragraphId).runs).slice(Math.max(0,match.from-35),match.to+35) : "Source removed"} → {state.replacement === "" ? "(delete)" : state.replacement}</li>)}</ul>{count > 40 && <p>Showing the first 40 of {count}; Replace All applies to every current match.</p>}</details>
+          <button className="button" disabled={!count} onClick={() => find.replaceAll()}>Replace all</button>
+          <button className="icon-button" aria-expanded={preview} aria-controls="replace-preview" disabled={!count} onClick={() => setPreview(!preview)}>{preview ? "Hide preview" : "Preview"}</button>
         </div>
-      ) : null}
+        {preview && count ? <ReplacePreview /> : null}
+      </> : null}
     </div>
   );
+}
+
+const PREVIEWED = 200;
+/** Every change Replace All would make, in its own scrolling list. Choosing a row shows the match on the page. */
+function ReplacePreview() {
+  const { matches, current, replacement } = useFind(), { doc } = app.session;
+  return <ul id="replace-preview" className="replace-preview" aria-label="Replacements">
+    {matches.slice(0, PREVIEWED).map((match, i) => {
+      if (!doc.has(match.paragraphId)) return null;
+      const paragraph = doc.paragraph(match.paragraphId), text = plainText(paragraph.runs);
+      const start = Math.max(0, match.from - 40), end = Math.min(text.length, match.to + 60);
+      return <li key={`${match.paragraphId}:${match.from}`}><button type="button" aria-current={i === current ? "true" : undefined} onClick={() => find.reveal(i)}>
+        {start ? "…" : ""}{text.slice(start, match.from)}<del>{text.slice(match.from, match.to)}</del>{replacement ? <ins>{typedText(paragraph.type, replacement)}</ins> : null}{text.slice(match.to, end)}{end < text.length ? "…" : ""}
+      </button></li>;
+    })}
+    {matches.length > PREVIEWED ? <li className="replace-more">And {matches.length - PREVIEWED} more</li> : null}
+  </ul>;
 }
 
 /** The element type at the caret, updated as the caret moves and the script changes. */
@@ -325,7 +381,7 @@ export function ElementPicker() {
   const { readOnly } = useSessionState();
   if (!editor) return null;
   return (
-    <select className="editor-element-picker" aria-label="Element" title="Screenplay element (see Keyboard Shortcuts for your current bindings)" disabled={readOnly} value={type ?? ""}
+    <select className="editor-element-picker" aria-label="Element" title="Screenplay element (see Tools > Keyboard Shortcuts…)" disabled={readOnly} value={type ?? ""}
       onMouseDown={(event) => event.stopPropagation()}
       onChange={(event) => {
         editor.setElementType(event.target.value as ElementType);
@@ -381,10 +437,4 @@ export function MarkButtons() {
       })}
     </div>
   );
-}
-
-export function ElementStatus() {
-  const type = useElementType();
-  // Nothing at all when there is no element, so the status bar draws no separator for an empty slot.
-  return type ? <span className="editor-status">{ELEMENT_LABELS[type]}</span> : null;
 }

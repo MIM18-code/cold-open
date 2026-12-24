@@ -2,13 +2,15 @@
 // DOM imports, so desktop unit tests can run it in Node.
 import {
   outlineOf, paginate, sceneBlocks, sceneEndAnchor, sceneSummaries, sectionEndAnchor, sectionStartAnchor,
-  type OutlineNode, type OutlineSection, type Pagination, type SceneSummary, type Script,
+  type OtherNames, type OutlineNode, type OutlineSection, type Pagination, type SceneSummary, type Script,
 } from "@screenplay/engine";
 
 export interface Structure {
   script: Script;
   /** The pagination these summaries use: pages, lengths and positions come from it. */
   pagination: Pagination;
+  /** Other names of characters. The summaries give the name each one goes by. */
+  names: OtherNames;
   summaries: SceneSummary[];
   scenes: Map<string, SceneSummary>;
   outline: OutlineNode[];
@@ -16,21 +18,23 @@ export interface Structure {
   sceneOfParagraph(paragraphId: string): string | undefined;
 }
 
+const NO_NAMES: OtherNames = new Map();
 const cache = new WeakMap<object, Structure>();
 
 /**
  * Derived once per script object (or per pagination of it, when one is given), so the navigator and a view
- * showing at the same time share the work. Without a pagination, pages follow the default layout.
+ * showing at the same time share the work. Without a pagination, pages follow the default layout. `names` must be the
+ * same map while the names stay the same (characters/names.ts sees to that).
  */
-export function structureOf(script: Script, pagination?: Pagination): Structure {
+export function structureOf(script: Script, pagination?: Pagination, names = NO_NAMES): Structure {
   const key = pagination ?? script;
   let structure = cache.get(key);
-  if (!structure) {
+  if (!structure || structure.names !== names) {
     const pages = pagination ?? paginate(script);
-    const summaries = sceneSummaries(script, { pagination: pages });
+    const summaries = sceneSummaries(script, { pagination: pages, names });
     let owner: Map<string, string> | undefined;
     structure = {
-      script, pagination: pages, summaries, scenes: new Map(summaries.map((s) => [s.sceneId, s])), outline: outlineOf(script),
+      script, pagination: pages, names, summaries, scenes: new Map(summaries.map((s) => [s.sceneId, s])), outline: outlineOf(script),
       sceneOfParagraph(paragraphId) {
         if (!owner) {
           owner = new Map();
@@ -110,4 +114,21 @@ export function dropWouldMove(script: Script, source: ItemRef, target: ItemRef |
     if (anchor < 0) return false;
   }
   return anchor < start || anchor > end;
+}
+
+const TIME_OF_DAY = /^(?:(?:NEXT|LATER THAT|THAT|SAME|EARLY|LATE|MID)[ -])?(?:DAY|NIGHT|DAWN|DUSK|MORNING|AFTERNOON|EVENING|LATER|MOMENTS LATER|CONTINUOUS|SUNSET|SUNRISE|MIDNIGHT|NOON|TWILIGHT|SAME|MAGIC HOUR)$/i;
+
+/**
+ * A scene heading as a list shows it: the place, then the rest. "EXT. PIER - DAY - RAIN" leads with
+ * PIER and keeps "EXT · DAY · RAIN" for the quiet line, wherever in the heading the time was written.
+ */
+export function headingLines(scene: Pick<SceneSummary, "heading" | "location" | "setting" | "timeOfDay">): { place: string; when: string } {
+  let place = scene.location, rest = scene.timeOfDay ? [scene.timeOfDay] : [];
+  if (!rest.length) {
+    const parts = place.split(/\s+[-–—]\s+/);
+    const at = parts.findIndex((part, index) => index > 0 && TIME_OF_DAY.test(part.trim()));
+    if (at > 0) { place = parts.slice(0, at).join(" - "); rest = parts.slice(at); }
+  }
+  if (!place) return { place: scene.heading || "Untitled scene", when: "" };
+  return { place, when: [scene.setting, ...rest].filter(Boolean).join(" · ") };
 }

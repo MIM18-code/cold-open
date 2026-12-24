@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { encodeWav } from "../src/renderer/features/dictation/wav.ts";
-import { confirmNextPrompt, launch } from "./helpers.ts";
+import { confirmNextPrompt, launch, openSettings } from "./helpers.ts";
 
 type Launched = Awaited<ReturnType<typeof launch>>;
 
@@ -121,7 +121,7 @@ test("a recording goes through the helper and the model, is shown, and inserts o
   const wav = Array.from(encodeWav([new Float32Array(16000).fill(0.2)]));
   await page.evaluate((bytes) => (window as any).__dictation.processAudio(new Uint8Array(bytes)), wav);
 
-  await expect(page.locator(".sidepanel-right .sidepanel-tabs, .sidepanel-right .sidepanel-title")).toContainText(/Dictate/);
+  await expect(page.locator(".sidepanel-right .panel-picker-title")).toContainText(/Dictate/);
   await expect(page.locator(".dictation-transcript")).toHaveText(SPOKEN);
   await expect(page.locator(".dictation-el")).toHaveCount(4);
   await expect(page.locator(".dictation-el-sceneHeading")).toHaveText("INT. KITCHEN - NIGHT");
@@ -240,9 +240,10 @@ test("missing default formatting AI offers setup and preserves the draft and dic
     await writeLine(page, SPOKEN);
     const original = await paragraphs(page);
     await page.evaluate(() => (window as any).__app.runCommand("draftFormat.run"));
-    const setupSheet = page.getByRole("dialog", { name: "Set up AI", exact: true });
-    await expect(setupSheet).toBeVisible();
-    await expect(setupSheet).toContainText("Writing, saving and exporting never need AI.");
+    const setupSheet = page.getByRole("dialog", { name: /^Set Up AI/ });
+    await expect(setupSheet).toHaveAccessibleName("Set Up AI for Format Draft");
+    await expect(setupSheet.getByRole("region", { name: "Use your ChatGPT plan" })).toBeVisible();
+    await expect(setupSheet.getByRole("region", { name: "Run on this Mac" })).toBeVisible();
     await setupSheet.getByRole("button", { name: "Not now" }).click();
     await expect(setupSheet).toHaveCount(0);
     expect(await paragraphs(page)).toEqual(original);
@@ -251,7 +252,7 @@ test("missing default formatting AI offers setup and preserves the draft and dic
     await expect(setupSheet).toHaveCount(0);
     await expect(page.locator(".dictation-transcript")).toHaveText(SPOKEN);
     await expect(page.getByRole("button", { name: "Insert plain transcript" })).toBeVisible();
-    await page.getByRole("button", { name: "Set up formatter…" }).click();
+    await page.getByRole("button", { name: "Set up AI…" }).click();
     await expect(setupSheet).toBeVisible();
     await page.keyboard.press("Escape");
     expect(await paragraphs(page)).toEqual(original);
@@ -271,7 +272,7 @@ test("a missing helper and a missing model server are explained", async () => {
   await page.evaluate(async () => (window as any).__app.setSetting("dictation.endpoint", "http://127.0.0.1:9"));
   const wav = Array.from(encodeWav([new Float32Array(16000).fill(0.2)]));
   await page.evaluate((bytes) => (window as any).__dictation.processAudio(new Uint8Array(bytes)), wav);
-  await expect(page.locator(".dictation-error")).toContainText("The speech helper is missing. Choose it in Settings > Dictation, or reinstall Cold Open.");
+  await expect(page.locator(".dictation-error")).toContainText("The speech helper is missing. Choose it in Settings > Dictation & Voices, or reinstall Cold Open.");
   await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
 
   await confirmNextPrompt(electronApp);
@@ -292,27 +293,25 @@ test("a missing helper and a missing model server are explained", async () => {
   await finish(electronApp, page);
 });
 
-test("Settings > Dictation prepares the engine and checks the model server", async () => {
+test("Settings chooses the formatting model, checks its server and prepares the speech engine", async () => {
   const { electronApp, page } = await launch();
   await configure(electronApp, page);
-  await page.evaluate(() => (window as any).__app.openModal("workspace.settings"));
-  await page.locator(".workspace-settings nav").getByText("Dictation").click();
+  await openSettings(page, "format-draft");
   await expect(page.getByLabel("Format with")).toHaveValue("selected");
-  await expect(page.getByText('With "My selected AI model" chosen and a ready cloud provider in Settings > AI, the text you dictate is sent to that provider to be formatted.', { exact: false })).toBeVisible();
+  await expect(page.getByText("If that is an online model, the text is sent to it. Your voice never leaves the device.", { exact: false })).toBeVisible();
   await expect(page.getByText("Formatting uses qwen3.5:4b on this Mac.")).toBeVisible();
-  await page.getByText("Advanced local server settings").click();
-  const modelField = page.getByLabel("Model", { exact: true });
+  await page.locator(".local-server summary").click();
+  const modelField = page.getByLabel("Formatting model", { exact: true });
   await modelField.fill("qwen3.5:9b");
   await modelField.blur();
   await expect(page.getByText("Local formatting model (qwen3.5:9b) is not installed yet.", { exact: false })).toBeVisible();
   await modelField.fill("qwen3.5:4b");
   await modelField.blur();
-  await expect(page.getByText("Formatting uses qwen3.5:4b on this Mac.")).toBeVisible();
-  await page.getByRole("button", { name: "Prepare engine" }).click();
-  await expect(page.getByRole("status").filter({ hasText: "Speech engine ready" })).toBeVisible();
   await page.getByRole("button", { name: "Check model server" }).click();
   await expect(page.getByText("Model server answered. qwen3.5:4b is installed.")).toBeVisible();
-  await expect(page.getByText(/Speech helper found/)).toBeVisible();
+  await openSettings(page, "dictation");
+  await page.getByRole("button", { name: "Load speech engine" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Speech engine ready" })).toBeVisible();
   await finish(electronApp, page);
 });
 
@@ -469,15 +468,15 @@ test("only the writer's pick in the Choose dialog sets the speech helper; a page
   await electronApp.evaluate(({ dialog }, path) => {
     dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [path] })) as unknown as typeof dialog.showOpenDialog;
   }, other);
-  await page.evaluate(() => (window as any).__app.openModal("workspace.settings"));
-  await page.locator(".workspace-settings nav").getByText("Dictation").click();
+  await openSettings(page, "dictation");
+  await page.locator(".dictation-settings summary").click();
   await page.locator(".dictation-helper").getByRole("button", { name: "Choose…" }).click();
   await expect.poll(stored).toBe(other);
   await expect(page.locator(".dictation-helper-path")).toHaveText(other);
   const accepted = await check();
   expect(accepted.helper.path).toBe(other);
   expect(accepted.helper.ok).toBe(true);
-  await page.locator(".dictation-helper").getByRole("button", { name: "Find Automatically" }).click();
+  await page.locator(".dictation-helper").getByRole("button", { name: "Find automatically" }).click();
   await expect.poll(stored).toBeUndefined();
   await finish(electronApp, page);
 });
@@ -517,6 +516,7 @@ test("first-time Dictate opens the inline offline speech engine download card an
   const card = page.getByRole("region", { name: "Offline speech engine download" });
   await expect(card).toBeVisible();
   await expect(card.getByRole("button", { name: "Download offline speech engine" })).toBeVisible();
+  await expect(card).toContainText(/\d+\.\d+ (?:MB|GB)/);
   await expect(page.locator(".dictation-error")).toHaveCount(0);
 
   // Stub the download handler to report progress and complete.

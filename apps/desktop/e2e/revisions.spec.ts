@@ -28,6 +28,9 @@ async function load(page: Page, scenes: number): Promise<void> {
 const revisedRuns = (page: Page, id: string) => page.evaluate((paragraphId) => (window as any).__app.session.doc.paragraph(paragraphId).runs
   .filter((run: any) => run.fdx?.RevisionID && run.fdx.RevisionID !== "0").map((run: any) => [run.text, run.fdx.RevisionID]), id);
 
+/** The text a paragraph shows as revised. A line's mark can cut it into more than one element. */
+const tinted = (page: Page, id: string) => page.locator(`.editor-p[data-id="${id}"] .rev-text`).evaluateAll((spans) => spans.map((span) => span.textContent).join(""));
+
 async function typeAt(page: Page, paragraphId: string, offset: number, text: string): Promise<void> {
   await page.evaluate(({ paragraphId, offset }) => {
     const editor = (window as any).__app.editor;
@@ -48,9 +51,10 @@ test("Revision Mode marks typed text in the current set, shows it, and undo take
   await expect(page.locator(".revisions-status")).toContainText(/^Blue Rev\. \d\d\/\d\d\/\d\d$/);
   await typeAt(page, "a1", 0, "Quietly. ");
   expect(await revisedRuns(page, "a1")).toEqual([["Quietly. ", "1"]]);
-  // The editor tints the revised text and draws the paragraph's mark.
-  await expect(page.locator('.editor-p[data-id="a1"].rev-para .rev-text.rev-set-1')).toHaveText("Quietly. ");
-  const mark = await page.locator('.editor-p[data-id="a1"] .rev-text').evaluate((node) => getComputedStyle(node, "::after").content);
+  // The editor tints the revised text and, once the pages are laid out, draws the line's mark.
+  await expect.poll(() => tinted(page, "a1")).toBe("Quietly. ");
+  await expect(page.locator('.editor-p[data-id="a1"].rev-para .rev-text.rev-set-1').first()).toBeAttached();
+  const mark = await page.locator('.editor-p[data-id="a1"] .rev-line').evaluate((node) => getComputedStyle(node, "::after").content);
   expect(mark).toBe('"*"');
 
   // Deleting text leaves a deletion mark on that paragraph.
@@ -70,11 +74,14 @@ test("Revision Mode marks typed text in the current set, shows it, and undo take
 
   // Show Revision Marks hides and shows them.
   await typeAt(page, "a3", 0, "Later. ");
-  await expect(page.locator(".rev-text")).toHaveCount(1);
+  await expect.poll(() => tinted(page, "a3")).toBe("Later. ");
+  await expect(page.locator(".rev-line")).toHaveCount(1);
   await runCommand(page, "revisions.showMarks");
   await expect(page.locator(".rev-text")).toHaveCount(0);
+  await expect(page.locator(".rev-line")).toHaveCount(0);
   await runCommand(page, "revisions.showMarks");
-  await expect(page.locator(".rev-text")).toHaveCount(1);
+  await expect.poll(() => tinted(page, "a3")).toBe("Later. ");
+  await expect(page.locator(".rev-line")).toHaveCount(1);
 
   // Revision Mode off: typing is not marked.
   await runCommand(page, "revisions.mode");
@@ -166,12 +173,12 @@ test("locked pages: added text makes A-pages in the editor and print preview; re
   expect(await page.locator('.print-page[data-page="2"] text', { hasText: /^\*$/ }).count()).toBeGreaterThan(10);
   // Revised pages only.
   const all = await page.locator(".print-page").count();
-  await page.locator(".print-toolbar .print-check input").check();
+  await page.locator(".print-toolbar .check input").check();
   await expect(page.locator(".print-count")).toHaveText(/^\d+ revised pages?$/);
   const revised = await page.locator(".print-page").count();
   expect(revised).toBeLessThan(all);
   expect(revised).toBeGreaterThan(0);
-  await page.locator(".print-toolbar .print-check input").uncheck();
+  await page.locator(".print-toolbar .check input").uncheck();
   await page.keyboard.press("Escape");
 
   // Unlocking renumbers the pages 1 to N.
@@ -409,7 +416,7 @@ test("Revision Mode follows the open document: a document opened in its place is
   await runCommand(page, "revisions.mode");
   await typeAt(page, "a2", 0, "Marked. ");
   expect(await revisedRuns(page, "a2")).toEqual([["Marked. ", "1"]]);
-  await expect(page.locator('.editor-p[data-id="a2"] .rev-text')).toHaveText("Marked. ");
+  await expect.poll(() => tinted(page, "a2")).toBe("Marked. ");
 
   expect(errors).toEqual([]);
   await close(electronApp, page);

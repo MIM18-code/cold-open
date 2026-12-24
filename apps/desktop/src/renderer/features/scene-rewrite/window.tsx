@@ -106,7 +106,7 @@ function Review({ seed, close }: { seed: RewriteSeed; close(): void }) {
       <span>Original resumes</span><p>{resume.line.slice(0, 200)}</p>
     </div>}
     <p role="status">{unchanged ? "These lines already match the original." : `${summary} One Undo in the script restores the original.`}</p>
-    {affected.some(p => seed.annotated.includes(p.id)) && <p>Some notes or alternatives may need to be reattached after the rewrite.</p>}
+    {affected.some(p => seed.annotated.includes(p.id)) && <p>Some notes or alternate lines may need to be reattached after the rewrite.</p>}
     {removed.some(p => p.runs.some(r => r.note)) && <p>Replacing these lines also removes their inline notes.</p>}
     {error && <p role="alert">{error}</p>}
     <div className="modal-actions">
@@ -142,7 +142,7 @@ export async function rewriteWindow() {
       },
     }],
     modals: [{
-      id: "rewrite.review", title: "Apply rewrite", width: 510,
+      id: "rewrite.review", title: "Review Rewrite", width: 510,
       component: ({ close }: ModalProps) => <Review seed={seed} close={close} />,
     }],
   });

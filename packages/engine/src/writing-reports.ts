@@ -1,9 +1,9 @@
 import { printedTagPlacements, tagDefinitions } from "./tags.ts";
 import { fdxPositionLookup } from "./fdx.ts";
 // Detailed writing reports over the same paragraph IDs and printed page numbers as the editor.
-import { NON_PRINTING, type ElementType, type Script, type XmlNode } from "./model.ts";
+import { NON_PRINTING, scenesOf, type ElementType, type Script, type XmlNode } from "./model.ts";
 import type { Pagination } from "./pagination.ts";
-import { characterName, countWords } from "./reports.ts";
+import { characterName, countWords, goesBy, silentIn, type OtherNames } from "./reports.ts";
 import { spokenText } from "./read-plan.ts";
 import { speechesOf } from "./speeches.ts";
 export interface ReportLine { paragraphId: string; sceneId: string; scene: string; heading: string; page: string; }
@@ -19,14 +19,14 @@ function locations(script: Script, pagination: Pagination): Map<string, ReportLi
   }
   return map;
 }
-export function dialogueReport(script: Script, pagination: Pagination): DialogueRow[] {
+export function dialogueReport(script: Script, pagination: Pagination, names?: OtherNames): DialogueRow[] {
   const loc = locations(script, pagination), rows: DialogueRow[] = [];
   for (const { cue, paragraphs } of speechesOf(script.paragraphs)) {
     const dialogue = paragraphs.filter((p) => p.type === "dialogue" || p.type === "lyrics");
     if (!dialogue.length) continue;
     const directions = paragraphs.filter((p) => p.type === "parenthetical").map(spokenText);
     const text = dialogue.map(spokenText).filter(Boolean).join("\n"), words = countWords(text);
-    rows.push({ ...loc.get(dialogue[0]!.id)!, character: characterName(spokenText(cue)), cue: spokenText(cue),
+    rows.push({ ...loc.get(dialogue[0]!.id)!, character: goesBy(names ?? new Map(), characterName(spokenText(cue))), cue: spokenText(cue),
       parenthetical: directions.join(" "), dialogue: text, words, monologue: words > 100 });
   }
   return rows;
@@ -72,15 +72,24 @@ export function elementReport(script: Script, pagination: Pagination, types: Rea
   return script.paragraphs.filter((p) => types.has(p.type) && !NON_PRINTING.has(p.type)).map((p) => ({ ...loc.get(p.id)!, type: p.type, text: spokenText(p) }));
 }
 export interface SceneSpeakerRow extends ReportLine { character: string; speeches: number; words: number; }
-/** Speaking presence only. This deliberately does not invent silent appearances or shoot days. */
-export function sceneSpeakerReport(script: Script, pagination: Pagination): SceneSpeakerRow[] {
+/**
+ * Who is in each scene: everyone with dialogue, and after them whoever is said to be there without a line, with no
+ * speeches and the scene's own page. Names in action are not counted, and nothing here is a shoot day.
+ */
+export function sceneSpeakerReport(script: Script, pagination: Pagination, names?: OtherNames): SceneSpeakerRow[] {
   const rows = new Map<string, SceneSpeakerRow>();
-  for (const speech of dialogueReport(script, pagination)) {
+  for (const speech of dialogueReport(script, pagination, names)) {
     const key = JSON.stringify([speech.sceneId, speech.character]);
     const row = rows.get(key) ?? { ...speech, speeches: 0, words: 0 };
     row.speeches++; row.words += speech.words; rows.set(key, row);
   }
-  return [...rows.values()];
+  const loc = locations(script, pagination), spoken = [...rows.values()];
+  const scenes = scenesOf(script.paragraphs), known = new Set(scenes.map((scene) => scene.sceneId));
+  return [...spoken.filter((row) => !known.has(row.sceneId)), ...scenes.flatMap((scene) => {
+    const speaking = spoken.filter((row) => row.sceneId === scene.sceneId);
+    const silent = silentIn(script.paragraphs[scene.start], speaking.map((row) => row.character), names);
+    return [...speaking, ...silent.map((character) => ({ ...loc.get(scene.headingId)!, character, speeches: 0, words: 0 }))];
+  })];
 }
 export function escapeReportHtml(text: unknown): string {
   return String(text).replace(/[&<>"']/g, (s) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[s]!);

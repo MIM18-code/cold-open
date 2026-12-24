@@ -120,7 +120,7 @@ export function ProductionPanel() {
           return { session, result, last: result.source === "none" ? kept : { state: result.state, label: productionSourceLabel(result), at: new Date() } };
         });
       } catch {
-        if (!stopped) setState(previous => ({ session, result: { source: "none", reason: "error", message: "Backlot production state unavailable." }, ...(previous?.session === session && previous.last ? { last: previous.last } : {}) }));
+        if (!stopped) setState(previous => ({ session, result: { source: "none", reason: "error", message: "Could not read Backlot's schedule." }, ...(previous?.session === session && previous.last ? { last: previous.last } : {}) }));
       } finally { reading = false; }
     };
     void read();
@@ -184,10 +184,10 @@ export function ProductionPanel() {
     return () => { active = false; };
   }, [unlinked, picking, reviewing, session]);
   const accepted = baseline ? new Date(baseline.sentAt) : null;
-  return <div className="production-changes" aria-label="Production changes">
+  return <div className="production-changes" aria-label="Production Changes">
     {linkedId && <p className="empty-note">Linked to <strong>{link?.projectTitle || "Backlot"}</strong></p>}
     <div className="production-changes-actions">
-      <button className="button" disabled={readOnly} onClick={() => app.openModal("backlot.handoff")}>Review in Backlot…</button>
+      <button className="button" disabled={readOnly} onClick={() => app.openModal("backlot.handoff")}>Review Draft in Backlot…</button>
       {showChoose && running.map(project => (
         <button key={project.id} className="button" disabled={picking} onClick={() => void changeProject(false, project.id)}>Connect to “{project.title}”</button>
       ))}
@@ -201,7 +201,7 @@ export function ProductionPanel() {
     {pickError?.session === session && <p role="alert" className="empty-note">{pickError.message}</p>}
     {shown && <p className="empty-note production-source">{shown.label}</p>}
     {shown?.note && <p role="status" className="empty-note">{shown.note}</p>}
-    {!matchingProject && shown && <p className="empty-note">The selected Backlot project differs from the last handoff.</p>}
+    {!matchingProject && shown && <p className="empty-note">This Backlot project isn't the one this draft was last sent to.</p>}
     <div className="production-changes-list">{changes.scenes.map(change => {
       const scene = change.after ?? change.before!;
       const review = reviewForChange(matchingProject ? shown?.value ?? null : null, change);

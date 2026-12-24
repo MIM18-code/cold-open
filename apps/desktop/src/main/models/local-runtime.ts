@@ -51,7 +51,7 @@ export async function installRuntime(root: string, signal: AbortSignal): Promise
   } finally { await rm(stage, { recursive: true, force: true }); }
 }
 
-export const UNSIGNED_OLLAMA = "Local AI was not started: the Ollama program in Cold Open’s folder is not signed by Ollama. " +
+export const UNSIGNED_OLLAMA = "Cold Open did not start local AI because the Ollama program in Cold Open’s folder is not signed by Ollama. " +
   "Delete the local-ai folder in Cold Open’s Application Support folder and try again.";
 // Ollama starts these from its own folder, so in a sealed app they must carry Ollama's signature too.
 const OLLAMA_RUNNERS = ["llama-server", "llama-quantize"];

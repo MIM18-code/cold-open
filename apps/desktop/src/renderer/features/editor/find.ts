@@ -37,6 +37,8 @@ class Find {
     open: false, replacing: false, query: "", replacement: "", matchCase: false, wholeWord: false, scope: "all", hasSelectionScope: false, character: "", matches: [], current: -1, focusRequest: 0,
   };
   private context: SearchContext = {};
+  /** Where the chosen match starts, wherever its text moves. */
+  private chosen: Y.RelativePosition | null = null;
   private scopeSelection: { start: Y.RelativePosition; end: Y.RelativePosition; fromId: string; toId: string } | null = null;
   private readonly listeners = new Set<Listener>();
   private offChange: (() => void) | null = null;
@@ -131,7 +133,11 @@ class Find {
       }
     }
     const matches = scopedMatches(paragraphs, findMatches(paragraphs, this.state.query, this.state), this.state.scope, context);
-    const current = this.state.current >= 0 && this.state.current < matches.length ? this.state.current : -1;
+    // The chosen match is kept by its place in the text. Its number can come to mean another match when someone edits
+    // above it, and Replace would then change that one.
+    const at = this.state.current >= 0 && this.chosen ? Y.createAbsolutePositionFromRelativePosition(this.chosen, doc.ydoc) : null;
+    const start = at?.type === doc.body ? doc.positionAt(at.index) : null;
+    const current = start ? matches.findIndex((match) => match.paragraphId === start.paragraphId && match.from === start.offset) : -1;
     this.set({ matches, current });
     this.draw();
   }
@@ -172,9 +178,18 @@ class Find {
     this.select(index);
   }
 
+  /** Show one match from the replace preview. The list may be a moment behind the script. */
+  reveal(index: number): void {
+    const wanted = this.state.matches[index];
+    this.settle();
+    this.select(wanted ? this.state.matches.findIndex((match) => match.paragraphId === wanted.paragraphId && match.from === wanted.from) : -1);
+  }
+
   private select(index: number): void {
     const match = this.state.matches[index];
     if (!match) return;
+    const { doc } = app.session;
+    this.chosen = Y.createRelativePositionFromTypeIndex(doc.body, doc.bodyIndex({ paragraphId: match.paragraphId, offset: match.from }));
     this.set({ current: index });
     this.draw();
     const editor = app.editor;
@@ -225,7 +240,7 @@ function replacementFor(match: Match): string {
 }
 
 function replaceIn(match: Match): void {
-  app.session.doc.replaceText(match.paragraphId, match.from, match.to, replacementFor(match));
+  app.session.doc.rewriteText(match.paragraphId, replacementFor(match), match.from, match.to);
 }
 
 export const find = new Find();

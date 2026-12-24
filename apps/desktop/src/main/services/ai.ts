@@ -93,7 +93,7 @@ export function register(ctx: ServiceContext): void {
     const window = ctx.windowOf(event.sender);
     const defaultPath = await singleProjectFolder();
     const options: Electron.OpenDialogOptions = {
-      title: "Choose a Backlot project folder",
+      title: "Choose Backlot Project Folder",
       message: "Select the folder Backlot created for your project, then click Select Project.",
       buttonLabel: "Select Project",
       properties: ["openFile", "openDirectory"],

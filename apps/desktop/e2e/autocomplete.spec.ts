@@ -35,7 +35,7 @@ test("sentence completion is off until turned on, then → accepts the grey sugg
 
     await run.page.evaluate(() => (window as any).__app.openModal("workspace.settings", { section: "ai" }));
     await run.page.getByLabel("Sentence completion").selectOption("shortcut");
-    await expect(run.page.getByText(/→ adds it, Esc or typing dismisses it/)).toBeVisible();
+    await expect(run.page.getByText(/→ to accept/)).toBeVisible();
     await run.page.keyboard.press("Escape");
     await expect(run.page.locator(".editor-pm").first()).toBeFocused();
     await run.page.evaluate(() => (window as any).__app.editor.setSelection({ paragraphId: "a", offset: 28 }));

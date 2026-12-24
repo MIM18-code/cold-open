@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import * as Y from "yjs";
 import { newRevisionSet, plainText, revisedRanges, ScreenplayDoc, setSceneNumbersLocked, updateRevisionState, type Paragraph } from "@screenplay/engine";
 
 import { decodeNative, encodeNative } from "../src/renderer/core/fileformat.ts";
 import { DocumentSession } from "../src/renderer/core/session.ts";
 import { fdxText, fountainText } from "../src/renderer/features/file/formats.ts";
-import { nativeOnlyFeatures } from "../src/renderer/features/file/preflight.ts";
+import { exchangeLosses } from "../src/renderer/features/file/preflight.ts";
+import { restoreDraft } from "../src/renderer/features/history/restore.ts";
 import { trackSession } from "../src/renderer/features/revisions/tracking.ts";
-import { CHANGE, changes, decide, fragmentText, setTracking, tracking, watchChanges } from "../src/renderer/features/track-changes/model.ts";
+import { anchor, CHANGE, changes, decide, fragmentText, position, setTracking, tracking, watchChanges } from "../src/renderer/features/track-changes/model.ts";
 
 const script = (): Paragraph[] => [
   { id: "slug", type: "sceneHeading", sceneId: "scene", sceneNumber: "7B", runs: [{ text: "INT. LAB - DAY" }] },
@@ -153,7 +155,7 @@ test("read-only, disabled tracking, malformed data and file exchange protect the
   setTracking(s, false);
   s.edit(() => s.doc.insertText("c", 0, "Look. "));
   assert.equal(changes(s.doc).length, 1);
-  assert.ok(nativeOnlyFeatures(s.doc, "fdx").some(f => f.includes("Track Changes")));
+  assert.ok(exchangeLosses(s.doc, "fdx").some((loss) => loss.text === "1 tracked change"));
   assert.doesNotMatch(fdxText(s).xml + fountainText(s.script()), /Blue|trackChanges/);
   s.doc.meta.set(CHANGE + "bogus", { start: [0], added: 2, removed: { paragraphs: "x" } });
   assert.equal(changes(s.doc).length, 1);
@@ -230,7 +232,9 @@ test("a writer can reject an entire replacement, then review the first writer's 
   const b = writer("B", ScreenplayDoc.fromUpdate(a.doc.encodeState()));
   b.edit(() => b.doc.replaceText("a", 0, 5, "Red"));
   a.doc.applyUpdate(b.doc.encodeState(), "remote");
-  assert.throws(() => decide(a, changes(a.doc), "reject"), /passage changed/);
+  decide(a, changes(a.doc), "reject");
+  assert.deepEqual(a.script().paragraphs, script());
+  a.undo.undo();
   decide(a, changes(a.doc).filter(c => c.author === "B"), "reject");
   const copy = reopen(a);
   assert.equal(words(copy), "Amber lights.");
@@ -280,4 +284,137 @@ test("two writers replacing the same word can reject both takes without restorin
   decide(a, changes(a.doc).filter(c => c.author === "A"), "accept");
   decide(a, changes(a.doc), "reject");
   assert.equal(words(a), "Red lights.");
+});
+
+test("one edit in several places updates an earlier proposal it corrects, and leaves the others alone", () => {
+  const s = writer();
+  s.edit(() => s.doc.insertText("a", 5, "neon neon tube "));
+  s.undo.stopCapturing();
+  s.edit(() => s.doc.deleteText("c", 4, 3));
+  s.undo.stopCapturing();
+  // As Replace All makes it: from the end backwards, in one edit.
+  s.edit(() => { for (const at of [10, 5]) s.doc.replaceText("a", at, at + 4, "gas"); s.doc.replaceText("a", 0, 4, "Red"); });
+  assert.equal(words(s), "Red gas gas tube lights.");
+  assert.deepEqual(read(s), [["Jo", "Blue", "Red"], ["Jo", "", "gas gas tube "], ["Jo", " on", ""]]);
+  assert.ok(changes(s.doc).every(c => c.range));
+  decide(s, changes(s.doc), "reject");
+  assert.deepEqual(s.doc.paragraphs(), script());
+});
+
+type Edit = (doc: ScreenplayDoc) => unknown;
+/** Edits by writers who are online together. The first one's window. */
+function online(edits: [author: string, edit: Edit][], doc?: ScreenplayDoc): DocumentSession {
+  const first = writer(edits[0]![0], doc), all = new Map([[edits[0]![0], first]]);
+  for (const [author] of edits) if (!all.has(author)) all.set(author, writer(author, ScreenplayDoc.fromUpdate(first.doc.encodeState())));
+  for (const [author, edit] of edits) {
+    const s = all.get(author)!;
+    s.edit(() => edit(s.doc));
+    for (const other of all.values()) if (other !== s) other.doc.applyUpdate(s.doc.encodeState(), "sync");
+  }
+  return first;
+}
+/** The original comes back in a saved and in a restored draft, with Reject All and one at a time from either end. */
+function rejects(s: DocumentSession, before = script()): void {
+  const now = structuredClone(s.doc.paragraphs()), restored = writer();
+  restoreDraft(restored, ScreenplayDoc.fromUpdate(s.doc.encodeState()));
+  for (const window of [reopen(s), restored]) {
+    assert.deepEqual(window.doc.paragraphs(), now);
+    decide(window, changes(window.doc), "reject");
+    assert.deepEqual(window.doc.paragraphs(), before);
+  }
+  for (const pick of [0, -1]) {
+    const window = reopen(s);
+    for (let left; (left = changes(window.doc)).length;) decide(window, [left.filter(c => c.range).at(pick)!], "reject");
+    assert.deepEqual(window.doc.paragraphs(), before);
+  }
+}
+
+const cuts: Record<string, Edit[]> = {
+  "the middle of a line, then what is before and after it": [d => d.deleteText("a", 4, 1), d => d.deleteText("a", 2, 2), d => d.deleteText("a", 2, 3)],
+  "the end of a line, more of its end, then its line break": [d => d.deleteText("a", 9, 3), d => d.deleteText("a", 5, 4), d => d.mergeWithPrevious("b")],
+  "a line, the end of the line above, then the line below": [d => d.deleteParagraph("b"), d => d.deleteText("a", 9, 3), d => d.deleteParagraph("c")],
+  "the start of a line, more of it, then all of it": [d => d.deleteText("a", 0, 2), d => d.deleteText("a", 0, 4), d => d.deleteParagraph("a")],
+  "a letter, another word for the one before it, then the line": [d => d.deleteText("a", 11, 1), d => d.replaceText("a", 10, 11, " low"), d => d.deleteParagraph("a")],
+  "the end of a line, the line above it, then more of its end": [d => d.deleteText("c", 5, 3), d => d.deleteRange({ paragraphId: "a", offset: 12 }, { paragraphId: "c", offset: 0 }), d => d.deleteText("a", 15, 2)],
+};
+for (const [name, edits] of Object.entries(cuts)) test(`cuts side by side go back in order: ${name}`, () => {
+  const now = Date.now;
+  try {
+    rejects(online(edits.map((edit, i) => [["Jo", "Bea", "Cy"][i]!, edit])));
+    // Each in a sitting of its own, by one writer.
+    rejects(edits.reduce((s, edit, i) => {
+      Date.now = () => now() + i * 60_000;
+      s = reopen(s);
+      s.edit(() => edit(s.doc));
+      return s;
+    }, writer()));
+  } finally { Date.now = now; }
+});
+
+const around: Record<string, [string, Edit][]> = {
+  "a word replaced after a co-writer cut the next one": [["Jo", d => d.deleteText("a", 0, 4)], ["Bea", d => d.deleteText("a", 0, 3)], ["Jo", d => d.insertText("a", 0, "Red")]],
+  "a line replaced after a co-writer cut the next one": [["Jo", d => d.deleteParagraph("a")], ["Bea", d => d.deleteParagraph("b")], ["Jo", d => d.insertParagraph(1, { type: "action", runs: [{ text: "Rain." }] })]],
+  "words cut on both sides of a co-writer's cut": [["Bea", d => d.deleteText("a", 0, 2)], ["Jo", d => d.deleteText("a", 0, 4)], ["Bea", d => d.deleteText("a", 0, 3)]],
+  "lines cut on both sides of a co-writer's cut": [["Bea", d => d.deleteParagraph("a")], ["Jo", d => d.deleteParagraph("b")], ["Bea", d => d.deleteParagraph("c")]],
+};
+for (const [name, edits] of Object.entries(around)) test(`${name} can all be rejected`, () => rejects(online(edits)));
+
+test("changes saved by beta 42 go back in order in a line typed in two sittings", () => {
+  const doc = ScreenplayDoc.fromScript({ titlePage: [], paragraphs: script() });
+  const later = ScreenplayDoc.fromUpdate(doc.encodeState());
+  // The words typed later have the lower client ID, which is the order beta 42 saved deleted characters in.
+  later.ydoc.clientID = 1;
+  later.insertText("a", 5, "neon ");
+  const before = structuredClone(later.paragraphs()) as Paragraph[];
+  const s = online([["Jo", d => d.deleteText("a", 7, 4)], ["Bea", d => d.deleteParagraph("a")]], later);
+  for (const [key, value] of [...s.doc.meta]) if (key.startsWith(CHANGE)) {
+    const { ordered, sources, ...edit } = value as { ordered?: true; sources: number[][] };
+    assert.ok(ordered);
+    s.doc.meta.set(key, { ...edit, sources: [...sources].sort((a, b) => a[0]! - b[0]! || a[1]! - b[1]!) });
+  }
+  rejects(s, before);
+});
+
+test("a cut that would join its lines to a co-writer's new one is refused until that one is decided", () => {
+  const a = writer("A"), b = writer("B", ScreenplayDoc.fromUpdate(a.doc.encodeState()));
+  a.edit(() => a.doc.deleteRange({ paragraphId: "a", offset: 5 }, { paragraphId: "b", offset: 1 }));
+  b.edit(() => b.doc.insertParagraph(2, { type: "action", runs: [{ text: "Rain." }] }));
+  a.doc.applyUpdate(b.doc.encodeState(), "sync");
+  const now = structuredClone(a.doc.paragraphs()), byA = () => changes(a.doc).filter(c => c.author === "A");
+  assert.throws(() => decide(a, byA(), "reject"), /passage changed/);
+  assert.deepEqual(a.doc.paragraphs(), now);
+  decide(a, changes(a.doc).filter(c => c.author === "B"), "reject");
+  decide(a, byA(), "reject");
+  assert.deepEqual(a.doc.paragraphs(), script());
+});
+
+test("anchors made and found in one walk are those Yjs makes and finds, as the text changes", () => {
+  const s = writer(), { doc } = s, { body } = doc;
+  const same = () => {
+    for (let index = 0; index <= body.length; index++) for (const assoc of [-1, 1]) {
+      const relative = Y.createRelativePositionFromTypeIndex(body, index, assoc), key = anchor(doc, index, assoc);
+      assert.deepEqual(key, Array.from(Y.encodeRelativePosition(relative)));
+      assert.equal(position(doc, key, true), position(doc, key));
+    }
+  };
+  same();
+  const old = Array.from({ length: body.length }, (_, i) => anchor(doc, i, i % 2 ? 1 : -1));
+  // A replacement changes the character IDs even when the total length stays the same.
+  s.edit(() => { doc.replaceText("a", 0, 4, "Pink"); same(); });
+  same();
+  s.edit(() => { doc.insertText("a", 4, " and green"); same(); });
+  same();
+  s.edit(() => { doc.deleteText("a", 2, 5); same(); doc.format("c", 1, 3, { bold: true }); same(); });
+  // Only a record: the text is as it was.
+  s.edit(() => doc.meta.set("other", 1));
+  same();
+  s.undo.undo();
+  same();
+  // Yjs splits the text without changing it.
+  doc.ydoc.transact(tx => {
+    Y.getItemCleanStart(tx, Y.createRelativePositionFromTypeIndex(body, 9, 1).item!);
+    same();
+  });
+  same();
+  for (const key of old) assert.equal(position(doc, key, true), position(doc, key));
 });

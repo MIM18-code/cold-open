@@ -38,8 +38,8 @@ const feature: Feature = {
     status: [{ id: "phone.sharing", order: 91, component: SharingStatus }],
     panels: [{ id: "phone", title: "Phone", side: "right", order: 80, component: PhonePanelLoader }],
     commands: [
-        { id: "phone.open", label: "Phone Companion…", menu: "Tools", group: "listen", run: () => { app.setFocusMode(false); app.togglePanel("phone", true); } },
-        { id: "phone.stop", label: "Stop One-Off Phone Link", menu: "Tools", group: "listen", enabled: () => getOneOffLink(), run: async () => { if (await confirmStopSharing()) await stopSharing(); } },
+        { id: "phone.open", label: "Phone Companion", menu: "Tools", group: "listen", run: () => { app.setFocusMode(false); app.togglePanel("phone", true); } },
+        { id: "phone.stop", label: "Stop Phone Link", menu: "Tools", group: "listen", enabled: () => getOneOffLink(), run: async () => { if (await confirmStopSharing()) await stopSharing(); } },
     ],
     activate(a) {
         const watch = () => {

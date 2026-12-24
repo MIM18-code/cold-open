@@ -152,7 +152,7 @@ export class CollabController {
     this.app.flushPending();
     const relayUrl = this.app.setting<string>(RELAY_SETTING, "").trim();
     if (relayUrl) {
-      if (!validRelayAddress(relayUrl)) throw new Error("Check the relay address in Settings › Co-writing. Paste the server address your team provided.");
+      if (!validRelayAddress(relayUrl)) throw new Error("Check the relay address in Settings > Co-writing. Paste the server address your team provided.");
       // The room name comes from the key, so only a writer can open the room on the relay (docs/sync-protocol.md).
       const key = randomId();
       const invite: Invite = { relay: relayUrl.replace(/\/+$/, ""), room: await deriveRoom(key), key, readOnly: false };
@@ -166,7 +166,7 @@ export class CollabController {
         tailscale: null,
       });
     } else {
-      if (!isDesktop) throw new Error("Sharing needs the desktop app, or a relay address in Settings.");
+      if (!isDesktop) throw new Error("Sharing needs Cold Open on Mac, or a relay address in Settings > Co-writing.");
       const info = await desktop.invoke<HostInfo>(SYNC.hostStart);
       this.connect(this.app.session, { relay: info.relay, room: info.room, key: info.key, readOnly: false }, "host", true, {
         invite: info.invite, readOnlyInvite: info.readOnlyInvite, address: info.address, lan: info.lan, tailscale: info.tailscale,
@@ -300,7 +300,7 @@ export class CollabController {
 
   private presence(session: DocumentSession, mode: Mode, readOnly: boolean, clientId: number): PresenceState {
     return {
-      user: { name: this.name, color: colorFor(clientId), app: "screenplay-desktop", ...(readOnly ? { readOnly: true } : {}) },
+      user: { name: this.name, color: colorFor(clientId), app: "screenplay-desktop", followsMoves: true, ...(readOnly ? { readOnly: true } : {}) },
       cursor: cursorOf(this.app.editor?.getSelection() ?? null),
       ...(mode === "host" ? { doc: { name: session.name } } : {}),
     };
@@ -324,7 +324,11 @@ export class CollabController {
     const production = backlotProductionsFrom(states);
     // Carets move constantly; the production list keeps its identity until Backlot publishes a different one.
     const same = JSON.stringify(production) === JSON.stringify(this.state.backlotProduction);
-    this.set({ participants: participantsFrom(states, self), ...(same ? {} : { backlotProduction: production }) });
+    const participants = participantsFrom(states, self);
+    if (!this.state.readOnly && participants.some(p => p.olderWriter) && !this.state.participants.some(p => p.olderWriter)) {
+      this.app.toast("A co-writer has an older version of Cold Open. Wait to move scenes until everyone has updated.");
+    }
+    this.set({ participants, ...(same ? {} : { backlotProduction: production }) });
     this.app.editor?.setRemoteCursors(remoteCursorsFrom(states, self));
     if (this.state.mode === "guest" && !this.namedFromHost) {
       const name = hostDocName(states, self);

@@ -131,7 +131,7 @@ export async function importReferences(
   let total = 0;
   for (const entry of entries) {
     const oldId = checkedReference(entry.id);
-    if (!isShareableProvenance(entry.provenance)) throw new Error("This voice's provenance does not allow sharing.");
+    if (!isShareableProvenance(entry.provenance)) throw new Error("This voice can't be shared.");
     if (!Array.isArray(entry.tags) || entry.tags.length > 20 || entry.tags.some((tag: unknown) => typeof tag !== "string" || tag.length > 100)
       || typeof entry.label !== "string" || !entry.label.trim() || entry.label.length > 100
       || typeof entry.transcript !== "string" || !entry.transcript.trim() || entry.transcript.length > 1000
@@ -141,7 +141,7 @@ export async function importReferences(
       || entry.audioBytes.length > MAX_REFERENCE_ASSET_BYTES || entry.audioBytes.length < 44) {
       throw new Error("Invalid reference voice in this bundle.");
     }
-    if (!archiveMatches(entry.audioBytes, entry.audioChecksum)) throw new Error("Reference voice audio does not match its checksum.");
+    if (!archiveMatches(entry.audioBytes, entry.audioChecksum)) throw new Error("Reference voice audio is damaged and couldn't be verified.");
     total += entry.audioBytes.length;
     if (total > MAX_SHARED_AUDIO_BYTES) throw new Error("The reference voices exceed the shared audio limit.");
     let existing: { reference: VoiceReference } | null = null;

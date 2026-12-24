@@ -99,6 +99,19 @@ test("a cue followed by something other than dialogue is flagged, the last cue i
   assert.deepEqual(rules(paragraphs), ["structure.cue-without-dialogue"]);
 });
 
+test("delivery checks the final cue, skips empty lines and notes, and accepts lyrics as speech", () => {
+  const paragraphs = script(["character", "KIM"], ["lyrics", "The tide is high."], ["character", "SAM"],
+    ["parenthetical", "(quietly)"], ["note", "add line"], ["dialogue", "  "], ["character", "JO"]);
+  paragraphs[5]!.runs.push({ text: "Not a line", note: true });
+  assert.deepEqual(rules(paragraphs), []);
+  const findings = proofread(paragraphs, { kinds: ["structure"], forDelivery: true });
+  assert.deepEqual(findings.map(f => f.paragraphId), [paragraphs[2]!.id, paragraphs[6]!.id]);
+  assert.ok(findings.every(f => f.rule === "structure.cue-without-dialogue"));
+  const blank = script(["character", ""], ["dialogue", "Anyone?"], ["sceneHeading", ""]);
+  blank[2]!.runs.push({ text: "Add the time later", note: true });
+  assert.deepEqual(proofread(blank, { forDelivery: true }).map(f => f.rule), ["structure.dialogue-without-cue"]);
+});
+
 test("scene headings need a prefix and a time of day", () => {
   assert.deepEqual(rules(script(["sceneHeading", "KITCHEN - DAY"])), ["structure.heading-prefix"]);
   assert.deepEqual(rules(script(["sceneHeading", "INT. KITCHEN"])), ["structure.heading-time"]);

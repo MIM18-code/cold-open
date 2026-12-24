@@ -124,7 +124,7 @@ export async function executeTool(call: AiToolCall, context: ToolContext): Promi
       return { result: { name: identity.displayName, aliases: identity.aliases, lineCount: evidence.lineCount,
         scenes: scenes.flatMap((scene, index) => evidence.sceneIds.includes(scene.sceneId) ? [label(index)] : []),
         firstAppearance: first ? { scene: firstScene < 0 ? "Before the first scene" : label(firstScene), line: plainText(first.runs) } : null },
-      line: `Looked up ${identity.displayName} · ${evidence.lineCount} lines` };
+      line: `Looked up ${identity.displayName} · ${evidence.lineCount} ${evidence.lineCount === 1 ? "line" : "lines"}` };
     }
     case "propose_edit": {
       const index = sceneAt(args.scene);

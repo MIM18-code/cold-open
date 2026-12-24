@@ -12,7 +12,7 @@ export function SceneNumberStatus() {
   if (!conflicts.length && !renumbered.length) return null;
   return (
     <button className="recovery-health recovery-health-error" onClick={() => app.openModal("revisions.numberConflicts")}>
-      {conflicts.length ? "Scene-number conflict · Review" : "Scene numbers adjusted · Review"}
+      {conflicts.length ? "Scene number conflict · Review" : "Scene numbers adjusted · Review"}
     </button>
   );
 }
@@ -32,14 +32,14 @@ export function SceneNumberConflicts({ close }: ModalProps) {
   const reveal = (id: string) => { close(); app.setView("script"); requestAnimationFrame(() => app.editor?.revealParagraph(id)); };
   return <div className="roadmap-dialog">
     {renumbered.length > 0 && <fieldset><legend>Renumbered to remove a duplicate</legend>
-      <p>Two writers added a scene in the same locked gap, or a locked draft already used a number. The later scene in the script gets the next free number; every other number stayed as it was.</p>
+      <p>Two writers added a scene in the same locked gap, or a locked draft already used a number. The later scene in the script gets the next free number. Every other number stayed as it was.</p>
       {renumbered.map((change) => <div className="field" key={change.id}>
         <button type="button" className="button" onClick={() => reveal(change.id)}>{change.heading || "Untitled scene"}</button>
         <span>{change.from} → {change.to}</span>
       </div>)}
       <button type="button" className="button" disabled={session.readOnly} onClick={() => session.edit(() => dismissSceneNumberRenumberings(session.doc))}>Dismiss notice</button>
     </fieldset>}
-    <p>Concurrent additions or an imported draft can assign one number to multiple scenes. Coordinate any change to published production numbers with your production team.</p>
+    <p>Two writers adding scenes at once, or an imported draft, can give the same number to more than one scene. Coordinate any change to published production numbers with your production team.</p>
     {!conflicts.length && <p role="status">Every assigned scene number is unique.</p>}
     {conflicts.map((conflict) => <fieldset key={conflict.number}><legend>Duplicate {conflict.number}</legend>{conflict.headings.map((h) => {
       const old = script.paragraphs.find((p) => p.id === h.id)?.sceneNumber ?? "";

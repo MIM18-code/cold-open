@@ -78,15 +78,6 @@ export interface BacklotContract {
     serves: { productionState?: number; projectPath?: number; scheduleLink?: number };
 }
 
-/** GET /production-state version 1, as Backlot sends it. */
-export interface BacklotProductionStateV1 {
-    contract: "backlot.production-state/1";
-    projectId: string;
-    revision: number;
-    computedAt?: string;
-    scenes: { sceneId: string; headingId?: string; number?: string; omitted?: boolean; scheduled: boolean; issuedCallSheet: boolean }[];
-}
-
 export interface BacklotProductionState {
     projectId: string;
     scenes: { sceneId: string; headingId?: string; scheduled: boolean; issuedCallSheet: boolean }[];

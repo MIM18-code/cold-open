@@ -8,7 +8,7 @@
 
 .reader-note {
   color: var(--ink-2);
-  font-size: 11px;
+  font-size: var(--text-s);
   line-height: 1.55;
   margin: 0;
 }
@@ -22,6 +22,36 @@
   flex: 1;
 }
 
+.reader-setup {
+  display: grid;
+  gap: 8px;
+}
+
+.reader-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.reader-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-s);
+  color: var(--ink-2);
+}
+
+.reader-seek {
+  flex: 1;
+  min-width: 120px;
+}
+
+.reader-seek select {
+  flex: 1;
+  min-width: 0;
+}
+
 .reader-now {
   display: flex;
   justify-content: space-between;
@@ -32,7 +62,7 @@
 
 .reader-now small,.reader-cast-row small {
   color: var(--ink-2);
-  font-size: 10px;
+  font-size: var(--text-xs);
 }
 
 .reader-line {
@@ -104,7 +134,7 @@
 
 .reader-cast-row {
   display: grid;
-  grid-template-columns: minmax(0,1fr) auto;
+  grid-template-columns: minmax(0,1fr) auto auto;
   align-items: center;
   gap: 6px;
   padding-bottom: 10px;
@@ -113,7 +143,7 @@
 
 .reader-cast-row > div,.reader-cast-row > strong {
   grid-column: 1/-1;
-  font-size: 11px;
+  font-size: var(--text-s);
 }
 
 .reader-cast-row small {
@@ -179,15 +209,15 @@
 }
 
 .reader-lock {
-  grid-column: 1/-1;
+  float: right;
   display: flex;
   gap: 5px;
   align-items: center;
-  font-size: 10px;
+  font-size: var(--text-xs);
   color: var(--ink-2);
 }
 
-.reader-error,.reader-storage {
+.reader-error {
   border-left: 2px solid var(--line-strong);
   padding: 8px 10px;
   font-size: 11px;

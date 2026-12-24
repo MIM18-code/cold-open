@@ -302,9 +302,8 @@ export class ChatgptOAuth {
         activeProfile: saved.active,
         profiles: saved.profiles.map((p, index) => ({ id: p.id, label: `Connection ${index + 1}${p.email ? ` (${p.email})` : ""}` })),
         note: this.note ?? (profile?.paused ? "ChatGPT plan requests are paused. Check usage, then resume in Settings > AI."
-          : signedIn && !planUsageGranted ? "ChatGPT plan usage is not enabled. Enable it to send requests."
-          : !signedIn && profile?.strandedToken ? STRANDED_NOTE
-          : !signedIn ? "Continue with ChatGPT to connect an eligible plan." : undefined),
+          : signedIn && !planUsageGranted ? "Enable ChatGPT plan usage to send requests."
+          : !signedIn && profile?.strandedToken ? STRANDED_NOTE : undefined),
       };
     } catch (error) {
       this.locked = error instanceof Error ? error.message : "Could not unlock ChatGPT.";
@@ -314,13 +313,13 @@ export class ChatgptOAuth {
 
   private async metadata(signal: AbortSignal): Promise<Metadata> {
     const response = await request(this.deps.fetch, `${this.issuer}/.well-known/openid-configuration`, { method: "GET" }, signal);
-    if (!response.ok) throw new AiError("unreachable", "ChatGPT sign-in discovery failed.");
+    if (!response.ok) throw new AiError("unreachable", "ChatGPT sign-in did not answer as expected. Try again later.");
     const data = await boundedJson(response, signal);
-    if (data.issuer !== this.issuer) throw new AiError("unauthorized", "ChatGPT sign-in issuer did not match.");
+    if (data.issuer !== this.issuer) throw new AiError("unauthorized", "ChatGPT sign-in could not be verified. Try again later.");
     const endpoint = (name: string) => {
       const value = data[name];
       if (typeof value !== "string" || new URL(value).origin !== this.issuer) {
-        throw new AiError("unauthorized", "ChatGPT sign-in discovery returned an invalid endpoint.");
+        throw new AiError("unauthorized", "ChatGPT sign-in didn't answer as expected. Try again later.");
       }
       return value;
     };
@@ -435,12 +434,12 @@ export class ChatgptOAuth {
         body: new URLSearchParams({ grant_type: "authorization_code", client_id: clientId, code,
           code_verifier: verifier, redirect_uri: listener.redirectUri, resource: RESOURCE }).toString(),
       }, signal);
-      if (!response.ok) { await response.body?.cancel(); throw new AiError("unauthorized", "ChatGPT code exchange failed. Sign in again."); }
+      if (!response.ok) { await response.body?.cancel(); throw new AiError("unauthorized", "ChatGPT sign-in could not be completed. Sign in again."); }
       const data = await boundedJson(response, signal);
       if (typeof data.id_token !== "string") throw new AiError("unauthorized", "ChatGPT returned no identity token.");
       const identity = await this.identity(data.id_token, clientId, nonce, metadata, signal);
       if (existing?.subject && existing.subject !== identity.subject) {
-        throw new AiError("unauthorized", "ChatGPT returned a different account. Add it as a new connection.");
+        throw new AiError("unauthorized", "ChatGPT returned a different account. Choose Add ChatGPT account in Settings > AI.");
       }
       signal.throwIfAborted();
       const updated: Profile = { ...profile, ...identity, tokens: this.tokens(data), paused: false };
@@ -734,7 +733,7 @@ export class ChatgptOAuth {
       }
     } catch { confirmed = false; }
     finally {
-      this.note = confirmed ? undefined : "Signed out on this Mac. Remote revocation was not confirmed; disconnect Cold Open in ChatGPT Settings.";
+      this.note = confirmed ? undefined : "Signed out on this Mac, but ChatGPT did not confirm the sign-out. Disconnect Cold Open in ChatGPT Settings.";
       if (profile) { delete profile.tokens; profile.paused = false; this.renewedAfter401.delete(profile.id); delete profile.strandedToken; await this.save(); }
     }
   }

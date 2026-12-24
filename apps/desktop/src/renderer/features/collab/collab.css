@@ -32,10 +32,16 @@
 .collab-location { margin: 0 0 12px; padding: 0; border: 0; }
 .collab-location legend { font-size: var(--text-s); font-weight: 600; margin-bottom: 4px; }
 .collab-location label { display: flex; align-items: center; gap: 6px; padding: 4px 0; font-size: var(--text-s); }
-.collab-remote { margin-bottom: 12px; }
+.collab-remote { margin-bottom: 12px; font-size: var(--text-s); line-height: 1.45; }
+.collab-remote h3 { margin-top: 14px; }
+.collab-remote p { margin: 6px 0; }
+.collab-remote .button { font-size: var(--text-xs); }
+.collab-watch { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 2px; }
+.collab-section a, .collab-steps a { color: var(--ink); text-decoration: underline; }
+.collab-video video { display: block; width: 100%; max-height: 65vh; aspect-ratio: 16 / 9; background: #111; border-radius: var(--radius); }
+.collab-video summary { margin: 12px 0 6px; cursor: pointer; font-size: var(--text-s); }
 .collab-steps { margin: 0 0 10px; padding-left: 20px; font-size: var(--text-s); line-height: 1.45; }
 .collab-steps li + li { margin-top: 6px; }
-.collab-steps a { color: var(--ink); text-decoration: underline; }
 
 .collab-invite { margin-bottom: 14px; }
 .collab-invite-label { font-size: var(--text-xs); font-weight: 600; color: var(--ink-2); margin-bottom: 6px; }

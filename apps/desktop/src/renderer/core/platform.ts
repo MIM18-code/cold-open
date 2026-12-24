@@ -69,6 +69,7 @@ function browserBridge(): DesktopBridge {
     [CHANNELS.recentFiles]: () => [],
     [CHANNELS.addRecent]: () => undefined,
     [CHANNELS.setMenu]: () => undefined,
+    [CHANNELS.recordShortcut]: () => undefined,
     [CHANNELS.setWindowState]: (state: { title: string }) => void (document.title = state.title),
     [CHANNELS.closeAllowed]: () => undefined,
     [CHANNELS.newWindow]: () => void window.open(location.pathname, "_blank"),
@@ -88,7 +89,7 @@ function browserBridge(): DesktopBridge {
   return {
     invoke: async <T,>(channel: string, ...args: unknown[]) => {
       const handler = handlers[channel];
-      if (!handler) throw new Error(`${channel} needs the desktop app.`);
+      if (!handler) throw new Error("This feature requires the Cold Open Mac app.");
       return (await handler(...args)) as T;
     },
     on: (channel, listener) => {

@@ -1,26 +1,31 @@
-import { structuralMoveScene, type StructuralMoveConflict } from "@screenplay/engine";
+import { plainText, structuralMoveScene, type StructuralMoveConflict } from "@screenplay/engine";
 import { useState, useSyncExternalStore } from "react";
 import { app, type ModalProps } from "../../core/app.ts";
-import { useSession } from "../../core/hooks.ts";
+import { useSession, useSessionState } from "../../core/hooks.ts";
+import { requestReveal } from "../../core/reveal.ts";
+import { sceneCopies } from "../../core/scene-copies.ts";
+import { ScriptExcerpt } from "../../shell/ScriptExcerpt.tsx";
 
 function useMoveConflicts() {
   const session = useSession();
-  return useSyncExternalStore(listener => {
+  const conflicts = useSyncExternalStore(listener => {
     const change = session.onChange(listener), state = session.onState(listener);
     return () => { change(); state(); };
   }, () => session.moveConflicts);
+  useSyncExternalStore(listener => session.onChange(listener), () => session.doc.sceneCopies.size ? session.version : -1);
+  return { conflicts, copies: sceneCopies(session.doc) };
 }
 
 export function StructuralMoveStatus() {
-  const conflicts = useMoveConflicts();
-  if (!conflicts.length) return null;
+  const { conflicts, copies } = useMoveConflicts();
+  if (!conflicts.length && !copies.length) return null;
   return <button className="recovery-health recovery-health-error" onClick={() => app.openModal("revisions.moveConflicts")}>
-    Your typing was left behind by a co-writer's move · Review
+    {copies.length ? "Two copies of a scene · Compare" : "Your typing was left behind by a co-writer's move · Review"}
   </button>;
 }
 
 export function StructuralMoveConflicts({ close }: ModalProps) {
-  const session = useSession(), conflicts = useMoveConflicts();
+  const session = useSession(), { conflicts, copies } = useMoveConflicts(), { readOnly } = useSessionState();
   const [error, setError] = useState("");
   const showText = (conflict: StructuralMoveConflict) => {
     if (!session.moveTextSelection(conflict)) { setError("That text changed. Review the remaining notices."); return; }
@@ -35,12 +40,44 @@ export function StructuralMoveConflicts({ close }: ModalProps) {
     });
   };
   const showScene = (id: string) => {
-    close(); app.setView("script");
-    requestAnimationFrame(() => { if (app.session === session && session.doc.has(id)) app.editor?.revealParagraph(id); });
+    close();
+    if (!app.editor) requestReveal(session, { paragraphId: id });
+    app.setView("script");
+    requestAnimationFrame(() => {
+      if (app.session !== session || !session.doc.has(id)) return;
+      app.editor?.revealParagraph(id, { select: true });
+      app.editor?.focus();
+    });
   };
   return <div className="roadmap-dialog">
-    <p>A co-writer's move left your typing behind; cut and paste it into the moved scene or section.</p>
-    {!conflicts.length && <p role="status">No typing left behind to review.</p>}
+    {!conflicts.length && !copies.length && <p role="status">No moves to review.</p>}
+    {copies.map(({ original, copy, identical }) => {
+      const key = copy[0]!.id;
+      const keepBoth = () => {
+        if (session.readOnly || session.doc.sceneCopies.get(key) !== original[0]!.id) return;
+        session.undo.stopCapturing();
+        session.edit(() => session.doc.sceneCopies.delete(key));
+        session.undo.stopCapturing();
+      };
+      return <fieldset key={key}><legend>{plainText(original[0]!.runs) || "Untitled scene"}</legend>
+        <p>{identical ? "The two copies match." : "The two copies differ in text or formatting."} Open either one to edit it or remove it from the script.</p>
+        {[original, copy].map((lines, index) => {
+          const name = index ? "Second copy" : "First copy";
+          return <div className="field" key={lines[0]!.id}>
+            <span>{name}</span>
+            <div className="move-copy" role="region" aria-label={name} tabIndex={0}>
+              <ScriptExcerpt labels paragraphs={lines} />
+            </div>
+          </div>;
+        })}
+        <div className="modal-actions">
+          <button className="button" onClick={() => showScene(original[0]!.id)}>Show first copy</button>
+          <button className="button" onClick={() => showScene(key)}>Show second copy</button>
+          <button className="button" disabled={readOnly} onClick={keepBoth}>Keep both</button>
+        </div>
+      </fieldset>;
+    })}
+    {conflicts.length > 0 && <p>A co-writer's move left your typing behind. Cut and paste it into the moved scene or section.</p>}
     {conflicts.map(conflict => {
       const scene = structuralMoveScene(session.doc, conflict), heading = conflict.heading || "Untitled scene or section";
       return <fieldset key={conflict.id}><legend>{heading}</legend>

@@ -2,6 +2,7 @@
 // by the File feature and `cold-open export` in the main process, so no DOM and no app state in here.
 import { ScreenplayDoc, XmlError, parseFdx, parseFountain, writeFdx, writeFountain, type Script } from "@screenplay/engine";
 
+import { editorFormat } from "../../../shared/import-formats.ts";
 import type { OpenedFile } from "../../../shared/api.ts";
 import { NATIVE_EXTENSION } from "../../../shared/api.ts";
 import { decodeNative, isNative } from "../../core/fileformat.ts";
@@ -26,7 +27,10 @@ export function isPdf(name: string, data: Uint8Array): boolean {
 }
 
 export function formatOf(name: string, data: Uint8Array): SourceFormat {
-  if (isPdf(name, data)) throw new Error("Use File > Import PDF to open an editable copy of a PDF.");
+  if (editorFormat(name) || data[0] === 0x50 && data[1] === 0x4b && data[2] === 3 && data[3] === 4) {
+    throw new Error("Use File > Import Screenplay… to open an editable copy of this project.");
+  }
+  if (isPdf(name, data)) throw new Error("Use File > Import PDF… to open an editable copy of a PDF.");
   // A .screenplay file must decode as one; a damaged one is an error, never re-read as Fountain.
   if (isNative(data) || name.toLowerCase().endsWith(`.${NATIVE_EXTENSION}`)) return "screenplay";
   if (/\.fdx$/i.test(name)) return "fdx";

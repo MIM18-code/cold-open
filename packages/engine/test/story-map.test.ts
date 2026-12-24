@@ -4,7 +4,7 @@ import * as Y from "yjs";
 
 import {
   ScreenplayDoc, addStructurePoint, addStructurePointPreset, clampPosition, formatPointPage, pageDelta, pagePosition,
-  lockPages, pageLocks, paginate, parsePointPosition, pointOffset, pointPage, removeStructurePoint, revisionState, setRevisionState,
+  lockPages, pageLocks, paginate, parsePointPosition, pointOffset, pointPage, presenceExtent, removeStructurePoint, revisionState, setRevisionState,
   storyMap, structurePoints, updateStructurePoint, writeFdx, type Paragraph, type RevisionState, type Script,
 } from "../src/index.ts";
 
@@ -365,4 +365,16 @@ test("a malformed preset entry in meta does not block adding the preset point", 
     assert.ok(added.some((point) => point.id === "beat-midpoint" && point.name === "Midpoint"), `bad=${JSON.stringify(bad)}`);
     assert.ok(structurePoints(doc).some((point) => point.id === "beat-midpoint" && point.name === "Midpoint"));
   }
+});
+
+test("a character's extent is the pages they are in and their longest stretch without a line", () => {
+  const scene = (sceneId: string, start: number, length: number) => ({ sceneId, headingId: sceneId, start, length, page: String(Math.floor(start) + 1), heading: sceneId });
+  const map = { pages: 30, pageLabels: [], scenes: [scene("a", 0, 2), scene("b", 2, 5), scene("c", 7, 10), scene("d", 17, 1), scene("e", 18, 12)] } as unknown as ReturnType<typeof storyMap>;
+  const presence = (scenes: [string, number][]) => ({ name: "NELL", speeches: scenes.reduce((sum, [, n]) => sum + n, 0), scenes: scenes.map(([sceneId, speeches]) => ({ sceneId, speeches, how: speeches ? "speaks" as const : "named" as const })) });
+  // Standing in scene c without a line does not break the silence between b and d.
+  assert.deepEqual(presenceExtent(presence([["a", 1], ["b", 2], ["c", 0], ["d", 1]]), map), { pages: 18, gap: 10, gapFrom: "b", gapTo: "d" });
+  assert.deepEqual(presenceExtent(presence([["a", 1], ["b", 1]]), map), { pages: 7, gap: 0 });
+  assert.deepEqual(presenceExtent(presence([["e", 0]]), map), { pages: 12, gap: 0 });
+  // A scene that has left the map since is skipped.
+  assert.deepEqual(presenceExtent(presence([["gone", 3], ["a", 1]]), map), { pages: 2, gap: 0 });
 });

@@ -29,9 +29,9 @@ function BridgeLoader(props: ModalProps) {
 
 const feature: Feature = {
   id: "backlot-handoff",
-  panels: [{ id: "backlot.productionChanges", title: "Production changes", side: "right", order: 85, component: ProductionPanelLoader }],
+  panels: [{ id: "backlot.productionChanges", title: "Production Changes", side: "right", order: 85, component: ProductionPanelLoader }],
   commands: [{ id: "backlot.handoff", label: "Review Draft in Backlot…", menu: "File", group: "export", enabled: (a) => !a.session.readOnly, run: (a) => a.openModal("backlot.handoff") }],
-  modals: [{ id: "backlot.handoff", title: "Backlot production handoff", width: 900, component: BridgeLoader }],
+  modals: [{ id: "backlot.handoff", title: "Review Draft in Backlot", width: 900, component: BridgeLoader }],
 };
 
 export default feature;

@@ -34,7 +34,7 @@ export async function completeBundleImport(
  */
 export async function importBundle(session: DocumentSession, bundle: TableReadBundle): Promise<"exact" | "partial" | "mismatch" | "skipped"> {
   if (session.readOnly) throw new Error("This script is read-only.");
-  if (!isDesktop) throw new Error("Bundles need the desktop app.");
+  if (!isDesktop) throw new Error("Table-read bundles need the Cold Open Mac app.");
   const format = tableReadScriptFormat(session);
   if (!format) return "skipped";
   const match = matchSidecar(bundle.project, session.script(), format);
@@ -50,7 +50,7 @@ export async function importBundle(session: DocumentSession, bundle: TableReadBu
   await messageBox({
     type: "warning", message: "This table-read bundle does not match this script.",
     detail: "Nothing was attached and neither the script nor the bundle was changed.",
-    buttons: ["Keep it"], defaultId: 0, cancelId: 0,
+    buttons: ["Keep It"], defaultId: 0, cancelId: 0,
   });
   return "mismatch";
 }

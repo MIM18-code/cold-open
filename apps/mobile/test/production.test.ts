@@ -117,7 +117,7 @@ test("folder publication bounds the final UTF-8 envelope and keeps the last read
     const file = join(path, "Inklot Phone Inbox", device.id, "production.json");
     const before = await readFile(file, "utf8");
     const large = { ...initial, paragraphs: [{ id: "p", type: "action" as const, runs: [{ text: "字".repeat(700000) }] }] };
-    await assert.rejects(folder.publish(scriptId, large), /2,000,000 bytes/);
+    await assert.rejects(folder.publish(scriptId, large), /exceeds 2 MB/);
     assert.equal(await readFile(file, "utf8"), before);
     assert.throws(() => folderProduction(JSON.stringify({ v: 2, scriptId, ...large }), scriptId), /too large/);
     // ASCII can fit as a snapshot but exceed the cap once the folder envelope is included.
@@ -128,7 +128,7 @@ test("folder publication bounds the final UTF-8 envelope and keeps the last read
     assert.equal(Buffer.byteLength(exact), 2000000);
     assert.equal(folderProduction(exact, scriptId).paragraphs.length, 1);
     boundary.paragraphs[0]!.runs[0]!.text += "x";
-    await assert.rejects(folder.publish(scriptId, boundary), /2,000,000 bytes/);
+    await assert.rejects(folder.publish(scriptId, boundary), /exceeds 2 MB/);
     assert.equal(await readFile(file, "utf8"), exact);
   } finally { await folder.stop(); await rm(path, { recursive: true, force: true }); }
 });

@@ -70,7 +70,7 @@ test("applying the multi-camera template formats an existing script, undoes as o
   await runCommand(page, "layout.edit");
   await page.getByLabel("Layout template").selectOption("multiCamera");
   await page.getByLabel("Underline entrances and exits").check();
-  await page.getByRole("button", { name: "Apply document layout" }).click();
+  await page.getByRole("button", { name: "Apply layout" }).click();
 
   const applied = await page.evaluate(() => {
     const script = (window as any).__app.session.script();
@@ -104,7 +104,7 @@ test("applying the multi-camera template formats an existing script, undoes as o
     dialog.showSaveDialog = (async () => ({ canceled: false, filePath: path })) as unknown as typeof dialog.showSaveDialog;
   }, sidesPath);
   await runCommand(page, "reports.sides");
-  const sides = page.getByRole("dialog", { name: "Export Sides" });
+  const sides = page.getByRole("dialog", { name: "Export Editable Sides" });
   await sides.getByRole("button", { name: "Select all" }).click();
   await sides.getByRole("button", { name: "Export…" }).click();
   await expect.poll(() => existsSync(sidesPath)).toBe(true);
@@ -129,7 +129,7 @@ for (const template of ["feature", "oneHourDrama", "halfHourComedy"]) {
       });
       await runCommand(page, "layout.edit");
       await page.getByLabel("Layout template").selectOption(template);
-      await page.getByRole("button", { name: "Apply document layout" }).click();
+      await page.getByRole("button", { name: "Apply layout" }).click();
       await page.evaluate(() => {
         const editor = (window as any).__app.editor;
         editor.focus();
@@ -162,8 +162,8 @@ test("stage directions with inline notes export visible closing parentheses", as
     });
     await runCommand(page, "layout.edit");
     await page.getByLabel("Layout template").selectOption("stage");
-    await page.getByLabel("Parenthesize stage directions").check();
-    await page.getByRole("button", { name: "Apply document layout" }).click();
+    await page.getByLabel("Put stage directions in parentheses").check();
+    await page.getByRole("button", { name: "Apply layout" }).click();
     expect(await page.evaluate(() => (window as any).__app.session.script().paragraphs[1].runs))
       .toEqual([{ text: "Private note", note: true }]);
     await runCommand(page, "file.exportFdx");

@@ -98,13 +98,16 @@ export function asFdxParagraphExtras(value: unknown): FdxParagraphExtras | undef
   return kept.length === Object.keys(value).length && kept.every(([key, field]) => field === value[key]) ? (value as FdxParagraphExtras) : out;
 }
 
-type ParagraphFields = Pick<Paragraph, "sceneId" | "sceneNumber" | "dual" | "alignment" | "startsNewPage" | "depth" | "boneyard" | "fdx">;
+type ParagraphFields = Pick<Paragraph, "sceneId" | "sceneNumber" | "silentCast" | "dual" | "alignment" | "startsNewPage" | "depth" | "boneyard" | "fdx">;
 
 /**
  * The deepest section depth; a deeper one reads as this. Neither parser has a limit (Fountain counts the #s, FDX has no
  * sections), and "#" repeated 1e15 times throws, so the cap is set well beyond any real outline.
  */
 export const MAX_SECTION_DEPTH = 32;
+
+/** Far more people without a line than any scene has, and longer names, so a co-writer's copy cannot swamp the reports. */
+const MAX_SILENT_CAST = 300, MAX_NAME = 160;
 
 const text = (value: unknown) => (typeof value === "string" ? value : undefined);
 const flag = (value: unknown) => (value === true ? true : undefined);
@@ -113,6 +116,11 @@ const flag = (value: unknown) => (value === true ? true : undefined);
 const FIELDS: { [K in keyof ParagraphFields]-?: (value: unknown) => ParagraphFields[K] } = {
   sceneId: text,
   sceneNumber: text,
+  silentCast: (value) => {
+    if (!isRecord(value)) return undefined;
+    const names = Object.entries(value).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean" && !!entry[0].trim() && entry[0].length <= MAX_NAME);
+    return Object.fromEntries(names.slice(0, MAX_SILENT_CAST));
+  },
   dual: (value) => (isRecord(value) && typeof value.block === "string" && (value.side === 1 || value.side === 2) ? { block: value.block, side: value.side } : undefined),
   alignment: text,
   startsNewPage: flag,
@@ -122,15 +130,21 @@ const FIELDS: { [K in keyof ParagraphFields]-?: (value: unknown) => ParagraphFie
   fdx: asFdxParagraphExtras,
 };
 
+const GUARDS = Object.entries(FIELDS) as [string, (value: unknown) => unknown][];
+
 /** One optional field as a paragraph reads it, or undefined when the value has the wrong shape. */
 export function paragraphField<K extends keyof ParagraphFields>(field: K, value: unknown): ParagraphFields[K] {
   return (FIELDS[field] as (value: unknown) => ParagraphFields[K])(value);
 }
 
-/** A paragraph's optional fields from its line break's attributes (or stored JSON), the wrong-shaped ones left out. */
+/**
+ * A paragraph's optional fields from its line break's attributes (or stored JSON), the wrong-shaped ones left out.
+ * All but fdx are the caller's own; fdx can be the object that was read.
+ */
 export function paragraphFields(attributes: Record<string, unknown>): ParagraphFields {
   const out: Record<string, unknown> = {};
-  for (const [field, guard] of Object.entries(FIELDS) as [string, (value: unknown) => unknown][]) {
+  for (const [field, guard] of GUARDS) {
+    if (attributes[field] === undefined) continue;
     const value = guard(attributes[field]);
     if (value !== undefined) out[field] = value;
   }

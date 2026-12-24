@@ -5,8 +5,10 @@ import { before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { build, type Plugin } from "esbuild";
-import { ScreenplayDoc, type Script } from "@screenplay/engine";
+import { ScreenplayDoc, type Run, type Script } from "@screenplay/engine";
 import * as engine from "@screenplay/engine";
+import * as lib0array from "lib0/array";
+import * as lib0diff from "lib0/diff";
 import * as yjs from "yjs";
 import { CHANNELS } from "../src/shared/api.ts";
 import { DocumentSession } from "../src/renderer/core/session.ts";
@@ -25,11 +27,15 @@ const mockModules: Record<string, string> = {
     export const useState = (value) => globalThis.hooks.useState(value);
     export const useMemo = (fn) => fn();
     export const useEffect = () => {};
+    export const useLayoutEffect = () => {};
     export const useCallback = (fn, deps) => globalThis.hooks.useCallback(fn, deps);
     export const useSyncExternalStore = (subscribe, snapshot) => globalThis.hooks.store(subscribe, snapshot);
     export const useRef = (value) => globalThis.hooks.useState(() => ({ current: value }))[0];
     export const Fragment = "fragment";
     export const startTransition = (fn) => fn();
+    export const memo = (component) => component;
+    export const lazy = (load) => load;
+    export const Suspense = "suspense";
   `,
   "react/jsx-runtime": `
     export const jsx = (type, props) => ({ type, props });
@@ -57,7 +63,9 @@ const mockModules: Record<string, string> = {
 /** Stand in for React and the app's own modules; `keep` names modules that load for real. */
 function mocks(keep: string[] = []): Plugin {
   return { name: "component-mocks", setup(plugin) {
-    plugin.onResolve({ filter: /^react(?:\/jsx-runtime)?$|\/core\/(hooks|app|platform)\.ts$|\/print\/live\.ts$/ }, (args) => {
+    plugin.onResolve({ filter: /^react(?:\/jsx-runtime)?$|(?:\/core|^\.)\/(hooks|app|platform)\.ts$|\/print\/live\.ts$/ }, (args) => {
+      // The save sheet sits beside the app and platform it uses, so it names them without the folder.
+      if (args.path.startsWith("./") && !args.importer.endsWith("/save-sheet.ts") && !args.path.endsWith("/print/live.ts")) return undefined;
       const name = args.path.startsWith("react") ? args.path : args.path.split("/").at(-1)!;
       return keep.includes(name) ? undefined : { path: name, namespace: "mock" };
     });
@@ -135,9 +143,9 @@ function load(javascript = components, script = SCRIPT) {
   };
   const module = { exports: {} as TestApi };
   runInNewContext(javascript, {
-    module, exports: module.exports, fixture, hooks, console, setTimeout, clearTimeout, queueMicrotask,
+    module, exports: module.exports, fixture, hooks, console, setTimeout, clearTimeout, queueMicrotask, TextEncoder, TextDecoder,
     requestAnimationFrame: () => 0, window: {},
-    require: (name: string) => name === "@screenplay/engine" ? engine : name === "yjs" ? yjs : (() => { throw new Error(`Unexpected ${name}`); })(),
+    require: (name: string) => name === "@screenplay/engine" ? engine : name === "yjs" ? yjs : name === "lib0/diff" ? lib0diff : name === "lib0/array" ? lib0array : (() => { throw new Error(`Unexpected ${name}`); })(),
   });
   const render = (component: Component, props: object = {}) => { cursor = 0; return component(props) as Element; };
   return { api: module.exports, fixture, session, render, invoked, selectionListeners, subscriptions };
@@ -184,7 +192,6 @@ test("editable sides can switch to the actor PDF picker without saving a file or
   const props = { close() {} };
   const first = render(Sides, props);
   assert.match(text(first), /working draft Dialogs/);
-  assert.match(text(first), /approved draft in Backlot/);
   button(first, "Preview actor PDF…").props.onClick();
   assert.deepEqual(JSON.parse(JSON.stringify(fixture.app.ui.modal)), { id: "delivery.main", props: { sides: [] } });
   button(render(Sides, props), "Select all").props.onClick();
@@ -215,25 +222,33 @@ test("Export Sides shows a failed save and cannot start twice", async () => {
 
 test("a slow Sides export leaves alone a dialog the writer opened after it", async () => {
   const { api, fixture, render } = load();
-  let finish = (_path: string) => {};
-  fixture.invoke = (channel) => channel === CHANNELS.saveDialog ? new Promise((resolve) => (finish = resolve)) : Promise.resolve();
+  let opened = Promise.withResolvers<void>(), result = Promise.withResolvers<string>();
+  fixture.invoke = async (channel) => {
+    if (channel !== CHANNELS.saveDialog) return;
+    opened.resolve();
+    return result.promise;
+  };
   fixture.app.ui.modal = { id: "reports.sides", props: undefined };
   const Sides = modal(api.reports, "reports.sides");
   const closed: boolean[] = [];
   const props = { close: () => closed.push(true) };
   button(render(Sides, props), "Select all").props.onClick();
   button(render(Sides, props), "Export…").props.onClick();
+  await opened.promise;
   // The writer closes Export Sides and opens Reports before the save returns.
   fixture.app.ui.modal = { id: "reports.main", props: undefined };
-  finish("/Volumes/Slow/Dialogs sides.fdx");
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  result.resolve("/Volumes/Slow/Dialogs sides.fdx");
+  await new Promise(resolve => setImmediate(resolve));
   assert.match(fixture.toasts.join("\n"), /Exported 1 scene to Dialogs sides\.fdx/);
   assert.deepEqual(closed, []);
   // With Export Sides still open, a finished save closes it as before.
+  opened = Promise.withResolvers<void>();
+  result = Promise.withResolvers<string>();
   fixture.app.ui.modal = { id: "reports.sides", props: undefined };
   button(render(Sides, props), "Export…").props.onClick();
-  finish("/Volumes/Slow/Dialogs sides.fdx");
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await opened.promise;
+  result.resolve("/Volumes/Slow/Dialogs sides.fdx");
+  await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(closed, [true]);
 });
 
@@ -305,6 +320,29 @@ test("closing a dialog leaves focus to the dialog, which returns it to the contr
     assert.equal(focused, 0);
   } finally {
     Object.assign(app, { editor });
+  }
+});
+
+test("Replace and Replace All leave the formatting on the matched words that stay", async () => {
+  Object.assign(globalThis, { window: { desktop: { invoke: async () => undefined, on: () => () => {}, platform: "darwin" } } });
+  const { app } = await import("../src/renderer/core/app.ts");
+  const { find } = await import("../src/renderer/features/editor/find.ts");
+  const { editor, session } = app;
+  const line = (last: string): Run[] => [{ text: "The " }, { text: "red", bold: true }, { text: ` ${last} opens.` }];
+  try {
+    for (const all of [true, false]) {
+      const doc = ScreenplayDoc.fromScript({ titlePage: [], paragraphs: ["a", "b"].map((id) => ({ id, type: "action", runs: line("door") })) });
+      Object.assign(app, { editor: null, session: new DocumentSession(doc) });
+      find.update({ query: "red door", replacement: "red gate" });
+      find.show(true);
+      find.next();
+      if (all) find.replaceAll();
+      else find.replace();
+      assert.deepEqual(doc.paragraphs().map((p) => p.runs), [line("gate"), line(all ? "gate" : "door")]);
+      find.close();
+    }
+  } finally {
+    Object.assign(app, { editor, session });
   }
 });
 

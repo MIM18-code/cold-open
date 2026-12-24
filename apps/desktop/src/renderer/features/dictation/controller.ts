@@ -92,7 +92,7 @@ export async function downloadSpeechModel(): Promise<boolean> {
     const speechModel = await desktop.invoke<SpeechModelStatus>(DICTATION.downloadModel);
     warmed = null;
     store.set({ speechModel, modelDownload: { state: "idle", progress: null, message: "" }, error: null });
-    app.toast(app.ui.modal ? "Offline speech engine ready." : "Offline speech engine ready. Click Start dictation to begin.", "success");
+    app.toast("Offline speech engine ready.", "success");
     void warmUp();
     return true;
   } catch (error) {
@@ -365,7 +365,7 @@ function insert(): void {
     return app.toast(errorMessage(error), "error");
   }
   const by = take.formattedBy ? ` (${formattedByText(take.formattedBy).replace(/^Formatted /, "")})` : "";
-  app.toast(`Inserted ${take.elements.length} screenplay elements${by}. Undo restores the previous draft.`, "success");
+  app.toast(`Inserted ${take.elements.length} screenplay ${take.elements.length === 1 ? "element" : "elements"}${by}. Undo restores the previous draft.`, "success");
   store.set({ inserted: true });
   settle();
 }
@@ -427,7 +427,7 @@ export async function keepCommandsAsText(): Promise<void> {
 
 /** Load the speech model now, so the first take does not wait for it. */
 export async function prepareEngine(): Promise<PrepareResult | null> {
-  store.set({ prepare: { state: "busy", message: "Preparing the speech engine. The first load takes about 17 seconds once per machine." } });
+  store.set({ prepare: { state: "busy", message: "Preparing the speech engine. The first load can take about 17 seconds. Later loads are faster." } });
   try {
     const result = await desktop.invoke<PrepareResult>(DICTATION.prepare);
     store.set({ prepare: { state: "done", message: prepareMessage(result) } });

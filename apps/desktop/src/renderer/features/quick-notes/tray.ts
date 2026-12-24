@@ -180,6 +180,6 @@ export function resolveNote(record: ProjectRecord): void {
 export function pinNote(record: ProjectRecord): void {
   const session = app.session;
   const anchor = captureAnchor(session, app.editor?.getSelection(), app.editor?.currentParagraphId());
-  if (!anchor) throw new Error("Place the caret in the script first.");
+  if (!anchor) throw new Error("Place the cursor in the script first.");
   change(record, { anchor });
 }

@@ -23,11 +23,16 @@ export function reviewMarks(doc: ScreenplayDoc, items: Change[], selected: strin
   const paragraphs = doc.paragraphs();
   const marks: Decoration[] = [];
   for (const c of items) {
-    if (!c.range) continue;
+    if (!c.range || c.move && !doc.has(c.paragraphId)) continue; // The deletion of a moved scene has a mark of its own.
     const { from, to } = c.range;
     const start = doc.positionAt(from), end = doc.positionAt(to);
     if (!start || !end) continue;
     const style = colors.get(c.author) + (c.id === selected ? " tracked-current" : "");
+    if (c.move) {
+      const many = c.move.headings.length > 1, what = paragraphs[doc.indexOf(c.paragraphId)]!.type === "section" ? "this section" : many ? "these scenes" : "this scene";
+      marks.push({ paragraphId: c.paragraphId, className: "tracked-move " + style, title: c.author + " moved " + what, onClick: () => choose(c.id) });
+      continue;
+    }
     const removed = fragmentText(c.removed);
     const title = c.author + (removed ? " removed “" + removed.slice(0, 200) + "”" : " added text");
     const onClick = () => choose(c.id);

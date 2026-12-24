@@ -10,7 +10,7 @@
 //   scriptNoteAnchors  Y.Map  one Final Draft ScriptNote anchor per note key (script-notes.ts)
 //   body  Y.Text  "\n" + text for each paragraph. Characters carry run attributes (bold, italic,
 //                 underline, strikeout, allCaps, styleExtra, note, "fdx:<attr>"); each leading "\n"
-//                 carries paragraph attributes (id, type, sceneId, sceneNumber, dual, alignment,
+//                 carries paragraph attributes (id, type, sceneId, sceneNumber, silentCast, dual, alignment,
 //                 startsNewPage, depth, boneyard, fdx). A line break inside a paragraph is a "\n"
 //                 with the attribute soft: true.
 //
@@ -18,7 +18,7 @@
 // of a long script. The list is cached and the cache is stamped with the Y.Doc's clock and the body's
 // length (every insert advances the clock and every delete of text shortens the body). Deleting only
 // formatting moves neither (undoing Bold, or a co-writer clearing a field), so a body change in a
-// transaction the cache did not record also marks it stale. The editing methods below patch the cache in
+// transaction the cache did not record also marks it stale. A clock moved only by the metadata does not. The editing methods below patch the cache in
 // place for edits inside one paragraph; anything else, including undo and remote updates, rebuilds it,
 // keeping the objects of paragraphs that did not change.
 //
@@ -33,7 +33,7 @@
 // the same IDs, and two peers making the same change at once converge. Which copy keeps an ID: the paragraph
 // whose own line break that ID was made from, if it is there, otherwise the first in document order (Yjs orders
 // items the same way on every peer). A heading that gets a new ID takes it as its scene ID too, and a repeated
-// scene ID is replaced the same way. The writer sees both copies and decides; listeners of onRepair are told.
+// scene ID is replaced the same way. The repair reports both copies to onRepair listeners.
 //
 // Lost paragraph types. Y.Text keeps each attribute as a marker before the characters it applies to, and a
 // deletion removes markers it makes redundant. When a co-writer's text lands between a marker and the line break it
@@ -76,12 +76,13 @@
 // kept one fails the same way: the kept copy can then go by an undo whose redo no longer brings back what the
 // repair deleted. Merging the copies' differing text into one has no clear answer when two restorations
 // interleave item by item. Undoing a move as a reverse move would avoid the restorations, but typing undone after
-// it refers to the characters the move deleted, which only Yjs's own undo brings back. Keeping both copies is
-// the only repair that cannot lose text, at the price of a second copy to delete when two writers move the same
-// scene at the same moment. Tested in test/structure.test.ts with three writers moving, typing, undoing and
-// redoing, their updates delivered late and out of order.
+// it refers to the characters the move deleted, which only Yjs's own undo brings back. The document keeps both
+// copies. A writer's session can later withdraw its own verified duplicate together with its isolated Undo step
+// (withdrawCopies in the desktop app). Edited versions remain available for comparison.
 import * as Y from "yjs";
-import { MOVE_KNOWLEDGE_PREFIX } from "./move-knowledge.ts";
+import { changedSpan, diffWords } from "./compare.ts";
+import { rememberMarks } from "./moved-marks.ts";
+import { linkMoves, MOVE_KNOWLEDGE_PREFIX, moveHistory, recordedMoves, recordMove } from "./move-knowledge.ts";
 
 import { newId } from "./ids.ts";
 import {
@@ -97,7 +98,7 @@ import { projectTags, PROJECT_TAG_PREFIX } from "./tags.ts";
 
 export const SCHEMA_VERSION = 2;
 
-const OPTIONAL_FIELDS = ["sceneId", "sceneNumber", "dual", "alignment", "startsNewPage", "depth", "boneyard", "fdx"] as const;
+const OPTIONAL_FIELDS = ["sceneId", "sceneNumber", "silentCast", "dual", "alignment", "startsNewPage", "depth", "boneyard", "fdx"] as const;
 type OptionalField = (typeof OPTIONAL_FIELDS)[number];
 const FDX_PREFIX = "fdx:";
 
@@ -110,6 +111,8 @@ export interface RepairReport {
   copies: string[];
   /** The text of the scene headings among those copies, so the writer can be told which scenes are doubled. */
   headings: string[];
+  /** A repaired heading and the heading whose ID it shared. */
+  scenes?: [copy: string, original: string][];
   /** Line breaks that had no ID and got one. */
   missing: number;
   /** Paragraphs that had lost their type and got it back (see the top of this file); left out when none did. */
@@ -201,6 +204,7 @@ function equalValue(a: unknown, b: unknown): boolean {
 function cloneParagraph(paragraph: Paragraph): Paragraph {
   const copy: Paragraph = { ...paragraph, runs: paragraph.runs.map((run) => ({ ...run, ...(run.fdx ? { fdx: { ...run.fdx } } : {}) })) };
   if (paragraph.dual) copy.dual = { ...paragraph.dual };
+  if (paragraph.silentCast) copy.silentCast = { ...paragraph.silentCast };
   if (paragraph.fdx) copy.fdx = structuredClone(paragraph.fdx);
   return copy;
 }
@@ -243,9 +247,11 @@ interface Cache {
 function newEntry(attributes: Attributes, start: number): Entry & { runs: Run[] } {
   const type = attributes.type;
   // Co-writers can set any attribute to any value: fields of the wrong shape read as absent (see shapes.ts).
+  const fields = paragraphFields(attributes);
+  // The only field that can still be the document's own object. Cloning every paragraph's made each Return slow.
+  if (fields.fdx) fields.fdx = structuredClone(fields.fdx);
   const paragraph: Paragraph = {
-    id: typeof attributes.id === "string" ? attributes.id : "", type: isElementType(type) ? type : "general", runs: [],
-    ...structuredClone(paragraphFields(attributes)),
+    id: typeof attributes.id === "string" ? attributes.id : "", type: isElementType(type) ? type : "general", runs: [], ...fields,
   };
   return { paragraph, start, end: start, runs: [], ...(isElementType(type) ? {} : { untyped: true }), ...(typeof attributes.mend === "string" ? { mended: attributes.mend } : {}) };
 }
@@ -282,6 +288,13 @@ function freshCopy(paragraph: Paragraph, blocks: Map<string, string>): Paragraph
   return copy;
 }
 
+/** How much a transaction has deleted so far. Clearing formatting can be a delete alone, which moves no clock. */
+function deletions(transaction: Y.Transaction): number {
+  let total = 0;
+  for (const items of transaction.deleteSet.clients.values()) for (const item of items) total += item.len;
+  return total;
+}
+
 /**
  * The transaction may have repeated or dropped a paragraph or scene ID: it added a line break (typed, pasted or put
  * back by undo), or added or removed an ID attribute. Typing inside a paragraph does neither, so it skips the repair.
@@ -312,23 +325,40 @@ export interface DocOptions {
 
 export class ScreenplayDoc {
   readonly ydoc: Y.Doc;
+  /** Earlier local sessions and how far they wrote before closing. Never shared with a peer. */
+  readonly previousWrites = new Map<number, number>();
   private cache: Cache | undefined;
-  /** Transactions whose body changes patch() recorded in the cache. */
-  private readonly patched = new WeakSet<Y.Transaction>();
+  /** Transactions whose body changes patch() recorded in the cache, with how much each had deleted by then. */
+  private readonly patched = new WeakMap<Y.Transaction, number>();
+  /** Transactions still running, or waiting for an earlier one's observers: their body changes have marked nothing stale yet. */
+  private readonly open = new Set<Y.Transaction>();
   private repairs: boolean;
   /** The transaction in which deleteParagraph deleted the only paragraph and left its lead (see insertParagraph). */
   private leadLeft: Y.Transaction | null = null;
   private readonly repairListeners = new Set<(report: RepairReport) => void>();
+  /**
+   * Called in a move's own transaction before the text moves, with the paragraph index ranges and the index they go to.
+   * What a listener returns runs in that transaction once the text has moved.
+   */
+  readonly moveListeners = new Set<(ranges: readonly [number, number][], anchor: number) => (() => void) | undefined>();
 
   constructor(ydoc: Y.Doc = new Y.Doc(), options: DocOptions = {}) {
     this.ydoc = ydoc;
     this.repairs = options.repair !== false;
     // Register the shared text before the first applyUpdate so transaction.changed tracks this Y.Text instance.
     void this.body;
+    // A line's element is its own, also when the line above has the same one. After a co-writer's deletion Yjs would take it out as
+    // a repetition, and an Undo that then takes the line above away would leave this line without an element.
+    Object.defineProperty(this.body, "_hasFormatting", { get: () => false, set() {} });
+    moveHistory(this);
+    void this.sceneCopies;
     // Before observers run, so a view reading paragraphs() in its observer never sees the old list.
+    ydoc.on("beforeTransaction", (transaction: Y.Transaction) => { this.open.add(transaction); });
     ydoc.on("beforeObserverCalls", (transaction: Y.Transaction) => {
+      this.open.delete(transaction);
       const changed = transaction.changed as Map<unknown, unknown>;
-      if (this.cache && changed.has(this.body) && !this.patched.has(transaction)) this.cache.clock = -1;
+      // Anything written after the last patch may have changed the text too.
+      if (this.cache && changed.has(this.body) && (this.cache.clock !== this.clock() || this.patched.get(transaction) !== deletions(transaction))) this.cache.clock = -1;
     });
     // Local, remote and undo transactions alike. Typing touches no ID, so it skips the check.
     ydoc.on("afterTransaction", (transaction: Y.Transaction) => {
@@ -357,6 +387,8 @@ export class ScreenplayDoc {
   static fromUpdate(update: Uint8Array): ScreenplayDoc {
     const doc = new ScreenplayDoc();
     doc.applyUpdate(update);
+    // An update has the moves, but doesn't lead from the characters they took to their copies.
+    doc.ydoc.transact(transaction => linkMoves(doc, transaction, recordedMoves(doc, true)));
     prepareScriptNoteAnchors(doc);
     return doc;
   }
@@ -370,6 +402,9 @@ export class ScreenplayDoc {
     return this.ydoc.getMap(SCRIPT_NOTE_ANCHOR_MAP);
   }
 
+  /** Unresolved concurrent scene moves. Keyed by the repaired heading, with no copy of the text. */
+  get sceneCopies(): Y.Map<unknown> { return this.ydoc.getMap("sceneCopies"); }
+
   /** The script text. Editor bindings attach here. */
   get body(): Y.Text {
     return this.ydoc.getText("body");
@@ -379,6 +414,8 @@ export class ScreenplayDoc {
   load(script: Script): void {
     this.ydoc.transact(() => {
       for (const key of this.meta.keys()) if (key.startsWith(PROJECT_TAG_PREFIX) || key.startsWith(MOVE_KNOWLEDGE_PREFIX)) this.meta.delete(key);
+      moveHistory(this).clear();
+      this.sceneCopies.clear();
       this.meta.set("schema", SCHEMA_VERSION);
       this.meta.set("titlePage", structuredClone(script.titlePage));
       if (script.fdx) this.meta.set("fdx", structuredClone(script.fdx));
@@ -408,8 +445,14 @@ export class ScreenplayDoc {
   }
 
   private fresh(): Cache | undefined {
-    const cache = this.cache;
-    return cache && cache.length === this.body.length && cache.clock === this.clock() ? cache : undefined;
+    const cache = this.cache, clock = this.clock();
+    if (!cache || cache.clock === -1 || cache.length !== this.body.length) return undefined;
+    if (cache.clock !== clock) {
+      // A note, a tracked change or a setting moves the clock too, and leaves the text alone.
+      if ([...this.open].some((transaction) => (transaction.changed as Map<unknown, unknown>).has(this.body))) return undefined;
+      cache.clock = clock;
+    }
+    return cache;
   }
 
   /** The cached paragraph list, rebuilt when the document changed since it was read. */
@@ -419,11 +462,16 @@ export class ScreenplayDoc {
     const previous = this.cache?.entries;
     const { entries, embeds } = this.readEntries();
     if (previous) {
-      const old = new Map(previous.map((entry) => [entry.paragraph.id, entry.paragraph]));
-      for (const entry of entries) {
-        const before = old.get(entry.paragraph.id);
+      // Most paragraphs are as far from the start or the end of the script as they were. Only a longer move needs the map.
+      let old: Map<string, Paragraph> | undefined;
+      const grown = entries.length - previous.length;
+      entries.forEach((entry, index) => {
+        const { id } = entry.paragraph;
+        let before: Paragraph | undefined = previous[index]?.paragraph;
+        if (before?.id !== id) before = previous[index - grown]?.paragraph;
+        if (before?.id !== id) before = (old ??= new Map(previous.map(({ paragraph }) => [paragraph.id, paragraph]))).get(id);
         if (before && equalValue(before, entry.paragraph)) entry.paragraph = before;
-      }
+      });
     }
     const ids = new Map<string, number>();
     const scenes = new Set<string>();
@@ -575,7 +623,7 @@ export class ScreenplayDoc {
     cache.paragraphs = undefined;
     cache.clock = this.clock();
     cache.length = this.body.length;
-    if (this.ydoc._transaction) this.patched.add(this.ydoc._transaction);
+    if (this.ydoc._transaction) this.patched.set(this.ydoc._transaction, deletions(this.ydoc._transaction));
   }
 
   private locate(id: string): Entry & { index: number; entries: Entry[] } {
@@ -650,6 +698,12 @@ export class ScreenplayDoc {
     return this.entries()[0]?.start ?? 0;
   }
 
+  /** Where a body offset of this document is in a copy made by load(toScript()), which puts the lead after its line break. */
+  loadedIndex(index: number): number {
+    const lead = this.lead();
+    return lead && index <= lead ? index + 1 : index;
+  }
+
   /** Length of a paragraph's text as drawn: for the first paragraph, with its lead. */
   private textLength(entry: Entry, index: number): number {
     return entry.end - entry.start - 1 + (index === 0 ? entry.start : 0) - (entry.embeds?.length ?? 0);
@@ -691,7 +745,7 @@ export class ScreenplayDoc {
    * offsets. The text keeps its formatting and the line break keeps its ID; what is drawn does not change. Only
    * those local edits call it, never the repair: two peers moving the same text at once would each insert a copy.
    */
-  private absorbLead(): void {
+  absorbLead(): void {
     const lead = this.lead();
     if (!lead) return;
     const runs: { insert: string; attributes: Attributes }[] = [];
@@ -707,7 +761,8 @@ export class ScreenplayDoc {
       runs.push({ insert: part, attributes: { ...(op.attributes ?? {}) } });
       taken += part.length;
     }
-    this.ydoc.transact(() => {
+    // The lead can be a co-writer's typing that is about to follow a move.
+    recordMove(this, () => {
       this.body.delete(0, lead);
       this.body.applyDelta([{ retain: 1 }, ...runs]);
     });
@@ -878,16 +933,74 @@ export class ScreenplayDoc {
     });
   }
 
+  /**
+   * Give a paragraph, or the part of it between two offsets, new wording, replacing only the words that differ, so the
+   * formatting, inline notes and revision marks on the rest stay. Neighboring changed words are replaced together when
+   * they are formatted alike.
+   */
+  rewriteText(id: string, text: string, start = 0, end = Infinity): void {
+    const { runs } = this.locate(id).paragraph, base = plainText(runs);
+    interface Edit { from: number; to: number; text: string }
+    const edits: Edit[] = [];
+    let at = start, open: Edit | undefined;
+    for (const { op, text: part } of diffWords(base.slice(start, end), text)) {
+      if (op === "equal") open = undefined;
+      else {
+        if (!open) edits.push(open = { from: at, to: at, text: "" });
+        if (op === "insert") open.text += part;
+        else open.to += part.length;
+      }
+      if (op !== "insert") at += part.length;
+    }
+    const joined: Edit[] = [];
+    for (const edit of edits) {
+      const last = joined.at(-1), gap = last ? base.slice(last.to, edit.from) : "";
+      if (last && last.to > last.from && edit.to > edit.from && !gap.trim() && cutRuns(runs, last.from, edit.to).length === 1) {
+        last.text += gap + edit.text;
+        last.to = edit.to;
+      } else joined.push(edit);
+    }
+    this.ydoc.transact(() => {
+      // From the end backwards, so the offsets before stay valid.
+      for (const edit of joined.reverse()) {
+        let { from, to, text: insert } = edit;
+        // A word formatted in parts, or with a note right against it, keeps the letters that stay.
+        if (cutRuns(runs, from, to).length > 1) {
+          const span = changedSpan(base.slice(from, to), insert);
+          [from, to, insert] = [from + span.from, from + span.to, span.text];
+        }
+        const [before] = cutRuns(runs, from - 1, from), [after] = cutRuns(runs, from, from + 1);
+        if (from === to && before?.note && !after?.note) this.insertFormatted(id, from, insert, runAttributes({ ...before, note: undefined }));
+        else this.replaceText(id, from, to, insert);
+      }
+    });
+  }
+
+  /** Make a paragraph read exactly like `target`, changing only what differs, so places tied to the rest stay. */
+  matchParagraph(id: string, target: Paragraph): void {
+    this.ydoc.transact(() => {
+      if (this.paragraph(id).type !== target.type) this.setType(id, target.type);
+      for (const field of OPTIONAL_FIELDS) if (!equalValue(this.paragraph(id)[field], target[field])) this.setField(id, field, target[field]);
+      this.rewriteText(id, plainText(target.runs));
+      for (let at = 0, length = 0; at < plainText(target.runs).length; at += length) {
+        const now = cutRuns(this.paragraph(id).runs, at)[0]!, then = cutRuns(target.runs, at)[0]!;
+        const old = runAttributes(now), next = runAttributes(then);
+        length = Math.min(now.text.length, then.text.length);
+        if (!equalValue(old, next)) this.formatRuns(id, at, length, { ...Object.fromEntries(Object.keys(old).map((key) => [key, null])), ...next } as Record<string, string | true | null>);
+      }
+    });
+  }
+
   /** Set or clear marks on a range of one paragraph. Pass false to clear a mark. */
   format(id: string, offset: number, length: number, marks: Marks): void {
-    this.formatRuns(id, offset, length, Object.fromEntries(Object.entries(marks).map(([mark, on]) => [mark, on ? true : null])));
+    this.formatRuns(id, offset, length, Object.fromEntries(Object.entries(marks).map(([mark, on]) => [mark, on ? true : null])), true);
   }
 
   /**
    * Set or clear (null) run attributes on a range of one paragraph: a mark, "styleExtra", "note", or an FDX
    * attribute as "fdx:<name>" (fdx:RevisionID marks revised text). The paragraph list is patched, not re-read.
    */
-  formatRuns(id: string, offset: number, length: number, attributes: Record<string, string | true | null>): void {
+  formatRuns(id: string, offset: number, length: number, attributes: Record<string, string | true | null>, trackMarks = false): void {
     this.mend();
     const entry = this.locate(id);
     const { paragraph, index } = entry;
@@ -896,8 +1009,16 @@ export class ScreenplayDoc {
     const count = Math.max(0, Math.min(length, size - at));
     if (!count) return;
     const change = (run: Run) => toRun(run.text, { ...runAttributes(run), ...attributes });
-    this.ydoc.transact(() => {
-      for (const [from, to] of this.bodyRanges(entry, index, at, at + count)) this.body.format(from, to - from, attributes);
+    this.ydoc.transact(transaction => {
+      for (const [from, to] of this.bodyRanges(entry, index, at, at + count)) this.body.format(from, to - from, { ...attributes });
+      if (trackMarks) {
+        let pos = at;
+        for (const run of cutRuns(paragraph.runs, at, at + count)) {
+          const marks = Object.fromEntries(MARKS.filter(key => key in attributes && !!run[key] !== !!attributes[key]).map(key => [key, attributes[key] ? true : null]));
+          if (Object.keys(marks).length) for (const [from, to] of this.bodyRanges(entry, index, pos, pos + run.text.length)) rememberMarks(this, transaction, from, to - from, marks);
+          pos += run.text.length;
+        }
+      }
       const runs = normalizeRuns([...cutRuns(paragraph.runs, 0, at), ...cutRuns(paragraph.runs, at, at + count).map(change), ...cutRuns(paragraph.runs, at + count)]);
       this.patch(index, { ...paragraph, runs }, 0);
     });
@@ -1052,6 +1173,7 @@ export class ScreenplayDoc {
       let mutated = false;
       this.ydoc.transact((transaction) => {
         for (const { start, attributes } of changes) this.body.format(start, 1, attributes);
+        for (const [copy, original] of report.scenes ?? []) if (!this.sceneCopies.has(copy)) this.sceneCopies.set(copy, original);
         mutated = (transaction.changed as Map<unknown, unknown>).has(this.body);
       }, REPAIR_ORIGIN);
       if (this.cache) this.cache.clock = -1;
@@ -1139,7 +1261,10 @@ export class ScreenplayDoc {
         if (heading || (paragraph.sceneId !== undefined && paragraph.sceneId === paragraph.id)) attributes.sceneId = id;
         if (paragraph.id) {
           report.copies.push(id);
-          if (heading) report.headings.push(plainText(paragraph.runs));
+          if (heading) {
+            report.headings.push(plainText(paragraph.runs));
+            (report.scenes ??= []).push([id, paragraph.id]);
+          }
         } else report.missing++;
       }
       const sceneId = nextScenes.get(entry);

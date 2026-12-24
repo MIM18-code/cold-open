@@ -72,7 +72,7 @@ test("FDX export keeps a scene's synopsis and says what it leaves out", async ()
   await expect.poll(() => existsSync(fdx)).toBe(true);
   expect(readFileSync(fdx, "utf8")).toContain("Maya decides.");
   await expect(page.locator(".toast").first())
-    .toHaveText("Final Draft can't hold 1 item (notes, sections or synopses outside a scene heading); they were left out.");
+    .toHaveText("Cold Open left 1 item out of the Final Draft file. Check notes, sections and synopses outside scene headings.");
   await close(electronApp, page);
 });
 
@@ -449,7 +449,7 @@ test(`typing while an earlier save holds the queue, after Save is answered, keep
     await expect.poll(windows).toBe(0);
     expect(await electronApp.evaluate(() => (globalThis as any).asked)).toBe(next === "fails" ? 2 : 1);
     // Nothing is unsaved, so the sheet doesn't say changes will be lost.
-    expect(await electronApp.evaluate(() => (globalThis as any).detail)).toBe("You typed while it was closing. That edit is saved.");
+    expect(await electronApp.evaluate(() => (globalThis as any).detail)).toBe("The script changed while the window was closing. That change is already saved.");
   } finally {
     await electronApp.evaluate(() => (globalThis as any).releaseSave?.());
     await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.destroy()));
@@ -520,7 +520,7 @@ test("a recovered script keeps its title, and Save clears the recovery status", 
   copyFileSync(native, join(first.userData, "autosave", "0b5c43a2-5d0e-4c55-9d1f-2f6a4a3c9e11.screenplay"));
   const second = await launch([], first.userData);
   try {
-    await second.page.getByRole("dialog", { name: "Recover unsaved scripts" }).getByRole("button", { name: /Night Kitchen/ }).click();
+    await second.page.getByRole("dialog", { name: "Recover Unsaved Scripts" }).getByRole("button", { name: /Night Kitchen/ }).click();
     await expect(second.page.locator(".titlebar-name")).toHaveAttribute("title", "Night Kitchen (recovered)");
   } finally {
     await close(second.electronApp, second.page);
@@ -661,7 +661,7 @@ for (const flow of ["Revert to Saved", "Reload disk version"] as const) {
           await new Promise<void>((done) => { g.releaseRead = done; });
           return original(event, ...args);
         });
-        g.e2eMessageBox = (options: { buttons?: string[] }) => options.buttons?.[0] === "Keep my draft" ? 1 : options.buttons?.[0] === "Revert" ? 0 : 1;
+        g.e2eMessageBox = (options: { buttons?: string[] }) => options.buttons?.[0] === "Keep My Draft" ? 1 : options.buttons?.[0] === "Revert" ? 0 : 1;
       }, original);
       await page.evaluate((command) => void (window as any).__app.runCommand(command), flow === "Revert to Saved" ? "file.revert" : "file.save");
       await expect.poll(() => electronApp.evaluate(() => (globalThis as any).readStarted)).toBe(true);
@@ -758,7 +758,7 @@ test("Save As while Reload disk version reads the old file keeps the draft at it
         return read(event, ...args);
       });
       g.e2eMessageBox = (options: { buttons?: string[] }) =>
-        options.buttons?.[0] === "Save a copy…" || options.buttons?.[0] === "Keep my draft" ? 1 : 0;
+        options.buttons?.[0] === "Save a Copy…" || options.buttons?.[0] === "Keep My Draft" ? 1 : 0;
       dialog.showSaveDialog = (async () => ({ canceled: false, filePath: target })) as any;
     }, [original, moved]);
     await page.evaluate(() => void (window as any).__app.runCommand("file.save"));
@@ -806,7 +806,7 @@ test(`${change} while Reload disk version reads the file during a close keeps th
         return read(event, ...args);
       });
       g.e2eMessageBox = (options: { buttons?: string[] }) =>
-        options.buttons?.[0] === "Save a copy…" || options.buttons?.[0] === "Keep my draft" ? 1 : 0;
+        options.buttons?.[0] === "Save a Copy…" || options.buttons?.[0] === "Keep My Draft" ? 1 : 0;
     }, original);
     await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
     await expect.poll(() => electronApp.evaluate(() => (globalThis as any).readStarted)).toBe(true);
@@ -875,7 +875,7 @@ test("moving to another script while the conflict sheet is up asks nothing more"
       const handlers = (ipcMain as any)._invokeHandlers as Map<string, (...args: unknown[]) => unknown>;
       g.sheetUp = false; g.laterSheets = 0;
       handlers.set("shell:message-box", async (_event: unknown, options: { buttons?: string[] }) => {
-        if (options.buttons?.[0] !== "Save a copy…") { g.laterSheets++; return { response: 1, checkboxChecked: false }; }
+        if (options.buttons?.[0] !== "Save a Copy…") { g.laterSheets++; return { response: 1, checkboxChecked: false }; }
         g.sheetUp = true;
         await new Promise<void>((done) => { g.answerSheet = done; });
         return { response: 1, checkboxChecked: false };

@@ -46,12 +46,9 @@ function SpeechModelCard() {
   const hasPartial = (speechModel?.diskBytes ?? 0) > 0;
   return (
     <section className="dictation-model-card" aria-label="Offline speech engine download">
-      <div className="dictation-model-title">Offline speech engine</div>
-      <p className="dictation-hint">
-        One-time {formatDownloadSize(totalBytes)} download for private offline dictation on this Mac. It stays installed across Cold Open updates.
-      </p>
       {downloading ? (
         <div className="dictation-model-progress" role="status">
+          <span>Downloading offline speech engine…</span>
           <progress aria-label="Offline speech engine download" value={completedBytes} max={totalBytes || 1} />
           <div className="dictation-row">
             <span className="dictation-hint">{formatDownloadSize(completedBytes)} / {formatDownloadSize(totalBytes)}</span>
@@ -61,8 +58,9 @@ function SpeechModelCard() {
       ) : (
         <div className="dictation-row">
           <button type="button" className="button primary" onClick={() => void downloadSpeechModel()}>
-            {hasPartial ? "Resume download" : "Download offline speech engine"}
+            {hasPartial ? "Resume speech engine download" : "Download offline speech engine"}
           </button>
+          {totalBytes > 0 && <span className="dictation-hint">{formatDownloadSize(totalBytes)}</span>}
         </div>
       )}
       {modelDownload.message ? (
@@ -101,11 +99,9 @@ function Capture() {
         <div className="dictation-meter-fill" style={{ width: `${Math.round(level * 100)}%` }} />
       </div>
       <div className="dictation-hint">
-        {recording ? `Listening ${clock(elapsed)}`
-          : push ? `Hold the button while you talk. ${formatAccelerator(SHORTCUT)} also starts and stops.`
-            : `Press ${formatAccelerator(SHORTCUT)} to start and stop. Talk the scene in order; no commands needed.`}
+        {recording ? `Listening ${clock(elapsed)}` : `Press ${formatAccelerator(SHORTCUT)} to start and stop.`}
       </div>
-      <p className="dictation-hint">Dictation continues at the end of your script. Highlight text first to replace it with a reviewed take. For Wispr Flow, choose Continue at end, dictate into the page, and turn on Auto-format or press {formatAccelerator("CmdOrCtrl+Shift+Enter")} to format.</p>
+      <p className="dictation-hint">Dictation replaces selected text or goes at the end of the script.</p>
     </section>
   );
 }
@@ -235,7 +231,7 @@ function Review() {
       {take.error ? <div className="dictation-error" role="alert">{take.error} Your transcript is kept. Insert it as plain text, edit it, or format it again.
         <div className="dictation-row">
           {errorHasInsert ? <button className="button primary" disabled={readOnly} title={readOnly ? "This script is read-only." : undefined} onClick={insertPlainTranscript}>Insert plain transcript</button> : null}
-          {!isPlanLimit ? <button className="button" onClick={openAiSetup}>Set up formatter…</button> : null}
+          {!isPlanLimit ? <button className="button" onClick={openAiSetup}>Set up AI…</button> : null}
           {isPlanLimit ? <button className="button" onClick={() => void desktop.invoke(CHANNELS.openExternal, CHATGPT_USAGE_URL)}>Manage usage</button> : null}
         </div>
       </div> : null}
@@ -250,7 +246,7 @@ function Review() {
       {count ? (
         <section className="dictation-block">
           <div className="dictation-label">Proposed script</div>
-          <p className="dictation-hint">{replacing ? "Replaces only the text you highlighted before this take. Review the transcript and formatted text before applying." : "Adds to the end of your script."}</p>
+          <p className="dictation-hint">{replacing ? "Replaces only the text you selected before this take. Review the transcript and formatted text before replacing." : "Adds to the end of your script."}</p>
           {replacing ? <details><summary>Original selected text</summary><p className="dictation-transcript">{selectedText}</p></details> : null}
           <div className="dictation-script">
             {take.elements.map((element, i) => <ElementPreview key={i} element={element} flagged={(flags.get(i) ?? []).join(" ")} />)}
@@ -287,7 +283,6 @@ function TextBox() {
     <section className="dictation-block">
       <div className="dictation-label">Paste or type a transcript</div>
       <textarea className="dictation-textarea" aria-label="Transcript to format" rows={4} value={draft}
-        placeholder="Text from Wispr Flow or another dictation app goes through the same formatting."
         onChange={(event) => store.set({ draft: event.target.value })} />
       <div className="dictation-row">
         <button className="button" disabled={!draft.trim() || pending || phase === "working" || phase === "recording"} onClick={() => void formatText(draft)}>

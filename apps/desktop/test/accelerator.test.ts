@@ -61,6 +61,11 @@ test("formatAccelerator formats standard shortcuts and the plus key on Mac and o
   assert.equal(formatAccelerator("CmdOrCtrl+Shift+M", true), "⌘⇧M");
   assert.equal(formatAccelerator("CmdOrCtrl++", true), "⌘+");
   assert.equal(formatAccelerator("CmdOrCtrl+Shift++", true), "⌘⇧+");
+  assert.equal(formatAccelerator("CmdOrCtrl+Plus", true), "⌘+");
+  assert.equal(formatAccelerator("CmdOrCtrl+Shift+Enter", true), "⌘⇧↩");
+  assert.equal(formatAccelerator("CmdOrCtrl+Alt+Up", true), "⌘⌥↑");
+  assert.equal(formatAccelerator("CmdOrCtrl+Shift+Space", true), "⌘⇧Space");
+  assert.equal(formatAccelerator("CmdOrCtrl+Alt+Up", false), "Ctrl+Alt+Up");
   assert.equal(formatAccelerator("CmdOrCtrl+K", false), "Ctrl+K");
   assert.equal(formatAccelerator("CmdOrCtrl++", false), "Ctrl++");
   assert.equal(formatAccelerator("Option+F", false), "Alt+F");

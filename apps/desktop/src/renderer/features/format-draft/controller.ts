@@ -95,7 +95,7 @@ export class DraftFormatController {
         take = await this.deps.invoke<TakeResult>(DICTATION.format, request);
         if (generation !== this.generation) return;
         this.activeId = undefined;
-        if (this.deps.session() !== session || !targetIsCurrent(session, target)) throw new Error("The source passage changed while formatting. Your draft was left untouched.");
+        if (this.deps.session() !== session || !targetIsCurrent(session, target)) throw new Error("The passage changed while formatting, so your draft was left untouched. Run Format Draft again.");
       }
       if (take.needsFormatterSetup) {
         this.set({ phase: "idle" });

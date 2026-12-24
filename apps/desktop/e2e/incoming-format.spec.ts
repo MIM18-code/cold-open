@@ -38,8 +38,8 @@ async function paste(page: Page, text: string): Promise<void> {
   }, text);
 }
 async function enable(page: Page): Promise<void> {
-  await page.getByRole("button", { name: /Auto-format (on|off) incoming text/ }).click();
-  await expect(page.getByRole("button", { name: /Auto-format (on|off) incoming text/ })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Auto-format incoming text" }).click();
+  await expect(page.getByRole("button", { name: "Auto-format incoming text" })).toHaveAttribute("aria-pressed", "true");
 }
 const ready = (page: Page) => expect(page.locator(".incoming-format-status")).toHaveCount(0);
 
@@ -47,7 +47,7 @@ test("optional automatic formatting targets only a new paste and preserves later
   const run = await launch();
   try {
     await setup(run);
-    await expect(run.page.getByRole("button", { name: /Auto-format (on|off) incoming text/ })).toHaveAttribute("aria-pressed", "false");
+    await expect(run.page.getByRole("button", { name: "Auto-format incoming text" })).toHaveAttribute("aria-pressed", "false");
     await paste(run.page, " Ordinary paste.");
     expect(await rows(run.page)).toEqual([["action", "Earlier writing. Ordinary paste."]]);
     await run.page.evaluate(() => (window as any).__app.session.undo.undo());
@@ -105,7 +105,7 @@ test("switching off during a request keeps the raw take and disables further aut
     await run.electronApp.evaluate(() => { (globalThis as any).__holdIncoming = true; });
     await paste(run.page, FIRST);
     await expect.poll(() => run.electronApp.evaluate(() => !!(globalThis as any).__releaseIncoming)).toBe(true);
-    await run.page.getByRole("button", { name: /Auto-format (on|off) incoming text/ }).click();
+    await run.page.getByRole("button", { name: "Auto-format incoming text" }).click();
     await run.electronApp.evaluate(() => (globalThis as any).__releaseIncoming());
     await ready(run.page);
     await paste(run.page, "Ordinary text.");

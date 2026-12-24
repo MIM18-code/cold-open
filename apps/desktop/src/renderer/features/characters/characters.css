@@ -1,0 +1,101 @@
+/* The Characters panel: the Scenes panel's filter, list and foot, with rows of its own. */
+.characters-head, .characters-row { display: flex; align-items: center; gap: 6px; }
+/* The column titles take a line of their own when the panel is too narrow for them beside the menu. */
+.characters-head { flex-wrap: wrap; row-gap: 2px; padding: 0 14px 4px; color: var(--ink-3); font-size: var(--text-xs); }
+.characters-head select:not([multiple]) {
+  flex: none; margin: 0 0 0 -4px; padding: 1px 13px 1px 4px; border: 0; border-radius: var(--radius-s);
+  background-color: transparent; background-position: right 1px center; color: var(--ink-2); font-size: var(--text-xs); box-shadow: none;
+}
+.characters-head select:not([multiple]):hover { background-color: var(--bg-hover); }
+.characters-speeches, .characters-scenes { flex: none; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.characters-speeches { min-width: 28px; }
+.characters-scenes { width: 40px; }
+.characters-columns { display: flex; gap: 6px; margin: 0 22px 0 auto; }
+
+.characters-row { min-height: 28px; padding: 3px 8px; border-radius: var(--radius); font-size: var(--text-s); cursor: default; }
+.characters-row:hover { background: var(--bg-hover); }
+.characters-row:focus-visible { outline-offset: -2px; }
+.characters-row.on { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent-line); }
+.characters-row .characters-speeches, .characters-row .characters-scenes { color: var(--ink-3); font-size: var(--text-xs); }
+.characters-row.on .characters-speeches { color: var(--ink); }
+.characters-name { flex: 1; min-width: 0; font-weight: 600; letter-spacing: 0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.characters-row.silent .characters-name { font-weight: 400; color: var(--ink-2); }
+
+.characters-mark { flex: none; display: flex; width: 14px; }
+.characters-mark button {
+  position: relative; width: 14px; height: 14px; padding: 0; border: 1px solid color-mix(in srgb, var(--ink-3) 75%, transparent); border-radius: 3px; background: transparent;
+}
+/* A larger target than the box that is drawn. */
+.characters-mark button::before { content: ""; position: absolute; inset: -6px; }
+.characters-mark button:hover { border-color: var(--ink); }
+.characters-mark button[aria-pressed="true"] { background: var(--characters-hue); border-color: var(--characters-hue); }
+
+.characters-more { flex: none; width: 16px; }
+.characters-more button {
+  width: 22px; height: 22px; margin: 0 -3px; padding: 0; border: 0; border-radius: var(--radius-s); background: transparent; color: var(--ink-2); opacity: 0;
+}
+.characters-row:hover .characters-more button, .characters-row:focus-within .characters-more button { opacity: 1; }
+.characters-more button:hover { background: var(--bg-press); color: var(--ink); }
+
+.characters-foot { display: flex; align-items: center; gap: 8px; min-height: 37px; white-space: nowrap; }
+.characters-foot button { min-height: 22px; border-radius: var(--radius-s); background: transparent; color: var(--ink); }
+.characters-foot button:enabled:hover { background: var(--bg-hover); }
+.characters-foot button:disabled { opacity: 0.4; }
+.characters-clear { border: 0; padding: 0 6px; }
+.characters-step { display: inline-flex; gap: 2px; margin-left: auto; }
+.characters-step button { min-width: 22px; border: 1px solid var(--line); }
+
+.characters-menu {
+  position: fixed; z-index: 60; min-width: 150px; padding: 4px; border: 1px solid var(--line-strong); border-radius: var(--radius);
+  background: var(--bg-raised); box-shadow: var(--shadow-2);
+}
+.characters-menu button {
+  display: block; width: 100%; padding: 4px 10px; border: 0; border-radius: var(--radius-s); background: transparent; color: var(--ink);
+  font-size: var(--text-s); text-align: left;
+}
+.characters-menu button:enabled:hover, .characters-menu button:focus-visible { background: var(--bg-hover); }
+.characters-menu button:disabled { color: var(--ink-3); opacity: 0.6; }
+
+/* Highlight colors: the scene palette without its yellow, orange, brown and gray. */
+.characters-hue-0 { --characters-hue: #3e63dd; }
+.characters-hue-1 { --characters-hue: #e93d82; }
+.characters-hue-2 { --characters-hue: #46a758; }
+.characters-hue-3 { --characters-hue: #8e4ec6; }
+.characters-hue-4 { --characters-hue: #12a594; }
+.characters-hue-5 { --characters-hue: #e5484d; }
+
+/* On the page: one band across the text column, the same width behind a cue, a parenthetical and dialogue. */
+.editor-pm .characters-lines { isolation: isolate; }
+.editor-pm .characters-lines::before {
+  content: ""; position: absolute; z-index: -1; inset-block: 0; pointer-events: none;
+  left: calc(var(--editor-in) * (1.42 - var(--editor-left, 1.5))); width: calc(var(--editor-in) * (var(--editor-paper-width, 8.5) - 2.34));
+  background: light-dark(color-mix(in srgb, var(--characters-hue) 14%, transparent), color-mix(in srgb, var(--characters-hue) 24%, transparent));
+}
+.editor-pm .editor-column .characters-lines::before { left: calc(var(--editor-in) * -0.08); right: calc(var(--editor-in) * -0.08); width: auto; }
+/* A page break inside a speech shows paper and desk, not the tint. */
+.editor-pm .characters-lines .editor-pagebreak { background: var(--paper); }
+
+/* One question at a time, above the list. */
+.characters-question { display: grid; gap: 6px; margin: 2px 0 4px; padding: 7px 14px 8px; border-block: 1px solid var(--line); font-size: var(--text-s); color: var(--ink-2); }
+.characters-question b { color: var(--ink); font-weight: 600; }
+.characters-question > span:last-child { display: flex; flex-wrap: wrap; gap: 6px; }
+.characters-question .button { padding: 2px 8px; font-size: var(--text-s); }
+.characters-add { display: block; max-width: 100%; margin: 10px auto 0; white-space: normal; }
+
+/* The Other Names and Scenes dialogs. */
+.characters-own { margin: 0 0 14px; padding: 0; list-style: none; border-bottom: 1px solid var(--line); }
+.characters-own li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 5px 0; }
+.characters-own li + li { border-top: 1px solid var(--line); }
+.characters-own .button { padding: 2px 8px; font-size: var(--text-s); }
+.characters-list { max-height: 220px; overflow: auto; border-block: 1px solid var(--line); }
+.characters-list:empty { display: none; }
+.characters-list .list-row { padding: 5px 8px; border-radius: 0; font-size: var(--text-s); }
+.characters-none, .characters-outcome, .characters-who { margin: 0 0 8px; color: var(--ink-2); font-size: var(--text-s); line-height: 1.45; }
+.characters-outcome { min-height: 2.9em; margin: 10px 0 0; }
+.characters-who strong { color: var(--ink); }
+.characters-roll { max-height: 48vh; }
+.characters-scene { display: grid; grid-template-columns: 16px 32px minmax(0, 1fr) auto; gap: 8px; align-items: center; min-height: 28px; padding: 3px 16px 3px 6px; font-size: var(--text-s); }
+.characters-scene:hover { background: var(--bg-hover); }
+.characters-scene input { margin: 0; }
+.characters-scene .num, .characters-how { color: var(--ink-2); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.characters-place { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

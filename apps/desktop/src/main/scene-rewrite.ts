@@ -28,7 +28,7 @@ export function checkRewriteDestination(sender: WebContents, path: string): void
   if (!paths) return;
   const destination = destinationOf(path);
   if (paths().some(source => source && destinationOf(source) === destination)) {
-    throw new Error("Choose a different file for this scene. Use Review rewrite to update the original script.");
+    throw new Error("Choose a different file for this scene. Use Review rewrite… to update the original script.");
   }
 }
 

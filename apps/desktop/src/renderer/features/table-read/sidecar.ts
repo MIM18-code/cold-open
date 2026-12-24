@@ -410,8 +410,8 @@ export function matchSidecar(sidecar: TableReadSidecar, script: Script, format: 
     const idAlive = !!row && stored.cueIds.length > 0 && currentById.get(stored.id)!.cueIds.some((id) => stored.cueIds.includes(id));
     if (row && idAlive) {
       strong = true;
-      if (stored.fingerprint === row.fingerprint) { strength = "exact"; reason = "Same cue paragraph, unchanged dialogue."; }
-      else reason = "Same cue paragraph, but its text changed.";
+      if (stored.fingerprint === row.fingerprint) { strength = "exact"; reason = "Same cue, unchanged dialogue."; }
+      else reason = "Same cue, but its text changed.";
     } else if (row && sharesName(stored, row)) {
       if (stored.fingerprint === row.fingerprint) { strength = "exact"; strong = true; reason = "Same name, unchanged dialogue."; }
       else reason = "Same name, but the dialogue changed.";
@@ -452,7 +452,7 @@ export function matchSidecar(sidecar: TableReadSidecar, script: Script, format: 
   const message = kind === "exact"
     ? "The table-read file belongs to this script."
     : kind === "partial"
-      ? "Some characters changed. Review which cast row belongs to which character before attaching."
+      ? "Some characters changed. Review which saved voice belongs to which character before attaching."
       : "This table-read file belongs to a different script. Nothing is attached.";
   return {
     kind, pairs, message,

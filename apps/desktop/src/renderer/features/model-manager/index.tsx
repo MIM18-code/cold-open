@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { app, type Feature } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { desktop } from "../../core/platform.ts";
+import { LocalServerSettings } from "../dictation/Settings.tsx";
+import "./model-manager.css";
 import type { InstalledModel, ModelPin, ModelProgress } from "../../../main/models/ollama.ts";
 interface Status {
     installed: InstalledModel[];
@@ -22,10 +24,10 @@ function ModelManager() {
     catch {
         if (explicit) {
             setNotice("");
-            setError("Could not reach Ollama. Choose Set up formatting on this Mac… to start Ollama and check again.");
+            setError("Could not reach Ollama. Start Ollama and check again.");
         } else {
             setError("");
-            setNotice("Ollama is not running on this Mac yet. Choose Set up formatting on this Mac… if you want local formatting.");
+            setNotice("Ollama is not running.");
         }
     } };
     useEffect(() => { void refresh(false); return desktop.on("models:progress", (value) => setProgress(value as ModelProgress)); }, []);
@@ -40,18 +42,29 @@ function ModelManager() {
         setBusy(false);
     } };
     const source = status?.installed.find((m) => m.name === status.source), percent = progress?.total && progress.completed !== undefined ? Math.min(100, Math.round(progress.completed / progress.total * 100)) : null;
-    return <section className="roadmap-dialog"><h3>Local formatting model</h3><p>Cold Open manages a pinned version of the formatter through Ollama on this Mac. Writing needs neither. The selected version does not silently change when a newer download arrives.</p>
-    <p>Cold Open can install Ollama and download the writing model for you. Allow about 4 GB for the download. Your script stays on this Mac.</p>
-    <button className="button" disabled={busy} onClick={() => void refresh(true)}>Refresh model status</button>
-    <button className="button primary" disabled={busy || !!status?.downloading} onClick={() => void run("models:pull")}>{source ? "Repair / check for a newer formatter…" : "Set up formatting on this Mac…"}</button>
-    {(busy || status?.downloading) && <button className="button" onClick={() => void desktop.invoke("models:cancel")}>Pause this window’s download</button>}
+    const size = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+    const versions = status?.pins ?? [];
+    return <div className="model-manager">
+    {source ? <p className="model-manager-installed">Installed · {source.name} · {size(source.size)}</p>
+      : <p>Local formatting uses Ollama and a model download of about 4 GB. Your text stays on this Mac.</p>}
+    <div className="preference-actions">
+      <button className="button" disabled={busy || !!status?.downloading} onClick={() => void run("models:pull")}>{source ? "Repair or update…" : "Set up formatting on this Mac…"}</button>
+      {(busy || status?.downloading) ? <button className="button" onClick={() => void desktop.invoke("models:cancel")}>Pause download</button>
+        : <button className="button" onClick={() => void refresh(true)}>Check again</button>}
+    </div>
     {notice && !error && <p role="status">{notice}</p>}
-    {progress && !(progress.state === "error" && error) && <div role="status"><p>{progress.status}{percent !== null ? ` · ${percent}% of current layer` : ""}</p>{percent !== null && <progress aria-label="Model download progress" max={100} value={percent}/>}</div>}
-    {source && <section><strong>{source.name}</strong><p>{(source.size / 1024 ** 3).toFixed(2)} GB · SHA-256 {source.digest}</p><button className="button" disabled={busy} onClick={() => void run("models:use", source.digest)}>Pin and use this version for Format Draft</button></section>}
-    <h3>Pinned versions</h3>{status?.pins.map((pin) => <article key={pin.name}><strong>{pin.name}</strong><small>{pin.installedAt} · {(pin.size / 1024 ** 3).toFixed(2)} GB logical model size</small><p>{pin.digest}</p><button className="button" disabled={busy} onClick={() => void run("models:select-pin", pin.name)}>Use this pinned version</button><button className="button" disabled={busy} onClick={() => void run("models:remove", pin.name)}>Remove pinned alias…</button></article>)}
-    <p>Shared source weights are not deleted here. Ollama verifies downloads and owns its shared storage; removing an alias may free no disk space. Pause cancels this app’s request, not another app’s concurrent pull.</p>
+    {progress && !(progress.state === "error" && error) && <div role="status"><p>{progress.status}{percent !== null ? ` · ${percent}%` : ""}</p>{percent !== null && <progress aria-label="Model download progress" max={100} value={percent}/>}</div>}
     {error && <p role="alert">{error}</p>}
-  </section>;
+    {source || versions.length ? <details><summary>Versions</summary>
+      <p>Format Draft keeps using the version chosen here, even after a newer one is downloaded.</p>
+      {source ? <div className="model-manager-version"><span><strong>{source.name}</strong><small title={source.digest}>{size(source.size)} · {source.digest.replace(/^sha256:/, "").slice(0, 12)}</small></span>
+        <button className="button" disabled={busy} onClick={() => void run("models:use", source.digest)}>Keep and use</button></div> : null}
+      {versions.map((pin) => <div className="model-manager-version" key={pin.name}><span><strong>{pin.name}</strong><small title={pin.digest}>{size(pin.size)} · {pin.digest.replace(/^sha256:/, "").slice(0, 12)}</small></span>
+        <button className="button" disabled={busy} onClick={() => void run("models:select-pin", pin.name)}>Use</button>
+        <button className="button" disabled={busy} onClick={() => void run("models:remove", pin.name)}>Remove…</button></div>)}
+    </details> : null}
+    <LocalServerSettings />
+  </div>;
 }
-const feature: Feature = { id: "model-manager", settings: [{ id: "modelManager", title: "Formatting models", order: 21, component: ModelManager }], commands: [{ id: "models.open", label: "Manage Local Formatting Models…", menu: "Tools", group: "settings", run: () => app.openModal("workspace.settings", { section: "modelManager" }) }] };
+const feature: Feature = { id: "model-manager", settings: [{ id: "modelManager", title: "Formatting on this Mac", order: 21, component: ModelManager }], commands: [{ id: "models.open", label: "Local Formatting Model…", run: () => app.openModal("workspace.settings", { section: "modelManager" }) }] };
 export default feature;

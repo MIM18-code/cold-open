@@ -57,7 +57,7 @@ export type Command = { kind: "help" } | { kind: "version" } | { kind: "export";
 export const USAGE = `Usage: cold-open export <script> [--pdf FILE] [--fdx FILE] [--fountain FILE] [options]
 
 Converts a screenplay (.fdx, .fountain, .screenplay) without opening a window. Give at least one output.
-The PDF comes from the same exporter as File > Export PDF.
+The PDF comes from the same exporter as File > Export PDF….
 
 Outputs:
   --pdf FILE              PDF with the printing settings below

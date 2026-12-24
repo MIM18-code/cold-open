@@ -87,7 +87,7 @@ export class FormatterGate {
     if (!entry.setupDone) return;
     // Setup finished but formatting still can't run, for example AI on this Mac uses a model other than the formatter.
     this.wait(entry.action, readiness.state === "setup"
-      ? { state: "broken", fix: "dictation-settings", message: "AI is set up, but formatting still can't run. Check the formatting model in Settings > Dictation." }
+      ? { state: "broken", fix: "dictation-settings", message: "AI is set up, but formatting still can't run. Check the formatting model in Settings > AI." }
       : readiness, entry.purpose);
   }
 }

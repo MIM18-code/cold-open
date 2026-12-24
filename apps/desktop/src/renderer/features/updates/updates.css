@@ -1,0 +1,7 @@
+.updates-dialog p { margin: 0 0 12px; }
+.updates-command { display: flex; align-items: center; gap: 8px; }
+.updates-command code {
+  flex: 1; min-width: 0; padding: 6px 8px; overflow-x: auto; white-space: nowrap; user-select: all;
+  font: var(--text-s)/1.4 var(--mono-font); background: var(--bg-sunken); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.updates-skip { margin-right: auto; }

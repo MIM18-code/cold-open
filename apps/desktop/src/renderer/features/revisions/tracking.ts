@@ -251,6 +251,7 @@ export function trackSession(session: DocumentSession): () => void {
       return;
     }
     if (transaction.origin !== LOCAL_ORIGIN) return;
+    if (session.isWholeDraft(transaction)) return sync();
     const state = revisionState(doc);
     const set = state.tracking ? currentRevisionSet(state) : undefined;
     const locked = sceneNumbersLocked(doc);

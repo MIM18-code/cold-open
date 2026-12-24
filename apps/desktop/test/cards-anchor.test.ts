@@ -234,7 +234,7 @@ test("the write refuses a changed synopsis and a deleted heading", () => {
   assert.equal(writeSummary(b, { headingId: "missing", sceneId: two.sceneId, baseline: "" }, "X.").kind, "gone");
 });
 
-test("the repair after a late move is its own Undo step, and two Undos take the summary back", () => {
+test("a summary written while its scene moves goes along, and one Undo takes it back", () => {
   const a = ScreenplayDoc.fromScript(parseFountain(SCRIPT));
   const session = new DocumentSession(ScreenplayDoc.fromUpdate(a.encodeState()));
   try {
@@ -245,14 +245,10 @@ test("the repair after a late move is its own Undo step, and two Undos take the 
     session.undo.stopCapturing();
     const written: WrittenSummary = { headingId: two.headingId, sceneId: two.sceneId, baseline: "", text: "Bo escapes.", paragraphId: result.kind === "written" ? result.paragraphId : "" };
     b.applyUpdate(Y.encodeStateAsUpdate(a.ydoc, Y.encodeStateVector(b.ydoc)), "remote");
-    const repair = (change: () => void) => { session.undo.stopCapturing(); session.edit(change); session.undo.stopCapturing(); };
-    assert.equal(followHeading(b, written, new Set(), repair).kind, "moved");
     assert.equal(synopsisAfter(b, "TWO"), "Bo escapes.");
-    assert.equal(session.undo.undoStack.length, 2);
+    assert.equal(followHeading(b, written, new Set(), () => assert.fail("nothing to repair")).kind, "ok");
     session.undo.undo();
-    assert.equal(synopsisAfter(b, "TWO"), "", "the first Undo takes back the repair");
-    session.undo.undo();
-    assert.ok(!outline(b).some((line) => line.startsWith("synopsis:")), "the second takes back the summary");
+    assert.ok(!outline(b).some((line) => line.startsWith("synopsis:")));
   } finally { session.destroy(); }
 });
 

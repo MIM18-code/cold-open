@@ -55,8 +55,13 @@ const endsWith = (words: readonly string[], tail: readonly string[]) =>
 const startsWith = (words: readonly string[], head: readonly string[]) =>
   head.length < words.length && words.slice(0, head.length).every((word, i) => word === head[i]);
 
+/** Names for several people at once: MAYA & DEREK, ALL FOUR, BOTH. None of them is another name for one of the group. */
+const GROUP_WORDS = new Set(["ALL", "BOTH", "EVERYONE", "EVERYBODY", "CROWD", "GROUP"]);
+const namesSeveral = (name: string) => /[&+/,]|\b(?:AND|WITH)\b/i.test(name) || GROUP_WORDS.has(normalizeCharacterName(name).split(" ")[0]!.toUpperCase());
+
 /** Why one name might be the same person as another, or null. Only a suggestion: never a merge. */
 function aliasReason(first: string, second: string): string | null {
+  if (namesSeveral(first) || namesSeveral(second)) return null;
   const a = bareWords(first), b = bareWords(second);
   if (!a.length || !b.length) return null;
   if (a.join(" ") === b.join(" ")) return `${first} and ${second} differ only by a title.`;
@@ -202,30 +207,6 @@ export function buildCharacterRegistry(script: Script, stored: readonly Characte
     }
   }
   return { narrator: { ...NARRATOR_IDENTITY }, characters, suggestions };
-}
-
-/** Fold one identity into another after the writer confirms they are the same person. */
-export function mergeIdentities(characters: readonly CharacterIdentity[], fromId: string, intoId: string): CharacterIdentity[] {
-  if (fromId === intoId) return characters.map(cloneIdentity);
-  const from = characters.find((c) => c.id === fromId), into = characters.find((c) => c.id === intoId);
-  if (!from || !into) throw new Error("That character is no longer in the script.");
-  const merged: CharacterIdentity = {
-    id: into.id,
-    displayName: into.displayName,
-    aliases: [...new Set([...into.aliases, from.displayName, ...from.aliases].filter((name) => name && name !== into.displayName))],
-    cueIds: [...into.cueIds, ...from.cueIds],
-  };
-  return characters.filter((c) => c.id !== fromId).map((c) => (c.id === intoId ? merged : cloneIdentity(c)));
-}
-
-/** Every cue name that maps to an identity, for voice lookups that receive only the script's speaker name. */
-export function aliasTable(characters: readonly CharacterIdentity[]): Map<string, string> {
-  const table = new Map<string, string>();
-  for (const character of characters) {
-    table.set(character.displayName, character.id);
-    for (const alias of character.aliases) table.set(alias, character.id);
-  }
-  return table;
 }
 
 // ---------- evidence packets ----------

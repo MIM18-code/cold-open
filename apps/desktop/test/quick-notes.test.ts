@@ -180,7 +180,7 @@ test("spoken words join the note at the caret with tidy spacing", () => {
 
 test("dictation failures read as one plain sentence that says what to do", () => {
   assert.match(plainSpeechError(Object.assign(new Error("x"), { name: "NotAllowedError" })), /Privacy & Security > Microphone/);
-  assert.match(plainSpeechError(new Error("The speech helper was not found at /x. Build it with ...")), /Settings > Dictation/);
+  assert.match(plainSpeechError(new Error("The speech helper was not found at /x. Build it with ...")), /Settings > Dictation & Voices/);
   assert.match(plainSpeechError(new Error("No speech was found in the recording.")), /No speech heard/);
   assert.equal(plainSpeechError(new Error("Something odd\nstack line")), "Something odd");
 });

@@ -125,7 +125,10 @@ test("a connection that syncs starts the backoff over", t => {
     // Synced connections are not timed out.
     t.mock.timers.tick(5000);
     assert.equal(socket.readyState, 1);
+    const count = FakeSocket.instances.length;
     socket.close();
-    assert.ok(untilNextSocket(t) <= 625);
+    // Check the deadline directly. Sampling every 10 ms rounds a valid 624 ms retry up to 630.
+    t.mock.timers.tick(625);
+    assert.equal(FakeSocket.instances.length, count + 1);
   } finally { client.destroy(); doc.destroy(); }
 });

@@ -1,6 +1,6 @@
 // PDF export, printing, the print preview, the Printing settings, page breaks in the editor and the page count
 // in the status bar. Pagination comes from the engine (Final Draft's rules); see options.ts and pages.ts.
-import { assertUniqueSceneNumbers, type PageLayout, type Script } from "@screenplay/engine";
+import { assertUniqueSceneNumbers, type Script } from "@screenplay/engine";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import { CHANNELS } from "../../../shared/api.ts";
@@ -9,6 +9,9 @@ import { app, type App, type Feature, type ModalProps } from "../../core/app.ts"
 import { errorMessage } from "../../core/errors.ts";
 import { useApp, useEditor, useScript, useSetting } from "../../core/hooks.ts";
 import { desktop, isDesktop, messageBox } from "../../core/platform.ts";
+import { assertOpened, chooseDestination } from "../../core/save-sheet.ts";
+import { holdExportedVersion } from "../history/exported.ts";
+import { CHECK_FORMAT, confirmFormat, printedParagraphs } from "../proofread/format-check.ts";
 import { resolveSceneNumbersForDelivery } from "../revisions/settle.ts";
 import { documentInfo as infoOf, pdfFontNeeds, printDrawings, systemPdfRequest } from "./export-core.ts";
 import { currentPagination, startLivePagination, usePagination } from "./live.ts";
@@ -24,7 +27,8 @@ import "./print.css";
 function printable(target: App, script: Script, revisedOnly = false) {
   const pagination = currentPagination(target, script);
   const drawings = printDrawings(script, target.session.doc, pagination, readPrintSettings(target.settings), revisedOnly);
-  return { pagination, drawings, page: pagination.layout.page };
+  const included = revisedOnly ? printedParagraphs(pagination, new Set(drawings.map(d => d.key))) : undefined;
+  return { pagination, drawings, page: pagination.layout.page, included };
 }
 
 function documentInfo(target: App, script: Script) {
@@ -54,36 +58,40 @@ async function confirmUnprintable(drawings: readonly PageDrawing[]): Promise<boo
 async function exportPdf(target: App, revisedOnly = false): Promise<boolean> {
   target.flushPending();
   const session = target.session;
+  assertOpened(session);
   resolveSceneNumbersForDelivery(session);
   const script = session.script();
   assertUniqueSceneNumbers(script);
-  const { drawings, page } = printable(target, script, revisedOnly);
-  const info = documentInfo(target, script);
+  const { drawings, page, included } = printable(target, script, revisedOnly);
   if (!drawings.length) throw new Error("No page has revisions to print.");
+  if (!await confirmFormat(target, script, "export", included)) return false;
+  const info = documentInfo(target, script), keep = holdExportedVersion(session);
   // pdf-lib draws left to right only, so right-to-left lines always go through system rendering.
   const { missing: missingGlyphs, rtl: rtlLines } = await pdfFontNeeds(drawings);
   const systemPdf = isDesktop && (missingGlyphs.length > 0 || rtlLines);
   if (systemPdf && missingGlyphs.length) {
-    const choice = await messageBox({ type: "info", message: "Use system-font PDF rendering for this draft?", detail: `${describeUnprintable(missingGlyphs)} need fallback fonts. The fixed page layout is retained, but review non-Latin shaping and glyph coverage in the exported file.`, buttons: ["Use system fonts", "Cancel"], defaultId: 0, cancelId: 1 });
+    const choice = await messageBox({ type: "info", message: "Use your Mac's fonts for this PDF?", detail: `${describeUnprintable(missingGlyphs)} aren't in Courier. Cold Open can use your Mac's fonts instead. Page breaks stay the same, but check how those characters look in the saved PDF.`, buttons: ["Use Mac Fonts", "Cancel"], defaultId: 0, cancelId: 1 });
     if (choice !== 0) return false;
   } else if (!(await confirmUnprintable(drawings))) return false;
-  const path = await desktop.invoke<string | null>(CHANNELS.saveDialog, {
+  const path = await chooseDestination(session, {
     title: "Export PDF", defaultPath: `${session.name}.pdf`, filters: [{ name: "PDF", extensions: ["pdf"] }],
-  });
+  }, "export", target);
   if (!path) return false;
   const bytes = systemPdf
     ? await desktop.invoke<Uint8Array>("print:pdf", systemPdfRequest(drawings, page, info.title))
     : await buildPdf(drawings, page, info);
   await desktop.invoke(CHANNELS.writeFile, path, bytes);
   target.toast(`Exported ${path.split("/").pop()}${revisedOnly ? " (revised pages only)" : ""}`, "success");
+  await keep?.(path);
   return true;
 }
 
-async function sendToPrinter(target: App, drawings: readonly PageDrawing[], page: PageLayout, script: Script): Promise<void> {
+async function sendToPrinter(target: App, script: Script, { drawings, page, included }: ReturnType<typeof printable>): Promise<void> {
   if (!drawings.length) throw new Error("No page has revisions to print.");
   // The pages were laid out before this click; renumbering now would print numbers they do not carry.
   if (resolveSceneNumbersForDelivery(target.session)) throw new Error("Scene numbers changed. Check the preview, then print again.");
   assertUniqueSceneNumbers(target.session.script());
+  if (!await confirmFormat(target, script, "print", included)) return;
   const title = documentInfo(target, script).title;
   const html = printDocument(drawings, page, title);
   if (!isDesktop) {
@@ -113,7 +121,8 @@ function PreviewModal({ close }: ModalProps) {
   const session = useApp((a) => a.session);
   // Only for this preview and what it prints or saves; every new preview and File > Export PDF start with all pages.
   const [revisedOnly, setRevisedOnly] = useState(false);
-  const { drawings, page, pagination } = useMemo(() => printable(app, script, revisedOnly), [script, settings, session, revisedOnly]);
+  const preview = useMemo(() => printable(app, script, revisedOnly), [script, settings, session, revisedOnly]);
+  const { drawings, page, pagination } = preview;
   const [busy, setBusy] = useState(false);
   const pages = revisedOnly ? drawings.length : pagination.pages.length;
   const run = async (task: () => Promise<unknown>) => {
@@ -134,12 +143,12 @@ function PreviewModal({ close }: ModalProps) {
           {drawings[0]?.key === "title" ? " and a title page" : ""}
         </span>
         <span className="print-spacer" />
-        <label className="print-check">
+        <label className="check">
           <input type="checkbox" checked={revisedOnly} onChange={(event) => setRevisedOnly(event.target.checked)} />
           <span>Revised pages only</span>
         </label>
-        <button className="button" disabled={busy || !drawings.length} onClick={() => void run(async () => { if (await exportPdf(app, revisedOnly)) close(); })}>Save PDF…</button>
-        <button className="button primary" autoFocus disabled={busy || !drawings.length} onClick={() => void run(() => sendToPrinter(app, drawings, page, script))}>Print…</button>
+        <button className="button" disabled={busy || !drawings.length} onClick={() => void run(async () => { if (await exportPdf(app, revisedOnly)) close(); })}>Export PDF…</button>
+        <button className="button primary" autoFocus disabled={busy || !drawings.length} onClick={() => void run(() => sendToPrinter(app, script, preview))}>Print…</button>
       </div>
       <div className="print-pages">
         {drawings.length ? drawings.map((drawing) => (
@@ -180,6 +189,7 @@ function PrintingSettings() {
   const [paper, setPaper] = useSetting(SETTINGS.paper, "letter");
   const [marks, setMarks] = useSetting(SETTINGS.revisionMarks, true);
   const [colors, setColors] = useSetting(SETTINGS.revisionColors, false);
+  const [check, setCheck] = useSetting(CHECK_FORMAT, true);
   return (
     <div className="print-settings">
       <label className="field">
@@ -204,19 +214,23 @@ function PrintingSettings() {
           <option value="a4">A4</option>
         </select>
       </label>
-      <label className="print-check">
+      <label className="check">
+        <input type="checkbox" checked={check} onChange={(event) => setCheck(event.target.checked)} />
+        <span>Check script format before printing or exporting</span>
+      </label>
+      <label className="check">
         <input type="checkbox" checked={titlePage} onChange={(event) => setTitlePage(event.target.checked)} />
         <span>Print the title page</span>
       </label>
-      <label className="print-check">
+      <label className="check">
         <input type="checkbox" checked={marks} onChange={(event) => setMarks(event.target.checked)} />
         <span>Print revision marks in the margin</span>
       </label>
-      <label className="print-check">
+      <label className="check">
         <input type="checkbox" checked={colors} onChange={(event) => setColors(event.target.checked)} />
         <span>Print revised pages in their revision color</span>
       </label>
-      <p className="print-settings-note">To print only the revised pages, use the check box in Print Preview. It applies to that printout only.</p>
+      <p className="print-settings-note">To print only the revised pages, turn that on in Print Preview.</p>
     </div>
   );
 }
@@ -242,11 +256,11 @@ function PageStatus() {
   }, [editor, pagination]);
   if (!pagination) return null;
   const total = pagination.pages.length;
-  return (
-    <span className="print-status" title={`${total} ${total === 1 ? "page" : "pages"}`}>
-      {index >= 0 && pagination.pages[index] ? `Page ${pagination.pages[index]!.number} of ${total}` : `${total} ${total === 1 ? "page" : "pages"}`}
-    </span>
-  );
+  const pages = `${total} ${total === 1 ? "page" : "pages"}`;
+  if (index < 0 || !pagination.pages[index]) return <span className="print-status">{pages}</span>;
+  return <button type="button" className="print-status" title="Go to a page" onClick={() => void app.runCommand("writing.goToPage")}>
+    Page {pagination.pages[index]!.number} of {total}
+  </button>;
 }
 
 const feature: Feature = {
@@ -254,7 +268,7 @@ const feature: Feature = {
   commands: [
     { id: "print.exportPdf", label: "Export PDF…", menu: "File", group: "export-pdf", accelerator: "CmdOrCtrl+Shift+E", run: (a) => exportPdf(a) },
     { id: "print.print", label: "Print…", menu: "File", group: "print", accelerator: "CmdOrCtrl+P",
-      run: (a) => (a.flushPending(), a.openModal("print.preview")) },
+      run: (a) => (assertOpened(a.session), a.flushPending(), a.openModal("print.preview")) },
   ],
   modals: [{ id: "print.preview", title: "Print Preview", width: "wide", component: PreviewModal }],
   settings: [{ id: "printing", title: "Printing", order: 40, component: PrintingSettings }],

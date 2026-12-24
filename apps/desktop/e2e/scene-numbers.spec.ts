@@ -53,7 +53,7 @@ test("unlocked imported duplicates survive preview and block every delivery unti
       expect(await snapshot(page)).toEqual(before);
     }
     await runCommand(page, "delivery.open");
-    await page.getByRole("button", { name: "Export previewed PDF…" }).click();
+    await page.getByRole("button", { name: "Export PDF…" }).click();
     await expect(page.getByRole("alert")).toContainText("Duplicate scene numbers: 12A");
     await page.keyboard.press("Escape");
     expect(await snapshot(page)).toEqual(before);

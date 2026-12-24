@@ -28,7 +28,10 @@ async function* chunks(body: ReadableStream<Uint8Array>, stallMs: number): Async
   let received = 0;
   const stalled = () => new Promise<never>((_resolve, reject) => {
     // A stall is a limit too: the server answered and then went quiet, so it isn't reported as a lost connection.
-    timer = setTimeout(() => reject(new StreamLimitError(`it sent nothing for ${Math.round(stallMs / 60_000) || 1} minutes`)), stallMs);
+    timer = setTimeout(() => {
+      const minutes = Math.round(stallMs / 60_000) || 1;
+      reject(new StreamLimitError(`it sent nothing for ${minutes} ${minutes === 1 ? "minute" : "minutes"}`));
+    }, stallMs);
   });
   try {
     for (;;) {

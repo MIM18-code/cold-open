@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { ScreenplayDoc, moveScenes, moveSection, plainText, strandedMoveRange, structuralMoveScene } from "@screenplay/engine";
 import { DocumentSession } from "../src/renderer/core/session.ts";
 import { decodeNative, encodeNative } from "../src/renderer/core/fileformat.ts";
-import { nativeOnlyFeatures } from "../src/renderer/features/file/preflight.ts";
+import { exchangeLosses } from "../src/renderer/features/file/preflight.ts";
 
 function pair() {
   const a = new DocumentSession(ScreenplayDoc.fromScript({ titlePage: [], paragraphs: ["a", "b", "c"].flatMap(id => [
@@ -16,8 +16,9 @@ function pair() {
     a.doc.applyUpdate(b.doc.encodeState(), "net"); b.doc.applyUpdate(a.doc.encodeState(), "net");
     assert.deepEqual(a.script(), b.script());
   };
+  // The character before the typing is gone in the copy, so there is no telling where the typing goes.
   const strand = () => {
-    a.edit(() => moveScenes(a.doc, ["b"], null));
+    a.edit(() => { moveScenes(a.doc, ["b"], null); a.doc.deleteText("b-text", 1, 1); });
     b.edit(() => b.doc.insertText("b-text", 2, "RECOVER ")); sync();
     assert.equal(a.moveConflicts.length, 0);
     assert.equal(b.moveConflicts.length, 1);
@@ -34,7 +35,7 @@ test("only the typist's running session holds a notice; native saves and followe
     assert.equal(conflict.text, "RECOVER ");
     assert.equal(a.undo.undoStack.length, 1);
     assert.equal(b.undo.undoStack.length, 1);
-    assert.ok(!nativeOnlyFeatures(b.doc).includes("Scene-move recovery notices"));
+    assert.deepEqual(exchangeLosses(b.doc, "fountain"), []);
     const reopened = new DocumentSession(decodeNative(encodeNative(b.doc, "Draft")).doc);
     try {
       follower.setReadOnly(true);
@@ -46,6 +47,34 @@ test("only the typist's running session holds a notice; native saves and followe
       assert.deepEqual(reopened.script(), b.script());
     } finally { for (const s of [reopened, follower]) { s.destroy(); s.doc.ydoc.destroy(); } }
   } finally { close(); }
+});
+
+test("only the Mac that saved offline typing carries it along with a move after restarting", () => {
+  const { a, b, close } = pair(), prior = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const storage = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: storage.get.bind(storage), setItem: storage.set.bind(storage) } });
+  try {
+    b.edit(() => b.doc.insertText("b-text", 2, "before closing "));
+    const file = encodeNative(b.doc);
+    a.edit(() => moveScenes(a.doc, ["b"], null));
+    const reopened = new DocumentSession(decodeNative(file).doc);
+    storage.clear();
+    const other = new DocumentSession(decodeNative(file).doc);
+    try {
+      assert.notEqual(reopened.doc.ydoc.clientID, b.doc.ydoc.clientID);
+      other.doc.applyUpdate(a.doc.encodeState(), "net");
+      assert.equal(plainText(other.doc.paragraph("b-text").runs), "b text");
+      reopened.doc.applyUpdate(a.doc.encodeState(), "net");
+      for (const s of [a, other]) {
+        s.doc.applyUpdate(reopened.doc.encodeState(), "net");
+        assert.deepEqual(s.script(), reopened.script());
+        assert.equal(plainText(s.doc.paragraph("b-text").runs), "b before closing text");
+      }
+    } finally { for (const s of [reopened, other]) { s.destroy(); s.doc.ydoc.destroy(); } }
+  } finally {
+    if (prior) Object.defineProperty(globalThis, "localStorage", prior); else Reflect.deleteProperty(globalThis, "localStorage");
+    close();
+  }
 });
 
 test("Leave it here changes only session memory, and Undo/Redo cannot resurrect the notice", () => {
@@ -138,7 +167,7 @@ test("100 pending notices do not rescan or snapshot a 3000-paragraph section on 
   const a = new DocumentSession(ScreenplayDoc.fromScript({ titlePage: [], paragraphs }));
   const b = new DocumentSession(ScreenplayDoc.fromUpdate(a.doc.encodeState()));
   try {
-    a.edit(() => moveSection(a.doc, "act", null));
+    a.edit(() => { moveSection(a.doc, "act", null); for (let i = 0; i < 100; i++) a.doc.deleteText(`p${i * 20}`, 1, 1); });
     b.edit(() => { for (let i = 0; i < 100; i++) b.doc.insertText(`p${i * 20}`, 2, "X"); });
     b.doc.applyUpdate(a.doc.encodeState(), "net");
     assert.equal(b.moveConflicts.length, 100);
@@ -148,7 +177,7 @@ test("100 pending notices do not rescan or snapshot a 3000-paragraph section on 
     body.toDelta = (...args: Parameters<typeof body.toDelta>) => { snapshots++; return toDelta(...args); };
     const pending = b.moveConflicts;
     for (let i = 0; i < 10; i++) b.edit(() => b.doc.insertText("unrelated", 1, "!"));
-    assert.strictEqual(b.moveConflicts, pending, "unrelated changes skip notice validation");
+    assert.deepEqual(b.moveConflicts, pending, "unrelated changes leave the notices as they are");
     assert.equal(snapshots, 0, "unrelated keystrokes do not snapshot the body");
     assert.ok(walks <= 20, `unrelated keystrokes started ${walks} body traversals`);
     assert.equal(b.moveConflicts.length, 100);
@@ -176,7 +205,7 @@ test("formatting that surrounds a notice still invalidates it when both format b
 for (const withReturn of [false, true]) test(`Show where it is now selects the exact text without editing (Return=${withReturn})`, () => {
   const { a, b, sync, close } = pair();
   try {
-    a.edit(() => moveScenes(a.doc, ["b"], null));
+    a.edit(() => { moveScenes(a.doc, ["b"], null); a.doc.deleteText("b-text", 1, 1); });
     b.edit(() => {
       b.doc.insertText("b-text", 2, "FIRST", { bold: true });
       if (withReturn) {
@@ -205,21 +234,21 @@ for (const withReturn of [false, true]) test(`Show where it is now selects the e
 test("move knowledge syncs and survives native saves without exchange-preflight warnings", () => {
   const { a, b, sync, close } = pair();
   try {
-    const before = nativeOnlyFeatures(a.doc);
+    const before = exchangeLosses(a.doc, "fountain");
     a.edit(() => moveScenes(a.doc, ["b"], null)); sync();
     const key = `move.${a.doc.ydoc.clientID}`, record = a.doc.meta.get(key);
     assert.ok(record); assert.deepEqual(b.doc.meta.get(key), record);
-    assert.deepEqual(nativeOnlyFeatures(a.doc), before);
+    assert.deepEqual(exchangeLosses(a.doc, "fountain"), before);
     const reopened = new DocumentSession(decodeNative(encodeNative(a.doc, "Draft")).doc);
     try {
       assert.deepEqual(reopened.doc.meta.get(key), record);
       assert.deepEqual(reopened.moveConflicts, []);
-      assert.deepEqual(nativeOnlyFeatures(reopened.doc), before);
+      assert.deepEqual(exchangeLosses(reopened.doc, "fountain"), before);
     } finally { reopened.destroy(); reopened.doc.ydoc.destroy(); }
   } finally { close(); }
 });
 
-test("mover Undo/Redo does not resurrect dismissed notices, and a fresh move still detects new typing", () => {
+test("mover Undo/Redo does not resurrect dismissed notices, and new typing follows a fresh move", () => {
   const { a, b, sync, strand, close } = pair();
   try {
     b.leaveMoveText(strand().id);
@@ -229,7 +258,8 @@ test("mover Undo/Redo does not resurrect dismissed notices, and a fresh move sti
     a.undo.stopCapturing();
     a.edit(() => moveScenes(a.doc, ["b"], "a"));
     b.edit(() => b.doc.insertText("b-text", 2, "FRESH ")); sync();
-    assert.deepEqual(b.moveConflicts.map(notice => notice.text), ["FRESH "]);
+    assert.deepEqual(b.moveConflicts, []);
+    assert.match(plainText(b.doc.paragraph("b-text").runs), /^btFRESH ext/);
   } finally { close(); }
 });
 
@@ -257,7 +287,7 @@ for (const type of ["plain", "bold", "dialogue", "sceneHeading"] as const) test(
   } finally { a.doc.meta.set = set; close(); }
 });
 
-for (const operation of ["undo", "redo"] as const) test(`concurrent typing stranded by mover ${operation} deliberately gets no notice`, () => {
+for (const operation of ["undo", "redo"] as const) test(`concurrent typing goes along with ${operation} of a move`, () => {
   const { a, b, sync, close } = pair();
   try {
     a.edit(() => moveScenes(a.doc, ["b"], null)); sync();
@@ -266,6 +296,6 @@ for (const operation of ["undo", "redo"] as const) test(`concurrent typing stran
     b.edit(() => b.doc.insertText("b-text", 2, "UNRECORDED")); sync();
     assert.equal(b.moveConflicts.length, 0);
     assert.ok(b.doc.body.toString().includes("UNRECORDED"));
-    assert.ok(!plainText(b.doc.paragraph("b-text").runs).includes("UNRECORDED"));
+    assert.equal(plainText(b.doc.paragraph("b-text").runs).includes("UNRECORDED"), true);
   } finally { close(); }
 });

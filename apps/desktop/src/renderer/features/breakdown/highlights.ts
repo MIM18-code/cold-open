@@ -15,7 +15,7 @@ export function breakdownHighlights(script: Script, tagged: boolean, pending: Re
     for (const run of paragraph.runs) {
       const definition = definitions.get(run.fdx?.TagNumber ?? "");
       if (run.fdx?.TagNumber && !run.note) marks.push({ paragraphId: paragraph.id, from: at, to: at + run.text.length,
-        className: `breakdown-tag ${categoryClass(definition?.category ?? "Miscellaneous")}`, title: definition ? `${definition.category}: ${definition.label}` : "Unresolved breakdown tag" });
+        className: `breakdown-tag ${categoryClass(definition?.category ?? "Miscellaneous")}`, title: definition ? `${definition.category}: ${definition.label}` : "Unknown breakdown tag" });
       at += run.text.length;
     }
   }

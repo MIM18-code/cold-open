@@ -163,7 +163,7 @@ test("a body that goes quiet ends with a plain message, and a reader that stops 
     return "finished";
   })().catch((error: Error) => error.message)]);
   assert.deepEqual(lines, ['{"a":1}']);
-  assert.match(outcome, /sent nothing for 1 minutes/);
+  assert.match(outcome, /sent nothing for 1 minute/);
   assert.equal(stalled.cancelled(), true);
   // A caller that stops after the first event (an error in the answer, or Cancel) closes the connection too.
   const stopped = quiet();

@@ -239,8 +239,8 @@ test("a one-off Tailscale pairing the iPhone can't reach says why, instead of on
     render(); await flush(); render();
     hook.relay.status("Reconnecting");
     const status = render().status;
-    assert.match(status, /^Can’t reach the Mac\. This pairing goes through Tailscale/);
-    assert.match(status, /installed and on, on this iPhone/);
+    assert.match(status, /^Can’t reach the Mac\. This pairing uses Tailscale/);
+    assert.match(status, /installed and turned on for both this iPhone/);
   } finally { hook.unmount(); }
 });
 

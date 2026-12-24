@@ -84,7 +84,12 @@ test("the navigator lists scenes, follows engine moves, numbers scenes and reord
     await loadScript(page, smallScript());
 
     const list = page.locator(".navigator-row .navigator-heading");
-    await expect(list).toHaveText([OPEN, OFFICE, YARD, DINER, ROAD]);
+    // The place leads each row and INT./EXT. with the time of day sits under it; hovering shows the whole heading.
+    const place = (heading: string) => heading.replace(/^(INT|EXT)\. /, "").replace(/ - .*$/, "");
+    const places = (...headings: string[]) => headings.map(place);
+    await expect(list).toHaveText(places(OPEN, OFFICE, YARD, DINER, ROAD));
+    await expect(page.locator('.navigator-row[data-scene-id="s2"]')).toHaveAttribute("title", "INT. OFFICE - DAY");
+    await expect(page.locator('.navigator-row[data-scene-id="s2"]')).toContainText("INT · DAY");
     await expect(page.locator(".navigator-section")).toHaveText(["ACT ONE", "ACT TWO"]);
 
     // Number Scenes and Remove Scene Numbers, from the Script menu commands.
@@ -95,21 +100,21 @@ test("the navigator lists scenes, follows engine moves, numbers scenes and reord
 
     // A peer moves a scene with the engine; the panel updates live and the IDs survive.
     await peerEdit(page, (doc) => moveScene(doc, "s2", "s5"));
-    await expect(list).toHaveText([OPEN, YARD, DINER, OFFICE, ROAD]);
+    await expect(list).toHaveText(places(OPEN, YARD, DINER, OFFICE, ROAD));
     expect(await page.evaluate(() => (window as any).__app.session.doc.validate())).toEqual([]);
     expect(await page.evaluate(() => (window as any).__app.session.doc.paragraph("d2").runs[0].text)).toBe("Well?");
 
     // The filter narrows the list by heading, number, character or synopsis; dragging is off while it is on.
     await page.getByLabel("Filter scenes").fill("diner");
-    await expect(list).toHaveText([DINER]);
+    await expect(list).toHaveText(places(DINER));
     await page.getByLabel("Filter scenes").fill("nell");
-    await expect(list).toHaveText([OFFICE]);
+    await expect(list).toHaveText(places(OFFICE));
     await page.getByLabel("Filter scenes").fill("");
 
     // Drag the last scene above the first.
     await page.locator(`.navigator-row[data-scene-id="s5"]`).dragTo(page.locator(`.navigator-row[data-scene-id="s1"]`), { targetPosition: { x: 40, y: 3 } });
     await expect.poll(() => headings(page)).toEqual([ROAD, OPEN, YARD, DINER, OFFICE]);
-    await expect(list).toHaveText([ROAD, OPEN, YARD, DINER, OFFICE]);
+    await expect(list).toHaveText(places(ROAD, OPEN, YARD, DINER, OFFICE));
 
     // Undo takes the drag back in one step.
     await page.evaluate(() => (window as any).__app.session.undo.undo());
@@ -503,15 +508,36 @@ test("scenes reveal in the editor through the script view, with the editor alrea
   });
 });
 
-test("a Final Draft file warns that synopses and sections are not saved in it", async () => {
+test("a Final Draft file says what it leaves out only while the script holds some of it, until dismissed", async () => {
   await withApp(async (page) => {
     await loadScript(page, smallScript());
     await page.evaluate(() => (window as any).__app.setView("cards"));
     await expect(page.locator(".structure-notice")).toHaveCount(0);
     await page.evaluate(() => { (window as any).__app.session.format = "fdx"; (window as any).__app.emit(); (window as any).__app.session.markDirty(); });
-    await expect(page.locator(".structure-notice")).toContainText("Final Draft files keep a scene's synopsis (as its index card summary) but not sections");
+    const notice = page.locator(".structure-notice");
+    await expect(notice).toHaveText(/^Final Draft files leave out sections\./);
     await page.evaluate(() => (window as any).__app.setView("outline"));
-    await expect(page.locator(".structure-notice")).toHaveCount(1);
+    await expect(notice).toHaveCount(1);
+    await expect(notice.getByRole("button", { name: "Save as…" })).toBeVisible();
+    // Beats are left out too, and the notice says so while they are there.
+    await page.evaluate(() => (window as any).__app.setView("beats"));
+    await page.getByRole("button", { name: "New beat", exact: true }).click();
+    await expect(notice).toContainText("leave out sections and beats.");
+    // Nothing to lose, no notice: its scene synopses stay in a Final Draft file.
+    const load = (specs: Spec[]) => loadScript(page, specs);
+    await page.evaluate(() => (window as any).__app.session.undo.undo());
+    await load(smallScript().filter((p) => p.type !== "section"));
+    await expect(notice).toHaveCount(0);
+    await load(smallScript());
+    await expect(notice).toHaveCount(1);
+    // Closing it lasts for this document, in every planning view.
+    await notice.getByRole("button", { name: "Dismiss" }).click();
+    await expect(notice).toHaveCount(0);
+    for (const view of ["cards", "outline", "storyMap"]) {
+      await page.evaluate((id) => (window as any).__app.setView(id), view);
+      await expect(page.locator(".plan-header")).toBeVisible();
+      await expect(notice).toHaveCount(0);
+    }
   });
 });
 
@@ -640,18 +666,90 @@ test("a read-only script shows the cards, outline and title page disabled", asyn
   });
 });
 
-test("concurrent scene typing has a session notice and keeps the typist's Undo", async () => {
+const receive = (page: Page, peer: ScreenplayDoc) =>
+  page.evaluate(update => (window as any).__app.session.doc.applyUpdate(new Uint8Array(update), "remote"), Array.from(peer.encodeState()));
+
+/** Type in a scene while a co-writer moves it and deletes the letter the typing comes after, which leaves no place for it. */
+async function leaveBehind(page: Page, peer: ScreenplayDoc): Promise<void> {
+  moveScene(peer, "s2", null);
+  peer.deleteText("d2", 3, 1);
+  await page.evaluate(() => {
+    const session = (window as any).__app.session;
+    session.edit(() => session.doc.insertText("d2", 4, "LEFT BEHIND "));
+  });
+  await receive(page, peer);
+}
+
+test("typing in a scene that a co-writer moves goes along, and the writer types on at the same letters", async () => {
+  await withApp(async page => {
+    await loadScript(page, smallScript());
+    const state = await page.evaluate(() => Array.from((window as any).__app.session.doc.encodeState()) as number[]);
+    const peer = ScreenplayDoc.fromUpdate(new Uint8Array(state));
+    const line = () => page.evaluate(() => (window as any).__app.session.doc.paragraph("d2").runs.map((run: any) => run.text).join(""));
+    const select = (from: number, to = from) => page.evaluate(([from, to]) => (window as any).__app.editor.setSelection({ paragraphId: "d2", offset: from }, { paragraphId: "d2", offset: to }), [from, to]);
+    try {
+      await page.locator(".ProseMirror").first().click();
+      await select(4);
+      await page.keyboard.type(", th");
+      moveScene(peer, "s2", null);
+      await receive(page, peer);
+      expect(await line()).toBe("Well, th?");
+      await expect(page.locator('.editor-p[data-id="a5"] ~ .editor-p[data-id="d2"]')).toHaveText("Well, th?");
+      await page.keyboard.type("en");
+      expect(await line()).toBe("Well, then?");
+
+      // A selection from before the typing to its end stays on its letters too.
+      peer.applyUpdate(new Uint8Array(await page.evaluate(() => Array.from((window as any).__app.session.doc.encodeState()) as number[])));
+      await select(10);
+      await page.keyboard.type(" now");
+      await select(2, 14);
+      moveScene(peer, "s2", "s4");
+      await receive(page, peer);
+      expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("ll, then now");
+      await expect(page.getByRole("button", { name: /left behind by a co-writer/ })).toHaveCount(0);
+
+      await page.evaluate(() => { const { undo } = (window as any).__app.session; while (undo.undoStack.length) undo.undo(); });
+      expect(await line()).toBe("Well?");
+      expect(await page.evaluate(() => (window as any).__app.session.doc.body.toString())).not.toMatch(/then|now/);
+    } finally { peer.ydoc.destroy(); }
+  });
+});
+
+test("a composition and the view follow a scene that a co-writer moves far away", async () => {
+  await withApp(async page => {
+    const script = smallScript();
+    script.push(...Array.from({ length: 200 }, (_, i) => ({ id: `long${i}`, type: "action" as const, text: `Line ${i} of a long scene.` })));
+    await loadScript(page, script);
+    const peer = ScreenplayDoc.fromUpdate(new Uint8Array(await page.evaluate(() => Array.from((window as any).__app.session.doc.encodeState()) as number[])));
+    try {
+      await page.locator(".ProseMirror").first().click();
+      await page.evaluate(() => (window as any).__app.editor.setSelection({ paragraphId: "d2", offset: 0 }, { paragraphId: "d2", offset: 4 }));
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Input.imeSetComposition", { text: "e", selectionStart: 1, selectionEnd: 1 });
+      moveScene(peer, "s2", null);
+      await receive(page, peer);
+      await cdp.send("Input.insertText", { text: "é" });
+      const line = page.locator('.editor-p[data-id="long199"] ~ .editor-p[data-id="d2"]');
+      await expect(line).toHaveText("é?");
+      await expect(line).toBeInViewport();
+
+      // The page breaks between the two places are drawn again a moment later.
+      moveScene(peer, "s2", "s4");
+      await receive(page, peer);
+      await expect(page.locator('.editor-p[data-id="d2"] ~ .editor-p[data-id="long0"]')).toHaveCount(1);
+      await page.waitForTimeout(700);
+      await expect(page.locator('.editor-p[data-id="d2"]')).toBeInViewport();
+    } finally { peer.ydoc.destroy(); }
+  });
+});
+
+test("typing that a co-writer's move leaves without a place has a session notice and keeps the typist's Undo", async () => {
   await withApp(async page => {
     await loadScript(page, smallScript());
     const state = await page.evaluate(() => Array.from((window as any).__app.session.doc.encodeState()) as number[]);
     const peer = ScreenplayDoc.fromUpdate(new Uint8Array(state));
     try {
-      moveScene(peer, "s2", null);
-      await page.evaluate(() => {
-        const session = (window as any).__app.session;
-        session.edit(() => session.doc.insertText("d2", 0, "LEFT BEHIND "));
-      });
-      await page.evaluate(update => (window as any).__app.session.doc.applyUpdate(new Uint8Array(update), "remote"), Array.from(peer.encodeState()));
+      await leaveBehind(page, peer);
       const notice = page.getByRole("button", { name: "Your typing was left behind by a co-writer's move · Review" });
       await expect(notice).toBeVisible();
       await notice.click();
@@ -674,12 +772,7 @@ test("scene move review selects stranded text for manual cutting and dismisses o
     const state = await page.evaluate(() => Array.from((window as any).__app.session.doc.encodeState()) as number[]);
     const peer = ScreenplayDoc.fromUpdate(new Uint8Array(state));
     try {
-      moveScene(peer, "s2", null);
-      await page.evaluate(() => {
-        const session = (window as any).__app.session;
-        session.edit(() => session.doc.insertText("d2", 0, "LEFT BEHIND "));
-      });
-      await page.evaluate(update => (window as any).__app.session.doc.applyUpdate(new Uint8Array(update), "remote"), Array.from(peer.encodeState()));
+      await leaveBehind(page, peer);
       const notice = page.getByRole("button", { name: "Your typing was left behind by a co-writer's move · Review" });
       await notice.click();
       await expect(page.getByRole("button", { name: /^Move it into/ })).toHaveCount(0);
@@ -690,7 +783,7 @@ test("scene move review selects stranded text for manual cutting and dismisses o
       expect(await page.evaluate(() => Array.from((window as any).__app.session.doc.encodeState()))).toEqual(before);
       await notice.click();
       await page.getByRole("button", { name: "Leave it here", exact: true }).click();
-      await expect(page.getByRole("status").filter({ hasText: "No typing left behind" })).toBeVisible();
+      await expect(page.getByRole("dialog", { name: "Scene Move Conflicts" }).getByRole("status")).toHaveText("No moves to review.");
       await expect(notice).toHaveCount(0);
       expect(await page.evaluate(() => Array.from((window as any).__app.session.doc.encodeState()))).toEqual(before);
       await page.getByRole("button", { name: "Done", exact: true }).click();

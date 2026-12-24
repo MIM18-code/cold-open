@@ -56,7 +56,7 @@ export function applyPaste(session: DocumentSession, revision: number, selection
     const doc = session.doc;
     const points = [selection.anchor, selection.head].sort((a, b) => doc.indexOf(a.paragraphId) - doc.indexOf(b.paragraphId) || a.offset - b.offset);
     if (points.some((p) => !doc.has(p.paragraphId) || p.offset < 0 || p.offset > plainText(doc.paragraph(p.paragraphId).runs).length))
-        throw new Error("The paste location is no longer available.");
+        throw new Error("That spot in the script is gone. Close this dialog and paste again.");
     const [from, to] = points, value = normalizeClipboard(text), paragraphs = mode === "screenplay" ? screenplayPaste(value) : [];
     if (!value || mode === "screenplay" && !paragraphs.length)
         throw new Error("There is no text to paste.");

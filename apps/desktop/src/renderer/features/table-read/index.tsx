@@ -41,18 +41,19 @@ function RestoreReviewLoader(props: ModalProps) {
 function ReaderStatusItem() {
   const p = getReader();
   React.useSyncExternalStore(p.subscribe, p.snapshot);
-  return p.active ? <button className="reader-status-button" onClick={() => { app.setFocusMode(false); app.togglePanel("tableRead", true); }}>● Table read · {p.state}</button> : null;
+  const stateLabel = p.state === "loading" ? "Loading" : p.state === "playing" ? "Playing" : "Paused";
+  return p.active ? <button className="reader-status-button" onClick={() => { app.setFocusMode(false); app.togglePanel("tableRead", true); }}>● Table Read · {stateLabel}</button> : null;
 }
 
 const feature: Feature = {
   id: "tableRead",
   panels: [{ id: "tableRead", title: "Listen", side: "right", order: 10, component: ReaderPanelLoader }],
   modals: [
-    { id: "tableRead.voiceDesign", title: "Design a voice", width: 520, component: VoiceDesignLoader },
-    { id: "tableRead.restore", title: "Attach table-read data", width: 620, component: RestoreReviewLoader },
+    { id: "tableRead.voiceDesign", title: "Design a Voice", width: 520, component: VoiceDesignLoader },
+    { id: "tableRead.restore", title: "Attach Table Read", width: 620, component: RestoreReviewLoader },
   ],
   commands: [
-    { id: "tableRead.open", label: "Table Read…", menu: "Tools", group: "listen", accelerator: "CmdOrCtrl+Shift+L", run: () => {
+    { id: "tableRead.open", label: "Table Read", menu: "Tools", group: "listen", accelerator: "CmdOrCtrl+Shift+L", run: () => {
       if (app.ui.rightPanel === "tableRead" && !app.ui.focusMode) { app.togglePanel("tableRead"); return; }
       app.setFocusMode(false);
       app.setView("script");

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { CHANNELS } from "../../../shared/api.ts";
 import { TABLE_READ, type ModelProgress, type ReaderStatus, type VoicePackState } from "../../../shared/channels/table-read.ts";
 import { errorMessage } from "../../core/errors.ts";
+import { app } from "../../core/app.ts";
 import { desktop, messageBox } from "../../core/platform.ts";
 import { downloadSize, memoryWarning, packPurpose, VOICES_CHANGED } from "../table-read/voice-setup.ts";
 
@@ -30,14 +31,16 @@ export function VoicePacks() {
     try { await desktop.invoke(TABLE_READ.install, pack.id, true, allow); }
     catch (e) {
       const msg = errorMessage(e);
-      if (/^Download cancelled\.?$/i.test(msg)) setNotices((old) => ({ ...old, [pack.id]: "Download cancelled. Resume keeps what already downloaded." }));
+      if (/^Download cancelled\.?$/i.test(msg)) setNotices((old) => ({ ...old, [pack.id]: "Download cancelled. Resume install keeps what already downloaded." }));
       else setErrors((old) => ({ ...old, [pack.id]: `${msg} Retry keeps what already downloaded.` }));
     }
     finally { active.current = undefined; setBusy(undefined); await changed().catch((e) => setError(errorMessage(e))); }
   };
+  // The engine chosen in Listen comes first.
+  const engine = app.setting("tableRead.engine", ""), uses = (pack: VoicePackState) => pack.engine === engine;
   return <div aria-label="Voice packs">
-    <p>Neural packs require Apple silicon and macOS 15+. Apple Premium voices are added in System Settings, under Accessibility, Spoken Content.</p>
-    {packs.map((pack) => {
+    <p>Voice packs require Apple silicon and macOS 15+. Apple Premium voices are added in System Settings &gt; Accessibility &gt; Spoken Content.</p>
+    {[...packs].sort((a, b) => Number(uses(b)) - Number(uses(a))).map((pack) => {
       const warning = memoryWarning(pack, status?.memoryGB), running = busy === pack.id;
       return <section className="rewrite-item" key={pack.id} aria-label={pack.label} style={{ marginBottom: 12 }}>
         <h4>{pack.label} <span className="voice-pack-state">{pack.installed ? "Installed" : pack.diskBytes ? "Incomplete" : ""}</span></h4>
@@ -51,13 +54,13 @@ export function VoicePacks() {
         {errors[pack.id] && <p role="alert">{errors[pack.id]}</p>}
         {!pack.installed && confirm !== pack.id && <button className="button" disabled={!!busy || !!pack.unresolved} onClick={() => { setConfirm(pack.id); setAllow(false); }}>{errors[pack.id] ? "Retry…" : pack.diskBytes ? "Resume install…" : "Install…"}</button>}
         {pack.diskBytes > 0 && <button className="button" disabled={!!busy} onClick={async () => {
-          const response = await messageBox({ type: "warning", message: `Remove ${pack.label}?`, detail: `This deletes ${downloadSize(pack.diskBytes)} of downloaded voice model from this Mac; you can download it again later.`, buttons: ["Keep", "Remove"], defaultId: 0, cancelId: 0 });
+          const response = await messageBox({ type: "warning", message: `Remove ${pack.label}?`, detail: `This deletes ${downloadSize(pack.diskBytes)} of downloaded voice model from this Mac. You can download it again later.`, buttons: ["Keep", "Remove"], defaultId: 0, cancelId: 0 });
           if (response !== 1) return;
           active.current = pack.id; setBusy(pack.id);
           void desktop.invoke(TABLE_READ.remove, pack.id).then(changed).catch((e) => setErrors((old) => ({ ...old, [pack.id]: errorMessage(e) }))).finally(() => { active.current = undefined; setBusy(undefined); });
-        }}>Remove</button>}
+        }}>Remove…</button>}
         {confirm === pack.id && <div role="group" aria-label={`Confirm ${pack.label} download`}>
-          <p>Download {downloadSize(pack.sizeBytes)} ({pack.license})? Only the voice model downloads; your script stays on this Mac.</p>
+          <p>Download {downloadSize(pack.sizeBytes)} ({pack.license})? Only the voice model downloads. Your script stays on this Mac.</p>
           <p>{pack.provenance}</p>
           {warning && <label><input type="checkbox" checked={allow} onChange={(e) => setAllow(e.target.checked)}/>Install anyway with less memory</label>}
           <button className="button primary" disabled={!!busy || (!!warning && !allow)} onClick={() => void install(pack)}>Confirm download</button>

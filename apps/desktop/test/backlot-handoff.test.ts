@@ -74,7 +74,7 @@ test('the handoff check reads only the fields it needs, so project size does not
     const client = new BacklotClient({ url: 'http://127.0.0.1:4777', token: 'secret', pid: 7 }, backlotReplies(() => ({ project: '/film/project.json', pid: 7 }), doc, seen));
     assert.deepEqual(await client.check('/film/project.json', 'p'), { title: 'Huge', revision: 9, contract: null });
     assert.ok(seen.every(path => path === '/health' || path.startsWith('/project?path=')), seen.join(', '));
-    await assert.rejects(client.check('/film/project.json', 'other'), /not supported/);
+    await assert.rejects(client.check('/film/project.json', 'other'), /can’t connect to this version of Backlot/);
 });
 
 test('import options need a revision label with text in it', () => {
@@ -187,15 +187,15 @@ test('with a contract the handoff connects without reading the project file, pin
   assert.deepEqual(seen.filter(path => path !== '/health'), ['/project?path=%2Fmeta%2Ftitle']);
   assert.ok(!opened.includes(project), opened.join(', '));
   assert.deepEqual(await connected.client.check(project, 'p-contract'), { title: 'Harbor Lights', revision: 31, contract: connected.contract });
-  await assert.rejects(connected.client.check(project, 'another-project'), /not supported/);
+  await assert.rejects(connected.client.check(project, 'another-project'), /can’t connect to this version of Backlot/);
 });
 
 test('without a contract the handoff keeps reading the file and pinning format 14', async (t) => {
   const { project } = await runningProject(t, JSON.stringify({ id: 'p', formatVersion: 15 }));
   t.mock.method(globalThis, 'fetch', backlotReplies(() => ({ project, pid: 4242 }), { id: 'p', formatVersion: 15, revision: 1, meta: { title: 'Old' } }));
-  await assert.rejects(connectProject(project), /Choose a current Backlot project JSON file/);
+  await assert.rejects(connectProject(project), /Choose a current Backlot project\.json file/);
   await writeFile(project, JSON.stringify({ id: 'p', formatVersion: 14 }));
-  await assert.rejects(connectProject(project), /not supported by the reviewed bridge/);
+  await assert.rejects(connectProject(project), /can’t connect to this version of Backlot/);
 });
 
 test('a Backlot with an api Cold Open does not know is refused with the update message', async (t) => {
@@ -321,7 +321,7 @@ test("closed Backlot and invalid JSON files produce plain actionable errors", as
     // Valid JSON that is not a Backlot project -> ask for a Backlot project file.
     for (const content of ["{}", "[]", "null", JSON.stringify({ id: "p", formatVersion: 13 })]) {
       await writeFile(project, content);
-      await assert.rejects(connectProject(project), /^Error: Choose a current Backlot project JSON file\.$/);
+      await assert.rejects(connectProject(project), /^Error: Choose a current Backlot project\.json file\.$/);
     }
   }
   finally {

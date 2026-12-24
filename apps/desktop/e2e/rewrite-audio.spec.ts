@@ -35,7 +35,7 @@ test("WAV export refuses ungranted filesystem paths and the reader exposes rehea
     expect(error).toContain("Invalid audio export");
     await runCommand(run.page,"tableRead.open");
     await expect(run.page.getByRole("combobox",{name:"Silent rehearsal role"})).toBeVisible();
-    await run.page.getByText("Project pronunciations",{exact:true}).click();
+    await run.page.getByText("Pronunciations",{exact:true}).click();
     await expect(run.page.getByRole("textbox",{name:"Project pronunciations"})).toBeVisible();
     await run.page.screenshot({path:test.info().outputPath("reader-rehearsal.png")});
   }finally{await close(run.electronApp,run.page);}

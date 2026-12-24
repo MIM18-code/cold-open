@@ -1,12 +1,14 @@
 // File > Title Page…: edit the title page fields. They are stored in the document meta (Fountain keys) and, for
 // a script opened from FDX, written into Final Draft's TitlePage XML as well, so FDX export carries the edit.
-import { storedFdx, type TitleField } from "@screenplay/engine";
-import { useState } from "react";
+import { resolveLayout, storedFdx, type Pagination, type TitleField } from "@screenplay/engine";
+import { useMemo, useState } from "react";
 
 import { app, type Feature, type ModalProps } from "../../core/app.ts";
 import { useSessionState } from "../../core/hooks.ts";
 import type { DocumentSession } from "../../core/session.ts";
-import { FIELDS, fdxTitlePage, mergeFields, titleFields, valuesOf, withTitlePage, type TitleValues } from "./titlepage.ts";
+import { printOptions, readPrintSettings } from "../print/options.ts";
+import { drawPages, pageSvg } from "../print/pages.ts";
+import { FIELDS, fdxTitlePage, mergeFields, titleFields, titlePageLines, valuesOf, withTitlePage, type TitleValues } from "./titlepage.ts";
 import "./title-page.css";
 
 /** Store title page fields as one undoable edit. */
@@ -17,6 +19,17 @@ export function saveTitlePage(session: DocumentSession, fields: TitleField[]): v
     const fdx = storedFdx(session.doc);
     if (fdx) session.doc.meta.set("fdx", withTitlePage(fdx, fields));
   });
+}
+
+/** The page as it would print with these fields. Null fields draw the page as it is now, in Final Draft's own layout when it has one. */
+function TitlePreview({ fields }: { fields: TitleField[] | null }) {
+  const { page, svg } = useMemo(() => {
+    const script = app.session.script(), layout = resolveLayout(printOptions(script, readPrintSettings(app.settings)));
+    const shown = !fields ? script : { titlePage: fields, ...(script.fdx ? { fdx: withTitlePage(script.fdx, fields) } : {}) };
+    const [drawing] = drawPages(script, { layout, pages: [] } as unknown as Pagination, { sceneNumbers: "both", header: "", titlePage: titlePageLines(shown, layout.page) ?? [] });
+    return { page: layout.page, svg: pageSvg(drawing!, layout.page) };
+  }, [fields]);
+  return <div className="title-page-preview" role="img" aria-label="Title page preview" style={{ aspectRatio: `${page.width} / ${page.height}` }} dangerouslySetInnerHTML={{ __html: svg }} />;
 }
 
 function TitlePageModal({ close }: ModalProps) {
@@ -31,14 +44,17 @@ function TitlePageModal({ close }: ModalProps) {
   const [values, setValues] = useState<TitleValues>(opened.initial);
   const { readOnly } = useSessionState();
   const set = (key: string, value: string) => setValues((current) => ({ ...current, [key]: value }));
+  const changed = FIELDS.some((field) => (values[field.key] ?? "") !== (opened.initial[field.key] ?? ""));
+  const blank = !opened.fields.length;
+  const drawn = useMemo(() => changed || blank ? mergeFields(opened.fields, values) : null, [changed, blank, opened, values]);
   const save = () => {
     // Saving unchanged fields would still replace a Final Draft title page with the generated layout.
-    const changed = FIELDS.some((field) => (values[field.key] ?? "") !== (opened.initial[field.key] ?? ""));
     if (changed && !readOnly && opened.session === app.session) saveTitlePage(app.session, mergeFields(opened.fields, values));
     close();
   };
   return (
     <form className="title-page-form" onSubmit={(event) => (event.preventDefault(), save())}>
+      <div className="title-page-columns">
       <fieldset className="title-page-fields" disabled={readOnly}>
         {FIELDS.map((field) => (
           <label key={field.key} className="field">
@@ -51,11 +67,11 @@ function TitlePageModal({ close }: ModalProps) {
           </label>
         ))}
       </fieldset>
-      <p className="title-page-note">
-        {readOnly ? "This script is read-only, so the title page can't be changed." : opened.finalDraft
-          ? "Saving a change replaces the Final Draft title page with the standard layout."
-          : "The title is centered a third of the way down; the contact block prints at the bottom left and the draft date at the bottom right."}
-      </p>
+      <TitlePreview fields={drawn} />
+      </div>
+      {readOnly || opened.finalDraft ? <p className="title-page-note">
+        {readOnly ? "This script is read-only, so the title page can't be changed." : "Saving a change replaces Final Draft's title page layout with the standard one."}
+      </p> : null}
       <div className="modal-actions">
         <button type="button" className="button" onClick={close}>{readOnly ? "Close" : "Cancel"}</button>
         <button type="submit" className="button primary" disabled={readOnly}>Save</button>
@@ -69,7 +85,7 @@ const feature: Feature = {
   commands: [
     { id: "title-page.edit", label: "Title Page…", menu: "File", group: "title-page", run: (a) => a.openModal("title-page.edit") },
   ],
-  modals: [{ id: "title-page.edit", title: "Title Page", width: 520, component: TitlePageModal }],
+  modals: [{ id: "title-page.edit", title: "Title Page", width: 860, component: TitlePageModal }],
 };
 
 export default feature;

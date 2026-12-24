@@ -18,6 +18,8 @@ const SCENE_NUMBER_TEXT = "[A-Za-z0-9][A-Za-z0-9._\\-]*";
 // No leading \s+: unanchored, it rescans a long run of spaces from every position. The space before is checked apart.
 const SCENE_NUMBER = new RegExp(`#(${SCENE_NUMBER_TEXT})#$`);
 const IS_SCENE_NUMBER = new RegExp(`^${SCENE_NUMBER_TEXT}$`);
+/** Whether Fountain can write this scene number. One it can't is left off the heading. */
+export const fountainSceneNumber = (number: string): boolean => IS_SCENE_NUMBER.test(number);
 const TITLE_KEY = /^([A-Za-z][^:\n]*):(.*)$/;
 const PAGE_BREAK = /^={3,}$/;
 const FORCE_CHARS = /^[!@~=#>.]|^\[\[|^\/\*/;
@@ -339,7 +341,7 @@ function block(paragraph: Paragraph): string[] {
   const text = writeInline(trimRuns(paragraph.runs));
   switch (paragraph.type) {
     case "sceneHeading": {
-      const number = paragraph.sceneNumber && IS_SCENE_NUMBER.test(paragraph.sceneNumber) ? ` #${paragraph.sceneNumber}#` : "";
+      const number = paragraph.sceneNumber && fountainSceneNumber(paragraph.sceneNumber) ? ` #${paragraph.sceneNumber}#` : "";
       const line = `${text.replace(/\n/g, " ")}${number}`;
       // ".." does not force a heading (it may start "...LATER" in action), so a heading that starts with a dot gets ". ".
       return [HEADING.test(line) && readsAs([line], "sceneHeading") ? line : `${line.startsWith(".") ? ". " : "."}${line}`];

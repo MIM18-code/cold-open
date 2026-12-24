@@ -115,7 +115,7 @@ export function ChatgptRow({ status, refresh, setup = false, onSignIn }: { statu
           </button>
         )}
       </div>
-      {status.signedIn ? <span>{status.planUsageGranted ? "Using ChatGPT plan" : "ChatGPT plan usage is not enabled"}</span> : null}
+      {status.signedIn && status.planUsageGranted ? <span>Using ChatGPT plan</span> : null}
       <div className="ai-settings-row">
         {status.signedIn && !status.planUsageGranted ? <button className="button" disabled={status.pending}
           onClick={() => { onSignIn?.(); void run(AI_CHANNELS.chatgptLogin, { consent: true }); }}>Enable ChatGPT plan usage</button> : null}
@@ -125,7 +125,7 @@ export function ChatgptRow({ status, refresh, setup = false, onSignIn }: { statu
         {status.paused ? <button className="button" onClick={() => void run(AI_CHANNELS.chatgptResume)}>Resume ChatGPT requests</button> : null}
         {status.pending ? <button className="button" onClick={() => void run(AI_CHANNELS.chatgptCancelLogin)}>Cancel sign-in</button> : null}
       </div>
-      {!setup && <small className="ai-settings-hint">Cold Open is free and has no plan or charges of its own. With ChatGPT plan usage on, eligible requests use your ChatGPT plan. Casting and sentence completion each ask once before their first use.</small>}
+      {!setup && <small className="ai-settings-hint">With plan usage on, requests count toward your ChatGPT plan.</small>}
       {status.note ? <small className="ai-settings-hint" role="status">{status.note}</small> : null}
       {error ? <small className="ai-settings-error">{error}</small> : null}
     </div>
@@ -136,15 +136,13 @@ function CompleteSetting() {
   const [mode, setMode] = useSetting<CompleteMode>(COMPLETE_SETTING, "off");
   return (
     <label className="field">
-      <span>Suggest the rest of a sentence</span>
+      <span>Sentence completion</span>
       <select aria-label="Sentence completion" value={mode} onChange={(e) => setMode(e.target.value as CompleteMode)}>
         <option value="off">Off</option>
         <option value="shortcut">When I press ⌘Return</option>
         <option value="pause">When I pause while typing</option>
       </select>
-      <small className="ai-settings-hint">
-        {mode === "off" ? "Nothing is suggested." : "In action and dialogue, the suggestion appears in grey: → adds it, Esc or typing dismisses it. Uses the provider chosen at the top of these settings."}
-      </small>
+      {mode !== "off" && <small className="ai-settings-hint">Press → to accept a suggestion or keep typing to ignore it.</small>}
     </label>
   );
 }
@@ -180,9 +178,7 @@ function BacklotRow() {
   return (
     <div className="field">
       <span>Backlot project</span>
-      <small className="ai-settings-hint">
-        Choosing a project here lets the assistant send production details to your AI provider when you ask for help on any script. Each script’s Backlot link is separate.
-      </small>
+      <small className="ai-settings-hint">Ask sends project details to your provider with production questions, even in other scripts.</small>
       <div className="ai-settings-row">
         <span className="ai-settings-path">{path ? path : "None chosen"}</span>
         <button className="button" onClick={() => void pick()}>Choose…</button>
@@ -190,15 +186,11 @@ function BacklotRow() {
       </div>
       {info.ok ? (
         <small className="ai-settings-hint">
-          {info.title}: {info.scenes} scenes. The assistant reads it, read-only, to answer questions like which scenes need a stunt coordinator.
+          {info.title}, {info.scenes} {info.scenes === 1 ? "scene" : "scenes"} · Read only
         </small>
       ) : info.error ? (
         <small className="ai-settings-error" role="alert">{info.error}</small>
-      ) : (
-        <small className="ai-settings-hint">
-          Choose your Backlot project folder so the assistant can answer production questions.
-        </small>
-      )}
+      ) : null}
     </div>
   );
 }
@@ -255,16 +247,15 @@ export function AiSettings() {
 
   return (
     <div className="ai-settings">
-      <p className="ai-settings-hint">Writing, saving, and exporting never need AI. Configure a provider below only if you want optional AI features.</p>
-      <div><button className="button" onClick={openAiSetup}>Set up AI…</button></div>
+      <div className="ai-settings-setup"><button className="button" onClick={openAiSetup}>Set up AI…</button></div>
       <label className="field">
         <span>Provider</span>
         <select aria-label="Provider" value={provider} onChange={(e) => setProvider(e.target.value as ProviderId)}>
           {PROVIDERS.map((id) => <option key={id} value={id}>{PROVIDER_LABELS[id]}</option>)}
         </select>
         <small className="ai-settings-hint">
-          {provider === "ollama" ? (isLoopbackAddress(endpoint) ? "Runs on this Mac. Nothing leaves it."
-            : "Text you send goes to the Ollama server at the address under Advanced, not to a model on this Mac.") : "Text you send, such as a scene or a question, goes to this provider."}
+          {provider === "ollama" ? (isLoopbackAddress(endpoint) ? "Your text stays on this Mac."
+            : "Your text goes to the Ollama server under Advanced.") : "This provider receives the text you send."}
         </small>
       </label>
 
@@ -292,16 +283,11 @@ export function AiSettings() {
         {result ? <span className={result.ok ? "ai-settings-ok" : "ai-settings-error"} role="status">{result.message}</span> : null}
       </div>
 
-      <h3 className="ai-settings-heading">Assistant</h3>
-      <label className="ai-settings-check"><input type="checkbox" checked={wholeScript} onChange={(e) => setWholeScript(e.target.checked)} />Let the assistant look up scenes as it needs them</label>
-      <small className="ai-settings-hint">{wholeScript
-        ? "It reads scenes, searches and looks up characters one step at a time. The note under each answer counts what it used."
-        : "Each question sends the scene at the caret and as many nearby scenes as fit the model, plus a list of every scene. The note under each answer says how many."}</small>
-
-      <h3 className="ai-settings-heading">Sentence completion</h3>
+      <div className="field">
+        <label className="ai-settings-check"><input type="checkbox" checked={wholeScript} onChange={(e) => setWholeScript(e.target.checked)} />Let Ask look up other scenes</label>
+        {!wholeScript && <small className="ai-settings-hint">Each question sends the current scene, nearby scenes and a list of the rest.</small>}
+      </div>
       <CompleteSetting />
-
-      <h3 className="ai-settings-heading">Production data</h3>
       <BacklotRow />
     </div>
   );

@@ -34,7 +34,7 @@ function planLimit(code: AiErrorCode | undefined, message: string): void {
   if (Date.now() - planLimitShown < 60_000) return;
   planLimitShown = Date.now();
   void messageBox({ type: "warning", message: PLAN_LIMIT_MESSAGE,
-    detail: "Review your plan or this app's limit in ChatGPT settings. Cold Open paused ChatGPT requests; resume them in Settings > AI.",
+    detail: "Review your plan or this app's limit in ChatGPT settings. Cold Open paused ChatGPT requests. Resume them in Settings > AI.",
     buttons: ["Manage usage", "Close"], defaultId: 0, cancelId: 1 })
     .then((answer) => { if (answer === 0) void desktop.invoke(CHANNELS.openExternal, CHATGPT_USAGE_URL); }, () => undefined);
 }

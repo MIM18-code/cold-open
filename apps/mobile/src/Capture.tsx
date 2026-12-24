@@ -85,9 +85,9 @@ export function Capture({ initial, script, paired = script !== null, connected =
   // Say only what is true: sent once the Mac has it, otherwise where the note is waiting.
   const outcome = saved?.id ? delivery?.(saved.id) : undefined;
   const savedText = !saved ? ""
-    : !saved.id ? "Saved on this iPhone. Pair with your Mac and it goes to that script’s Notes."
+    : !saved.id ? "Saved on this iPhone. Pair with your Mac to send it to Notes."
     : outcome === "delivered" || outcome === "accepted" ? script ? `Sent to Notes in “${script}” on your Mac.` : "Sent to Notes on your Mac."
-    : outcome === "ignored" ? "Your Mac received this note, and it was discarded there."
+    : outcome === "ignored" ? "Your Mac received this note, then discarded it."
     : outcome === "rejected" ? "Your Mac didn’t take this note. Open Script, then Status, to see why."
     : ended ? "This pairing ended before your Mac confirmed this note. A copy stays on this iPhone, in Status."
     : connected ? "Saved on this iPhone. Sending it to your Mac."
@@ -98,10 +98,9 @@ export function Capture({ initial, script, paired = script !== null, connected =
     <NavBar title="Note" leading={<Action label={readerLabel} icon="doc.text" press={reader} />}
       trailing={<Action label="Save" disabled={phase === "idle" && !text.trim()} press={saveNow} />} />
     <View style={{ flex: 1, padding: 20, gap: 12 }}>
-      <Caption>{!paired ? "No Mac paired yet. Tap Pair to connect, or keep taking notes here."
-        : ended ? "This pairing ended. Tap Script to pair again, or keep taking notes here."
+      {paired && <Caption>{ended ? "Pairing ended. Open Script to pair again."
         : connected ? script ? `For “${script}”` : "Connected to your Mac."
-        : "Not connected to your Mac. Notes wait on this iPhone and send once it connects. Tap Script to see why."}</Caption>
+        : "Mac disconnected. Notes will send when it reconnects."}</Caption>}
       {row && <View style={{ flexDirection: "row", alignItems: "center", gap: 8, borderLeftWidth: 2, borderColor: c.accent, paddingLeft: 12 }}>
         <View style={{ flex: 1 }}>
           <Caption>{row.scene ? `${row.scene} · attached passage` : "Attached passage"}</Caption>
@@ -111,7 +110,7 @@ export function Capture({ initial, script, paired = script !== null, connected =
       </View>}
       <TextInput ref={input} multiline autoFocus editable={phase === "idle"} accessibilityLabel="Note text"
         value={text} onChangeText={value => update({ text: value, row })} maxLength={20000}
-        placeholder="Type or dictate a note…" scrollEnabled
+        scrollEnabled
         style={{ flex: 1, textAlignVertical: "top", fontSize: 20, color: c.ink }} />
       {savedText ? <Label accessibilityRole="alert" style={{ color: failed ? c.danger : done ? c.green : c.sub }}>{savedText}</Label> : null}
       {saveError ? <Label accessibilityRole="alert" style={{ color: c.danger }}>{saveError}</Label> : null}

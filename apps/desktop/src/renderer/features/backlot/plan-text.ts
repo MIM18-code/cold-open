@@ -19,7 +19,7 @@ export function planGroups(plan: Record<string, unknown>, castMode: ImportOption
     ["castRemoved",
       castMode === "sync" ? "Cast the draft drops (Backlot removes them)" :
       castMode === "none" ? "Cast the draft no longer lists (kept, because cast assignments are left unchanged)" :
-      "Cast the draft no longer lists (kept, because the cast mode only adds)"],
+      "Cast the draft no longer lists (kept, because Cast updates only adds)"],
     ["castIgnored", "Names Backlot leaves out of the cast"],
     ["elementsRemoved", "Breakdown elements removed"],
     ["occurrencesChanged", "Breakdown elements that moved scenes"],

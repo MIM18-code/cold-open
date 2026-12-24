@@ -2,52 +2,232 @@ import * as Y from "yjs";
 import type { ScreenplayDoc } from "./doc.ts";
 
 export const MOVE_KNOWLEDGE_PREFIX = "move.";
-// Keep at most eight operation-scoped records per client, newest last.
+// Only this small window is rewritten and read during ordinary editing. Older links are immutable.
 export const MOVE_KNOWLEDGE_LIMIT = 8;
+export const moveHistory = (doc: ScreenplayDoc) => doc.ydoc.getMap<unknown>("moveHistory");
 export type MoveSpan = [client: number, clock: number, length: number];
-// chars preserves the countable subset after GC merges text and formatting tombstones.
-export interface MoveKnowledge { sv: string; at: number; spans: MoveSpan[]; chars: MoveSpan[]; }
+// chars preserves the countable subset after GC merges text and formatting tombstones. When there is a `copy`, which
+// betas up to 42 don't write, chars is in reading order and copy has the characters that took their place, one for one.
+// `typing` marks a writer's own letters that followed someone else's move (see placeTyping).
+export interface MoveKnowledge { sv: string; at: number; spans: MoveSpan[]; chars: MoveSpan[]; copy?: MoveSpan[]; typing?: boolean; restored?: boolean }
 
 // Indexes, not every(), which skips holes. Length must be positive so clock + length - 1 stays inside the span.
 const isSpan = (value: unknown) => Array.isArray(value) && value.length === 3
   && [0, 1, 2].every((i) => Number.isSafeInteger(value[i]) && value[i] >= (i === 2 ? 1 : 0));
 
+const sizeOf = (spans: readonly MoveSpan[]) => spans.reduce((sum, [, , length]) => sum + length, 0);
+
 /** A record as moveRanges writes it. Records sync like any meta value, so a co-writer can store any shape. */
 export function isMoveKnowledge(value: unknown): value is MoveKnowledge {
   if (typeof value !== "object" || value === null) return false;
-  const { sv, at, spans, chars } = value as Record<string, unknown>;
-  return typeof sv === "string" && Number.isSafeInteger(at) && Array.isArray(spans) && Array.from(spans).every(isSpan) && Array.isArray(chars) && Array.from(chars).every(isSpan);
+  const { sv, at, spans, chars, copy = chars } = value as Record<string, unknown>;
+  return typeof sv === "string" && Number.isSafeInteger(at) && [spans, chars, copy].every(list => Array.isArray(list) && Array.from(list).every(isSpan))
+    && sizeOf(chars as MoveSpan[]) === sizeOf(copy as MoveSpan[]);
 }
 
-function compact(spans: MoveSpan[]): MoveSpan[] {
-  spans.sort(([a, x], [b, y]) => a - b || x - y);
+export function joinSpans(spans: readonly MoveSpan[]): MoveSpan[] {
+  return joinNeighbors(spans.toSorted(([a, x], [b, y]) => a - b || x - y));
+}
+
+function joinNeighbors(spans: readonly MoveSpan[]): MoveSpan[] {
   const result: MoveSpan[] = [];
   for (const [client, clock, length] of spans) {
     const last = result.at(-1);
-    if (last && last[0] === client && last[1] + last[2] >= clock) last[2] = Math.max(last[1] + last[2], clock + length) - last[1];
+    if (last && last[0] === client && last[1] <= clock && last[1] + last[2] >= clock) last[2] = Math.max(last[1] + last[2], clock + length) - last[1];
     else result.push([client, clock, length]);
   }
   return result;
 }
 
-export function moveDeletions(doc: ScreenplayDoc, transaction: Y.Transaction, before: ReturnType<typeof Y.createDeleteSet>): Pick<MoveKnowledge, "spans" | "chars"> {
-  const spans: MoveSpan[] = [], chars: MoveSpan[] = [];
-  for (const [client, ranges] of transaction.deleteSet.clients) {
-    const structs = doc.ydoc.store.clients.get(client)!;
-    for (const range of ranges) {
-      let intervals: [number, number][] = [[range.clock, range.clock + range.len]];
-      for (const old of before.clients.get(client) ?? []) intervals = intervals.flatMap(([from, to]) => {
-        if (old.clock >= to || old.clock + old.len <= from) return [[from, to]];
-        return [...(from < old.clock ? [[from, old.clock] as [number, number]] : []), ...(to > old.clock + old.len ? [[old.clock + old.len, to] as [number, number]] : [])];
-      });
-      for (const [from, to] of intervals) for (let i = Y.findIndexSS(structs, from); i < structs.length && structs[i]!.id.clock < to; i++) {
-        const item = structs[i]!;
-        if (!(item instanceof Y.Item) || item.parent !== doc.body) continue;
-        const start = Math.max(from, item.id.clock), end = Math.min(to, item.id.clock + item.length);
-        spans.push([client, start, end - start]);
-        if (item.content instanceof Y.ContentString) chars.push([client, start, end - start]);
-      }
-    }
+/** The IDs of the text from an index on. */
+export function textAt(doc: ScreenplayDoc, index: number, length: number): MoveSpan[] {
+  const list: MoveSpan[] = [];
+  for (let item = doc.body._start, at = -index; item && at < length; item = item.right) if (!item.deleted && item.countable) {
+    const from = Math.max(0, -at), to = Math.min(item.length, length - at);
+    if (from < to) list.push([item.id.client, item.id.clock + from, to - from]);
+    at += item.length;
   }
-  return { spans: compact(spans), chars: compact(chars) };
+  return list;
+}
+
+export type DeleteSet = ReturnType<typeof Y.createDeleteSet>;
+/** Spans in the form in which Yjs finds a character quickly. */
+export function deleteSetOf(spans: readonly MoveSpan[]): DeleteSet {
+  const set = Y.createDeleteSet();
+  for (const [client, clock, len] of joinSpans(spans)) {
+    const items = set.clients.get(client);
+    if (items) items.push({ clock, len });
+    else set.clients.set(client, [{ clock, len }]);
+  }
+  return set;
+}
+/** Whether the first character of a span is in a set. */
+export const isIn = (set: DeleteSet, [client, clock]: MoveSpan): boolean => Y.isDeleted(set, Y.createID(client, clock));
+
+export type RecordedMove = MoveKnowledge & { mover: number; known: ReadonlyMap<number, number> };
+// Every key press asks for the records, and an old script has hundreds. Each list is read once.
+const parsed = new WeakMap<unknown[], RecordedMove[]>();
+/** The records in a list, without those that don't add up. `known` is what the mover knew before the move. */
+function parseMoves(key: string, list: unknown[]): RecordedMove[] {
+  if (!parsed.has(list)) parsed.set(list, list.filter(isMoveKnowledge).flatMap(move => {
+    if (sizeOf(joinSpans(move.chars)) !== sizeOf(move.chars)) return [];
+    try {
+      const known = Y.decodeStateVector(Uint8Array.from(atob(move.sv), char => char.charCodeAt(0)));
+      return [{ ...move, known, mover: Number(key.slice(MOVE_KNOWLEDGE_PREFIX.length)) }];
+    } catch { return []; }
+  }));
+  return parsed.get(list)!;
+}
+
+// A record can come before the text it is about.
+function available(doc: ScreenplayDoc, moves: RecordedMove[]): RecordedMove[] {
+  const exists = ([client, clock, length]: MoveSpan) => clock + length <= Y.getState(doc.ydoc.store, client);
+  return moves.filter(({ chars, copy = [] }) => chars.every(exists) && copy.every(exists));
+}
+
+function archived(doc: ScreenplayDoc, keys: Iterable<string | null>): RecordedMove[] {
+  const history = moveHistory(doc);
+  return available(doc, [...keys].flatMap(key => {
+    const value = key && history.get(key);
+    return key && Array.isArray(value) ? parseMoves(key.split(":")[0]!, value) : [];
+  }));
+}
+
+/** Ordinary edits need only recent moves. Reopening also relinks text moved in earlier sessions. */
+export function recordedMoves(doc: ScreenplayDoc, all = false): RecordedMove[] {
+  const recent = available(doc, [...doc.meta].flatMap(([key, value]) => key.startsWith(MOVE_KNOWLEDGE_PREFIX) && Array.isArray(value) ? parseMoves(key, value) : []));
+  return all ? recent.concat(archived(doc, moveHistory(doc).keys())) : recent;
+}
+
+/** The moves that came with a transaction. */
+export function newMoves(doc: ScreenplayDoc, transaction: Y.Transaction): RecordedMove[] {
+  const changed = transaction.changed as Map<unknown, Set<string | null>>, keys = changed.get(doc.meta);
+  const past = changed.get(moveHistory(doc));
+  // A long offline session can deliver a move for the first time in the archive.
+  const added = past && !transaction.local ? archived(doc, past).filter(m => m.at >= (transaction.beforeState.get(m.mover) ?? 0)) : [];
+  if (![...keys ?? []].some(key => key?.startsWith(MOVE_KNOWLEDGE_PREFIX))) return added;
+  // An overwritten write may arrive only as a tombstone, so clocks alone do not prove receipt.
+  const changes = new Y.YMapEvent(doc.meta, transaction, keys!).keys;
+  return added.concat(recordedMoves(doc).filter(({ mover, at }) => {
+    const key = MOVE_KNOWLEDGE_PREFIX + mover, old = changes.get(key)?.oldValue;
+    return changes.has(key) && !(Array.isArray(old) && old.some(record => record?.at === at));
+  }));
+}
+
+/** Characters that became others, in pieces without a gap on either side. */
+export type Pair = [from: MoveSpan, to: MoveSpan];
+/** Text that a move put in the script, but that this writer has elsewhere or deleted. */
+export type Unwanted = [copy: MoveSpan, kept?: MoveSpan];
+export function pair(from: readonly MoveSpan[], to: readonly MoveSpan[]): Pair[] {
+  const result: Pair[] = [];
+  if (sizeOf(from) !== sizeOf(to) || ![...from, ...to].every(isSpan)) return result;
+  let next = 0, used = 0;
+  for (const [client, clock, length] of from) for (let done = 0; done < length;) {
+    const [owner, at, size] = to[next]!, part = Math.min(length - done, size - used);
+    result.push([[client, clock + done, part], [owner, at + used, part]]);
+    done += part;
+    used += part;
+    if (used === size) next++, used = 0;
+  }
+  return result;
+}
+
+/** The part of `span` that is as far into it as `part` is into `whole`. */
+export const partOf = ([client, clock]: MoveSpan, whole: MoveSpan, part: MoveSpan): MoveSpan => [client, clock + part[1] - whole[1], part[2]];
+
+/** Where characters are now, those that are known here. Yjs leads from deleted ones to those that Undo restored, and linkMoves() to their copies. */
+export function follow(doc: ScreenplayDoc, spans: readonly MoveSpan[]): { from: MoveSpan; to: MoveSpan; live: boolean }[] {
+  const result: ReturnType<typeof follow> = [];
+  for (const [client, clock, length] of spans) if (clock >= 0 && clock + length <= Y.getState(doc.ydoc.store, client)) for (let done = 0, size: number; done < length; done += size) {
+    size = length - done;
+    let id = Y.createID(client, clock + done), struct;
+    do {
+      struct = Y.getItem(doc.ydoc.store, id) as Y.Item | Y.GC;
+      const offset = id.clock - struct.id.clock, redone = struct instanceof Y.Item && struct.redone;
+      size = Math.min(size, struct.length - offset);
+      if (!redone) break;
+      id = Y.createID(redone.client, redone.clock + offset);
+    } while (true);
+    result.push({ from: [client, clock + done, size], to: [id.client, id.clock, size], live: struct instanceof Y.Item && !struct.deleted && struct.parent === doc.body });
+  }
+  return result;
+}
+
+/** Make Yjs lead from deleted characters to others, as it does itself for those that Undo restores. */
+export function lead(transaction: Y.Transaction, from: MoveSpan, to?: MoveSpan): void {
+  Y.iterateDeletedStructs(transaction, deleteSetOf([from]), item => {
+    if (item instanceof Y.Item) item.redone = to ? Y.createID(to[0], to[1] + item.id.clock - from[1]) : null;
+  });
+}
+
+/**
+ * Lead from what moves deleted to its copy, so that carets, anchors and Undo steps go along. Only to characters in
+ * the script and from ones that lead to none, so that it never goes in circles. Returns the copies of text that this
+ * writer had already put elsewhere (see placeTyping), and where that is, or had already deleted.
+ */
+export function linkMoves(doc: ScreenplayDoc, transaction: Y.Transaction, moves: readonly RecordedMove[], wasDeleted = (_char: MoveSpan) => false): Unwanted[] {
+  const unwanted: Unwanted[] = [], sum = ({ known }: RecordedMove) => [...known.values()].reduce((a, b) => a + b, 0);
+  const recorded = moves.length ? recordedMoves(doc) : [], { clientID } = doc.ydoc;
+  const typed = deleteSetOf(recorded.flatMap(({ typing, mover, chars }) => typing && mover === clientID ? chars : []));
+  const made = deleteSetOf(recorded.flatMap(({ typing, copy = [] }) => typing ? [] : copy));
+  // A competing move can turn up long after our own copy left the recent list. Treating that copy
+  // as an Undo would discard the incoming scene before the two versions could be compared.
+  let older: DeleteSet | undefined;
+  const movedHere = (span: MoveSpan) => {
+    if (isIn(made, span)) return true;
+    older ??= deleteSetOf(archived(doc, moveHistory(doc).keys()).flatMap(({ mover, typing, restored, copy = [] }) =>
+      mover === clientID && !typing && !restored ? copy : []));
+    return isIn(older, span);
+  };
+  // Yjs splits the text where the spans begin and end. In their order that is much faster than from the last to the first.
+  Y.iterateDeletedStructs(transaction, deleteSetOf(moves.flatMap(({ chars, copy }) => copy ? chars : [])), () => {});
+  for (const { chars, copy, restored } of moves.toSorted((a, b) => sum(b) - sum(a))) for (const [from, to] of copy ? pair(chars, copy) : [])
+    for (const now of follow(doc, [to])) if (now.live) for (const old of follow(doc, [partOf(from, to, now.from)])) {
+      const target = partOf(now.to, partOf(from, to, now.from), old.from);
+      if (!old.live) {
+        lead(transaction, old.from, target);
+        if (!restored && wasDeleted(old.to)) unwanted.push([target]);
+      }
+      // What no move put there came back with this writer's own Undo or Redo.
+      else if (!restored && String(old.to) !== String(target) && (isIn(typed, old.from) || old.to[0] === clientID && !movedHere(old.to))) unwanted.push([target, old.to]);
+    }
+  return unwanted;
+}
+
+/** Change the text and tell which characters went where: those it deleted, to the ones it inserted. */
+export function movedBy(doc: ScreenplayDoc, change: () => void): Pick<Required<MoveKnowledge>, "spans" | "chars" | "copy"> {
+  const { store, clientID } = doc.ydoc, spans: MoveSpan[] = [], chars: MoveSpan[] = [], copy: MoveSpan[] = [];
+  doc.ydoc.transact(({ deleteSet }) => {
+    const before = Y.mergeDeleteSets([deleteSet]), from = Y.getState(store, clientID);
+    change();
+    const after = Y.mergeDeleteSets([deleteSet]);
+    for (let item = doc.body._start; item; item = item.right) {
+      const { id, length } = item, span: MoveSpan = [id.client, id.clock, length], isTaken = Y.isDeleted(after, id) && !Y.isDeleted(before, id);
+      if (isTaken) spans.push(span);
+      if (!(item.content instanceof Y.ContentString)) continue;
+      if (isTaken) chars.push(span);
+      else if (!item.deleted && id.client === clientID && id.clock >= from) copy.push(span);
+    }
+  });
+  return { spans: joinSpans(spans), chars: joinNeighbors(chars), copy: joinSpans(copy) };
+}
+
+/** Move text with `change` and record it for the co-writers. `pairs` tells which character went where, unless each one deleted was inserted again. */
+export function recordMove(doc: ScreenplayDoc, change: (transaction: Y.Transaction, known: Map<number, number>) => void, typing = false, pairs?: (chars: MoveSpan[]) => Pair[]): MoveKnowledge | undefined {
+  const { store, clientID } = doc.ydoc, key = `${MOVE_KNOWLEDGE_PREFIX}${clientID}`;
+  return doc.ydoc.transact(transaction => {
+    const known = Y.decodeStateVector(Y.encodeStateVector(doc.ydoc)), previous = doc.meta.get(key);
+    const moved = movedBy(doc, () => change(transaction, known)), went = pairs?.(moved.chars);
+    if (went) [moved.chars, moved.copy] = [0, 1].map(side => joinNeighbors(went.map(pair => pair[side]!))) as [MoveSpan[], MoveSpan[]];
+    const sv = btoa(Array.from(Y.encodeStateVector(known), byte => String.fromCharCode(byte)).join(""));
+    if (!moved.chars.length && went) return;
+    const recent = Array.isArray(previous) ? previous.filter(isMoveKnowledge).slice(-MOVE_KNOWLEDGE_LIMIT) : [];
+    if (recent.length === MOVE_KNOWLEDGE_LIMIT) {
+      const first = recent.shift()!;
+      if (first.copy) moveHistory(doc).set(key + ":" + first.at, [{ ...first, spans: [] }]);
+    }
+    const move = { sv, at: Y.getState(store, clientID), ...moved, ...(typing ? { typing } : {}) };
+    doc.meta.set(key, [...recent, move]);
+    return move;
+  });
 }

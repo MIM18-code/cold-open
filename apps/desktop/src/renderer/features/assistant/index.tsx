@@ -20,14 +20,17 @@ const feature: Feature = {
   id: "assistant",
   panels: [{ id: "assistant", title: "Ask", side: "right", order: 60, component: AskPanel }],
   commands: [
-    { id: "ai.setup", label: "Set up AI…", menu: "Tools", group: "ai", run: openAiSetup },
-    { id: "assistant.open", label: "Ask About the Script…", menu: "Tools", group: "ai", run: (app) => app.togglePanel("assistant") },
+    { id: "ai.setup", label: "Set Up AI…", menu: "Tools", group: "ai", run: openAiSetup },
+    { id: "assistant.open", label: "Ask About the Script", menu: "Tools", group: "ai", run: (app) => app.togglePanel("assistant") },
     { id: "assistant.notes", label: "Notes on This Scene", menu: "Tools", group: "ai", run: askAbout("notes") },
     { id: "assistant.summarize", label: "Summarize This Scene", menu: "Tools", group: "ai", run: askAbout("summarize") },
     { id: "assistant.continuity", label: "Find Continuity Issues", menu: "Tools", group: "ai", run: askAbout("continuity") },
   ],
   settings: [{ id: "ai", title: "AI", order: 40, component: AiSection }],
-  modals: [{ id: "ai.setup", title: "Set up AI", width: 560, component: AiSetup }],
+  modals: [{
+    id: "ai.setup", width: 560, component: AiSetup,
+    title: (purpose) => typeof purpose === "string" && purpose ? `Set Up AI for ${purpose}` : "Set Up AI",
+  }],
 };
 
 export default feature;

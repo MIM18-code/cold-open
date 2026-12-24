@@ -1,6 +1,8 @@
 import type { ElementType, ReportLayout } from "@screenplay/engine";
 import { CHANNELS } from "../../../shared/api.ts";
+import { app } from "../../core/app.ts";
 import { desktop } from "../../core/platform.ts";
+import { chooseDestination } from "../../core/save-sheet.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import type { SortState } from "./sort.ts";
 
@@ -27,7 +29,7 @@ export async function saveText(
   filters: { name: string; extensions: string[] }[],
   text: string,
 ): Promise<string | null> {
-  const path = await desktop.invoke<string | null>(CHANNELS.saveDialog, { title, defaultPath, filters });
+  const path = await chooseDestination(app.session, { title, defaultPath, filters });
   if (!path) return null;
   await desktop.invoke(CHANNELS.writeFile, path, text);
   return path;

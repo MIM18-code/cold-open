@@ -193,12 +193,12 @@ test("an uncertain native take stays in review and a document switch cancels an 
   } finally { await close(run.electronApp, run.page); }
 });
 
-test("Continue at end gives Wispr Flow a caret at the end and Format Draft formats only a highlight", async () => {
+test("Go to End gives Wispr Flow a caret at the end and Format Draft formats only a highlight", async () => {
   const run = await launch();
   try {
     await stubDictation(run);
     await seed(run);
-    await run.page.getByRole("button", { name: "Continue at end", exact: true }).click();
+    await run.page.getByRole("button", { name: "Go to end", exact: true }).click();
     await expect(run.page.locator(".editor-pm")).toBeFocused();
     await run.page.keyboard.insertText(" A dog waits outside.");
     expect(await paragraphs(run)).toEqual(["Earlier text stays.", "The script ends here. A dog waits outside."]);

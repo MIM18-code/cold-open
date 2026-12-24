@@ -46,7 +46,7 @@ export class VoiceModelManager {
     for (const component of ["", ...relative]) {
       if (component) current = join(current, component);
       const info = await lstat(current).catch(() => null);
-      if (!info) throw new Error("Voice model verification failed: this voice pack is not installed.");
+      if (!info) throw new Error("This voice pack is not installed.");
       if (!info.isDirectory() || info.isSymbolicLink()) throw new Error("Unsafe voice model directory.");
     }
   }
@@ -123,9 +123,9 @@ export class VoiceModelManager {
     };
     await inspect(root);
     for (const file of pack.files) {
-      await this.existingDirectory(dirname(join(root, file.localPath))).catch(() => { throw new Error(`Voice model verification failed: ${file.localPath}. Install the pack again.`); });
+      await this.existingDirectory(dirname(join(root, file.localPath))).catch(() => { throw new Error("This voice pack is damaged or incomplete. Download it again."); });
       if (!await this.matches(join(root, file.localPath), file.size, file.sha256)) {
-        throw new Error(`Voice model verification failed: ${file.localPath}. Install the pack again.`);
+        throw new Error("This voice pack is damaged or incomplete. Download it again.");
       }
     }
     await this.writeNotice(root, pack);
@@ -155,7 +155,7 @@ export class VoiceModelManager {
   async install(id: string, consent: boolean, signal: AbortSignal, progress?: (p: InstallProgress) => void): Promise<void> {
     if (!consent) throw new Error("Confirm the voice pack size and requirements before downloading.");
     const pack = this.pack(id); validateVoicePack(pack);
-    if (this.busy.has(id)) throw new Error("This voice pack is already being changed.");
+    if (this.busy.has(id)) throw new Error("This voice pack is already being downloaded or removed.");
     this.busy.add(id);
     try {
       await this.adoptEarlierFolder(pack);
@@ -187,17 +187,17 @@ export class VoiceModelManager {
           const source = pack.sources[file.source]!;
           const url = `https://huggingface.co/${source.repo}/resolve/${source.revision}/${file.path.split("/").map(encodeURIComponent).join("/")}`;
           const response = await this.fetchFile(url, { signal, headers: offset ? { Range: `bytes=${offset}-` } : {} });
-          if (!response.ok || !response.body) throw new Error(`Voice download failed (${response.status}). Retry to resume.`);
+          if (!response.ok || !response.body) throw new Error(`Voice pack download failed (HTTP ${response.status}). Try again to resume.`);
           if (offset && response.status === 206) {
-            if (response.headers.get("content-range") !== `bytes ${offset}-${file.size - 1}/${file.size}`) throw new Error("Invalid voice download range.");
+            if (response.headers.get("content-range") !== `bytes ${offset}-${file.size - 1}/${file.size}`) throw new Error("The download server returned an unexpected file range.");
           } else if (response.status === 200) { offset = 0; }
-          else throw new Error("Invalid voice download response.");
+          else throw new Error("The download server returned an unexpected response.");
           const handle = await open(part, offset ? "a" : "w", 0o600);
           let received = offset;
           try {
             for await (const chunk of response.body) {
               signal.throwIfAborted(); received += chunk.byteLength;
-              if (received > file.size) throw new Error("Voice download exceeds the manifest size.");
+              if (received > file.size) throw new Error("The voice pack download was larger than expected and was stopped. Download it again.");
               let written = 0;
               while (written < chunk.byteLength) {
                 const result = await handle.write(chunk, written, chunk.byteLength - written);
@@ -209,7 +209,7 @@ export class VoiceModelManager {
           } finally { await handle.close(); }
         }
         if (!await this.matches(part, file.size, file.sha256)) {
-          await rm(part, { force: true }); throw new Error("Voice checksum mismatch. The model will not be loaded.");
+          await rm(part, { force: true }); throw new Error("The voice pack download didn't verify and wasn't loaded. Download it again.");
         }
         await rename(part, path); completedBytes += file.size;
         progress?.({ packId: id, completedBytes, totalBytes });
@@ -222,7 +222,7 @@ export class VoiceModelManager {
   }
   async remove(id: string): Promise<void> {
     this.pack(id);
-    if (this.busy.has(id)) throw new Error("This voice pack is already being changed.");
+    if (this.busy.has(id)) throw new Error("This voice pack is already being downloaded or removed.");
     if (!safeRelative(id)) throw new Error("Invalid voice pack.");
     this.busy.add(id);
     try {

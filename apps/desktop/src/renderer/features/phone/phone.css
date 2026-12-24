@@ -1,6 +1,5 @@
 .phone-panel { padding: var(--panel-pad); gap: var(--panel-gap); min-width: 0; }
 .phone-panel h3 { margin: 0; font-size: var(--text-m); font-weight: 600; }
-.phone-lede { margin: 0; color: var(--ink); }
 .phone-note { margin: 0; color: var(--ink-2); font-size: var(--text-s); }
 .phone-hint-warn { margin: 0; color: var(--warn); font-size: var(--text-s); }
 .phone-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }

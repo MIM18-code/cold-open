@@ -48,7 +48,7 @@ async function cloudApproved(provider: ProviderId, endpoint: string): Promise<bo
   if (approved.includes(key)) return true;
   const name = destinationName(provider, endpoint);
   const answer = await messageBox({ type: "question", message: `Complete sentences with ${name}?`,
-    detail: `The scene up to the caret, about a page at most, goes to ${name} each time you ask for a completion. Script notes stay out. You won't be asked again for ${name}.`,
+    detail: `The scene up to the cursor, about a page at most, goes to ${name} each time you ask for a completion. Script notes stay out. You won't be asked again for ${name}.`,
     buttons: [`Use ${name}`, "Cancel"], defaultId: 0, cancelId: 1 });
   if (answer !== 0) return false;
   app.setSetting(CLOUD_SETTING, [...approved, key]);
@@ -60,7 +60,7 @@ async function complete(auto: boolean): Promise<void> {
   if (!editor || session.readOnly || mode() === "off") return;
   const selection = editor.getSelection();
   if (!selection || selection.anchor.paragraphId !== selection.head.paragraphId || selection.anchor.offset !== selection.head.offset) {
-    if (!auto) app.toast("Place the caret where the sentence should continue.");
+    if (!auto) app.toast("Place the cursor where the sentence should continue.");
     return;
   }
   const paragraphs = session.script().paragraphs;

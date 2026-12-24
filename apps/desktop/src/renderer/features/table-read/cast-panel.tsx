@@ -33,15 +33,14 @@ export function CastRow({ binding, engine, accent, voices, narratorVoice, subjec
   );
   const name = binding.name, voice = binding.voices[engine] ?? "";
   return <div className="reader-cast-row">
-    <div><strong>{name}</strong>{shared && <small>Shared voice</small>}</div>
+    <div><strong>{name}</strong>{shared && <small>Shared voice</small>}<label className="reader-lock"><input type="checkbox" aria-label={`Lock ${name}`} checked={binding.locked} disabled={disabled} onChange={(e) => onLock(e.target.checked)}/>Lock</label></div>
     <select aria-label={`Voice for ${name}`} value={voice} disabled={disabled} onChange={(e) => onVoice(e.target.value)}>
       <option value="">Choose voice</option>
       {voices.map((option) => <option key={option.id} value={option.id}>{option.label} · {accentName(option.language)}</option>)}
     </select>
     <button className="icon-button" aria-label={`Audition ${name}`} disabled={!canAudition || !voice} onClick={() => onAudition(voice)}>▶</button>
     <button className="button" aria-label={`Recast ${name}`} disabled={disabled} onClick={onRecast}>Recast</button>
-    <label className="reader-lock"><input type="checkbox" aria-label={`Lock ${name}`} checked={binding.locked} disabled={disabled} onChange={(e) => onLock(e.target.checked)}/>Lock</label>
-    {onDesign && <button className="button reader-design" aria-label={`${designInstalled ? "Design a voice" : "Install VoiceDesign"} for ${name}`} disabled={designDisabled} onClick={onDesign}>{designInstalled ? "Design a voice…" : "Install VoiceDesign…"}</button>}
+    {onDesign && <button className="link-button reader-design" aria-label={`${designInstalled ? "Design a voice" : "Install Voice Design"} for ${name}`} disabled={designDisabled} onClick={onDesign}>{designInstalled ? "Design a voice…" : "Install Voice Design…"}</button>}
     {choices.length > 0 && <details className="reader-auditions"><summary>Audition {choices.length} voice{choices.length === 1 ? "" : "s"}</summary>
       <ol>{choices.map((option, index) => <li key={option.id}>
         <span>{index + 1}. {option.name}</span>
@@ -67,11 +66,13 @@ const suggestionKey = (suggestion: AliasSuggestion) => aliasKey(suggestion.chara
 export function AliasList({ suggestions, names, ignored, disabled, onMerge, onDifferent }: AliasListProps) {
   const open = suggestions.filter((suggestion) => !ignored.includes(suggestionKey(suggestion)));
   if (!open.length) return null;
-  return <div className="reader-aliases" role="group" aria-label="Possible character aliases">
+  // One or two questions show at once; more than that would push the cast off the screen.
+  const list = <div className="reader-aliases" role="group" aria-label="Possible character aliases">
     {open.map((suggestion) => <div key={suggestionKey(suggestion)}>
       <span>{suggestion.name} might be {names[suggestion.characterId] ?? "another character"}. {suggestion.reason}</span>
       <button className="button" disabled={disabled} onClick={() => onMerge(suggestion)}>Same person</button>
       <button className="button" disabled={disabled} onClick={() => onDifferent(suggestion)}>Different</button>
     </div>)}
   </div>;
+  return open.length > 2 ? <details><summary>{open.length} names may be the same person</summary>{list}</details> : list;
 }

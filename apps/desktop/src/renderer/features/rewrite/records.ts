@@ -1,6 +1,8 @@
-import { asParagraph, plainText, resolveTextAnchor, type Paragraph, type ScreenplayDoc, type TextPosition } from "@screenplay/engine";
+import { asParagraph, followUndoneScriptNotes, plainText, recordTextAnchorMoves, resolveTextAnchor, type Paragraph, type ScreenplayDoc, type TextPosition } from "@screenplay/engine";
 import * as Y from "yjs";
 import { simpleDiffString } from "lib0/diff";
+
+import type { DocumentSession } from "../../core/session.ts";
 
 export const RECORD_PREFIX = "workbench.record.";
 export const SWAPPED_ALTERNATIVE = Symbol("swapped-alternative");
@@ -21,6 +23,8 @@ export interface ProjectRecord {
   /** Position among the speech's takes, and the formatted wording from its last swap or FDX import. */
   take?: { slot: number; fdxId?: string; paragraph: Paragraph };
   anchor?: Anchor; author?: string; resolved?: boolean; parentId?: string; paragraphs?: Paragraph[];
+  /** On a beat: the Brainstorm note it was made from. */
+  noteId?: string;
 }
 const kinds = new Set<RecordKind>(["note", "bookmark", "cut", "alternative", "beat"]);
 const isAnchor = (value: unknown): value is Anchor => {
@@ -57,7 +61,7 @@ function textDigest(value: string): string {
 
 /** Keep unchanged characters so disconnected writers retain each other's insertions. */
 export function editDraftText(text: Y.Text, next: string): void {
-  if (next.length > 20000) throw new Error("This project item is too large or invalid.");
+  if (next.length > 20000) throw new Error("This item is too long. Shorten it to 20,000 characters or fewer.");
   const diff = simpleDiffString(text.toString(), next);
   if (diff.remove) text.delete(diff.index, diff.remove);
   if (diff.insert) text.insert(diff.index, diff.insert);
@@ -75,7 +79,7 @@ export function records(doc: ScreenplayDoc, kind?: RecordKind, includeUnchangedD
 function checkRecord(record: ProjectRecord): void {
   if (!record || !/^[a-zA-Z0-9_-]{12,80}$/.test(record.id) || !kinds.has(record.kind)
     || record.title.length > 160 || record.text.length > 20000 || JSON.stringify(record).length > 500_000) {
-    throw new Error("This project item is too large or invalid.");
+    throw new Error("This item is too large or couldn't be saved. Shorten it and try again.");
   }
 }
 export function putRecord(doc: ScreenplayDoc, record: ProjectRecord, expectedRevision?: string): void {
@@ -85,7 +89,7 @@ export function putRecord(doc: ScreenplayDoc, record: ProjectRecord, expectedRev
     throw new Error("This item changed in another window. Reopen it before applying your edits.");
   }
   if (!current && records(doc, undefined, true).length >= 400) {
-    throw new Error("This draft already has 400 project items. Export or remove unwanted items first.");
+    throw new Error("This script already has 400 notes, bookmarks, cuts, beats and alternate lines. Delete some first.");
   }
   if (record.dialogueDraft?.textKey) {
     const key = DRAFT_TEXT_PREFIX + record.dialogueDraft.textKey;
@@ -123,11 +127,13 @@ export function anchorAt(doc: ScreenplayDoc, from: TextPosition, to = from): Anc
   const p = doc.paragraph(from.paragraphId), text = plainText(p.runs);
   const a = Math.max(0, Math.min(from.offset, text.length));
   const b = to.paragraphId === p.id ? Math.max(a, Math.min(to.offset, text.length)) : text.length;
+  // At the end of a line that is the character before it: the one after it is the next line's and can move away with that.
+  const side = a && a === text.length ? -1 : 1;
   return { paragraphId: p.id, from: a, to: b, quote: text.slice(a,b),
-    start: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(doc.body, doc.bodyIndex({ paragraphId:p.id, offset:a }), 1))),
+    start: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(doc.body, doc.bodyIndex({ paragraphId:p.id, offset:a }), side))),
     // Both ends of a zero-width anchor follow the same character, so they cannot drift apart into different
     // paragraphs when text is inserted or a paragraph splits there.
-    end: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(doc.body, doc.bodyIndex({ paragraphId:p.id, offset:b }), a === b ? 1 : -1))) };
+    end: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(doc.body, doc.bodyIndex({ paragraphId:p.id, offset:b }), a === b ? side : -1))) };
 }
 /** Where an anchor is now: the engine's shared resolver (the relative positions wherever they are, then the stored
  * paragraph, then the exact quote once in that paragraph or its scene). As a last resort a zero-width anchor whose
@@ -138,10 +144,48 @@ export function resolveAnchor(doc: ScreenplayDoc, anchor?: Anchor): { paragraphI
   if (found) return found.from.paragraphId === found.to.paragraphId ? { paragraphId: found.from.paragraphId, from: found.from.offset, to: found.to.offset } : null;
   return !anchor.quote && doc.has(anchor.paragraphId) ? { paragraphId: anchor.paragraphId, from: 0, to: 0 } : null;
 }
+/**
+ * After `doc` was loaded with the text of `source`, which gave every character a new ID: tie the notes, bookmarks and
+ * alternatives copied from `source` to the same words in `doc`. The quote alone can't do it when the words repeat.
+ */
+export function reanchorRecords(source: ScreenplayDoc, doc: ScreenplayDoc): void {
+  for (const [key, value] of [...source.meta.entries()]) {
+    const record = value as ProjectRecord | null;
+    if (!key.startsWith(RECORD_PREFIX) || !record || typeof record !== "object" || typeof record.id !== "string") continue;
+    const anchor = currentAnchor(source, record), at = isAnchor(anchor) && resolveAnchor(source, anchor);
+    if (!anchor || !at) continue;
+    const { start, end } = anchorAt(doc, { paragraphId: at.paragraphId, offset: at.from }, { paragraphId: at.paragraphId, offset: at.to });
+    doc.meta.set(key, structuredClone({ ...record, anchor: { ...anchor, start, end } }));
+    // A split's entry is folded into the record, as putRecord does.
+    doc.meta.delete(RECORD_ANCHOR_PREFIX + record.id);
+  }
+}
+/** Origin of the meta writes that follow Undo: synced, and not undoable. */
+const FOLLOW_UNDO = Symbol("note-anchors-follow-undo");
+/**
+ * Undo brings deleted text back as new characters, and only this window knows which ones. After each Undo or Redo,
+ * record that for the notes on such text, so co-writers and the saved file find the same words.
+ */
+export function followUndo(session: DocumentSession): () => void {
+  const { doc } = session;
+  const observe = (_event: Y.YTextEvent, transaction: Y.Transaction) => {
+    if (transaction.origin === session.undo) doc.ydoc.transact(() => {
+      followUndoneScriptNotes(doc);
+      for (const [key, value] of [...doc.meta.entries()]) {
+        const record = value as ProjectRecord | null;
+        if (!key.startsWith(RECORD_PREFIX) || !record || typeof record !== "object" || typeof record.id !== "string") continue;
+        const anchor = currentAnchor(doc, record);
+        if (isAnchor(anchor)) recordTextAnchorMoves(doc, anchor);
+      }
+    }, FOLLOW_UNDO);
+  };
+  doc.body.observe(observe);
+  return () => doc.body.unobserve(observe);
+}
 /** The paragraph an alternative swaps into: where its anchor resolves now, not the paragraph its record names. */
 export function swapSource(doc: ScreenplayDoc, record: ProjectRecord): Paragraph {
   const source = resolveAnchor(doc, record.anchor);
-  if (!source) throw new Error("The source paragraph was deleted. Reattach this alternative before using it.");
+  if (!source) throw new Error("The source paragraph was deleted. Reattach this alternate line before using it.");
   const p = doc.paragraph(source.paragraphId);
   if (!["action", "dialogue", "parenthetical", "lyrics"].includes(p.type)) throw new Error("The source is no longer a compatible writing element.");
   return p;
@@ -163,18 +207,20 @@ export function takeParagraph(record: ProjectRecord): Paragraph | undefined {
 export function swapAlternative(doc: ScreenplayDoc, record: ProjectRecord): void {
   const p = swapSource(doc, record), before = plainText(p.runs);
   const latest = doc.meta.get(RECORD_PREFIX + record.id) as ProjectRecord | undefined;
-  if (!latest || recordText(doc, latest).revision !== record.revision) throw new Error("The alternative changed. Reopen it first.");
+  if (!latest || recordText(doc, latest).revision !== record.revision) throw new Error("The alternate line changed. Reopen it first.");
   const takes = records(doc, "alternative").filter(item => !item.dialogueDraft && resolveAnchor(doc, item.anchor)?.paragraphId === p.id);
   const next = { ...record, text: before };
   if (p.type === "dialogue" && !record.dialogueDraft) {
     next.take = { slot: activeSlot(takes), fdxId: record.take?.fdxId, paragraph: { id: record.id, type: "general", fdx: { type: null }, runs: p.runs } };
   } else delete next.take;
   checkRecord(next);
+  // A take kept as plain text gets the formatting of the words both have. Then the whole line is replaced, even where
+  // the words are the same: Track Changes reviews a swap as one change.
   const formatted = takeParagraph(record);
-  if (formatted) {
-    const start = doc.bodyIndex({ paragraphId: p.id, offset: 0 });
-    doc.replaceFragment(start, start + before.length, { runs: formatted.runs, paragraphs: [] });
-  } else doc.replaceText(p.id, 0, before.length, record.text);
+  if (!formatted) doc.rewriteText(p.id, record.text);
+  const { runs } = formatted ?? doc.paragraph(p.id);
+  doc.deleteText(p.id, 0, Infinity);
+  doc.matchParagraph(p.id, { ...p, runs });
   const anchor = anchorAt(doc, { paragraphId: p.id, offset: 0 }, { paragraphId: p.id, offset: p.type === "dialogue" ? 0 : record.text.length });
   putRecord(doc, { ...next, anchor }, record.revision);
   doc.ydoc._transaction?.meta.set(SWAPPED_ALTERNATIVE, record.id);

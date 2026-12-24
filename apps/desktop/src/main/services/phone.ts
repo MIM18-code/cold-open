@@ -19,7 +19,7 @@ const require = createRequire(import.meta.url);
 let openTakes: ((path: string) => Promise<TakesImportResult>) | undefined;
 /** Import a `.coldopentakes` file the writer opened in Finder. Set once the phone service is registered. */
 export function openTakesFile(path: string): Promise<TakesImportResult> {
-    if (!openTakes) return Promise.reject(new Error("The phone companion is still starting. Open the file again in a moment."));
+    if (!openTakes) return Promise.reject(new Error("Phone Companion is still starting. Open the file again in a moment."));
     return openTakes(path);
 }
 
@@ -286,10 +286,10 @@ export function register(ctx: ServiceContext,
             throw new Error("Choose a script first.");
         }
         const answer = await dialog.showMessageBox(window, {
-            type: "warning", message: "Delete phone inboxes for other scripts?",
-            detail: "This permanently deletes unreviewed drafts, dictation, scene suggestions, notes and bookmarks waiting in other scripts’ inboxes, including orphaned inboxes. " +
+            type: "warning", message: "Delete Review inboxes for other scripts?",
+            detail: "This permanently deletes unreviewed drafts, dictation, scene suggestions, notes and bookmarks waiting in other scripts’ inboxes, including inboxes from moved or deleted scripts. " +
                 "The current script and all active phone pairings are kept. Anything already accepted is unaffected.",
-            buttons: ["Cancel", "Delete old inboxes"], defaultId: 0, cancelId: 0,
+            buttons: ["Cancel", "Delete Old Inboxes"], defaultId: 0, cancelId: 0,
         });
         if (answer.response !== 1 || event.sender.isDestroyed()) return;
         await store.clearOther([key, ...devices.all().filter(d => !d.revoked).map(d => d.scriptId),
@@ -347,16 +347,16 @@ export function register(ctx: ServiceContext,
             // Tailscale gets HTTPS with its own certificate. Home Wi-Fi gets a sealed link keyed from the pairing code.
             const tls = tail ? await tailscaleTls(ctx.paths.userData, tail) : undefined;
             const protection = browser
-                ? `The link to the iPhone app is encrypted. The Safari link is not: anyone on this Wi-Fi could read the ${snapshot.cues.length} table-read passages it shows. `
+                ? `The link to the iPhone app is encrypted. The Safari link is not, so anyone on this Wi-Fi could read the ${snapshot.cues.length} table-read passages it shows. `
                 : "The link is encrypted. ";
             const hasSafariLink = Boolean(tail || browser);
             const answer = await dialog.showMessageBox(window, {
                 type: "warning", message: "Share this live screenplay with your iPhone?",
                 detail: `A paired phone can read “${snapshot.title}” as you write. ${protection}` +
                     (remember ? "This iPhone follows this saved script until you revoke it. "
-                        : `Pairing expires after two hours. Stop sharing revokes ${hasSafariLink ? "both links" : "the link"}. `) +
+                        : `Pairing expires after two hours. Stop Phone Link revokes ${hasSafariLink ? "both links" : "the link"}. `) +
                     "On an editable script, notes go straight into Notes. Writing, dictation and scene suggestions wait in the Review inbox until you accept or discard them.",
-                buttons: ["Cancel", "Start private-network link"], defaultId: 0, cancelId: 0,
+                buttons: ["Cancel", "Start Private-Network Link"], defaultId: 0, cancelId: 0,
             });
             if (answer.response !== 1 || event.sender.isDestroyed() || generation !== (generations.get(id) ?? 0))
                 return null;
@@ -506,7 +506,7 @@ export function register(ctx: ServiceContext,
         const window = ctx.windowOf(event.sender);
         if (!window) return;
         const answer = await dialog.showOpenDialog(window, {
-            title: "Choose the same iCloud Drive folder as on your iPhone", properties: ["openDirectory"],
+            title: "Choose the Same iCloud Drive Folder as on Your iPhone", properties: ["openDirectory"],
         });
         if (answer.canceled || !answer.filePaths[0] || event.sender.isDestroyed()) return;
         await ready;

@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PDFDocument } from "pdf-lib";
 
-import { close, launch, runCommand } from "./helpers.ts";
+import { close, launch, runCommand, openSettings } from "./helpers.ts";
 
 // A synthetic script long enough for several pages, with scene numbers and speeches that break across pages.
 function paragraphs(scenes: number) {
@@ -26,9 +26,9 @@ async function loadScript(page: Page, scenes: number): Promise<void> {
   }, paragraphs(scenes));
 }
 
-/** The page count the status bar reports (its tooltip always holds the total). */
+/** The page count the status bar reports ("Page 2 of 5", or "5 pages" with no caret). */
 async function pageTotal(page: Page): Promise<number> {
-  return Number((await page.locator(".print-status").getAttribute("title"))?.match(/^(\d+) pages?$/)?.[1] ?? 0);
+  return Number((await page.locator(".print-status").textContent())?.match(/(\d+)(?: pages?)?$/)?.[1] ?? 0);
 }
 
 test("pagination, page breaks, preview, PDF export, printing and the title page", async () => {
@@ -88,7 +88,7 @@ test("pagination, page breaks, preview, PDF export, printing and the title page"
   await expect(page.locator(".toast")).toContainText(`Rendered ${longer + 1} pages for printing.`);
 
   // Save PDF writes a PDF with the title page and every script page.
-  await page.getByRole("button", { name: "Save PDF…" }).click();
+  await page.getByRole("button", { name: "Export PDF…" }).click();
   await expect.poll(() => existsSync(pdfPath)).toBe(true);
   await expect(page.locator(".toast").last()).toContainText("Exported export.pdf");
   const pdf = await PDFDocument.load(readFileSync(pdfPath));
@@ -96,10 +96,9 @@ test("pagination, page breaks, preview, PDF export, printing and the title page"
   expect(pdf.getTitle()).toBe("The Test Script");
 
   // Printing settings: the section is there and changes reach the settings store.
-  await runCommand(page, "workspace.settings");
-  await page.locator(".workspace-settings nav .list-row", { hasText: "Printing" }).click();
+  await openSettings(page, "printing");
   await page.locator(".print-settings select").first().selectOption("left");
-  await page.locator(".print-settings .print-check", { hasText: "Print the title page" }).locator("input").uncheck();
+  await page.locator(".print-settings .check", { hasText: "Print the title page" }).locator("input").uncheck();
   expect(await page.evaluate(() => [(window as any).__app.settings["print.sceneNumbers"], (window as any).__app.settings["print.titlePage"]])).toEqual(["left", false]);
   await page.keyboard.press("Escape");
 
@@ -152,7 +151,7 @@ test("title page edits keep other fields and undo; pagination follows a new docu
 
   // A new document in the window: the page count follows it.
   const status = page.locator(".print-status");
-  await expect(status).toHaveAttribute("title", "1 page");
+  await expect.poll(() => pageTotal(page)).toBe(1);
   await page.evaluate(() => {
     const app = (window as any).__app;
     const next = app.session.constructor.untitled();
@@ -206,8 +205,8 @@ test("Unicode PDF export requests system fonts and lets the writer cancel; revis
   await runCommand(page, "print.exportPdf");
   await expect.poll(async () => (await boxes()).length).toBe(1);
   const [box] = await boxes();
-  expect(box!.message).toBe("Use system-font PDF rendering for this draft?");
-  expect(box!.detail).toContain('李 (page 1) and 记 (page 1) need fallback fonts');
+  expect(box!.message).toBe("Use your Mac's fonts for this PDF?");
+  expect(box!.detail).toContain("李 (page 1) and 记 (page 1) aren't in Courier");
   expect(box!.detail).not.toContain('would print as "?"');
   await page.waitForTimeout(300);
   expect(existsSync(pdfPath)).toBe(false);
@@ -224,13 +223,13 @@ test("Unicode PDF export requests system fonts and lets the writer cancel; revis
   await page.evaluate(() => (window as any).__app.setSetting("print.revisedOnly", true));
   await runCommand(page, "print.print");
   await expect(page.locator(".print-count")).toHaveText("1 page");
-  const only = page.locator(".print-toolbar .print-check input");
+  const only = page.locator(".print-toolbar .check input");
   await expect(only).not.toBeChecked();
   await only.check();
   await expect(page.locator(".print-count")).toHaveText("No revised pages");
   await page.keyboard.press("Escape");
   await runCommand(page, "print.print");
-  await expect(page.locator(".print-toolbar .print-check input")).not.toBeChecked();
+  await expect(page.locator(".print-toolbar .check input")).not.toBeChecked();
   await expect(page.locator(".print-count")).toHaveText("1 page");
   await page.keyboard.press("Escape");
   await close(electronApp, page);

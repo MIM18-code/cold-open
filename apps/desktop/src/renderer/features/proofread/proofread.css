@@ -18,6 +18,7 @@
 .proofread-ai-row {
   display: flex; align-items: center; gap: 8px; padding: 0 14px 10px; border-bottom: 1px solid var(--line);
 }
+.proofread-ai-row:first-child { padding-top: var(--panel-pad); }
 .proofread-ai-row select {
   border: 1px solid var(--line); background-color: var(--paper); border-radius: var(--radius);
   padding: 3px 22px 3px 8px; font-size: var(--text-s); height: 26px;

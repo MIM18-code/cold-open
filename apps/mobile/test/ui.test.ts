@@ -241,6 +241,17 @@ test("the note screen keeps every keystroke, saves without a passage, saves on l
   assert.equal(opened, 1);
 });
 
+test("a new unpaired note opens on a blank, focused writing surface", () => {
+  ui.reset();
+  const tree = render(ui.Capture, { initial: { row: null, text: "" }, script: null, waiting: 0, keep() {},
+    save() { return null; }, reader() {}, readerLabel: "Pair" });
+  const input = tree.find(n => n.type === "TextInput")!;
+  assert.equal(input.props.autoFocus, true);
+  assert.equal(input.props.accessibilityLabel, "Note text");
+  assert.equal(input.props.placeholder, undefined);
+  assert.deepEqual(tree.filter(n => n.type === "Text").map(n => n.props.children), ["Pair", "Note", "Save", "Dictate"]);
+});
+
 test("an attached passage shows on the note screen and Detach makes the note loose", () => {
   ui.reset();
   const row = { id: "p", scene: "Scene 1", text: "NORA sets a thermos on the counter." };
@@ -248,7 +259,6 @@ test("an attached passage shows on the note screen and Detach makes the note loo
   const props = { initial: { row, text: "Two cups" }, script: null, waiting: 0, keep() {},
     save(_: string, r: unknown) { saved.push(r); return null; }, reader() {}, readerLabel: "Pair" };
   let tree = render(ui.Capture, props);
-  assert.ok(tree.some(n => n.type === "Text" && n.props.children === "No Mac paired yet. Tap Pair to connect, or keep taking notes here."));
   assert.ok(tree.some(n => n.type === "Text" && n.props.children === "Scene 1 · attached passage"));
   button(tree, "Detach").props.onPress();
   tree = render(ui.Capture, props);
@@ -267,7 +277,7 @@ test("the note screen says a note was sent only once the Mac has it, and says wh
   const alert = (tree: Node[]) => tree.find(n => n.props.accessibilityRole === "alert")?.props.children;
   // Paired, but the Mac hasn't answered: no "your script" stand-in and no promise that the note is on its way.
   let tree = render(ui.Capture, props);
-  assert.ok(tree.some(n => n.type === "Text" && n.props.children === "Not connected to your Mac. Notes wait on this iPhone and send once it connects. Tap Script to see why."));
+  assert.ok(tree.some(n => n.type === "Text" && n.props.children === "Mac disconnected. Notes will send when it reconnects."));
   assert.ok(!tree.some(n => n.type === "Text" && /your script/.test(String(n.props.children))));
   tree.find(n => n.type === "TextInput")!.props.onChangeText("Cut the ferry horn");
   tree = render(ui.Capture, props);
@@ -285,7 +295,7 @@ test("the note screen says a note was sent only once the Mac has it, and says wh
   assert.match(alert(render(ui.Capture, props)), /^Your Mac didn’t take this note/);
   // Discarded on the Mac is still received, never "sending" again.
   outcomes.set("take-1", "ignored");
-  assert.equal(alert(render(ui.Capture, props)), "Your Mac received this note, and it was discarded there.");
+  assert.equal(alert(render(ui.Capture, props)), "Your Mac received this note, then discarded it.");
   // A note still waiting when its pairing ends won't be sent by a new pairing, so the screen doesn't promise it.
   outcomes.set("take-1", "pending"); props.ended = true; props.connected = false;
   assert.match(alert(render(ui.Capture, props)), /^This pairing ended before your Mac confirmed this note/);
@@ -411,11 +421,22 @@ test("the status dot is red for every ended pairing, orange while connecting and
   assert.equal(color("Live"), "systemGreen");
 });
 
-test("Pair mentions Remember this iPhone in main steps, Reader labels Status visibly, and pairing copy uses Phone Companion", async () => {
+test("Pair shows the two-hour limit once and keeps remote setup behind its own button", () => {
   ui.reset();
-  const pairTree = render(ui.Pair, { scan: async () => {}, initialError: "" });
-  assert.ok(pairTree.some(n => n.type === "Text" && /Remember this iPhone/.test(String(n.props.children)) && /Phone Companion/.test(String(n.props.children))));
+  const props = { scan: async () => {}, initialError: "" };
+  const pairTree = render(ui.Pair, props);
+  const instructions = pairTree.filter(n => n.type === "Text").map(n => String(n.props.children));
+  assert.ok(instructions.some(line => line.includes("Tools → Phone Companion") && line.includes("Start phone pairing")));
+  assert.equal(instructions.filter(line => line.includes("Remember this iPhone") && line.includes("two hours")).length, 1);
+  assert.ok(!button(pairTree, "Get Tailscale"));
+  button(pairTree, "Connect away from home").props.onPress();
+  const expanded = render(ui.Pair, props);
+  assert.ok(button(expanded, "Get Tailscale"));
+  button(expanded, "Hide Tailscale setup").props.onPress();
+  assert.ok(!button(render(ui.Pair, props), "Get Tailscale"));
+});
 
+test("Reader labels Status visibly", () => {
   ui.reset();
   const row = { id: "p", type: "action", runs: [{ text: "Line." }], text: "Line.", scene: "Scene 1" };
   const readerTree = render(ui.Reader, { rows: [row], people: { title: "Script", writers: [], cursor: null, offset: 0 },
@@ -424,7 +445,9 @@ test("Pair mentions Remember this iPhone in main steps, Reader labels Status vis
   assert.ok(statusButton);
   assert.ok(nodes(statusButton.props.children).some(n => n.type === "Text" && n.props.children === "Status"),
     "Status button shows a visible Status label matching Open Status copy");
+});
 
+test("Invalid codes point to Phone Companion on the Mac", async () => {
   const { decodePairing } = await import("../src/pairing.ts");
   const { nodeLinkCrypto } = await import("@screenplay/relay/sealed-node");
   assert.throws(() => decodePairing(JSON.stringify({ v: 1 }), nodeLinkCrypto), /Phone Companion/);

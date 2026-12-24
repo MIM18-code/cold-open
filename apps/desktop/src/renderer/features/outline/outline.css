@@ -1,48 +1,50 @@
-.outline { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--bg); }
-.outline-toolbar {
-  display: flex; align-items: center; gap: 8px; padding: 7px 16px; border-bottom: 1px solid var(--line);
-  background: var(--bg-raised);
+/* One line per scene on the page color. Every row shares the same columns, whatever its level: only the heading is indented. */
+.outline { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--paper); }
+.outline-scroll { flex: 1; overflow: auto; padding: 4px 0 28px; container-type: inline-size; }
+
+.outline-scene, .outline-section {
+  --indent: calc(var(--level, 0) * 16px); --heading: calc(29cqw - var(--indent));
+  display: grid; align-items: center; column-gap: 8px; min-height: 26px; padding: 2px 16px 2px calc(12px + var(--indent));
 }
-.outline-toolbar .button { font-size: var(--text-s); padding: 3px 10px; }
-.outline-scroll { flex: 1; overflow: auto; padding: 12px 20px 36px; }
-
-/* Sections: Acts and sequences */
-.outline-section { padding: 12px 6px 4px 2px; margin-top: 10px; border-bottom: 1px solid var(--line); }
-.outline-section:first-child { margin-top: 0; }
-.outline-section-line { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; align-items: center; gap: 6px; }
-.outline-title { font-weight: 700; font-size: var(--text-l); letter-spacing: -0.01em; color: var(--ink); }
-.outline-section-2 .outline-title { font-size: var(--text-m); font-weight: 600; }
-.outline-section-3 .outline-title { font-size: var(--text-s); color: var(--ink-2); font-weight: 600; }
-
-.outline-chevron { padding: 4px; color: var(--ink-3); transition: color 120ms var(--ease); }
-.outline-chevron:hover { color: var(--ink); }
-.outline-action {
-  opacity: 0; font-size: 14px; line-height: 1; padding: 3px 6px; border-radius: var(--radius-s);
-  color: var(--ink-3); transition: opacity 120ms var(--ease), color 120ms var(--ease);
-}
-.outline-section:hover .outline-action, .outline-action:focus-visible { opacity: 1; }
-.outline-action:hover { color: var(--ink); background: var(--bg-hover); }
-
-.outline-section .outline-synopsis { margin-left: 28px; width: calc(100% - 28px); font-size: var(--text-s); }
-
-/* Scene rows in the outline */
 .outline-scene {
-  padding: 6px 10px 6px 12px; border-radius: var(--radius); margin: 2px 0;
-  transition: background-color 120ms var(--ease);
+  grid-template-columns: 14px 2.2em minmax(0, var(--heading)) minmax(0, 1fr) minmax(0, 20cqw) 3.6em;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
 }
 .outline-scene:hover { background: var(--bg-hover); }
 .outline-scene.on { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent-line); }
 .outline-scene.on .structure-number { color: var(--ink); font-weight: 600; }
-
-.outline-scene-line { display: grid; grid-template-columns: 2em auto minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.outline-scene .structure-number { min-width: 0; white-space: nowrap; }
+.outline-scene .structure-length, .outline-section .structure-length { text-align: right; }
 .outline-heading {
-  border: 0; background: transparent; padding: 0; text-align: left; font-weight: 600; font-size: var(--text-s);
+  min-width: 0; border: 0; background: transparent; padding: 0; text-align: left; font-weight: 600; font-size: var(--text-s); line-height: 20px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: default; color: var(--ink);
-  transition: color 120ms var(--ease);
 }
-.outline-heading:hover { color: var(--ink); }
-.outline-scene .outline-synopsis {
-  margin-left: calc(2em + 8px + 14px + 8px); width: calc(100% - 2em - 30px);
-  font-size: var(--text-s);
+.outline-cast { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); font-size: var(--text-xs); }
+
+/* Sections: acts and sequences. */
+.outline-section {
+  grid-template-columns: 14px minmax(0, calc(var(--heading) + 2.2em + 8px)) minmax(0, 1fr) auto;
+  min-height: 30px; border-bottom: 1px solid var(--line-strong); background: var(--bg-raised);
 }
+.outline-title { margin: 0 0 0 -4px; font-weight: 700; font-size: var(--text-m); color: var(--ink); }
+.outline-section-3 .outline-title { color: var(--ink-2); font-weight: 600; }
+.outline-section-end { display: flex; align-items: center; gap: 2px; }
+.outline-section-end .structure-length { min-width: 4.8em; }
+.outline-chevron { min-height: 20px; width: 20px; margin-left: -3px; padding: 0; color: var(--ink-3); }
+.outline-action { min-height: 22px; width: 22px; padding: 0; opacity: 0; font-size: 14px; line-height: 1; color: var(--ink-3); }
+.outline-section:hover .outline-action, .outline-section:focus-within .outline-action { opacity: 1; }
+.outline-action:hover { color: var(--ink); background: var(--bg-hover); }
 .outline-action:disabled { display: none; }
+
+/* Too narrow for one line: the synopsis takes a second one. */
+@container (max-width: 660px) {
+  .outline-scene { grid-template-columns: 14px 2.2em minmax(0, 1fr) minmax(0, 16cqw) 3.2em; grid-template-areas: "color number heading heading length" ". . text cast cast"; row-gap: 0; }
+  .outline-scene > .structure-color { grid-area: color; }
+  .outline-scene > .structure-number { grid-area: number; }
+  .outline-scene > .outline-heading { grid-area: heading; }
+  .outline-scene > .outline-cast { grid-area: cast; text-align: right; margin-left: 8px; }
+  .outline-scene > .structure-length { grid-area: length; }
+  .outline-scene > .structure-oneline { grid-area: text; margin-left: -5px; }
+  .outline-scene > .structure-oneline:has(+ .outline-cast:empty) { grid-column-end: -1; }
+  .outline-section { grid-template-columns: 14px minmax(0, 1fr) minmax(0, 1fr) auto; }
+}

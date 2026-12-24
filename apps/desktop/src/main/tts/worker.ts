@@ -11,7 +11,7 @@ export class VoiceWorker {
   isRunning(): boolean { return this.child !== null; }
   stop(): void {
     const child = this.child; this.child = null; this.buffer = "";
-    this.pending?.reject(new Error("Speech job cancelled.")); this.pending = null;
+    this.pending?.reject(new Error("Speech cancelled.")); this.pending = null;
     child?.kill("SIGKILL");
   }
   private start(): void {

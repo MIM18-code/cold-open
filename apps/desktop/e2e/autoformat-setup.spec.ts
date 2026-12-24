@@ -5,8 +5,8 @@ import { expect, test, type ElectronApplication, type Page } from "@playwright/t
 import { join } from "node:path";
 import { close, launch, stubFormatterReadiness } from "./helpers.ts";
 
-const toggle = (page: Page) => page.getByRole("button", { name: /Auto-format (on|off) incoming text/ });
-const sheet = (page: Page) => page.getByRole("dialog", { name: "Set up AI", exact: true });
+const toggle = (page: Page) => page.getByRole("button", { name: "Auto-format incoming text" });
+const sheet = (page: Page) => page.getByRole("dialog", { name: /^Set Up AI/ });
 
 /** No AI on this Mac: the model server refuses, Ollama isn't installed, ChatGPT is signed out. `chatgptReady` reports a
  * signed-in ChatGPT so the sheet offers "Use ChatGPT". Format requests are counted and never reach a model. */
@@ -61,8 +61,8 @@ test("no AI: Auto-format opens AI setup, and cancelling leaves it off with no er
     await expect(toggle(page)).toHaveAttribute("aria-pressed", "false");
     await toggle(page).click();
     await expect(sheet(page)).toBeVisible();
-    await expect(sheet(page)).toContainText("Auto-format needs AI to format incoming text.");
-    await expect(sheet(page).getByRole("button", { name: "Set up local AI for me" })).toBeVisible();
+    await expect(sheet(page)).toHaveAccessibleName("Set Up AI for Auto-format");
+    await expect(sheet(page).getByRole("button", { name: "Set up local AI", exact: true })).toBeVisible();
     await expect(toggle(page)).toHaveAttribute("aria-pressed", "false");
     await screenshots(page, "autoformat-setup");
     await sheet(page).getByRole("button", { name: "Not now" }).click();
@@ -109,7 +109,7 @@ test("no AI: Format Draft opens setup before sending text, then formats the same
       a.editor.focus();
     });
     await page.getByRole("button", { name: /Format Draft/ }).click();
-    await expect(sheet(page)).toContainText("Format Draft needs AI to format your draft.");
+    await expect(sheet(page)).toHaveAccessibleName("Set Up AI for Format Draft");
     expect(await formatRequests(electronApp)).toBe(0);
     await electronApp.evaluate(() => { (globalThis as any).__formatterReadiness = { state: "ready" }; });
     await sheet(page).getByRole("button", { name: "Use ChatGPT", exact: true }).click();
@@ -127,13 +127,13 @@ test("a provider that stopped working says what is wrong and where to fix it", a
     // The writer chose ChatGPT earlier and has since signed out; nothing runs on this Mac either.
     await page.evaluate(() => (window as any).__app.setSetting("ai.provider", "chatgpt"));
     await toggle(page).click();
-    const problem = page.getByRole("dialog", { name: "Formatting can't run" });
+    const problem = page.getByRole("dialog", { name: "Formatting Can't Run" });
     await expect(problem).toBeVisible();
-    await expect(problem.getByRole("alert")).toContainText("Formatting uses ChatGPT, which isn't ready.");
-    await expect(problem.getByRole("alert")).toContainText("Fix it in Settings > AI");
+    await expect(problem.getByRole("alert")).toContainText("ChatGPT is signed out.");
+    await expect(problem.getByRole("alert")).toContainText("Settings > AI");
     await expect(sheet(page)).toHaveCount(0);
     await screenshots(page, "autoformat-problem");
-    await problem.getByRole("button", { name: "Open Settings > AI" }).click();
+    await problem.getByRole("button", { name: "Open AI settings" }).click();
     await expect(page.getByRole("dialog", { name: /Settings/ })).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog")).toHaveCount(0);

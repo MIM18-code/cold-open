@@ -6,7 +6,7 @@ import {
   type Pagination, formatEighths, paginate, sceneEighths,
 } from "./pagination.ts";
 import {
-  type ElementType, NON_PRINTING, type Paragraph, type Script, scenesOf,
+  type ElementType, NON_PRINTING, type Paragraph, type Scene, type Script, scenesOf,
 } from "./model.ts";
 import { replaceParentheticals, replaceTrailingContd, searchContd, trimQuotes } from "./cue-text.ts";
 
@@ -25,6 +25,11 @@ function visibleText(paragraph: Paragraph): string {
 export function characterName(cue: string): string {
   const name = replaceTrailingContd(replaceParentheticals(cue, " ").replace(/\^/g, " "), " ").replace(/\s+/g, " ").trim();
   return trimQuotes(name).toUpperCase();
+}
+
+/** The character a cue names, as every report counts it: characterName of the cue without its inline notes. */
+export function cueCharacter(cue: Paragraph): string {
+  return characterName(visibleText(cue));
 }
 
 /** Where the cue's name ends, so (V.O.) and (CONT'D) stay put when the name is replaced. */
@@ -65,12 +70,26 @@ function sceneLabel(number: string | undefined, index: number): string {
   return number?.trim() ? number.trim() : String(index + 1);
 }
 
-function pageNumber(pagination: Pagination, paragraphId: string): string {
-  const at = pagination.positions.get(paragraphId);
-  return at ? pagination.pages[at.page]?.number ?? "" : "";
+function pageNumber(pagination: Pagination | null, paragraphId: string): string {
+  const at = pagination?.positions.get(paragraphId);
+  return pagination && at ? pagination.pages[at.page]?.number ?? "" : "";
 }
 
 // ---------- characters ----------
+
+/** Another name for a character → the name they go by (DANA REYES → DANA), as characterName gives them. The app keeps these. */
+export type OtherNames = ReadonlyMap<string, string>;
+
+const NO_OTHER_NAMES: OtherNames = new Map();
+
+/** The name a character goes by. */
+export const goesBy = (names: OtherNames, name: string): string => names.get(name) ?? name;
+
+/** Characters said to be in a scene without a line, given its heading and who speaks there. */
+export function silentIn(heading: Paragraph | undefined, speaking: readonly string[], names: OtherNames = NO_OTHER_NAMES): string[] {
+  const found = Object.entries(heading?.silentCast ?? {}).flatMap(([name, there]) => there ? [goesBy(names, name)] : []);
+  return [...new Set(found)].filter((name) => !speaking.includes(name)).sort();
+}
 
 export interface CharacterRow {
   /** Normalized name: no extensions, upper case. */
@@ -151,6 +170,7 @@ export function findMentions(text: string, name: string): Mention[] {
 
 /** Titles stripped when checking whether an introduced full name in action matches a speaking cue. */
 const NAME_TITLES: Readonly<Record<string, string>> = {
+  CAPTAIN: "CPT", SERGEANT: "SGT", LIEUTENANT: "LT", COLONEL: "COL", GENERAL: "GEN", FATHER: "FR", REVEREND: "REV",
   MR: "MR", MRS: "MRS", MS: "MS", MISS: "MISS", DR: "DR", DOCTOR: "DR",
   PROF: "PROF", PROFESSOR: "PROF", REV: "REV", FR: "FR",
   SGT: "SGT", LT: "LT", CPT: "CPT", CAPT: "CPT", COL: "COL", GEN: "GEN", ST: "ST",
@@ -177,11 +197,40 @@ function cueFitsIntroduced(cue: string, introduced: string): boolean {
 /** Paragraph types where a character can be named without speaking. */
 const MENTION_TYPES: ReadonlySet<ElementType> = new Set(["action", "general", "shot"]);
 
+interface CastSightings {
+  scenes: Scene[];
+  /** Every cue, by speaking character. */
+  speakers: Map<string, { sightings: Sighting[]; speeches: number; words: number }>;
+  /** Every character, speaking, introduced in action or in a scene without a line, with the action lines that name them. */
+  named: Map<string, Sighting[]>;
+  /** Scenes a character is said to be in who does not speak there, at the scene's heading. */
+  confirmed: Map<string, Sighting[]>;
+  /** Paragraph indexes by ID. */
+  position: Map<string, number>;
+}
+
+/** Every ALL CAPS name with an age in action, once, where it first appears. */
+function introductions(script: Script): { name: string; paragraphId: string }[] {
+  const found = new Map<string, string>();
+  for (const paragraph of script.paragraphs) {
+    if (paragraph.type !== "action") continue;
+    for (const name of introducedNames(visibleText(paragraph))) if (!found.has(name)) found.set(name, paragraph.id);
+  }
+  return [...found].map(([name, paragraphId]) => ({ name, paragraphId }));
+}
+
 /**
- * One row per character, in order of first appearance: every speaker, then anyone introduced in ALL CAPS
- * in action who never speaks. Pages come from the pagination, which is computed when not given.
+ * Introductions that may be a speaking character under a longer name: DANA REYES (30s) and the cue DANA. Only a
+ * question to ask the writer. Relatives share a surname, so a match is never taken as the answer.
  */
-export function characterReport(script: Script, pagination: Pagination = paginate(script)): CharacterRow[] {
+export function introductionMatches(script: Script, names: OtherNames = NO_OTHER_NAMES): { name: string; character: string }[] {
+  const cues = new Set(script.paragraphs.flatMap((p) => p.type === "character" ? [cueCharacter(p)] : []).filter(Boolean));
+  return introductions(script).filter(({ name }) => !cues.has(name) && !names.has(name)).flatMap(({ name }) =>
+    [...new Set([...cues].filter((cue) => cueFitsIntroduced(cue, name)).map((cue) => goesBy(names, cue)))].map((character) => ({ name, character })));
+}
+
+/** Where every character speaks or is named: what the character report and the presence chart both read. */
+function castSightings(script: Script, otherNames: OtherNames, also: readonly string[] = []): CastSightings {
   const scenes = scenesOf(script.paragraphs);
   const sceneOfParagraph = new Map<string, number>();
   scenes.forEach((scene, index) => scene.paragraphIds.forEach((id) => sceneOfParagraph.set(id, index)));
@@ -196,7 +245,7 @@ export function characterReport(script: Script, pagination: Pagination = paginat
   for (let i = 0; i < paragraphs.length; i++) {
     const cue = paragraphs[i]!;
     if (cue.type !== "character") continue;
-    const name = characterName(visibleText(cue));
+    const name = goesBy(otherNames, cueCharacter(cue));
     if (!name) continue;
     const entry = speaker(name);
     entry.speeches++;
@@ -208,71 +257,56 @@ export function characterReport(script: Script, pagination: Pagination = paginat
     }
   }
 
-  // Names that appear in action: the speakers, plus anyone introduced in ALL CAPS with an age.
-  // An introduced full name that unambiguously fits one speaking cue (e.g. DANA REYES -> DANA) folds into that cue.
+  // Names that appear in action: the speakers, plus anyone introduced in ALL CAPS with an age. Two names are one
+  // person only when the writer said so (see introductionMatches).
   const position = new Map(paragraphs.map((p, index) => [p.id, index]));
-  const rawIntroduced = new Map<string, string>();
-  for (const paragraph of paragraphs) {
-    if (paragraph.type !== "action") continue;
-    for (const name of introducedNames(visibleText(paragraph))) if (!rawIntroduced.has(name)) rawIntroduced.set(name, paragraph.id);
+  const introduced = new Map<string, number>();
+  for (const { name, paragraphId } of introductions(script)) {
+    const known = goesBy(otherNames, name);
+    if (!speakers.has(known) && !introduced.has(known)) introduced.set(known, position.get(paragraphId)!);
   }
-  const speakerNames = [...speakers.keys()];
-  const candidateTargets = new Map<string, string>();
-  const targetCounts = new Map<string, number>();
-  for (const name of rawIntroduced.keys()) {
-    // A name that is itself a speaking cue is that character; it counts only toward its own cue.
-    const fits = speakers.has(name) ? [name] : speakerNames.filter((cue) => cueFitsIntroduced(cue, name));
-    for (const cue of fits) targetCounts.set(cue, (targetCounts.get(cue) ?? 0) + 1);
-    if (!speakers.has(name) && fits.length === 1) candidateTargets.set(name, fits[0]!);
-  }
-  const introduced = new Map<string, string>();
-  const foldedAliases = new Map<string, { name: string; introducedAt: number }[]>();
-  for (const [name, paragraphId] of rawIntroduced) {
-    if (speakers.has(name)) continue;
-    const target = candidateTargets.get(name);
-    if (target && targetCounts.get(target) === 1) {
-      const list = foldedAliases.get(target) ?? [];
-      list.push({ name, introducedAt: position.get(paragraphId)! });
-      foldedAliases.set(target, list);
-    } else {
-      introduced.set(name, paragraphId);
-    }
-  }
+  const headings = scenes.map((scene) => paragraphs[scene.start]!);
+  const silent = headings.map((heading) => silentIn(heading, [], otherNames));
   const named = new Map<string, Sighting[]>();
-  for (const name of [...speakers.keys(), ...introduced.keys()]) named.set(name, []);
+  for (const name of [...speakers.keys(), ...introduced.keys(), ...silent.flat(), ...also]) if (!named.has(name)) named.set(name, []);
+  const others = new Map<string, string[]>();
+  for (const [other, name] of otherNames) if (named.has(name)) others.set(name, [...others.get(name) ?? [], other]);
+  const absent = headings.map(({ silentCast }) => silentCast && new Set(Object.entries(silentCast).flatMap(([name, there]) => there ? [] : [goesBy(otherNames, name)])));
   for (const paragraph of paragraphs) {
     if (!MENTION_TYPES.has(paragraph.type)) continue;
     const text = visibleText(paragraph);
     const lower = text.toLowerCase();
-    const paragraphPos = position.get(paragraph.id)!;
+    const says = (name: string) => lower.includes(name.toLowerCase()) && findMentions(text, name).length > 0;
+    const scene = sceneOfParagraph.get(paragraph.id) ?? -1;
     for (const [name, sightings] of named) {
-      let matched = false;
-      if (lower.includes(name.toLowerCase())) {
-        // An introduced character exists from the line that introduces them.
-        const introducedAt = introduced.get(name);
-        if ((!introducedAt || paragraphPos >= position.get(introducedAt)!) && findMentions(text, name).length) {
-          matched = true;
-        }
-      }
-      if (!matched) {
-        const aliases = foldedAliases.get(name);
-        if (aliases) {
-          for (const alias of aliases) {
-            if (paragraphPos >= alias.introducedAt && lower.includes(alias.name.toLowerCase()) && findMentions(text, alias.name).length) {
-              matched = true;
-              break;
-            }
-          }
-        }
-      }
-      if (matched) sightings.push({ scene: sceneOfParagraph.get(paragraph.id) ?? -1, paragraphId: paragraph.id });
+      // An introduced character exists from the line that introduces them.
+      if (position.get(paragraph.id)! < (introduced.get(name) ?? 0)) continue;
+      if (!says(name) && !others.get(name)?.some(says)) continue;
+      if (absent[scene]?.has(name)) continue;
+      sightings.push({ scene, paragraphId: paragraph.id });
     }
   }
+  const confirmed = new Map<string, Sighting[]>();
+  scenes.forEach(({ headingId }, scene) => {
+    for (const name of silent[scene]!) {
+      if (speakers.get(name)?.sightings.some((sighting) => sighting.scene === scene)) continue;
+      confirmed.set(name, [...confirmed.get(name) ?? [], { scene, paragraphId: headingId }]);
+    }
+  });
+  return { scenes, speakers, named, confirmed, position };
+}
 
+/**
+ * One row per character, in order of first appearance: every speaker, then anyone introduced in ALL CAPS
+ * in action who never speaks. Pages come from the pagination, which is computed when not given. Pass null to
+ * leave the page fields empty and skip that work.
+ */
+export function characterReport(script: Script, pagination: Pagination | null = paginate(script), names: OtherNames = NO_OTHER_NAMES): CharacterRow[] {
+  const { scenes, speakers, named, confirmed, position } = castSightings(script, names);
   const rows: CharacterRow[] = [];
   for (const [name, sightings] of named) {
     const spoken = speakers.get(name);
-    const all = [...(spoken?.sightings ?? []), ...sightings].sort((a, b) => position.get(a.paragraphId)! - position.get(b.paragraphId)!);
+    const all = [...(spoken?.sightings ?? []), ...sightings, ...(confirmed.get(name) ?? [])].sort((a, b) => position.get(a.paragraphId)! - position.get(b.paragraphId)!);
     if (!all.length) continue;
     const first = all[0]!, last = all.at(-1)!;
     const pages = new Set(all.map((s) => pageNumber(pagination, s.paragraphId)).filter(Boolean));
@@ -295,6 +329,54 @@ export function characterReport(script: Script, pagination: Pagination = paginat
   return rows.sort((a, b) => position.get(a.firstParagraphId)! - position.get(b.firstParagraphId)!);
 }
 
+export interface ScenePresence {
+  sceneId: string;
+  /** Speeches the character has in the scene: 0 when they are there without a line. */
+  speeches: number;
+  /** Why they count as being there: they speak, they are said to be there, or its action names them. */
+  how: "speaks" | "confirmed" | "named";
+}
+
+export interface CharacterPresence {
+  name: string;
+  speeches: number;
+  /** The scenes the character is in, in script order. */
+  scenes: ScenePresence[];
+}
+
+/**
+ * Which scenes each character is in, and how much they say there. Most speeches first, then most scenes, then
+ * first appearance. Uses the character report's rules for who counts as present. `also` looks for names the script
+ * gives no other sign are characters.
+ */
+export function characterPresence(script: Script, names: OtherNames = NO_OTHER_NAMES, also: readonly string[] = []): CharacterPresence[] {
+  const { scenes, speakers, named, confirmed, position } = castSightings(script, names, also);
+  const rows: { row: CharacterPresence; first: number }[] = [];
+  for (const [name, mentions] of named) {
+    const spoken = speakers.get(name);
+    const found = new Map<number, number>();
+    let first = Infinity;
+    const note = (sighting: Sighting, speeches: number) => {
+      if (sighting.scene < 0) return;
+      found.set(sighting.scene, (found.get(sighting.scene) ?? 0) + speeches);
+      first = Math.min(first, position.get(sighting.paragraphId)!);
+    };
+    for (const sighting of spoken?.sightings ?? []) note(sighting, 1);
+    for (const sighting of mentions) note(sighting, 0);
+    const put = new Set<number>();
+    for (const sighting of confirmed.get(name) ?? []) (note(sighting, 0), put.add(sighting.scene));
+    if (!found.size) continue;
+    rows.push({ first, row: {
+      name, speeches: spoken?.speeches ?? 0,
+      scenes: [...found].sort(([a], [b]) => a - b).map(([scene, speeches]) => ({
+        sceneId: scenes[scene]!.sceneId, speeches, how: speeches ? "speaks" as const : put.has(scene) ? "confirmed" as const : "named" as const,
+      })),
+    } });
+  }
+  return rows.sort((a, b) => b.row.speeches - a.row.speeches || b.row.scenes.length - a.row.scenes.length || a.first - b.first)
+    .map(({ row }) => row);
+}
+
 export interface CastMember {
   name: string;
   speeches: number;
@@ -303,14 +385,14 @@ export interface CastMember {
 }
 
 /** Speaking characters in order of first speech, as a cast page lists them. */
-export function castList(script: Script): CastMember[] {
+export function castList(script: Script, names: OtherNames = NO_OTHER_NAMES): CastMember[] {
   const members = new Map<string, CastMember>();
   const scenes = scenesOf(script.paragraphs);
   let scene = -1;
   for (const paragraph of script.paragraphs) {
     if (paragraph.type === "sceneHeading") scene++;
     if (paragraph.type !== "character") continue;
-    const name = characterName(visibleText(paragraph));
+    const name = goesBy(names, cueCharacter(paragraph));
     if (!name) continue;
     const member = members.get(name);
     if (member) member.speeches++;
@@ -339,11 +421,13 @@ export interface SceneRow {
   length: string;
   /** Speaking characters in order of first cue. */
   characters: string[];
+  /** Characters said to be in the scene without a line. */
+  silent: string[];
   /** Words in the scene, not counting the heading. */
   words: number;
 }
 
-export function sceneReport(script: Script, pagination: Pagination = paginate(script)): SceneRow[] {
+export function sceneReport(script: Script, pagination: Pagination = paginate(script), names: OtherNames = NO_OTHER_NAMES): SceneRow[] {
   const eighths = sceneEighths(script, pagination);
   const byId = new Map(script.paragraphs.map((p) => [p.id, p]));
   return scenesOf(script.paragraphs).map((scene, index) => {
@@ -354,7 +438,7 @@ export function sceneReport(script: Script, pagination: Pagination = paginate(sc
       if (NON_PRINTING.has(paragraph.type)) continue;
       words += countWords(visibleText(paragraph));
       if (paragraph.type === "character") {
-        const name = characterName(visibleText(paragraph));
+        const name = goesBy(names, cueCharacter(paragraph));
         if (name && !characters.includes(name)) characters.push(name);
       }
     }
@@ -370,6 +454,7 @@ export function sceneReport(script: Script, pagination: Pagination = paginate(sc
       eighths: length,
       length: formatEighths(length),
       characters,
+      silent: silentIn(byId.get(scene.headingId), characters, names),
       words,
     };
   });
@@ -427,7 +512,7 @@ export interface ScriptStatistics {
 }
 
 /** Counts for the whole script. Pass the scene report when you have it, so it is not worked out again. */
-export function scriptStatistics(script: Script, pagination: Pagination = paginate(script), scenes: readonly SceneRow[] = sceneReport(script, pagination)): ScriptStatistics {
+export function scriptStatistics(script: Script, pagination: Pagination = paginate(script), scenes: readonly SceneRow[] = sceneReport(script, pagination), names: OtherNames = NO_OTHER_NAMES): ScriptStatistics {
   const elements: Partial<Record<ElementType, number>> = {};
   let words = 0, dialogueWords = 0, actionWords = 0;
   for (const paragraph of script.paragraphs) {
@@ -449,7 +534,7 @@ export function scriptStatistics(script: Script, pagination: Pagination = pagina
     actionWords,
     dialogueShare: spoken ? dialogueWords / spoken : 0,
     actionShare: spoken ? actionWords / spoken : 0,
-    speakingCharacters: castList(script).length,
+    speakingCharacters: castList(script, names).length,
     locations: new Set(scenes.map((scene) => scene.location)).size,
     eighths,
     averageSceneEighths: scenes.length ? eighths / scenes.length : 0,

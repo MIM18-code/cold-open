@@ -73,7 +73,7 @@ test("Chat propagates tool-parse errors and exposes the fallback in the footer",
   };
   await h.chat.send("Check continuity");
   assert.equal(h.requests.length, 3);
-  assert.match(h.chat.messages.at(-1)!.note!, /Used the trimmed script/);
+  assert.match(h.chat.messages.at(-1)!.note!, /Answered from a shortened script/);
   assert.equal(h.chat.messages.at(-1)!.toolAnswer, false);
   assert.match(h.requests[2]!.system, /Nell holds a gun/);
 });

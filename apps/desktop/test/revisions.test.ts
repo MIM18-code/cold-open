@@ -7,13 +7,13 @@ import { build } from "esbuild";
 
 import * as engine from "@screenplay/engine";
 import {
-  ScreenplayDoc, deletionMarks, lockPages, moveScene, newRevisionSet, omitScene, pageLocks, paginate, parseFdx, plainText, revisedRanges,
+  ScreenplayDoc, deletionMarks, lockPages, moveScene, newRevisionSet, omitScene, pageLocks, pageRevisions, paginate, parseFdx, plainText, revisedRanges,
   revisionState, setSceneNumbersLocked, unlockPages, updateRevisionState, writeFdx, type Paragraph, type RevisionState,
 } from "@screenplay/engine";
 import * as Y from "yjs";
 
 import { DocumentSession, LOCAL_ORIGIN } from "../src/renderer/core/session.ts";
-import { revisionDecorations, revisionStyles } from "../src/renderer/features/revisions/marks.ts";
+import { revisionDecorations, revisionLineDecorations, revisionStyles } from "../src/renderer/features/revisions/marks.ts";
 import { trackSession } from "../src/renderer/features/revisions/tracking.ts";
 
 function session(paragraphs: Paragraph[]): DocumentSession {
@@ -234,10 +234,41 @@ test("decorations: revised stretches, deletion marks, a paragraph class, and per
     ["a3", "rev-del rev-set-1", 0, 1],
   ]);
   assert.equal(decorations[1]!.title, "Blue Rev. 10/30/26");
-  assert.match(revisionStyles(state), /\.rev-set-1 \{ --rev-color: #C6EDFE; --rev-mark: "\*"; \}/);
+  assert.match(revisionStyles(state), /\.rev-set-1 \{ --rev-color: #C6EDFE; \}\n\.rev-by-rev-set-1 \{ --rev-line-color: #C6EDFE; \}\n\.rev-mark-rev-set-1 \{ --rev-mark: "\*"; \}/);
   assert.match(revisionStyles(state), /\.editor-t-action \{ --rev-mark-x: calc\(7\.75 - var\(--editor-left, 1\.5\)\); \}/);
   assert.deepEqual(revisionDecorations({ paragraphs: s.doc.paragraphs() as Paragraph[] }, { ...state, showMarks: false }), []);
   stop();
+});
+
+test("the editor marks the printed lines the PDF marks, once each and in the line's own color", () => {
+  const revised = { RevisionID: "1" }, later = { RevisionID: "2" };
+  const three = "She has carried it across two counties and one river and she is not about to put it down now, not for him and not for the boat that is late. ";
+  const paragraphs: Paragraph[] = [
+    { id: "p1", type: "action", runs: [{ text: "Nothing here is new." }] },
+    { id: "p2", type: "action", runs: [{ text: "Mara looks at the bag on the floor. " }, { text: three, fdx: revised }, { text: "He waits and says nothing at all about any of it." }] },
+    // Bold inside a revised line, a second set, and a line with only a deletion.
+    { id: "p3", type: "dialogue", runs: [{ text: "Go ", fdx: later }, { text: "now", bold: true, fdx: later }, { text: ".", fdx: later }] },
+    { id: "p4", type: "action", runs: [{ text: "Short." }], fdx: { after: [{ name: "DeletedTextLocation", attrs: [["Offset", "6"], ["RevisionID", "1"]], children: [] }] } },
+    { id: "p5", type: "action", runs: [], fdx: { after: [{ name: "DeletedTextLocation", attrs: [["Offset", "0"], ["RevisionID", "1"]], children: [] }] } },
+  ];
+  const sets = ["1", "2"].map((id) => ({ id, name: id, color: "#C6EDFE", mark: id === "2" ? "+" : "*", date: "", style: "" }));
+  const state = { sets, currentSetId: "2", tracking: false, showMarks: true };
+  const pagination = paginate({ titlePage: [], paragraphs });
+  const printed = pageRevisions({ paragraphs }, pagination, state).flatMap((page, i) => page.marked.map((at) => pagination.pages[i]!.lines[at]!));
+  const marks = revisionLineDecorations({ paragraphs }, pagination, state);
+  assert.deepEqual(marks.map((mark) => mark.paragraphId), printed.map((line) => line.paragraphId));
+  assert.equal(marks.filter((mark) => mark.paragraphId === "p2").length, printed.filter((line) => line.paragraphId === "p2").length);
+  assert.ok(printed.filter((line) => line.paragraphId === "p2").length >= 3);
+  marks.forEach((mark, i) => {
+    if (mark.paragraphId === "p5") return assert.deepEqual([mark.from, mark.to], [undefined, undefined]);
+    assert.ok(mark.to! > printed[i]!.from && mark.to! <= printed[i]!.to, "a mark ends on its own line");
+    assert.ok(mark.from! < mark.to!);
+    if (i && marks[i - 1]!.paragraphId === mark.paragraphId) assert.ok(mark.from! >= marks[i - 1]!.to!, "stretches do not overlap");
+  });
+  // The PDF prints the page's latest set's mark on every line of the page; the color is the line's own set.
+  assert.ok(marks.every((mark) => mark.className.includes("rev-mark-rev-set-2")));
+  assert.deepEqual(marks.map((mark) => /rev-by-(\S+)/.exec(mark.className)![1]), printed.map((line) => (line.paragraphId === "p3" ? "rev-set-2" : "rev-set-1")));
+  assert.deepEqual(revisionLineDecorations({ paragraphs }, pagination, { ...state, showMarks: false }), []);
 });
 
 test("a revision mark joins its edit's undo step however long other listeners take (Sol round 3, #8)", () => {

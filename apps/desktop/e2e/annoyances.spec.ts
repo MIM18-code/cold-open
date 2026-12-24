@@ -1,7 +1,7 @@
 // Everyday annoyances: where focus lands in a dialog, what closes a dialog, how long errors stay, and keyboard routes
 // for actions that used to need the mouse.
 import { expect, test, type Page } from "@playwright/test";
-import { close, launch, runCommand } from "./helpers.ts";
+import { close, launch, runCommand, openSettings } from "./helpers.ts";
 
 async function loadScenes(page: Page): Promise<void> {
   await page.evaluate(() => {
@@ -129,9 +129,10 @@ test("the Revisions dialog opens on Done and New Revision Set on its name, which
   } finally { await close(run.electronApp, run.page); }
 });
 
-test("the Plan menu opens on the view in use", async () => {
+test("the Plan menu of a narrow window opens on the view in use", async () => {
   const run = await launch();
   try {
+    await run.electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(900, 700));
     await run.page.evaluate(() => (window as any).__app.setView("outline"));
     await run.page.getByRole("button", { name: "Outline" }).click();
     await expect(run.page.getByRole("menuitemradio", { name: /Outline/ })).toBeFocused();
@@ -144,8 +145,7 @@ test("unsaved SmartType list edits survive closing Settings", async () => {
   const run = await launch();
   try {
     const open = async () => {
-      await runCommand(run.page, "workspace.settings");
-      await run.page.locator(".workspace-settings nav .list-row", { hasText: "SmartType lists" }).click();
+      await openSettings(run.page, "smarttype");
     };
     await open();
     await run.page.getByRole("textbox", { name: "SmartType names" }).fill("MARA\nDEV");
@@ -154,7 +154,7 @@ test("unsaved SmartType list edits survive closing Settings", async () => {
     await expect(run.page.getByRole("dialog", { name: "Settings" })).toHaveCount(0);
     await open();
     await expect(run.page.getByRole("textbox", { name: "SmartType names" })).toHaveValue("MARA\nDEV");
-    await run.page.getByRole("button", { name: "Save project lists" }).click();
+    await run.page.getByRole("button", { name: "Save lists" }).click();
     await expect(run.page.getByRole("status").filter({ hasText: "Unsaved changes" })).toHaveCount(0);
   } finally { await close(run.electronApp, run.page); }
 });

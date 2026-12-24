@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  type Paragraph, type Script, ScreenplayDoc, applyTextEdits, castList, characterName, characterReport, findMentions, locationReport, paginate, parseFdx, parseFountain, parseHeading,
-  plainText, planRename, sceneReport, scenesOf, scriptStatistics, sidesScript, toCsv, writeFdx, writeFountain,
+  type OtherNames, type Paragraph, type Script, ScreenplayDoc, applyTextEdits, castList, characterName, characterPresence, characterReport, dialogueReport, findMentions, introductionMatches, locationReport, omitScene, paginate, parseFdx, parseFountain, parseHeading,
+  plainText, planRename, renameSilentCast, sceneReport, sceneSpeakerReport, sceneSummaries, scenesOf, scriptStatistics, setSilentCast, sidesScript, toCsv, unomitScene, writeFdx, writeFountain,
 } from "../src/index.ts";
 
 const SOURCE = `Title: SYNTHETIC
@@ -87,6 +87,23 @@ test("character report counts speeches, scenes, words and pages", () => {
   // Nell is first named in the opening action, before her first cue.
   assert.equal(script.paragraphs.find((p) => p.id === nell.firstParagraphId)?.type, "action");
   assert.equal(script.paragraphs.find((p) => p.id === mara.firstParagraphId)?.type, "action");
+});
+
+test("character presence lists each character's scenes, with the speeches in each", () => {
+  const scenes = scenesOf(script.paragraphs).map((scene) => scene.sceneId);
+  assert.deepEqual(characterPresence(script), [
+    { name: "NELL", speeches: 3, scenes: [{ sceneId: scenes[0], speeches: 1, how: "speaks" }, { sceneId: scenes[1], speeches: 2, how: "speaks" }, { sceneId: scenes[2], speeches: 0, how: "named" }] },
+    { name: "VERN", speeches: 2, scenes: [{ sceneId: scenes[0], speeches: 1, how: "speaks" }, { sceneId: scenes[1], speeches: 1, how: "speaks" }] },
+    { name: "MARA", speeches: 1, scenes: [{ sceneId: scenes[2], speeches: 1, how: "speaks" }] },
+  ]);
+  // The same people in the same scenes as the character report.
+  for (const row of characterReport(script)) {
+    const presence = characterPresence(script).find((p) => p.name === row.name)!;
+    assert.equal(presence.scenes.length, row.scenes);
+    assert.equal(presence.scenes.filter((scene) => scene.speeches).length, row.dialogueScenes);
+    assert.equal(presence.speeches, row.speeches);
+  }
+  assert.deepEqual(characterPresence({ titlePage: [], paragraphs: [] }), []);
 });
 
 test("characters introduced in caps in action but silent get their own row", () => {
@@ -336,126 +353,192 @@ test("a title before an introduced name stays part of it", () => {
   assert.deepEqual(rows, ["DR. PARK", "MRS. LEE"]);
 });
 
-test("an action-line full name folds into a speaking cue only when one cue fits it", () => {
-  // DANA REYES in action folds into DANA; silent GUS stays action-only.
-  const single = parseFountain(`INT. FERRY - NIGHT
+test("a longer name in an introduction is asked about, never merged on its own", () => {
+  const matches = (source: string, names?: OtherNames) => introductionMatches(parseFountain(source), names).map(({ name, character }) => `${name} = ${character}`);
+  const single = `INT. FERRY - NIGHT
 
 DANA REYES (30s) checks the deck. GUS (50s) watches from the rail.
 
 DANA
 Almost there.
+`;
+  assert.deepEqual(new Set(characterReport(parseFountain(single)).map((r) => `${r.name} ${r.speaking}`)), new Set(["DANA true", "DANA REYES false", "GUS false"]));
+  assert.deepEqual(matches(single), ["DANA REYES = DANA"]);
+  assert.deepEqual(matches(single, new Map([["DANA REYES", "DANA"]])), [], "answered");
+  // A title does not hide the match, and two different titles rule it out.
+  assert.deepEqual(matches("INT. BRIDGE - DAY\n\nCAPTAIN ROSA VEGA (50s) steers.\n\nCAPTAIN VEGA\nHold on.\n"), ["CAPTAIN ROSA VEGA = CAPTAIN VEGA"]);
+  assert.deepEqual(matches("INT. HOUSE - DAY\n\nMR. REYES (50s) pours coffee.\n\nMRS. REYES\nWe're late.\n"), []);
+  // Relatives: every possible pair is a question.
+  assert.deepEqual(matches("INT. HOUSE - DAY\n\nDANA REYES (30s) and MARCO REYES (40s) sit.\n\nREYES\nPass the salt.\n"), ["DANA REYES = REYES", "MARCO REYES = REYES"]);
+  assert.deepEqual(matches("INT. OFFICE - DAY\n\nDANA REYES (30s) steps in.\n\nDANA\nWait.\n\nREYES\nNo.\n"), ["DANA REYES = DANA", "DANA REYES = REYES"]);
+  // A name with a cue of its own is its own character.
+  assert.deepEqual(matches("INT. HOUSE - DAY\n\nDANA REYES (20s) sits.\n\nDANA\nTea?\n\nDANA REYES\nPlease.\n"), []);
+});
+
+test("names the writer joined count as one character everywhere", () => {
+  const source = parseFountain(`INT. BRIDGE - DAY
+
+CAPTAIN ROSA VEGA (50s) steers.
+
+INT. DECK - DAY
+
+CAPTAIN VEGA
+Hold on.
+
+INT. HOLD - NIGHT
+
+VEGA
+Quiet. Rosa is listening.
+
+GUS
+Aye.
 `);
-  assert.deepEqual(characterReport(single).map((r) => [r.name, r.speaking, r.speeches]), [
-    ["DANA", true, 1],
-    ["GUS", false, 0],
+  const names = new Map([["CAPTAIN ROSA VEGA", "CAPTAIN VEGA"], ["VEGA", "CAPTAIN VEGA"]]);
+  assert.deepEqual(characterReport(source, undefined, names).map((r) => [r.name, r.speaking, r.scenes, r.dialogueScenes, r.speeches, r.firstScene]), [
+    ["CAPTAIN VEGA", true, 3, 2, 2, "1"], ["GUS", true, 1, 1, 1, "3"],
   ]);
+  assert.deepEqual(characterPresence(source, names)[0]!.scenes.map((scene) => scene.how), ["named", "speaks", "speaks"]);
+  const pages = paginate(source);
+  assert.deepEqual(sceneReport(source, pages, names).map((r) => r.characters), [[], ["CAPTAIN VEGA"], ["CAPTAIN VEGA", "GUS"]]);
+  assert.deepEqual(sceneSummaries(source, { pagination: pages, names }).map((s) => s.characters), [[], ["CAPTAIN VEGA"], ["CAPTAIN VEGA", "GUS"]]);
+  assert.deepEqual(dialogueReport(source, pages, names).map((r) => [r.character, r.cue]), [["CAPTAIN VEGA", "CAPTAIN VEGA"], ["CAPTAIN VEGA", "VEGA"], ["GUS", "GUS"]]);
+  assert.equal(scriptStatistics(source, pages, undefined, names).speakingCharacters, 2);
+  // Nothing said: every name is its own character, and the script is never changed.
+  assert.equal(scriptStatistics(source, pages).speakingCharacters, 3);
+});
 
-  // Title-bearing match folds and keeps the introduction sighting on the speaker.
-  const titled = parseFountain(`INT. CLINIC - DAY
+test("a silent appearance added to or taken out of a scene counts in every scene list", () => {
+  const source = parseFountain(`EXT. PIER - DAY
 
-DR. DANA REYES (40s) reviews the chart.
+The GIRL (9) waves.
 
-INT. HALL - DAY
+GIRL
+Bye!
 
-DR. REYES
-We start at noon.
+INT. FERRY - DAY
+
+Gus looks for the girl. Girl trouble, he thinks.
+
+GUS
+Hm.
+
+EXT. DOCK - NIGHT
+
+Someone small waves from the dock.
 `);
-  const titledRows = characterReport(titled);
-  assert.deepEqual(titledRows.map((r) => [r.name, r.speaking, r.scenes, r.firstScene]), [
-    ["DR. REYES", true, 2, "1"],
+  const doc = ScreenplayDoc.fromScript(source);
+  const [pier, ferry, dock] = scenesOf(source.paragraphs).map((scene) => scene.sceneId) as [string, string, string];
+  const how = (names?: OtherNames) => characterPresence(doc.toScript(), names).find((p) => p.name === "GIRL")!.scenes.map((s) => [s.sceneId, s.how]);
+  assert.deepEqual(how(), [[pier, "speaks"], [ferry, "named"]]);
+  for (const [scene, name, there] of [[pier, "GIRL", true], [ferry, "GIRL", false], [dock, "GIRL", true], [dock, "THE COOK", true]] as const) setSilentCast(doc, scene, name, there);
+  assert.deepEqual(how(), [[pier, "speaks"], [dock, "confirmed"]]);
+
+  const script = doc.toScript(), pages = paginate(script);
+  const girl = characterReport(script, pages).find((r) => r.name === "GIRL")!;
+  assert.deepEqual([girl.scenes, girl.dialogueScenes, girl.speeches, girl.lastScene], [2, 1, 1, "3"]);
+  assert.equal(girl.lastParagraphId, scenesOf(script.paragraphs)[2]!.headingId);
+  // Someone nobody's action introduces has a row too.
+  assert.deepEqual(characterReport(script, pages).filter((r) => !r.speaking).map((r) => [r.name, r.scenes]), [["THE COOK", 1]]);
+  // Speaking in the scene already says they are there.
+  assert.deepEqual(sceneReport(script, pages).map((r) => [r.characters, r.silent]), [[["GIRL"], []], [["GUS"], []], [[], ["GIRL", "THE COOK"]]]);
+  assert.deepEqual(sceneSummaries(script).map((s) => s.silent), [[], [], ["GIRL", "THE COOK"]]);
+  assert.deepEqual(sceneSpeakerReport(script, pages).map((r) => [r.scene, r.character, r.speeches, r.page]), [
+    ["1", "GIRL", 1, "1"], ["2", "GUS", 1, "1"], ["3", "GIRL", 0, "1"], ["3", "THE COOK", 0, "1"],
   ]);
+  // An appearance noted under another name belongs to the character it now goes by.
+  setSilentCast(doc, dock, "GIRL", undefined);
+  setSilentCast(doc, ferry, "GIRL", undefined);
+  setSilentCast(doc, dock, "SMALL FIGURE", true);
+  assert.deepEqual(how(new Map([["SMALL FIGURE", "GIRL"]])), [[pier, "speaks"], [ferry, "named"], [dock, "confirmed"]]);
+  // A rename takes the appearances along.
+  renameSilentCast(doc, "SMALL FIGURE", "ROSE");
+  assert.deepEqual(doc.toScript().paragraphs.filter((p) => p.type === "sceneHeading").map((p) => p.silentCast), [{ GIRL: true }, {}, { "THE COOK": true, ROSE: true }]);
+});
 
-  // Conflicting titles (MR. vs MRS.) are distinct people and do not fold.
-  const titlesDiffer = parseFountain(`INT. HOUSE - DAY
+test("someone known only from a silent appearance is also found where the action names them, under any of their names", () => {
+  const doc = ScreenplayDoc.fromScript(parseFountain(`INT. LOBBY - NIGHT
 
-MR. REYES (50s) pours coffee.
+An empty desk.
 
-MRS. REYES
-We're late.
-`);
-  assert.deepEqual(characterReport(titlesDiffer).map((r) => [r.name, r.speaking]), [
-    ["MR. REYES", false],
-    ["MRS. REYES", true],
-  ]);
+INT. STAIRS - NIGHT
 
-  // Ambiguous: two speaking cues fit one introduced name -> keep the introduced row separate.
-  const twoCues = parseFountain(`INT. OFFICE - DAY
+The Guard runs.
 
-DANA REYES (30s) steps between them.
+INT. ROOF - NIGHT
 
-DANA
-Wait.
+The Watchman stops at the edge.
+`));
+  const [lobby, stairs, roof] = scenesOf(doc.paragraphs()).map((scene) => scene.sceneId) as [string, string, string];
+  setSilentCast(doc, lobby, "GUARD", true);
+  const names: OtherNames = new Map([["WATCHMAN", "GUARD"]]);
+  const how = () => characterPresence(doc.toScript(), names).flatMap((row) => row.scenes.map((s) => [row.name, s.sceneId, s.how]));
+  assert.deepEqual(how(), [["GUARD", lobby, "confirmed"], ["GUARD", stairs, "named"], ["GUARD", roof, "named"]]);
+  assert.equal(characterReport(doc.toScript(), null, names)[0]!.scenes, 3);
+  setSilentCast(doc, stairs, "GUARD", false);
+  assert.deepEqual(how(), [["GUARD", lobby, "confirmed"], ["GUARD", roof, "named"]]);
+});
 
-REYES
-Not now.
-`);
-  assert.deepEqual(characterReport(twoCues).map((r) => [r.name, r.speaking]), [
-    ["DANA", true],
-    ["REYES", true],
-    ["DANA REYES", false],
-  ]);
+test("a co-writer's malformed silent cast is ignored, name by name", () => {
+  const doc = ScreenplayDoc.fromScript(parseFountain("INT. ROOM - DAY\n\nRain.\n"));
+  const id = doc.paragraphs()[0]!.id;
+  doc.setField(id, "silentCast", { GUS: true, BOB: "yes", " ": true, ["X".repeat(500)]: true } as unknown as Record<string, boolean>);
+  assert.deepEqual(doc.toScript().paragraphs[0]!.silentCast, { GUS: true });
+  doc.setField(id, "silentCast", ["GUS"] as unknown as Record<string, boolean>);
+  assert.equal(characterReport(doc.toScript()).length, 0);
+});
 
-  // Ambiguous: two distinct introduced full names fit the same speaking cue -> keep both separate.
-  const twoIntros = parseFountain(`INT. HOUSE - DAY
+const arcBeat = (name: string, words = "") => `<CharacterArcBeat Name="${name}"><Paragraph Alignment="Left" FirstIndent="0.00" Leading="Regular" LeftIndent="0.00" RightIndent="1.39" SpaceBefore="0" Spacing="1" StartsNewPage="No">${words ? `<Text>${words}</Text>` : ""}</Paragraph></CharacterArcBeat>`;
+const fdxScene = (beats: string) => `<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<FinalDraft DocumentType="Script" Template="No" Version="5"><Content>
+<Paragraph Type="Scene Heading"><SceneProperties Length="1/8" Page="1" Title="Dock"><Summary></Summary>${beats ? `<SceneArcBeats>${beats}</SceneArcBeats>` : ""}</SceneProperties><Text>EXT. DOCK - NIGHT</Text></Paragraph>
+<Paragraph Type="Action"><Text>A wave.</Text></Paragraph>
+<Paragraph Type="Character"><Text>GUS (O.S.)</Text></Paragraph>
+<Paragraph Type="Dialogue"><Text>Hey!</Text></Paragraph>
+</Content></FinalDraft>`;
 
-DANA REYES (30s) and MARCO REYES (40s) sit across the table.
+test("Final Draft's non-speaking characters are silent appearances, both ways", () => {
+  const doc = ScreenplayDoc.fromScript(parseFdx(fdxScene(arcBeat("GIRL") + arcBeat("GUS") + arcBeat("PIET", "Gives up."))));
+  const heading = () => doc.paragraphs()[0]!;
+  assert.deepEqual(heading().silentCast, { GIRL: true, PIET: true }, "GUS speaks here");
+  const { sceneId } = scenesOf(doc.paragraphs())[0]!;
+  const beats = (xml: string) => [...xml.matchAll(/<CharacterArcBeat Name="([^"]*)"/g)].map((m) => m[1]);
+  // Untouched, they go back exactly as they came.
+  assert.deepEqual(writeFdx(doc.toScript()), writeFdx(parseFdx(writeFdx(doc.toScript()))));
+  assert.deepEqual(beats(writeFdx(doc.toScript())), ["GIRL", "GUS", "PIET"]);
 
-REYES
-Pass the salt.
-`);
-  assert.deepEqual(characterReport(twoIntros).map((r) => [r.name, r.speaking]), [
-    ["REYES", true],
-    ["DANA REYES", false],
-    ["MARCO REYES", false],
-  ]);
+  setSilentCast(doc, sceneId, "THE COOK", true);
+  setSilentCast(doc, sceneId, "GIRL", undefined);
+  // Nobody loses words written about them.
+  setSilentCast(doc, sceneId, "PIET", undefined);
+  const written = writeFdx(doc.toScript());
+  assert.deepEqual(beats(written), ["GUS", "PIET", "THE COOK"]);
+  assert.match(written, /Gives up\./);
+  assert.deepEqual(parseFdx(written).paragraphs[0]!.silentCast, { PIET: true, "THE COOK": true });
 
-  // Ambiguous: an exact-match introduction (DANA) plus a full-name introduction (DANA REYES) keeps DANA REYES separate.
-  const exactPlusFull = parseFountain(`INT. HOUSE - DAY
+  // Renamed or written out of the scene, a speaker does not stay behind as a silent character.
+  renameSilentCast(doc, "GUS", "AUGUST");
+  assert.deepEqual(beats(writeFdx(doc.toScript())), ["PIET", "THE COOK"]);
+});
 
-DANA (40s) opens the door. DANA REYES (20s), her daughter, walks in.
+test("a silent appearance goes into a Final Draft file that had none, after the summary", () => {
+  for (const source of [parseFdx(fdxScene("")), parseFountain("EXT. DOCK - NIGHT\n\nA wave.\n")]) {
+    const doc = ScreenplayDoc.fromScript(source);
+    setSilentCast(doc, scenesOf(doc.paragraphs())[0]!.sceneId, "GIRL", true);
+    setSilentCast(doc, scenesOf(doc.paragraphs())[0]!.sceneId, "GUS", false);
+    const xml = writeFdx(doc.toScript());
+    assert.match(xml, /(<Summary\s*\/>|<\/Summary>|<SceneProperties[^>]*>)\s*<SceneArcBeats>\s*<CharacterArcBeat Name="GIRL">/);
+    assert.deepEqual(parseFdx(xml).paragraphs[0]!.silentCast, { GIRL: true });
+  }
+});
 
-DANA
-Come inside.
-`);
-  assert.deepEqual(characterReport(exactPlusFull).map((r) => [r.name, r.speaking]), [
-    ["DANA", true],
-    ["DANA REYES", false],
-  ]);
-
-  // Ambiguous: an introduction fitting multiple cues (DANA REYES fits DANA and REYES) still counts toward REYES's ambiguity,
-  // so a silent MARCO REYES does not fold into REYES.
-  const multiFitAmbiguity = parseFountain(`INT. HOUSE - DAY
-
-DANA (40s) opens the door. DANA REYES (20s) and MARCO REYES (30s) walk in.
-
-DANA
-Sit down.
-
-REYES
-We can't stay.
-`);
-  assert.deepEqual(characterReport(multiFitAmbiguity).map((r) => [r.name, r.speaking]), [
-    ["DANA", true],
-    ["REYES", true],
-    ["DANA REYES", false],
-    ["MARCO REYES", false],
-  ]);
-
-  // A name that is its own speaking cue doesn't block another name folding into a shorter cue.
-  const ownCue = parseFountain(`INT. HOUSE - DAY
-
-DANA SMITH (40s) and DANA REYES (20s) sit down.
-
-DANA
-Tea?
-
-DANA REYES
-Please.
-`);
-  assert.deepEqual(characterReport(ownCue).map((r) => [r.name, r.speaking]), [
-    ["DANA", true],
-    ["DANA REYES", true],
-  ]);
+test("an omitted scene's silent appearances go to Final Draft with it and come back when it is restored", () => {
+  const doc = ScreenplayDoc.fromScript(parseFountain("EXT. DOCK - NIGHT\n\nA wave.\n\nINT. SHED - DAY\n\nDust.\n"));
+  const { sceneId } = scenesOf(doc.paragraphs())[0]!;
+  setSilentCast(doc, sceneId, "GIRL", true);
+  omitScene(doc, sceneId);
+  const again = ScreenplayDoc.fromScript(parseFdx(writeFdx(doc.toScript())));
+  assert.ok(unomitScene(again, again.paragraphs()[0]!.id));
+  assert.deepEqual(again.paragraphs()[0]!.silentCast, { GIRL: true });
 });
 
 test("CSV cells that a spreadsheet would run as formulas are quoted as text", () => {

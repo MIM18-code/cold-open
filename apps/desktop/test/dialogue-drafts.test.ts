@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as Y from "yjs";
-import { ScreenplayDoc } from "@screenplay/engine";
+import { newRevisionSet, plainText, ScreenplayDoc, updateRevisionState, type Run } from "@screenplay/engine";
 import { DocumentSession } from "../src/renderer/core/session.ts";
-import { nativeOnlyFeatures } from "../src/renderer/features/file/preflight.ts";
-import { dialogueDraft, dialogueDraftRecords, saveDialogueDraft } from "../src/renderer/features/dialogue-desk/drafts.ts";
+import { exchangeLosses } from "../src/renderer/features/file/preflight.ts";
+import { applyDialogueDrafts, dialogueDraft, dialogueDraftRecords, saveDialogueDraft } from "../src/renderer/features/dialogue-desk/drafts.ts";
 import { createRecord, putRecord, records } from "../src/renderer/features/rewrite/records.ts";
+import { trackSession } from "../src/renderer/features/revisions/tracking.ts";
+import { changes, decide, fragmentText, setTracking, watchChanges } from "../src/renderer/features/track-changes/model.ts";
 
 test("disconnected edits to an existing dialogue draft merge both writers' text and undo locally", () => {
   const first = DocumentSession.untitled(), id = first.doc.paragraphs()[0]!.id;
@@ -26,7 +28,7 @@ test("disconnected edits to an existing dialogue draft merge both writers' text 
     first.undo.undo();
     assert.equal(dialogueDraft(first, id)?.text, "Well, Hello there.");
     assert.equal(first.dirty, true);
-    assert(nativeOnlyFeatures(first.doc).includes("Alternate dialogue / action"));
+    assert(exchangeLosses(first.doc, "fountain").some((loss) => loss.text === "1 alternate line"));
   } finally {
     first.destroy();
     second.destroy();
@@ -82,7 +84,7 @@ test("dialogue drafts mark the session dirty and survive native recovery without
   const session = DocumentSession.untitled(), id = session.doc.paragraphs()[0]!.id;
   saveDialogueDraft(session, id, "", "A different line.");
   assert.equal(session.dirty, true);
-  assert(nativeOnlyFeatures(session.doc).includes("Alternate dialogue / action"));
+  assert(exchangeLosses(session.doc, "fountain").some((loss) => loss.text === "1 alternate line"));
   assert.equal(session.doc.paragraph(id).runs.length, 0);
   const reopened = new DocumentSession(ScreenplayDoc.fromUpdate(session.doc.encodeState()));
   assert.deepEqual(dialogueDraft(reopened, id), { base: "", text: "A different line." });
@@ -197,4 +199,78 @@ test("an edit form opened before a co-writer's Undo refuses to save over the res
     first.destroy();
     second.destroy();
   }
+});
+
+/** A session holding one speech, with the app's watchers, and a way to change its wording as the window does. */
+function speech(runs: Run[]) {
+  const session = new DocumentSession(ScreenplayDoc.fromScript({ titlePage: [], paragraphs: [
+    { id: "cue", type: "character", runs: [{ text: "WREN" }] }, { id: "d", type: "dialogue", runs },
+  ] }));
+  trackSession(session);
+  watchChanges(session, () => "Jo");
+  const read = () => session.doc.paragraph("d").runs;
+  const apply = (text: string) => {
+    saveDialogueDraft(session, "d", plainText(read()), text);
+    applyDialogueDrafts(session, [{ paragraphId: "d" }]);
+    assert.equal(plainText(read()), text);
+  };
+  return { session, read, apply };
+}
+const revisionMode = (session: DocumentSession) => session.edit(() => updateRevisionState(session.doc, (state) => {
+  const first = newRevisionSet(state), sets = [first, newRevisionSet({ ...state, sets: [first] })];
+  return { sets, currentSetId: "2", tracking: true };
+}));
+
+test("applying a draft changes only the changed words, and one Undo takes it back", () => {
+  const before: Run[] = [
+    { text: "I " }, { text: "never", italic: true }, { text: " said ", fdx: { RevisionID: "1" } }, { text: "check this", note: true }, { text: " yes" },
+  ];
+  const { session, read, apply } = speech(before);
+  apply("She never said check this no");
+  assert.deepEqual(read(), [{ text: "She " }, ...before.slice(1, 4), { text: " no" }]);
+  session.undo.undo();
+  assert.deepEqual(read(), before);
+  assert.equal(dialogueDraft(session, "d")?.text, "She never said check this no");
+  session.undo.redo();
+  assert.equal(plainText(read()), "She never said check this no");
+});
+
+test("in Revision Mode only the changed words of a draft are marked", () => {
+  const { session, read, apply } = speech([{ text: "I " }, { text: "never", italic: true }, { text: " said", fdx: { RevisionID: "1" } }, { text: " yes" }]);
+  revisionMode(session);
+  apply("She never said no");
+  assert.deepEqual(read(), [
+    { text: "She", fdx: { RevisionID: "2" } }, { text: " " }, { text: "never", italic: true }, { text: " said", fdx: { RevisionID: "1" } }, { text: " " },
+    { text: "no", fdx: { RevisionID: "2" } },
+  ]);
+});
+
+test("a changed word keeps its own formatting, and a word joined to a note or half in italics loses neither", () => {
+  const { read, apply } = speech([{ text: "It is " }, { text: "over", bold: true }, { text: ". Un" }, { text: "believ", italic: true }, { text: "able" }, { text: "sure?", note: true }, { text: " Go" }]);
+  apply("It is done. Unbelievablysure? Go now");
+  assert.deepEqual(read(), [{ text: "It is " }, { text: "done", bold: true }, { text: ". Un" }, { text: "believ", italic: true }, { text: "ably" }, { text: "sure?", note: true }, { text: " Go now" }]);
+  const note = speech([{ text: "Go." }, { text: "sure?", note: true }]);
+  note.apply("Go.sure? Now.");
+  assert.deepEqual(note.read(), [{ text: "Go." }, { text: "sure?", note: true }, { text: " Now." }], "words added after a note are spoken");
+});
+
+test("with Track Changes each changed passage is reviewed on its own, and earlier proposals are updated", () => {
+  const { session, read, apply } = speech([{ text: "I " }, { text: "never", italic: true }, { text: " said yes to the old plan." }]);
+  const original = read();
+  setTracking(session, true);
+  const list = () => changes(session.doc).map((c) => [fragmentText(c.removed), c.added, !!c.range]);
+  session.edit(() => session.doc.insertText("d", 13, "really very big "));
+  session.undo.stopCapturing();
+  const inserted = read();
+  apply("She never said truly very bold yes to a new scheme.");
+  assert.deepEqual(list(), [["I", "She", true], ["", "truly very bold ", true], ["the old plan", "a new scheme", true]]);
+  session.undo.undo();
+  assert.deepEqual(read(), inserted);
+  assert.deepEqual(list(), [["", "really very big ", true]]);
+  session.undo.redo();
+  decide(session, [changes(session.doc)[1]!], "reject");
+  assert.equal(plainText(read()), "She never said yes to a new scheme.");
+  decide(session, changes(session.doc), "reject");
+  assert.deepEqual(read(), original);
+  assert.deepEqual(list(), []);
 });

@@ -77,7 +77,7 @@ export async function chooseReference(): Promise<boolean> {
   const token = ++loadToken;
   set({ error: "" });
   try {
-    const [file] = await desktop.invoke<OpenedFile[]>(CHANNELS.openDialog, { title: "Open a reference script", filters: REFERENCE_FILTERS, readOnly: true });
+    const [file] = await desktop.invoke<OpenedFile[]>(CHANNELS.openDialog, { title: "Open Reference Script", filters: REFERENCE_FILTERS, readOnly: true });
     if (!file) return false;
     load(token, file.name, file.data);
     return token === loadToken;

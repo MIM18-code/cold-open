@@ -41,11 +41,11 @@ export class FolderGuard {
   constructor(path: string, grant?: FolderGrant) {
     this.path = path;
     const stat = lstatSync(path);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("The phone inbox folder must be a real directory.");
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("The phone inbox folder must be a real folder.");
     this.real = realpathSync(path);
     this.dev = stat.dev; this.ino = stat.ino;
     if (grant && this.real !== grant.real && (stat.dev !== grant.dev || stat.ino !== grant.ino))
-      throw new Error("The granted phone folder changed. Choose it again.");
+      throw new Error("The chosen phone folder changed. Choose it again.");
   }
   grant(): FolderGrant { return { path: this.path, real: this.real, dev: this.dev, ino: this.ino }; }
   check() {
@@ -111,7 +111,7 @@ export class PhoneFolder {
   private async writeSnapshot(scriptId: string, snapshot: PhoneSnapshot) {
     const envelope = JSON.stringify({ v: 2, scriptId, ...snapshot });
     if (Buffer.byteLength(envelope, "utf8") > 2_000_000)
-      throw new Error("Production snapshot exceeds 2,000,000 bytes.");
+      throw new Error("The script copy for the iCloud Drive folder exceeds 2 MB.");
     const inbox = await this.directory(join(this.root.path, INBOX_FOLDER), true);
     for (const device of this.devices.all().filter(d => !d.revoked && d.scriptId === scriptId)) {
       if (!receiptId.test(device.id)) continue;
@@ -132,7 +132,7 @@ export class PhoneFolder {
     for (const path of [this.root.path, inbox.path]) {
       try {
         const watcher = watch(path, { recursive: path === inbox.path }, () => { void this.scan(); });
-        watcher.on("error", () => this.onError("Folder watch stopped; rescanning every five seconds."));
+        watcher.on("error", () => this.onError("Automatic folder checks stopped. Checking every five seconds instead."));
         this.watchers.push(watcher);
       } catch { /* Rescans also cover delayed cloud delivery. */ }
     }

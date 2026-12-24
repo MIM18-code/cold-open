@@ -25,7 +25,7 @@ test("disabled commands remain searchable and explain their current constraint",
     await expect(run.page.locator(".palette [role=option][aria-disabled=true]")).toHaveCount(1);
     await run.page.keyboard.press("Enter");
     await expect(run.page.getByRole("status").filter({ hasText: "Open the Write view first" })).toBeVisible();
-    await expect(run.page.getByRole("dialog", { name: "Command palette" })).toBeVisible();
+    await expect(run.page.getByRole("dialog", { name: "Command Palette" })).toBeVisible();
   } finally { await close(run.electronApp, run.page); }
 });
 
@@ -73,7 +73,7 @@ test("command search finds writing and production tasks without knowing menu nam
       ["PDF save", "Export PDF"],
       ["import Fountain", "Open…"],
       ["make actor sides", "Actor Sides"],
-      ["editable sides", "Export Sides"],
+      ["editable sides", "Export Editable Sides"],
       ["pair iPhone", "Phone Companion"],
     ] as const) {
       await input.fill(query);

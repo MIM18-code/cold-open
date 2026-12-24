@@ -146,7 +146,7 @@ export function Bridge({ close }: ModalProps) {
 
     const preview = async (fresh = false) => {
         if (app.session !== session)
-            throw new Error("The open document changed. Reopen this window.");
+            throw new Error("The open document changed. Reopen Review Draft in Backlot.");
         app.flushPending();
         let source = fresh ? null : captured;
         const activeOptions: ImportOptions = fresh ? {
@@ -184,7 +184,7 @@ export function Bridge({ close }: ModalProps) {
     const apply = async () => {
         if (!plan) return;
         if (app.session !== session || session.readOnly)
-            throw new Error("Reopen the handoff in an editable document.");
+            throw new Error("Reopen Review Draft in Backlot in an editable document.");
         // A refused apply used up the plan; the writer previews again rather than retrying it.
         const result = await desktop.invoke<{
             revision: number;
@@ -197,7 +197,7 @@ export function Bridge({ close }: ModalProps) {
         if (result) {
             try {
                 await acceptProductionBaseline(session, result.baseline).catch(e => {
-                    throw new Error(`Backlot applied the handoff, but its baseline could not be saved: ${errorMessage(e)}`);
+                    throw new Error(`Backlot applied the update, but Cold Open couldn't save the record of what was sent: ${errorMessage(e)}`);
                 });
                 const days = new Map<string, string>();
                 for (const row of plan.productionReview ?? []) {
@@ -243,10 +243,10 @@ export function Bridge({ close }: ModalProps) {
             </div>
             <details>
                 <summary>Want Backlot to follow your edits live instead?</summary>
-                <p>Useful when a producer is watching from another Mac. Share a read-only Co-writing invite, then paste it into Backlot under Breakdown › Watch for changes. Nothing changes in Backlot until they approve.</p>
+                <p>Useful when a producer is watching from another Mac. Share a read-only Co-writing invite, then paste it into Backlot under Breakdown &gt; Watch for changes. Nothing changes in Backlot until they approve.</p>
                 {copyInvite?.enabled?.(app)
                     ? <button className="button" disabled={busy} onClick={() => void app.runCommand(copyInvite.id)}>Copy read-only invite</button>
-                    : <button className="button" disabled={busy} onClick={watch}>Open Co-writing…</button>}
+                    : <button className="button" disabled={busy} onClick={watch}>Open Co-writing</button>}
             </details>
         </div>}
         <div className="backlot-actions">
@@ -254,7 +254,7 @@ export function Bridge({ close }: ModalProps) {
             {!done && !connection && runningProjects.map(project => (
                 <button key={project.id} className="button primary" disabled={busy} onClick={() => run(() => connectRunning(project.id))}>Connect to “{project.title}”</button>
             ))}
-            {!done && <button className="button" disabled={busy} onClick={() => run(chooseProject)}>{connection ? "Switch Backlot project…" : runningProjects.length ? "Choose another folder…" : "Choose Backlot folder…"}</button>}
+            {!done && <button className="button" disabled={busy} onClick={() => run(chooseProject)}>{connection ? "Change project…" : runningProjects.length ? "Choose another folder…" : "Choose Backlot project…"}</button>}
             {!done && !connection && !remembered && !runningProjects.length && <button className="button" disabled={busy} onClick={() => run(refreshRunning)}>Check again</button>}
             {remembered && !connection && <button className="button" disabled={busy} onClick={() => run(reconnect)}>Reconnect</button>}
         </div>
@@ -263,7 +263,7 @@ export function Bridge({ close }: ModalProps) {
         {connection && !done && <div className="backlot-options">
         <label className="field">
             <span>Cast updates</span>
-            <select aria-label="Backlot cast mode" value={options.castMode} disabled={busy} onChange={e => change({ ...options, castMode: e.target.value as ImportOptions["castMode"] })}>
+            <select aria-label="Cast updates" value={options.castMode} disabled={busy} onChange={e => change({ ...options, castMode: e.target.value as ImportOptions["castMode"] })}>
                 <option value="add">Add names and keep existing cast</option>
                 <option value="none">Leave cast unchanged</option>
                 <option value="sync">Add and remove cast to match the draft</option>
@@ -279,7 +279,7 @@ export function Bridge({ close }: ModalProps) {
             <h3>Preview from {captured?.time} · Backlot revision {plan.revision}</h3>
             {captured && version !== captured.version && <div role="status" className="backlot-actions">
                 <span>You edited the script since this preview.</span>
-                <button className="button" disabled={busy} onClick={() => run(() => preview(true))}>Refresh preview</button>
+                <button className="button" disabled={busy} onClick={() => run(() => preview(true))}>Update preview</button>
             </div>}
             <p>{(plan.plan.added as PlanRow[] | undefined)?.length ?? 0} new scenes · {missing.length} missing · {plan.addedElements} new breakdown elements. Backlot keeps manual breakdown work.</p>
             {plan.productionReview ? (() => {
@@ -290,8 +290,8 @@ export function Bridge({ close }: ModalProps) {
                         return <li key={i}>{row}{line && <blockquote>{line}</blockquote>}</li>;
                     })}</ul></div>
                     : <p>{review.title}</p>;
-            })() : <p role="status">Schedule check unavailable. Review shooting days in Backlot before you apply.</p>}
-            {unresolvedCount > 0 && <p role="status">Match each scene below to an existing Backlot scene or mark it as a new scene, then review your revised choices before applying.</p>}
+            })() : <p role="status">Schedule check unavailable. Review shooting days in Backlot before updating Backlot.</p>}
+            {unresolvedCount > 0 && <p role="status">Match each scene below to an existing Backlot scene or mark it as a new scene, then click Update preview before updating Backlot.</p>}
             {plan.unresolved.map(row => <label className="field" key={row.incomingNumber}>
                 <span>{row.incomingNumber} · {row.heading} ({row.reason})</span>
                 <select aria-label={`Match draft scene ${row.incomingNumber}`} disabled={busy} value={(() => {
@@ -333,8 +333,8 @@ export function Bridge({ close }: ModalProps) {
             })}
             {undecided.size > 0 && <p role="status">Choose what to do with each missing scene above.</p>}
             {planGroups(plan.plan, options.castMode).filter(group => group.key !== "removed").map(group => <details key={group.key}><summary>{group.title} · {group.rows.length}</summary><ul>{group.rows.map((row, i) => <li key={i}>{row}</li>)}</ul></details>)}
-            {dirty && <p role="status">Choices changed. Review the updated preview before applying.</p>}
-            {!dirty && unresolvedCount > 0 && <p role="status">Apply is disabled until {unresolvedCount === 1 ? "the unmatched scene above is" : `all ${unresolvedCount} unmatched scenes above are`} resolved and previewed again.</p>}
+            {dirty && <p role="status">Choices changed. Click Update preview before updating Backlot.</p>}
+            {!dirty && unresolvedCount > 0 && <p role="status">Match {unresolvedCount === 1 ? "the scene above" : `all ${unresolvedCount} scenes above`} and update the preview before updating Backlot.</p>}
         </section>}
         {done && <div className="backlot-finished">
             <p role="status">{done.message}</p>

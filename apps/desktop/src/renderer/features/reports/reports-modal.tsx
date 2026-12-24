@@ -10,6 +10,7 @@ import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useScript, useSession, useSetting } from "../../core/hooks.ts";
 import { desktop } from "../../core/platform.ts";
+import { useOtherNames } from "../characters/use-names.ts";
 import { useCurrentPagination } from "../print/live.ts";
 import { type Column, DataTable } from "./DataTable.tsx";
 import { sortRows, type SortState } from "./sort.ts";
@@ -26,7 +27,7 @@ const TABS: { id: Tab; title: string }[] = [
 ];
 
 const characterColumns: Column<CharacterRow>[] = [
-  { key: "name", title: "Character", value: (r) => (r.speaking ? r.name : `${r.name} (action only)`) },
+  { key: "name", title: "Character", value: (r) => (r.speaking ? r.name : `${r.name} (no lines)`) },
   { key: "speeches", title: "Speeches", value: (r) => r.speeches, numeric: true },
   { key: "words", title: "Dialogue words", value: (r) => r.words, numeric: true },
   { key: "scenes", title: "Scenes", value: (r) => r.scenes, numeric: true },
@@ -48,7 +49,7 @@ const sceneColumns: Column<SceneRow>[] = [
   { key: "length", title: "Length", value: (r) => r.length, sort: (r) => r.eighths, numeric: true },
   { key: "eighths", title: "Eighths", value: (r) => r.eighths, numeric: true },
   { key: "words", title: "Words", value: (r) => r.words, numeric: true },
-  { key: "characters", title: "Characters", value: (r) => r.characters.join(", ") },
+  { key: "characters", title: "Characters", value: (r) => [...r.characters, ...r.silent.map((name) => `${name} (no lines)`)].join(", ") },
 ];
 
 const locationColumns: Column<LocationRow>[] = [
@@ -95,7 +96,7 @@ async function exportCsv(name: string, header: string[], rows: (string | number)
 const dialogueColumns: Column<DialogueRow>[] = [
   { key: "character", title: "Character / extension", value: (r) => r.cue },
   { key: "scene", title: "Scene", value: (r) => r.scene }, { key: "page", title: "Page", value: (r) => r.page },
-  { key: "parenthetical", title: "Directions", value: (r) => r.parenthetical },
+  { key: "parenthetical", title: "Parentheticals", value: (r) => r.parenthetical },
   { key: "dialogue", title: "Complete speech", value: (r) => r.dialogue },
   { key: "words", title: "Words", value: (r) => r.words, numeric: true },
 ];
@@ -109,7 +110,7 @@ const elementColumns: Column<ElementRow>[] = [
 ];
 const sceneCastColumns: Column<SceneSpeakerRow>[] = [
   { key: "scene", title: "Scene", value: (r) => r.scene }, { key: "heading", title: "Heading", value: (r) => r.heading },
-  { key: "character", title: "Speaking character", value: (r) => r.character }, { key: "page", title: "First dialogue page", value: (r) => r.page },
+  { key: "character", title: "Character", value: (r) => r.character }, { key: "page", title: "Page", value: (r) => r.page },
   { key: "speeches", title: "Speeches", value: (r) => r.speeches, numeric: true }, { key: "words", title: "Words", value: (r) => r.words, numeric: true },
 ];
 const tagColumns: Column<TagOccurrence>[] = [
@@ -139,12 +140,13 @@ export function ReportsModal() {
   const viewState = {tab,query,sort,character,monologues,element,hidden,widths,layout,selected};
   useEffect(()=>{reportViews.set(session,viewState);},[session,tab,query,sort,character,monologues,element,hidden,widths,layout,selected]);
   const pagination = useCurrentPagination(script);
+  const names = useOtherNames(script);
   const data = useMemo(() => {
-    const scenes = sceneReport(script, pagination);
-    return { characters: characterReport(script, pagination), scenes,
-      locations: locationReport(script, pagination, scenes), stats: scriptStatistics(script, pagination, scenes),
-      dialogue: dialogueReport(script, pagination), notes: notesReport(script, pagination), sceneCast: sceneSpeakerReport(script, pagination), tags: tagReport(script, pagination) };
-  }, [script, pagination]);
+    const scenes = sceneReport(script, pagination, names);
+    return { characters: characterReport(script, pagination, names), scenes,
+      locations: locationReport(script, pagination, scenes), stats: scriptStatistics(script, pagination, scenes, names),
+      dialogue: dialogueReport(script, pagination, names), notes: notesReport(script, pagination), sceneCast: sceneSpeakerReport(script, pagination, names), tags: tagReport(script, pagination) };
+  }, [script, pagination, names]);
   const stats = statisticsRows(data.stats);
   // All exports use the filtered set, not only the rendered page of rows.
   const project = <T,>(columns: Column<T>[], rows: T[], id: (r: T, i: number) => string, target: (r: T) => string) => ({
@@ -166,7 +168,7 @@ export function ReportsModal() {
   const handle = (fn: () => Promise<unknown>) => {
     app.flushPending(); setError("");
     // Never export rows from a debounced snapshot after a collaborator or a pending field changed it.
-    if (app.session.script() !== script) { setError("The script just changed. Let the report refresh, then export again."); return; }
+    if (app.session.script() !== script) { setError("The script changed. Let the report refresh, then export again."); return; }
     void fn().catch((e) => setError(errorMessage(e)));
   };
   const visibleIndexes = table.columns.map((_,i)=>i).filter(i=>!(hidden[tab]??[]).includes(String(i)));
@@ -175,7 +177,7 @@ export function ReportsModal() {
   const csv = () => exportCsv(tab, columns, sorted.map(values));
   const html = () => reportHtml(title, columns, sorted.map(values), {...layout,date:new Date().toLocaleDateString(),widths:visibleIndexes.map(i=>widths[`${tab}:${i}`]??150)});
   const print = () => {const size=layout.paper==="a4"?[8.2677,11.6929]:[8.5,11];return desktop.invoke(PRINT_CHANNELS.print,{title,width:size[layout.landscape?1:0],height:size[layout.landscape?0:1],html:html()});};
-  const text = () => saveText("Export text report", `${app.session.name} ${tab}.txt`, [{ name:"Text",extensions:["txt"] }], `${title}\n\n`+sorted.map(r=>values(r).map((v,i)=>`${columns[i]}: ${v}`).join("\n")).join("\n\n"));
+  const text = () => saveText("Export Text Report", `${app.session.name} ${tab}.txt`, [{ name:"Text",extensions:["txt"] }], `${title}\n\n`+sorted.map(r=>values(r).map((v,i)=>`${columns[i]}: ${v}`).join("\n")).join("\n\n"));
   const tableColumns: Column<(typeof filtered)[number]>[] = table.columns.map((label, i) => ({ key: String(i), title: label,
     value: (r) => r.cells[i] ?? "", sort: (r) => r.order[i] ?? "", numeric: table.numeric[i] ?? false, width:widths[`${tab}:${i}`] }));
   // Display and every export use identical ordering, including eighths rather than their formatted labels.
@@ -187,7 +189,7 @@ export function ReportsModal() {
       e.preventDefault(); setTab(TABS[next]!.id); setSort(null); (e.currentTarget.children[next] as HTMLButtonElement).focus();
     }}>{TABS.map((t) => <button key={t.id} role="tab" aria-selected={t.id === tab} tabIndex={t.id === tab ? 0 : -1} className={t.id === tab ? "on" : ""} onClick={() => { setTab(t.id); setQuery(""); setSort(null); }}>{t.title}</button>)}</div>
     <div className="reports-toolbar"><span>{plural(data.stats.pages, "page")}, {plural(data.stats.scenes, "scene")}, {plural(data.stats.words, "word")}</span>
-      <div className="reports-export"><button className="button" onClick={() => handle(csv)}>Export CSV…</button><button className="button" onClick={() => handle(text)}>Text…</button><button className="button" onClick={() => handle(print)}>Print / PDF…</button></div></div>
+      <div className="reports-export"><button className="button" onClick={() => handle(csv)}>Export CSV…</button><button className="button" onClick={() => handle(text)}>Export text…</button><button className="button" onClick={() => handle(print)}>Print / PDF…</button></div></div>
     <details><summary>Columns, print layout and report presets</summary><div className="roadmap-grid">
       <label>Paper <select aria-label="Report paper" value={layout.paper??"letter"} onChange={e=>setLayout({...layout,paper:e.target.value as "letter"|"a4"})}><option value="letter">Letter</option><option value="a4">A4</option></select></label>
       <label><input type="checkbox" checked={!!layout.landscape} onChange={e=>setLayout({...layout,landscape:e.target.checked})}/>Landscape</label>
@@ -205,7 +207,7 @@ export function ReportsModal() {
       <span>{filtered.length} {filtered.length === 1 ? "entry" : "entries"}</span>
     </div>
     {tab === "notes" && <p className="reports-explainer">Includes script notes, Note elements, and Fountain notes. Notes whose text was deleted or couldn't be matched are listed without a page number.</p>}
-    {tab === "sceneCast" && <p className="reports-explainer">Speaking presence, not a production day-out-of-days. Silent cast and shoot-day availability require a reviewed production breakdown.</p>}
+    {tab === "sceneCast" && <p className="reports-explainer">Who speaks in each scene, and who is there without a line (0 speeches). Add silent appearances in the Characters panel. This is not a day-out-of-days.</p>}
     {(tab === "tagsScene" || tab === "tagsTag") && <p className="reports-explainer">Shows breakdown tags from this script. Use Tools &gt; Tag Selected Text… or the Breakdown panel to add tags, and File &gt; Review Draft in Backlot… to send them to Backlot.</p>}
     {tab === "characters" && <p className="reports-explainer">Cast statistics and appearances. Use Dialogue for the character's complete speeches, extensions and parentheticals.</p>}
     {error && <p role="alert">{error}</p>}

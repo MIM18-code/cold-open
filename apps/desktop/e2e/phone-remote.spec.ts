@@ -29,7 +29,7 @@ test("pair the iPhone reader, follow typing and review an anchored suggestion", 
     const lan = addresses.find((a: { tailscale?: boolean }) => !a.tailscale);
     test.skip(!lan, "The Phone panel requires a private LAN interface for this test.");
     await address.selectOption(lan.address);
-    await expect(page.getByText(/^Encrypted automatically/)).toBeVisible();
+    await expect(page.getByText(/^Encrypted\. Use the same Wi-Fi/)).toBeVisible();
     await expect(page.getByLabel("Phone connection protection")).toHaveCount(0);
     await page.getByRole("button", { name: "Start phone pairing…" }).click();
     await expect(page.locator("figure svg")).toHaveCount(1);
@@ -59,13 +59,19 @@ test("pair the iPhone reader, follow typing and review an anchored suggestion", 
     const phoneNotes = () => page.evaluate(() => [...(window as any).__app.session.doc.meta.values()]
       .filter((v: any) => v?.kind === "note" && v.author === "Phone").map((v: any) => ({ text: v.text, pinned: !!v.anchor })));
     await expect.poll(phoneNotes).toEqual([{ text: take.text, pinned: true }]);
-    await expect(page.getByRole("region", { name: "Phone companion" }).getByText(take.text, { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Phone Companion" }).getByText(take.text, { exact: true })).toHaveCount(0);
     await deliver(pair, take, signal);
     expect(await phoneNotes()).toHaveLength(1);
     const loose: Take = { ...take, id: randomUUID(), paragraphId: "", sourceText: "", scene: "", text: "Two chipped cups." };
     await deliver(pair, loose, signal);
     await expect.poll(async () => (await phoneNotes()).sort((a, b) => a.text.localeCompare(b.text)))
       .toEqual([{ text: take.text, pinned: true }, { text: loose.text, pinned: false }]);
+    // Both are in the Notes panel: the pinned one with its passage, the loose one at the end.
+    await runCommand(page, "rewrite.open");
+    const listed = page.getByRole("region", { name: "Notes", exact: true }).locator(".note-item");
+    await expect(listed.locator(".note-text")).toHaveText([take.text, loose.text]);
+    await expect(listed.first().locator(".note-quote")).toHaveText(text);
+    await page.evaluate(() => (window as any).__app.togglePanel("phone", true));
     expect(rows.find(r => r.id === id)?.text).toBe(text);
     const dictation: Take = { ...take, id: randomUUID(), kind: "dictation", text: "Take the last boat." };
     await deliver(pair, dictation, signal);
@@ -99,7 +105,7 @@ test("pair the iPhone reader, follow typing and review an anchored suggestion", 
     await expect.poll(async () => (await syncReceipts(pair, signal, [ignored])).get(ignored.id)).toBe("ignored");
     expect(rows.some(r => r.text === ignored.text)).toBe(false);
     await confirmNextPrompt(electronApp);
-    await page.getByRole("button", { name: "Stop sharing / revoke link" }).click();
+    await page.getByRole("button", { name: "Stop phone link" }).click();
     await expect.poll(() => status).toBe("Host stopped sharing");
   } finally { leave?.(); await close(electronApp, page); }
 });
@@ -126,7 +132,7 @@ test("saving an untitled script keeps its one-off phone link", async () => {
     // The save moves the inbox and resumes under the new key; give that time to run before checking.
     await page.waitForTimeout(1000);
     expect(await active()).toBe(true);
-    await expect(page.getByRole("button", { name: "Stop sharing / revoke link" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Stop phone link" })).toBeVisible();
   } finally { await close(electronApp, page); }
 });
 
@@ -180,7 +186,7 @@ test("remember an iPhone on a saved script and revoke it from the Phone panel", 
     await expect.poll(() => page.evaluate(text => [...(window as any).__app.session.doc.meta.values()]
       .filter((v: any) => v?.kind === "note" && v.text === text).length, take.text)).toBe(1);
     await deliver(pair, take, signal);
-    await expect(page.getByRole("region", { name: "Phone companion" }).getByText(take.text, { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Phone Companion" }).getByText(take.text, { exact: true })).toHaveCount(0);
     await confirmNextPrompt(electronApp);
     await page.getByRole("button", { name: "Revoke Maya’s iPhone" }).click();
     await expect.poll(() => status).toBe("Refused");

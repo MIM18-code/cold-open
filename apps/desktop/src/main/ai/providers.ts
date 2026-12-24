@@ -392,7 +392,7 @@ async function send(provider: HttpProvider, built: BuiltRequest, fetchFn: FetchL
     throw new AiError(
       "unreachable",
       provider === "ollama"
-        ? "Ollama is not running at that address. Choose Set up AI… to install or start Ollama, or check the address under Advanced."
+        ? "Ollama is not running at that address. Choose Set up AI… to install or start Ollama, or check the address under Advanced in Settings > AI."
         : `Could not reach ${NAMES[provider]}. Check your internet connection and try again.`,
     );
   }

@@ -28,7 +28,7 @@ test("Smart Paste shows removable PDF furniture, keeps unchecked lines, and Undo
     await runCommand(r.page, "paste.smart");
     await expect(r.page.getByLabel("Paste source")).toHaveValue("23.\nMARA\nOpen the door.\n(MORE)");
     await r.page.getByLabel("Paste mode").selectOption("plain");
-    await r.page.getByText(/Review possible PDF page furniture/).click();
+    await r.page.getByText(/Review possible PDF headers, footers, and page numbers/).click();
     await r.page.getByLabel(/Possible page number/).check();
     await r.page.getByRole("button", { name: "Paste reviewed text", exact: true }).click();
     await expect.poll(() => words(r.page, "a")).toContain("(MORE)");
@@ -39,13 +39,32 @@ test("Smart Paste shows removable PDF furniture, keeps unchecked lines, and Undo
 finally {
     await close(r.electronApp, r.page);
 } });
+test("Page Layout draws the script with the new layout, and a click on a line picks its element", async () => { const r = await launch(); try {
+    await draft(r.page);
+    await runCommand(r.page, "layout.edit");
+    const dialog = r.page.getByRole("dialog", { name: "Page Layout" }), element = dialog.getByLabel("Layout element", { exact: true });
+    const x = () => dialog.locator(".layout-line.on").first().getAttribute("x");
+    await element.selectOption("action");
+    expect(await x()).toBe(String(1.5 * 72));
+    await dialog.getByLabel("Left edge", { exact: true }).fill("2");
+    await expect.poll(x).toBe(String(2 * 72));
+    await dialog.locator(".layout-line:not(.on)").first().click();
+    await expect(element).not.toHaveValue("action");
+    // A number no page can have leaves the last good page showing and can't be applied.
+    await dialog.getByLabel("Top margin").fill("9");
+    await expect(dialog.getByRole("button", { name: "Apply layout" })).toBeDisabled();
+    await expect(dialog.locator(".layout-line").first()).toBeVisible();
+}
+finally {
+    await close(r.electronApp, r.page);
+} });
 test("layout changes survive FDX export, affect actual element settings and undo independently", async () => { const r = await launch(); try {
     await draft(r.page);
     const before = await script(r.page);
     await runCommand(r.page, "layout.edit");
     await r.page.getByLabel("Layout element", { exact: true }).selectOption("action");
-    await r.page.getByLabel("Element left", { exact: true }).fill("1.75");
-    await r.page.getByRole("button", { name: "Apply document layout" }).click();
+    await r.page.getByLabel("Left edge", { exact: true }).fill("1.75");
+    await r.page.getByRole("button", { name: "Apply layout" }).click();
     const changed = await script(r.page);
     expect(JSON.stringify(changed.fdx)).toContain("1.75");
     const path = join(r.userData, "style.fdx");
@@ -62,13 +81,14 @@ finally {
 test("authored ScriptNote follows edits and is exported as a non-printing FDX note", async () => { const r = await launch(); try {
     await draft(r.page);
     await runCommand(r.page, "fdxNotes.new");
-    await r.page.getByLabel("Script note text").fill("Check the brass key before shooting.");
-    await r.page.getByLabel("Script note author").fill("Josh");
-    await r.page.getByRole("button", { name: "Save note", exact: true }).click();
+    await r.page.getByLabel("Note text").fill("Check the brass key before shooting.");
+    await r.page.getByLabel("Author", { exact: true }).fill("Josh");
+    await r.page.getByRole("button", { name: "Save", exact: true }).click();
     await r.page.evaluate(() => { const s = (window as any).__app.session; s.edit(() => s.doc.insertText("a", 0, "Now ")); });
     await runCommand(r.page, "fdxNotes.open");
-    await expect(r.page.getByRole("region", { name: "Script notes" })).toContainText("Pinned to a passage");
-    await r.page.getByRole("region", { name: "Script notes" }).getByRole("button", { name: "Locate", exact: true }).click();
+    const note = r.page.getByRole("region", { name: "Notes", exact: true }).locator(".note-item");
+    await expect(note.locator(".note-quote")).toHaveText("brass key");
+    await note.getByRole("button", { name: "Go to", exact: true }).click();
     await expect.poll(() => r.page.evaluate(() => (window as any).__app.editor.getSelection()?.anchor.offset)).toBe(6);
     const path = join(r.userData, "notes.fdx");
     await r.electronApp.evaluate(({ dialog }, path) => { dialog.showSaveDialog = (async () => ({ canceled: false, filePath: path })) as any; (globalThis as any).e2eMessageBox = () => 0; }, path);
@@ -103,7 +123,7 @@ test("breakdown authoring reaches tag reports and FDX without changing screenpla
 finally {
     await close(r.electronApp, r.page);
 } });
-test("canvas supports keyboard movement and list editing without moving screenplay scenes", async () => { const r = await launch(); try {
+test("the beats board supports keyboard movement and list editing without moving screenplay scenes", async () => { const r = await launch(); try {
     await draft(r.page);
     const before = await script(r.page);
     await runCommand(r.page, "view.beatCanvas");
@@ -111,17 +131,18 @@ test("canvas supports keyboard movement and list editing without moving screenpl
     await expect.poll(() => r.page.evaluate(() => innerWidth)).toBe(900);
     await r.page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
     await expect.poll(() => r.page.locator(".shell-main").evaluate((element) => element.getBoundingClientRect().right)).toBeLessThanOrEqual(900);
-    await expect.poll(() => r.page.locator(".beat-canvas-scroll").evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+    await expect.poll(() => r.page.locator(".beats-scroll").evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
     await r.page.getByRole("button", { name: "New beat", exact: true }).click();
-    await r.page.getByLabel("Project item name").fill("Opening image");
-    await r.page.getByLabel("Project item text").fill("An empty road.");
-    await r.page.getByRole("button", { name: "Keep beat", exact: true }).click();
-    await runCommand(r.page, "view.beatCanvas");
+    await expect(r.page.getByLabel("Title of Untitled")).toBeFocused();
+    await r.page.keyboard.type("Opening image");
+    await r.page.keyboard.press("Enter");
+    await r.page.getByLabel("Text of Opening image").fill("An empty road.");
     const handle = r.page.getByRole("button", { name: "Move beat Opening image", exact: true });
     await handle.focus();
     await r.page.keyboard.press("Shift+ArrowRight");
-    await r.page.getByRole("button", { name: "Accessible list", exact: true }).click();
-    await expect(r.page.getByLabel("x position of Opening image")).toHaveValue("34");
+    await expect(r.page.locator(".beats-card")).toHaveCSS("left", "34px");
+    await r.page.getByRole("button", { name: "List", exact: true }).click();
+    await expect(r.page.getByLabel("Text of Opening image")).toHaveValue("An empty road.");
     expect(await script(r.page)).toEqual(before);
     await r.page.getByLabel("Scene for Opening image").selectOption("s1");
     await r.page.getByRole("button", { name: "Go to linked scene" }).click();
@@ -134,9 +155,9 @@ test("Save writes a beat's lane while it is still being typed", async () => { co
     await draft(r.page);
     await runCommand(r.page, "view.beatCanvas");
     await r.page.getByRole("button", { name: "New beat", exact: true }).click();
-    await r.page.getByLabel("Project item name").fill("Opening image");
-    await r.page.getByRole("button", { name: "Keep beat", exact: true }).click();
-    await runCommand(r.page, "view.beatCanvas");
+    await expect(r.page.getByLabel("Title of Untitled")).toBeFocused();
+    await r.page.keyboard.type("Opening image");
+    await r.page.keyboard.press("Enter");
     await r.page.getByLabel("Lane for Opening image").fill("B story");
     const path = join(r.userData, "lane.screenplay");
     await r.electronApp.evaluate(({ dialog }, path) => { dialog.showSaveDialog = (async () => ({ canceled: false, filePath: path })) as any; }, path);
@@ -211,9 +232,9 @@ test("cross-project search reads only selected files and searches saved content"
     writeFileSync(paths[1]!, "EXT. ROAD - NIGHT\n\nAn empty road.");
     await r.electronApp.evaluate(({ dialog }, paths) => { dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: paths })) as any; }, paths);
     await runCommand(r.page, "search.projects");
-    await r.page.getByRole("button", { name: "Choose script files…" }).click();
-    await r.page.getByRole("textbox", { name: "Search across scripts" }).fill("brass key");
-    await r.page.getByRole("button", { name: "Search saved scripts" }).click();
+    await r.page.getByRole("button", { name: "Choose scripts…" }).click();
+    await r.page.getByRole("searchbox", { name: "Search across scripts" }).fill("brass key");
+    await r.page.getByRole("button", { name: "Search", exact: true }).click();
     await expect(r.page.getByText("1 matching paragraph", { exact: true })).toBeVisible();
     await expect(r.page.getByText("A unique brass key.", { exact: true })).toBeVisible();
     // A searched file is readable, not writable, and asking for a window on it does not change that unless the
@@ -288,8 +309,8 @@ test("error history outlives toast dismissal, and workspace presets do not chang
     await r.page.evaluate(() => { const a = (window as any).__app; a.toast("A recoverable test failure.", "error"); a.toasts = []; });
     await runCommand(r.page, "activity.open");
     await expect(r.page.getByRole("dialog")).toContainText("A recoverable test failure.");
-    await r.page.getByRole("button", { name: "Clear error history" }).click();
-    await expect(r.page.getByRole("dialog")).toContainText("No recorded errors.");
+    await r.page.getByRole("button", { name: "Clear recent errors" }).click();
+    await expect(r.page.getByRole("dialog")).toContainText("No recent errors.");
     await r.page.keyboard.press("Escape");
     await runCommand(r.page, "workspace.preset.rehearsal");
     await expect(r.page.getByLabel("Voice engine")).toBeVisible();
@@ -316,7 +337,7 @@ test("saved phone inbox survives a stopped connection; accepting a note leaves s
         const before = await script(r.page);
         // Phone notes need no review: refreshing files the saved note straight into project notes.
         await r.page.getByRole("button", { name: "Refresh connection" }).click();
-        await expect(r.page.getByRole("region", { name: "Phone companion" }).getByText("Hold on the key.", { exact: true })).toHaveCount(0);
+        await expect(r.page.getByRole("region", { name: "Phone Companion" }).getByText("Hold on the key.", { exact: true })).toHaveCount(0);
         await expect.poll(() => r.page.evaluate(() => [...(window as any).__app.session.doc.meta.keys()]
             .filter((k: string) => k.startsWith("workbench.record.")).length)).toBe(1);
         const notes = await r.page.evaluate(() => [...(window as any).__app.session.doc.meta.entries()].filter(([k]: [
@@ -355,7 +376,7 @@ test("a phone note a full script can't take stays listed with Discard, and the P
         mkdirSync(folder, { recursive: true });
         writeFileSync(join(folder, key + ".json"), JSON.stringify([{ id: "phone-message-0003", kind: "note", text: "No room for me.", cueId: "c", paragraphId: "", revision: "r", created: "2026-10-31T00:00:00Z", sourceText: "" }]));
         await r.page.getByRole("button", { name: "Refresh connection" }).click();
-        const panel = r.page.getByRole("region", { name: "Phone companion" });
+        const panel = r.page.getByRole("region", { name: "Phone Companion" });
         await expect(panel.getByText("No room for me.", { exact: true })).toBeVisible();
         // Both come from the loaded phone status, which a failed filing used to leave empty.
         await expect(panel.getByRole("button", { name: "Discard" })).toBeVisible();

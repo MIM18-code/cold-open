@@ -3,7 +3,7 @@ import { test } from "node:test";
 import * as Y from "yjs";
 
 import {
-  NO_REVISIONS, ScreenplayDoc, addDeletionMark, adjustDeletionMarks, clearRevisionMarks, deletionMarks, importedDeletionMarks, isOmitted,
+  NO_REVISIONS, ScreenplayDoc, addDeletionMark, clearRevisionMarks, deletionMarks, importedDeletionMarks, isOmitted,
   keepOmittedScenes, lockedSceneNumbers, locksFromFdx, omittedParagraphs, lockPages, markInserted, newRevisionSet, omitScene, pageLocks, pageRevisions, paginate,
   numberAddedScenes, parseFdx, plainText, reanchorPageLocks, restoreOmittedScenes, revisedRanges, setSceneNumbersLocked, revisionColor, revisionLabel,
   revisionState, revisionsFromFdx, revisionsNode, setRevisionState, unlockPages, unomitScene, updateRevisionState, writeFdx, type FdxDocumentExtras, type Paragraph, type RevisionState,
@@ -385,20 +385,12 @@ test("keepOmittedScenes restores numbered scenes an edit removed, in place", () 
   assert.equal(keepOmittedScenes(doc, doc.paragraphs()), 0);
 });
 
-test("deletion marks move with their paragraph's text and close up when the text around them goes", () => {
+test("two deletion marks of a set at one place are one", () => {
   const doc = docOf(scenes(1));
   addDeletionMark(doc, "a1", 10, "1");
   addDeletionMark(doc, "a1", 40, "1");
   addDeletionMark(doc, "a1", 40, "1");
   assert.deepEqual(deletionMarks(doc.paragraph("a1")), [{ offset: 10, setId: "1" }, { offset: 40, setId: "1" }], "the same place once");
-  adjustDeletionMarks(doc, "a1", 0, 6);
-  assert.deepEqual(deletionMarks(doc.paragraph("a1")).map((m) => m.offset), [16, 46], "text typed before both");
-  adjustDeletionMarks(doc, "a1", 46, 3);
-  assert.deepEqual(deletionMarks(doc.paragraph("a1")).map((m) => m.offset), [16, 46], "text typed at a mark leaves it before the text");
-  adjustDeletionMarks(doc, "a1", 20, -4);
-  assert.deepEqual(deletionMarks(doc.paragraph("a1")).map((m) => m.offset), [16, 42], "text deleted between them");
-  adjustDeletionMarks(doc, "a1", 12, -40);
-  assert.deepEqual(deletionMarks(doc.paragraph("a1")), [{ offset: 12, setId: "1" }], "a deletion over a mark closes it up; two in one place are one");
 });
 
 test("a scene that comes back takes its OMITTED placeholder away; empty headings and numbers given out today leave none", () => {

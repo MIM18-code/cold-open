@@ -5,6 +5,7 @@ import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 
 import { CHANNELS, MAX_READ_ONLY_OPEN_BYTES, type FileFilter, type OpenedFile, type RichClipboard } from "../../shared/api.ts";
+import { importOnly } from "../../shared/import-formats.ts";
 import { saveDialogName } from "../../shared/file-name.ts";
 import type { ServiceContext } from "../context.ts";
 import { registerRecentFiles } from "../recent-files.ts";
@@ -84,17 +85,17 @@ async function readLimited(path: string, maximum: number): Promise<Uint8Array> {
 }
 
 function readDocument(path: string, readOnly = false): Promise<Uint8Array> {
-  return readOnly || /\.pdf$/i.test(path) ? readLimited(path, MAX_READ_ONLY_OPEN_BYTES) : readChosenFile(path);
+  return readOnly || importOnly(path) ? readLimited(path, MAX_READ_ONLY_OPEN_BYTES) : readChosenFile(path);
 }
 
-/** A PDF can travel to a fresh tab, but only an explicit Save dialog makes it writable. */
+/** An import can travel to a fresh tab, but only an explicit Save dialog makes it writable. */
 export function allowDocumentOpen(ctx: ServiceContext, path: string): void {
-  if (/\.pdf$/i.test(path)) ctx.allowReadPath(path);
+  if (importOnly(path)) ctx.allowReadPath(path);
   else ctx.allowPath(path);
 }
 
 export function canOpenDocument(ctx: ServiceContext, path: string): boolean {
-  return /\.pdf$/i.test(path) ? ctx.isReadablePath(path) : ctx.isAllowedPath(path);
+  return importOnly(path) ? ctx.isReadablePath(path) : ctx.isAllowedPath(path);
 }
 
 export function register(ctx: ServiceContext): void {
@@ -140,7 +141,7 @@ export function register(ctx: ServiceContext): void {
   });
 
   ctx.handle(CHANNELS.readFile, async (_event, path: string): Promise<OpenedFile> => {
-    if (!canOpenDocument(ctx, path)) throw new Error("That file was not opened through the app, or it was replaced by a link since. Open it again with File > Open.");
+    if (!canOpenDocument(ctx, path)) throw new Error("That file was not opened through the app, or it was replaced by a link since. Open it again with File > Open…");
     const data = await readDocument(path);
     return { path, name: basename(path), data, fileHash: digest(data) };
   });

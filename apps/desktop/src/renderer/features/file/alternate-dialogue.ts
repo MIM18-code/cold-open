@@ -52,7 +52,7 @@ export function openDialogueAlts(script: Script, warnings: string[]): Screenplay
       !refs.length || group.some(item => !item) || items.length + refs.length > 400) {
       if (!warned) {
         warned = true;
-        warnings.push("Some alternate dialogue was kept in the FDX data but could not be opened for editing.");
+        warnings.push("Some alternate dialogue was kept in the Final Draft file, but couldn't be opened for editing.");
       }
       continue;
     }

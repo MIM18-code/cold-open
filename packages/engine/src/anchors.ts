@@ -19,6 +19,62 @@ export interface TextAnchorRef {
 }
 export interface ResolvedRange { from: TextPosition; to: TextPosition }
 
+export const isClockId = (value: unknown): value is { client: number; clock: number } =>
+  typeof value === "object" && value !== null && "client" in value && "clock" in value
+  && Number.isSafeInteger(value.client) && (value.client as number) >= 0 && Number.isSafeInteger(value.clock) && (value.clock as number) >= 0;
+
+/**
+ * Meta keys that say what Undo made of a character something is anchored to: "pageLockMove:<client>:<clock>" (locked
+ * pages had them first) holds the ID of the character Undo brought back in its place. recordAnchorMove writes each one
+ * once, on the replica that ran the Undo, and nothing changes it. Each has a key of its own, so it never stands in the
+ * way of undoing a change to the anchor itself.
+ */
+export const ANCHOR_MOVE = "pageLockMove:";
+const moveKey = (id: Y.ID) => `${ANCHOR_MOVE}${id.client}:${id.clock}`;
+
+/** An anchor as the character it stands for now: through every move Undo made of it (see ANCHOR_MOVE). */
+export function movedAnchor(doc: ScreenplayDoc, position: Y.RelativePosition): Y.RelativePosition {
+  let id = position.item;
+  for (let guard = 0; id && guard < 1000; guard++) {
+    const next = doc.meta.get(moveKey(id));
+    if (!isClockId(next)) break;
+    id = Y.createID(next.client, next.clock);
+  }
+  if (!id || id === position.item) return position;
+  return Y.createRelativePositionFromJSON({ ...(Y.relativePositionToJSON(position) as object), item: { client: id.client, clock: id.clock } });
+}
+
+/**
+ * After an Undo or Redo on this replica: if it brought back the anchored character, record which one it is now. Yjs
+ * restores deleted text as new characters and links them to the old ones only on the replica that undid (Item.redone,
+ * never synced or saved). Returns whether the anchor moved. Run it in a transaction that undo does not track.
+ */
+export function recordAnchorMove(doc: ScreenplayDoc, position: Y.RelativePosition): boolean {
+  const store = doc.ydoc.store, from = movedAnchor(doc, position).item;
+  if (!from || Y.getState(store, from.client) <= from.clock) return false;
+  const first = Y.getItem(store, from);
+  if (!(first instanceof Y.Item) || !first.deleted) return false;
+  // Follow what Undo made of the character, as far as it goes.
+  let id = from;
+  for (let guard = 0; guard < 1000; guard++) {
+    const item = Y.getItem(store, id);
+    if (!(item instanceof Y.Item) || !item.deleted || !item.redone) break;
+    id = Y.createID(item.redone.client, item.redone.clock + id.clock - item.id.clock);
+  }
+  if (id === from || Y.getState(store, id.client) <= id.clock) return false;
+  const item = Y.getItem(store, id);
+  if (!(item instanceof Y.Item) || item.deleted || item.parent !== doc.body) return false;
+  doc.meta.set(moveKey(from), { client: id.client, clock: id.clock });
+  return true;
+}
+
+/** recordAnchorMove for both ends of a text anchor. */
+export function recordTextAnchorMoves(doc: ScreenplayDoc, anchor: Pick<TextAnchorRef, "start" | "end">): void {
+  for (const end of [anchor.start, anchor.end]) {
+    try { recordAnchorMove(doc, Y.decodeRelativePosition(Uint8Array.from(end))); } catch { /* A malformed anchor has nothing to follow. */ }
+  }
+}
+
 /** Whether a relative position names a character still in the script, or the end of the body. */
 function onLiveText(doc: ScreenplayDoc, relative: Y.RelativePosition): boolean {
   if (!relative.item) return true;
@@ -57,7 +113,7 @@ export function sceneAround(doc: ScreenplayDoc, paragraphId: string): readonly P
  */
 export function resolveTextAnchor(doc: ScreenplayDoc, anchor: TextAnchorRef): ResolvedRange | null {
   try {
-    const start = Y.decodeRelativePosition(Uint8Array.from(anchor.start)), end = Y.decodeRelativePosition(Uint8Array.from(anchor.end));
+    const start = movedAnchor(doc, Y.decodeRelativePosition(Uint8Array.from(anchor.start))), end = movedAnchor(doc, Y.decodeRelativePosition(Uint8Array.from(anchor.end)));
     const a = Y.createAbsolutePositionFromRelativePosition(start, doc.ydoc), b = Y.createAbsolutePositionFromRelativePosition(end, doc.ydoc);
     if (a?.type === doc.body && b?.type === doc.body && b.index >= a.index) {
       const from = doc.positionAt(a.index), to = doc.positionAt(b.index);
@@ -69,7 +125,11 @@ export function resolveTextAnchor(doc: ScreenplayDoc, anchor: TextAnchorRef): Re
           // the quote has, so a range can keep its size or shrink but never take in a paragraph a co-writer added.
           ? b.index > a.index && (from.paragraphId === to.paragraphId || withinBreaks(textBetween(doc, from, to), anchor.quote))
           : a.index === b.index)) return { from, to };
-        if (from.paragraphId === anchor.startParagraph && to.paragraphId === anchor.endParagraph && (b.index > a.index || !anchor.quote)) return { from, to };
+        if (from.paragraphId === anchor.startParagraph && to.paragraphId === anchor.endParagraph && (b.index > a.index || !anchor.quote)) {
+          // Without the last character of the line, which it was tied to, it is still at the end of the line.
+          if (!anchor.quote && start.assoc < 0) from.offset = to.offset = plainText(doc.paragraph(from.paragraphId).runs).length;
+          return { from, to };
+        }
       }
     }
   } catch { /* Malformed or obsolete positions fall through; resolving never changes the document. */ }

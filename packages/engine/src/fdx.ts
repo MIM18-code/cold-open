@@ -18,6 +18,7 @@ import {
 } from "./model.ts";
 import { formatEighths, pageOf, sceneEighths, type Pagination } from "./pagination.ts";
 import { asParagraph } from "./shapes.ts";
+import { readSilentCast, writeSilentCast } from "./silent-cast.ts";
 import { XmlError, attr, cloneNode, disallowedCharacters, parseXml, serializeXml, textOf } from "./xml.ts";
 import { templatePageBreaks } from "./template-rules.ts";
 
@@ -424,6 +425,7 @@ export function parseFdx(source: string, options: FdxReadOptions = {}): Script {
       after: elements(root.children.slice(index + 1)),
     },
   };
+  readSilentCast(script.paragraphs);
   annotateLocks(script);
   anchorDeletions(script);
   return script;
@@ -739,7 +741,7 @@ function writeFdxCopy(script: Script, options: FdxWriteOptions): string {
     ...(script.fdx?.before ?? []), ...(script.fdx?.after ?? []),
     ...script.paragraphs.flatMap((p) => [...(p.fdx?.before ?? []), ...(p.fdx?.after ?? [])]),
   ]);
-  const paragraphs = withSummaries(script.paragraphs);
+  const paragraphs = withSummaries(writeSilentCast(script.paragraphs));
   const context: WriteContext = {
     options, positions: fdxPositions(paragraphs), deletions: [],
     breaks: templatePageBreaks(paragraphs, script.template),
@@ -781,7 +783,7 @@ function writeFdxCopy(script: Script, options: FdxWriteOptions): string {
  * after a heading in its Summary, dual dialogue in its block.
  */
 export function fdxParagraphNodes(paragraphs: readonly Paragraph[], options: FdxWriteOptions = {}): XmlNode[] {
-  return contentNodes(withSummaries(paragraphs), { options, positions: new Map(), deletions: [], breaks: new Set() });
+  return contentNodes(withSummaries(writeSilentCast(paragraphs)), { options, positions: new Map(), deletions: [], breaks: new Set() });
 }
 
 /** An OmittedScene the app made, as Final Draft writes it: its paragraphs as Paragraph elements. */
@@ -809,5 +811,6 @@ export function paragraphsFromFdxNodes(nodes: readonly XmlNode[]): Paragraph[] {
     if (dual) out.push(...reader.dualBlock(node, dual));
     else out.push(reader.paragraph(node));
   }
+  readSilentCast(out);
   return summariesToSynopses(out);
 }

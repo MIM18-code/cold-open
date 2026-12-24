@@ -23,4 +23,4 @@
 .backlot-handoff ul { padding-left: 20px; }
 .backlot-impact blockquote { margin: 4px 0; white-space: pre-wrap; }
 .backlot-footnote { color: var(--ink-2); }
-.backlot-handoff .modal-actions { position: sticky; bottom: -20px; flex-wrap: wrap; }
+.backlot-handoff .modal-actions { flex-wrap: wrap; }

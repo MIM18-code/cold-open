@@ -462,7 +462,7 @@ test("only shareable references leave the bank, and importing one keeps its desi
     assert.equal((await bank.get("bank-mara")).reference.label, "Mara");
     await assert.rejects(() => importReferences(bank, [{
       ...shared[0]!, id: "other-voice", provenance: "Private recording; do not share.", audioBytes: audio,
-    }]), /provenance/);
+    }]), /can't be shared/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

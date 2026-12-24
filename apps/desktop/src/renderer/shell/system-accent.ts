@@ -1,4 +1,4 @@
-import { ACCENT_CHANNELS, accentText } from "../../shared/accent.ts";
+import { ACCENT_CHANNELS, accentFill } from "../../shared/accent.ts";
 import { desktop } from "../core/platform.ts";
 
 function resolvedSystemColour(keyword: string): string | null {
@@ -15,12 +15,12 @@ function resolvedSystemColour(keyword: string): string | null {
 export function applySystemAccent(value: unknown): void {
   if (typeof value !== "string" || !/^#[\da-f]{6}$/i.test(value)) return;
   const root = document.documentElement;
-  const text = accentText(value);
+  const { fill, text } = accentFill(value);
   // Parsing the keyword is insufficient: Chromium may return a generic colour instead of the Mac preference.
   const nativeCSS = resolvedSystemColour("AccentColor")?.toLowerCase() === value.toLowerCase();
   root.style.setProperty("--native-accent", nativeCSS ? "AccentColor" : value);
-  root.style.setProperty("--native-accent-text",
-    nativeCSS && resolvedSystemColour("AccentColorText") === text ? "AccentColorText" : text);
+  root.style.setProperty("--native-accent-fill", fill);
+  root.style.setProperty("--native-accent-text", text);
   // Hover/press move away from the text colour, preserving its contrast.
   root.style.setProperty("--accent-shade", text === "#ffffff" ? "#000000" : "#ffffff");
 }

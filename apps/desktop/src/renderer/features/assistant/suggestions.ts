@@ -143,6 +143,6 @@ export function locateCut(script: Script, suggestion: Suggestion): LocatedCut {
   if (removed.some((p) => p.runs.some((run) => run.note) || hasScriptNote(p)) || speech?.paragraphs.some((p) => p.type === "note")) {
     return { error: "That passage has a private note in it. Cut it by hand." };
   }
-  if (suggestion.cut && suggestion.cut !== cut) return { error: "That speech has changed, so the cut can't be applied. Propose it again." };
+  if (suggestion.cut && suggestion.cut !== cut) return { error: "That speech has changed, so the cut can't be applied. Ask again or edit it by hand." };
   return { cut, paragraphIds: removed.map((p) => p.id) };
 }

@@ -7,7 +7,7 @@ import {
   newId, ScreenplayDoc, SCENE_COLORS, addSection, moveScene, moveScenes, moveSection, numberScenes, outlineOf, parseFdx,
   parseFountain, parseSceneHeading, plainText, removeSceneNumbers, removeSection, sceneBlocks, sceneColor, sceneSummaries,
   sceneEndAnchor, sceneSynopsis, sectionEndAnchor, setSectionSynopsis, sectionStartAnchor, setSceneColor, setSceneSynopsis, setSectionTitle, writeFdx,
-  compareSceneNumbers, lockedSceneLetters, lockedSceneNumbers, sceneNumberBetween, sceneNumbersLocked, setSceneNumbersLocked,
+  compareSceneNumbers, lockedSceneLetters, lockedSceneNumbers, sceneNumbersLocked, setSceneNumbersLocked,
   type Paragraph, type Run,
 } from "../src/index.ts";
 
@@ -239,6 +239,20 @@ test("a synopsis edit leaves the paragraph's formatting alone outside the change
   assert.deepEqual(doc.paragraph(id).runs, [{ text: "Nell", bold: true }, { text: " waits here." }]);
 });
 
+test("a synopsis or title changed in two places keeps the formatting between them", () => {
+  const doc = make();
+  const office = sceneId(doc, "INT. OFFICE - DAY");
+  setSceneSynopsis(doc, office, "Nell waits for the last bus alone.");
+  const id = doc.toScript().paragraphs.find((p) => p.type === "synopsis" && plainText(p.runs).endsWith("alone."))!.id;
+  doc.format(id, 19, 4, { italic: true });
+  setSceneSynopsis(doc, office, "Wren waits for the last bus again.");
+  assert.deepEqual(doc.paragraph(id).runs, [{ text: "Wren waits for the " }, { text: "last", italic: true }, { text: " bus again." }]);
+  const section = addSection(doc, { title: "One Cold Night", depth: 1 });
+  doc.format(section, 4, 4, { underline: true });
+  setSectionTitle(doc, section, "Two Cold Days");
+  assert.deepEqual(doc.paragraph(section).runs, [{ text: "Two " }, { text: "Cold", underline: true }, { text: " Days" }]);
+});
+
 test("section titles: add, rename, remove", () => {
   const doc = make();
   const diner = doc.scenes().find((s) => s.heading === "INT. DINER - DAY")!;
@@ -362,7 +376,6 @@ test("locked scene numbers: Number Scenes keeps every number and gives new scene
   assert.deepEqual(lockedSceneNumbers(["1", "   ", undefined, "2"]), ["1", "   ", "1A", "2"]);
   assert.deepEqual(lockedSceneNumbers([undefined, "", "1"]), ["A1", "", "1"]);
   assert.deepEqual(lockedSceneNumbers([undefined, undefined]), [undefined, undefined], "nothing to keep: no numbers yet");
-  assert.equal(sceneNumberBetween("12A", "12B"), "12AA");
   assert.ok(compareSceneNumbers("12A", "12B") < 0 && compareSceneNumbers("A1", "1") < 0 && compareSceneNumbers("9", "10") < 0);
 
   const doc = make();

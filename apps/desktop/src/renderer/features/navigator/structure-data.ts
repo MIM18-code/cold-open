@@ -1,12 +1,16 @@
 // What the navigator, index cards and outline share beyond the pure model: React hooks over the open script,
 // revealing a scene in the editor, and the edits the three views make (moving, synopsis, color, section titles).
 import { moveScenes, moveSection, scenesOf, setSceneColor, setSceneSynopsis, setSectionSynopsis, setSectionTitle, type ScreenplayDoc } from "@screenplay/engine";
-import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState, type KeyboardEvent, type RefObject } from "react";
 
 import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
-import { useEditor, useScript } from "../../core/hooks.ts";
+import { useEditor, useScript, useSession } from "../../core/hooks.ts";
+import { requestReveal } from "../../core/reveal.ts";
+import type { DocumentSession } from "../../core/session.ts";
+import { useOtherNames } from "../characters/use-names.ts";
 import { usePagination } from "../print/live.ts";
+import { getLastCaret } from "../story-map/caret.ts";
 import { dropAnchor, structureOf, type Edge, type ItemRef, type Structure } from "./structure-model.ts";
 
 export { flattenOutline, type Edge, type FlatItem, type ItemRef, type Structure } from "./structure-model.ts";
@@ -19,47 +23,82 @@ export function useStructure(delay = 200): Structure {
   const script = useScript(delay);
   // Reuse the live pagination. Re-paginating independently after each caret edit can block typing for >100 ms.
   const pagination = usePagination();
-  return useMemo(() => structureOf(script, pagination ?? undefined), [script, pagination]);
+  const names = useOtherNames(script);
+  return useMemo(() => structureOf(script, pagination ?? undefined, names), [script, pagination, names]);
 }
 
-/** The scene holding the caret, or null when there is no editor or the caret is outside every scene. */
+/** The caret's paragraph, or while a planning view stands in for the editor, the one the writer left it in. */
+export function caretParagraph(session: DocumentSession): string | null {
+  if (app.editor) return app.editor.currentParagraphId();
+  const last = getLastCaret();
+  return last?.session === session ? last.paragraphId : null;
+}
+
+/** The scene holding the caret (in the planning views, the scene the writer left it in), or null outside every scene. */
 export function useCaretScene(structure: Structure): string | null {
-  const editor = useEditor();
-  const [paragraphId, setParagraphId] = useState<string | null>(null);
+  const editor = useEditor(), session = useSession();
+  const [paragraphId, setParagraphId] = useState(() => caretParagraph(session));
   useEffect(() => {
-    if (!editor) {
-      setParagraphId(null);
-      return;
-    }
-    setParagraphId(editor.currentParagraphId());
-    return editor.onSelectionChange((selection) => setParagraphId(selection?.head.paragraphId ?? null));
-  }, [editor]);
+    setParagraphId(caretParagraph(session));
+    return editor?.onSelectionChange((selection) => setParagraphId(selection?.head.paragraphId ?? null));
+  }, [editor, session]);
   return paragraphId ? structure.sceneOfParagraph(paragraphId) ?? null : null;
 }
 
+/** Where each planning view was scrolled to, and the caret's scene at the time. */
+const places = new WeakMap<DocumentSession, Map<string, { scene: string | null; top: number }>>();
+
 /**
- * Show a scene in the script view, switching to it first when another view is showing. The editor may be
- * mounted by the switch or may already exist from before it, so the reveal waits for the view change and then
- * runs twice: once straight away and once after the editor has had time to lay out.
+ * Open a planning view on the caret's scene, with `rows` rows above it for context. Coming back with the caret in the
+ * same scene puts the view where the writer had scrolled it instead. Call it with the scene from useCaretScene.
+ */
+export function useCaretPlace(view: string, scroller: RefObject<HTMLElement | null>, sceneId: string | null, rows: number): void {
+  const session = useSession();
+  useLayoutEffect(() => {
+    const area = scroller.current;
+    if (!area) return;
+    let views = places.get(session);
+    if (!views) places.set(session, (views = new Map()));
+    const last = views.get(view);
+    const keep = () => views.set(view, { scene: sceneId ?? last?.scene ?? null, top: area.scrollTop });
+    const place = () => {
+      const row = sceneId && sceneId !== last?.scene ? area.querySelector<HTMLElement>(`[data-scene-id="${CSS.escape(sceneId)}"]`) : null;
+      if (row) area.scrollTop += contextOffset(area, row, rows);
+      else if (last) area.scrollTop = last.top;
+      keep();
+    };
+    place();
+    // The sidebars can still change the view's width in this frame, and with it how the rows fall.
+    const settle = requestAnimationFrame(place);
+    area.addEventListener("scroll", keep, { passive: true });
+    return () => {
+      cancelAnimationFrame(settle);
+      area.removeEventListener("scroll", keep);
+    };
+    // Only on arrival: a view that is showing is never scrolled for the writer.
+  }, [session, view]);
+}
+
+/** How far to scroll so the rows above `row` start the area and `row` itself is whole. Cards share a row when their tops match. */
+function contextOffset(area: HTMLElement, row: HTMLElement, rows: number): number {
+  const box = area.getBoundingClientRect(), own = row.getBoundingClientRect();
+  let top = own.top;
+  for (let above = row.previousElementSibling, left = rows; above && left > 0; above = above.previousElementSibling) {
+    const at = above.getBoundingClientRect().top;
+    if (at < top - 1) { top = at; left--; }
+  }
+  return Math.max(top - box.top - 10, own.bottom - box.top - area.clientHeight + 10);
+}
+
+/**
+ * Show a scene in the script view, switching to it first when another view is showing. There is no editor in the
+ * other views: the one the switch mounts opens on the scene (core/reveal.ts).
  */
 export function revealScene(paragraphId: string, offset?: number): void {
-  const reveal = () => app.editor?.revealParagraph(paragraphId, offset === undefined ? { select: true } : { select: true, offset });
-  const hasScriptView = app.views.some((view) => view.id === "script");
-  if (app.ui.view === "script" && app.editor) return reveal();
-  if (app.ui.view === "script" || !hasScriptView) return;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const stop = () => {
-    off();
-    clearTimeout(timer);
-  };
-  const off = app.subscribe(() => {
-    if (!app.editor || app.ui.view !== "script") return;
-    stop();
-    setTimeout(reveal, 0);
-    setTimeout(reveal, 150);
-  });
-  timer = setTimeout(stop, 3000);
-  app.setView("script");
+  if (!app.views.some((view) => view.id === "script")) return;
+  if (!app.editor) requestReveal(app.session, { paragraphId, ...(offset === undefined ? {} : { offset }) });
+  if (app.ui.view !== "script") app.setView("script");
+  app.editor?.revealParagraph(paragraphId, offset === undefined ? { select: true } : { select: true, offset });
 }
 
 /** Run a document edit from a view. A scene can be gone by the time a slow field commits; say so instead of throwing. */

@@ -10,7 +10,8 @@
   background: color-mix(in srgb, var(--writer) 14%, transparent);
   box-shadow: inset 0 -2px var(--writer);
 }
-.editor-pm .tracked-add.tracked-current { background: color-mix(in srgb, var(--writer) 29%, transparent); }
+.editor-pm .tracked-move { background: color-mix(in srgb, var(--writer) 14%, transparent); }
+.editor-pm :is(.tracked-add, .tracked-move).tracked-current { background: color-mix(in srgb, var(--writer) 29%, transparent); }
 .editor-pm .tracked-gap, .editor-pm .tracked-break { box-shadow: inset 3px 0 var(--writer); }
 .editor-pm .tracked-end { box-shadow: inset -3px 0 var(--writer); }
 
@@ -30,10 +31,10 @@
 .track-entry strong::before { content: ""; width: 9px; height: 9px; flex: none; background: var(--writer); border-radius: 50%; }
 .track-entry small { display: block; margin-block: 3px; }
 .track-entry > div, .track-jump, .track-entry > p { margin-top: 12px; }
+.track-entry .track-moved { display: block; font: 14px/1.45 var(--script-font); user-select: text; }
 .track-entry del, .track-entry ins { display: block; max-height: 28vh; overflow: auto; font: 14px/1.45 var(--script-font); user-select: text; white-space: pre-wrap; }
 .track-entry del { text-decoration-color: var(--error); }
 .track-entry ins { text-decoration-color: var(--writer); text-underline-offset: 3px; }
 .track-jump { border: 0; background: none; color: var(--link); padding: 0; cursor: pointer; font: inherit; }
 .track-jump:hover { text-decoration: underline; }
 .track-empty { border-top: 1px solid var(--line); padding-top: 14px; }
-.track-empty p { margin-top: 5px; }

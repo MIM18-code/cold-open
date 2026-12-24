@@ -9,13 +9,13 @@ export function plainSpeechError(error: unknown): string {
   }
   if (name === "NotFoundError" || name === "OverconstrainedError") return "No microphone found. Connect one and try again.";
   if (/Download the offline speech engine|weights are not downloaded/i.test(message)) {
-    return "Download the offline speech engine in the Dictate panel first, or just type.";
+    return "Download the offline speech engine in the Dictate panel first, or type.";
   }
   if (/speech helper|ENOENT|EACCES|Prepare .* first/i.test(message)) {
-    return "Dictation isn't set up. Choose the speech helper in Settings > Dictation, or just type.";
+    return "Dictation isn't set up. Choose the speech helper in Settings > Dictation & Voices, or type.";
   }
   if (/No speech/i.test(message)) return "No speech heard. Try again closer to the microphone.";
   if (/too short/i.test(message)) return "That was too short to transcribe.";
   const first = message.split(/\n/)[0]!.trim();
-  return first.length > 140 ? `${first.slice(0, 137)}…` : first || "Dictation failed. Try again, or just type.";
+  return first.length > 140 ? `${first.slice(0, 137)}…` : first || "Dictation failed. Try again, or type.";
 }

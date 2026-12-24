@@ -1,15 +1,38 @@
 // Launch the built app with a throwaway user-data folder so tests never touch real settings or recent files.
-import { _electron as electron, type ElectronApplication, type Page } from "@playwright/test";
+import { _electron as electron, test, type ElectronApplication, type Page } from "@playwright/test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { removeTemp } from "./temp.ts";
+
+/** Profiles launch() made in this worker, with the test that last used each and the apps still running on it. */
+const profiles = new Map<string, { test: string; open: number }>();
+
+/** Delete the profiles of finished tests. One the current test made may be launched again, and a running app keeps its own. */
+function removeFinishedProfiles(current: string): void {
+  for (const [path, profile] of profiles) {
+    if (profile.open || profile.test === current) continue;
+    profiles.delete(path);
+    removeTemp(path);
+  }
+}
+
 export async function launch(args: string[] = [], existingUserData?: string): Promise<{ electronApp: ElectronApplication; page: Page; userData: string }> {
+  const current = test.info().testId;
+  removeFinishedProfiles(current);
   const userData = existingUserData ?? mkdtempSync(join(tmpdir(), "screenplay-e2e-"));
+  if (!existingUserData) profiles.set(userData, { test: current, open: 0 });
+  const profile = profiles.get(userData);
   const electronApp = await electron.launch({
     args: [join(import.meta.dirname, ".."), `--user-data-dir=${userData}`, ...args],
     env: { ...process.env, SCREENPLAY_E2E: "1" },
   });
+  if (profile) {
+    profile.test = current;
+    profile.open++;
+    electronApp.on("close", () => { profile.open--; });
+  }
   const page = await electronApp.firstWindow();
   await page.waitForSelector(".shell");
   return { electronApp, page, userData };
@@ -43,4 +66,9 @@ export async function stubFormatterReadiness(electronApp: ElectronApplication, r
     ipcMain.removeHandler("dictation:readiness");
     ipcMain.handle("dictation:readiness", () => (globalThis as { __formatterReadiness?: unknown }).__formatterReadiness);
   }, readiness);
+}
+
+/** Settings open at one section, whichever page holds it. */
+export async function openSettings(page: Page, section: string): Promise<void> {
+  await page.evaluate((id) => (window as any).__app.openModal("workspace.settings", { section: id }), section);
 }

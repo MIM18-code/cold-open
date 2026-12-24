@@ -11,6 +11,7 @@ export function Pair({ scan, initialError, back }: { scan(raw: string): Promise<
   const scroll = useRef<ScrollViewInstance>(null), inputY = useRef(0);
   const [permission, ask] = useCameraPermissions();
   const [camera, showCamera] = useState(false), [manual, enter] = useState(false);
+  const [remoteHelp, setRemoteHelp] = useState(false);
   const [raw, setRaw] = useState(""), [error, setError] = useState(initialError);
   const locked = useRef(false);
   useEffect(() => {
@@ -43,19 +44,14 @@ export function Pair({ scan, initialError, back }: { scan(raw: string): Promise<
       {!manual && <Image accessible={false} accessibilityElementsHidden importantForAccessibility="no"
         source={require("../assets/mark.png")} style={{ height: 66, width: 66, marginLeft: -7 }} />}
       <View><Heading>Pair with your Mac</Heading>
-        <Label style={{ color: c.sub }}>{manual
-          ? "On the Mac, open Tools → Phone Companion, tick Remember this iPhone (for your own phone), start pairing, and choose Copy app pairing code. Paste that code here, then tap Pair."
-          : "On your Mac, open your script in Cold Open. Choose Tools → Phone Companion, tick Remember this iPhone (so it doesn’t expire after two hours), then click Start phone pairing and scan the QR code."}</Label>
+        <Label style={{ color: c.sub }}>On your Mac, open Tools → Phone Companion and click Start phone pairing.{manual ? " Choose Copy app pairing code." : ""}</Label>
+        <Caption>For your own phone, check Remember this iPhone before pairing. Otherwise the connection expires after two hours.</Caption>
       </View>
-      {!manual && <><View style={{ backgroundColor: c.group, minHeight: 220, justifyContent: "center", alignItems: "center",
-        padding: camera ? 0 : 24, borderRadius: 18, overflow: "hidden", gap: 16 }}>
+      {!manual && <View style={{ backgroundColor: c.group, minHeight: 220, justifyContent: "center", alignItems: "center",
+        padding: camera ? 0 : 24, borderRadius: 18, overflow: "hidden" }}>
         {camera ? <CameraView style={{ width: "100%", height: 260 }} barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
-          onBarcodeScanned={e => void read(e.data)} /> : <>
-          <Symbol name="qrcode.viewfinder" size={76} />
-          <Label style={{ fontWeight: "600" }}>Scan the code on your Mac</Label>
-        </>}
-      </View>
-      </>}
+          onBarcodeScanned={e => void read(e.data)} /> : <Symbol name="qrcode.viewfinder" size={76} />}
+      </View>}
       {error ? <View style={{ gap: 8 }}>
         <Label accessibilityRole="alert" style={{ color: c.danger }}>{error}</Label>
         {/^Camera access is off/.test(error) && <Action label="Open Settings" press={() => void Linking.openSettings()} />}
@@ -68,20 +64,17 @@ export function Pair({ scan, initialError, back }: { scan(raw: string): Promise<
       <Action primary icon={manual ? "link" : "camera"} label={manual ? "Pair" : camera ? "Close camera" : "Scan code"}
         press={() => manual ? void read(raw) : camera ? showCamera(false) : void start()} />
       <Action label={manual ? "Use camera instead" : "Paste a pairing code"} press={() => { enter(!manual); showCamera(false); setError(""); }} />
-      {!manual && <>
-      <Caption>Leave Remember this iPhone unticked only for a temporary two-hour pairing.</Caption>
-      <View style={{ gap: 6 }}>
-        <Label accessibilityRole="header" style={{ fontWeight: "700" }}>Away from home?</Label>
-        <Caption>A pairing made at home works only on your home network. Tailscale, a separate app that
-          privately links your own devices, keeps this iPhone connected anywhere. Set it up while you are still at the Mac.</Caption>
-        <Caption>1. Install Tailscale on this iPhone and sign in with the same account as your Mac.</Caption>
-        <Caption>2. On the Mac, open Tools → Phone Companion and follow Use from anywhere.</Caption>
-        <Caption>3. To pair, choose Tailscale under Connect through on the Mac, tick Remember this iPhone and start pairing. Scan the new code here.</Caption>
-        <Caption>4. On the road, keep Tailscale on, here and on the Mac. The Mac must stay awake with Cold Open and your script open: tick Keep this Mac awake in Phone Companion.</Caption>
-        <Action label="Get Tailscale" icon="arrow.up.forward.app"
-          press={() => void Linking.openURL("https://apps.apple.com/app/tailscale/id1470499037")} />
-      </View>
-      </>}
+      {!manual && <View style={{ gap: 6 }}>
+        <Action label={remoteHelp ? "Hide Tailscale setup" : "Connect away from home"} icon={remoteHelp ? "chevron.up" : "chevron.down"}
+          press={() => setRemoteHelp(!remoteHelp)} />
+        {remoteHelp && <>
+          <Caption>1. On the Mac, follow Use from anywhere in Phone Companion. Sign in to Tailscale on this iPhone with the same account.</Caption>
+          <Caption>2. In Phone Companion on the Mac, choose Tailscale under Connect through. Check Remember this iPhone, start pairing and scan the new code here.</Caption>
+          <Caption>3. Leave the script open, turn on Keep this Mac awake and keep Tailscale connected on both devices.</Caption>
+          <Action label="Get Tailscale" icon="arrow.up.forward.app"
+            press={() => void Linking.openURL("https://apps.apple.com/app/tailscale/id1470499037")} />
+        </>}
+      </View>}
     </ScrollView>
   </KeyboardAvoidingView>;
 }

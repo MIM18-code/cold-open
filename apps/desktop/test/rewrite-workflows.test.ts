@@ -32,7 +32,7 @@ test("history persists native snapshots, deduplicates automatic state and valida
     assert.notEqual(named.id,first.id);assert.equal((await store.list(key)).length,2);
     const old=decodeNative(await store.read(key,first.id));assert.equal(plainText(old.doc.paragraph("action").runs),"Mara waits by the door.");old.doc.ydoc.destroy();
     await writeFile(join(root,key,`${first.id}.screenplay`),"corrupted");
-    await assert.rejects(()=>store.read(key,first.id),/integrity/);
+    await assert.rejects(()=>store.read(key,first.id),/damaged/);
     await assert.rejects(()=>store.read("../../secrets",named.id),/identifier/);
     await assert.rejects(()=>store.remove(key,"../../other"),/identifier/);
     assert.equal(plainText(doc.paragraph("action").runs),"Later: Mara waits by the door.");
@@ -64,7 +64,7 @@ test("opening a snapshot while another change removes it never reports a false i
     removal=store.remove(key,entry.id);
     assert.equal((await read).length,entry.bytes);
     await removal;
-    await assert.rejects(()=>store.read(key,entry.id),/no longer in history/);
+    await assert.rejects(()=>store.read(key,entry.id),/no longer in Draft History/);
   }finally{doc.ydoc.destroy();await rm(root,{recursive:true,force:true});}
 });
 
@@ -77,7 +77,7 @@ test("history keeps the state hash to itself, refuses a null index plainly, and 
     assert.equal("stateHash" in entry,false);
     assert.equal("stateHash" in await store.record({documentId:key,label:"Same state",named:false,data:encodeNative(doc,"Draft")}),false);
     await writeFile(join(root,key,"index.json"),"null");
-    await assert.rejects(()=>store.list(key),/history index is damaged/);
+    await assert.rejects(()=>store.list(key),/Draft History's list is damaged/);
   }finally{doc.ydoc.destroy();await rm(root,{recursive:true,force:true});}
 });
 
@@ -115,7 +115,7 @@ test("shortcut overrides preserve default commands and reject collisions or plai
   assert.strictEqual(resolveCommands(commands,{})[0],commands[0]);
   assert.equal(resolveCommands(commands,{a:"CmdOrCtrl+Shift+A"})[0]!.accelerator,"CmdOrCtrl+Shift+A");
   assert.equal(canonicalBinding("Command+Shift+A"),canonicalBinding("Shift+Cmd+A"));
-  assert.throws(()=>validateBindings(commands,{a:"CmdOrCtrl+5"}),/collision/);
+  assert.throws(()=>validateBindings(commands,{a:"CmdOrCtrl+5"}),/use the same shortcut/);
   assert.throws(()=>validateBindings(commands,{a:"Alt+A"}),/accent/);
   assert.throws(()=>validateBindings(commands,{a:"CmdOrCtrl+V"}),/reserved/);
 });

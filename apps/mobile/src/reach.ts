@@ -14,8 +14,8 @@ export function reachStatus(reason: ReachReason, options: { tailnet: boolean; fo
     : "Unsent items stay on this iPhone and send when the Mac is reachable.";
   if (reason === "script-closed") return `The script is not open on the Mac. ${later}`;
   const unreachable = options.tailnet
-    ? "Can’t reach the Mac. This pairing goes through Tailscale: it needs Tailscale installed and on, on this iPhone and on the Mac. The Mac may also be asleep, or Cold Open closed."
-    : "Can’t reach the Mac. This pairing works only on the Mac’s home network, and the Mac may be asleep or Cold Open may be closed. " +
+    ? "Can’t reach the Mac. This pairing uses Tailscale. Check that it’s installed and turned on for both this iPhone and the Mac. The Mac may also be asleep, or Cold Open may be closed."
+    : "Can’t reach the Mac. This pairing works only on the Mac’s home network. The Mac may also be asleep, or Cold Open may be closed. " +
       "Check Settings > Cold Open > Local Network on this iPhone and macOS Firewall on the Mac. " +
       "To use this iPhone away from home, pair through Tailscale when you are back at the Mac.";
   return `${unreachable} ${later}`;

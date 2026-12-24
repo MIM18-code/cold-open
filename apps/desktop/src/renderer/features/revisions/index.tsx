@@ -4,7 +4,7 @@
 import {
   clearRevisionMarks, currentRevisionSet, fdxExtras, isOmitted, lockPages, newRevisionSet, omitScene, omittedParagraphs, pageLocks,
   revisionColor, revisionDate, revisionLabel, revisionState, sceneNumbersLocked, setSceneNumbersLocked, unlockPages, unomitScene,
-  updateRevisionState, type Paragraph, type RevisionSet, type RevisionState, type Scene, type ScreenplayDoc,
+  updateRevisionState, type Pagination, type Paragraph, type RevisionSet, type RevisionState, type Scene, type ScreenplayDoc,
 } from "@screenplay/engine";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import type * as Y from "yjs";
@@ -13,13 +13,15 @@ import { app, type App, type Feature, type ModalProps } from "../../core/app.ts"
 import { useSession, useSessionState } from "../../core/hooks.ts";
 import { LOCAL_ORIGIN, type DocumentSession } from "../../core/session.ts";
 import { paginateForPrint, readPrintSettings } from "../print/options.ts";
-import { revisionDecorations, revisionStyles } from "./marks.ts";
+import { latestPagination, onPagination } from "../print/latest.ts";
+import { revisionDecorations, revisionLineDecorations, revisionStyles } from "./marks.ts";
 import { trackSession, transactionAddsRevision } from "./tracking.ts";
 import "./revisions.css";
 import { StructuralMoveConflicts, StructuralMoveStatus } from "./move-conflicts.tsx";
 import { SceneNumberConflicts, SceneNumberStatus } from "./conflicts.tsx";
 
 const SOURCE = "revisions";
+const LINES_SOURCE = "revisions:lines";
 const DELAY = 150;
 
 export interface MetaStore<T> {
@@ -201,7 +203,7 @@ function omitSceneAtCaret(target: App): void {
   if (!scene || isOmitted(target.session.doc.paragraph(scene.headingId))) return;
   target.session.edit(() => omitScene(target.session.doc, scene.sceneId));
   const name = scene.number ? `Scene ${scene.number}` : "The scene";
-  target.toast(`${name} is omitted. Its text is kept with the OMITTED heading; Restore Omitted Scene brings it back.`, "info");
+  target.toast(`${name} is omitted. Its text stays with the OMITTED heading. Restore Omitted Scene brings it back.`, "info");
 }
 
 // ----- The Revisions dialog --------------------------------------------------------------------------------
@@ -327,13 +329,21 @@ function startMarks(target: App): () => void {
   let css = "";
   let lastState: RevisionState | undefined;
   let drawn = false;
+  let drawnLines = false;
   let state = revisionState(target.session.doc);
   let attachedSession = target.session;
+  /** The marks in the margin: on the lines of these pages, so only with a pagination of the text as it is. */
+  const drawLines = (pagination: Pagination | null) => {
+    const lines = drawn && pagination ? revisionLineDecorations(target.session.script(), pagination, revisionState(target.session.doc)) : [];
+    if (lines.length || drawnLines) target.editor?.setDecorations(LINES_SOURCE, lines);
+    drawnLines = lines.length > 0;
+  };
   const draw = () => {
     clearTimeout(timer);
     const doc = target.session.doc;
     state = revisionState(doc);
-    if (state !== lastState) {
+    const changed = state !== lastState;
+    if (changed) {
       lastState = state;
       const next = revisionStyles(state);
       if (next !== css) style.textContent = css = next;
@@ -344,11 +354,18 @@ function startMarks(target: App): () => void {
     // A script with no revisions (most of them) never touches the editor's decorations.
     if (decorations.length || drawn) target.editor?.setDecorations(SOURCE, decorations);
     drawn = decorations.length > 0;
+    // Typing moves the marks with the text until the next pagination. Showing, hiding or clearing them shows at once.
+    if (changed || !drawn) drawLines(latestPagination());
   };
   const schedule = () => {
     clearTimeout(timer);
     timer = setTimeout(draw, DELAY);
   };
+  const offPages = onPagination(() => {
+    // A script opened just now is paginated before its tint is drawn.
+    if (!drawn) draw();
+    drawLines(latestPagination());
+  });
   const onMeta = (event: Y.YMapEvent<unknown>) => {
     if (!event.keysChanged.has("revisions") && !event.keysChanged.has("fdx") && !event.keysChanged.has("fdxDeletedText")) return;
     state = revisionState(attachedSession.doc);
@@ -377,17 +394,20 @@ function startMarks(target: App): () => void {
     offTracking();
     offDoc = attach(session);
     offTracking = trackSession(session);
+    // The editor dropped the last script's marks when it took this one.
+    drawn = drawnLines = false;
     draw();
   });
   const offApp = target.subscribe(() => {
     if (target.editor === editor) return;
     editor = target.editor;
-    drawn = false;
-    if (editor) draw();
+    drawn = drawnLines = false;
+    if (editor) (draw(), drawLines(latestPagination()));
   });
   draw();
   return () => {
     clearTimeout(timer);
+    offPages();
     offDoc();
     offTracking();
     offSession();
@@ -423,7 +443,7 @@ const feature: Feature = {
       enabled: (a) => writable(a) && !!pageLocks(a.session.doc)?.length,
       run: (a) => {
         settle(a, () => unlockPages(a.session.doc));
-        a.toast("Unlocked the pages. Pages number 1 to N again.", "info");
+        a.toast("Unlocked the pages. Pages number sequentially again.", "info");
       },
     },
     {
@@ -462,7 +482,7 @@ const feature: Feature = {
       },
     },
   ],
-  modals: [{ id: "revisions.moveConflicts", title: "Review text left behind by a move", width: 660, component: StructuralMoveConflicts }, { id: "revisions.numberConflicts", title: "Review scene number conflicts", width: 660, component: SceneNumberConflicts }, { id: "revisions.manage", title: "Revisions", width: 520, component: RevisionsModal }],
+  modals: [{ id: "revisions.moveConflicts", title: "Scene Move Conflicts", width: 660, component: StructuralMoveConflicts }, { id: "revisions.numberConflicts", title: "Scene Number Conflicts", width: 660, component: SceneNumberConflicts }, { id: "revisions.manage", title: "Revisions", width: 520, component: RevisionsModal }],
   status: [{ id: "revisions.moveConflicts", order: 58, component: StructuralMoveStatus }, { id: "revisions.numberConflicts", order: 59, component: SceneNumberStatus }, { id: "revisions", order: 60, component: RevisionStatus }],
   activate: (a) => startMarks(a),
 };

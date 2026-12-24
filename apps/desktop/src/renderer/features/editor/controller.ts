@@ -7,7 +7,7 @@ import { returnKeyFlow } from "@screenplay/engine";
 // and drop) arrives as a transaction; its effect is diffed against the last drawing and replayed on the
 // engine, so nothing reaches the document any other way.
 import {
-  cutRuns, MARKS, plainText, type ElementType, type Mark, type Marks, type Paragraph, type Run, type ScreenplayDoc, type TextPosition,
+  cutRuns, follow, MARKS, plainText, rangesOf, type ElementType, type Mark, type Marks, type Paragraph, type Run, type ScreenplayDoc, type TextPosition,
 } from "@screenplay/engine";
 import { Fragment, type Node as PMNode } from "prosemirror-model";
 import { EditorState, Selection as PMSelection, TextSelection, type Transaction } from "prosemirror-state";
@@ -16,7 +16,7 @@ import * as Y from "yjs";
 
 import { app, matchesAccelerator, type Command } from "../../core/app.ts";
 import type {
-  Decoration as Highlight, EditorBridge, GhostText, NewParagraph, PageBreakMark, Position, RemoteCursor, Selection,
+  Decoration as Highlight, EditorBridge, GhostText, NewParagraph, PageBreakMark, Position, PrintMarks, RemoteCursor, Selection,
 } from "../../core/editor-bridge.ts";
 import type { RichClipboard } from "../../../shared/api.ts";
 import { desktop, isDesktop } from "../../core/platform.ts";
@@ -25,18 +25,20 @@ import {
   CLIPBOARD_TYPE, clipboardJson, clipboardText, leavesDualBlock, pasteTarget, readClipboard, readClipboardWithMeta, selectedParagraphs,
   type Pasted, type RichClipboardData,
 } from "./clipboard.ts";
-import { charactersAt, liveRanges, relativeAt } from "./positions.ts";
+import { indexDecorations } from "./decoration-index.ts";
+import { charactersAt, relativeAt, selectionNow } from "./positions.ts";
 import { deleteInDocument, replaceInDocument } from "./replace.ts";
 import {
   EMPTY_ENTER, enterContext, nextElement, parentheticalInput, suggestions, tabAction, typedText, unwrapParenthetical, type Suggestions,
 } from "./rules.ts";
 import {
-  bodyIndexOf, buildDoc, paragraphCount, paragraphPositions, sameDisplay, sameToken, schema, tokensBetween, topNodes, type Token,
+  bodyIndexOf, buildDoc, continues, movedBlock, paragraphPositions, sameDisplay, sameToken, schema, tokensBetween, topNodes, topRange, type Token,
 } from "./schema.ts";
 
 /** Marks transactions that redraw from the engine, so they are not replayed back onto it. */
 const SYNC = "editor-sync";
 const PAGE_SOURCE = "editor:pages";
+const PRINT_SOURCE = "editor:print";
 const CURSOR_SOURCE = "editor:cursors";
 const GHOST_SOURCE = "editor:ghost";
 const CARET_KEY = "editor-caret";
@@ -134,6 +136,7 @@ export class EditorController implements EditorBridge {
   /** Re-pagination can preserve every boundary; avoid expensive unchanged widget redraws. */
   private pageBreakSnapshot: string | null = null;
   private pageBreakCount = 0;
+  private printMarks: { snapshot: string; count: number } | null = null;
   /**
    * Commits waiting after a composition ends. Save, closing the window and destroy() run them early (see
    * commitComposition), so the composed text is in the document they read and none fires on a destroyed view.
@@ -153,7 +156,6 @@ export class EditorController implements EditorBridge {
   private readonly plainTextPasteListeners = new Set<(text: string) => boolean>();
   private readonly smartListeners = new Set<() => void>();
   private unbind: (() => void) | null = null;
-  private readonly offSession: () => void;
   /** The mouse button went down in the script and is still down: a selection may be being dragged out. */
   private mouseSelecting = false;
   private readonly mouseUp = () => {
@@ -171,7 +173,7 @@ export class EditorController implements EditorBridge {
       handleKeyDown: (_view, event) => this.keyDown(event),
       handleClick: (_view, pos) => this.click(pos),
       handleDrop: (_view, event, _slice, moved) => this.drop(event, moved),
-      decorations: (state) => this.withPlaceholder(state.doc),
+      decorations: (state) => indexDecorations(this.visibleDecorations(state)),
       // A read-only session (a read-only co-writing invite) shows the script but takes no typing.
       editable: () => !this.session?.readOnly,
       attributes: { class: "editor-pm", tabindex: "0", spellcheck: "true", autocorrect: "off", autocapitalize: "off", role: "textbox", "aria-multiline": "true", "aria-label": "Script" },
@@ -202,7 +204,6 @@ export class EditorController implements EditorBridge {
     });
     window.addEventListener("mouseup", this.mouseUp);
     this.bind(session);
-    this.offSession = app.onSession((next) => this.bind(next));
     this.offFlush = app.onFlush(() => this.commitComposition());
   }
 
@@ -217,6 +218,7 @@ export class EditorController implements EditorBridge {
     const pmDoc = buildDoc(this.drawn);
     this.decorations = DecorationSet.empty;
     this.pageBreakSnapshot = null;
+    this.printMarks = null;
     this.view.updateState(EditorState.create({ doc: pmDoc, selection: PMSelection.atStart(pmDoc) }));
     this.drawnDoc = this.view.state.doc;
     this.drawnLead = doc.lead();
@@ -230,7 +232,7 @@ export class EditorController implements EditorBridge {
       // Writable again with an empty script: give it its first line now.
       if (!session.readOnly && !doc.paragraphs().length) this.sync();
     });
-    const before = () => this.beforeTransaction();
+    const before = () => this.beforeTransactions();
     const added = (event: { stackItem: { meta: Map<unknown, unknown> } }) => event.stackItem.meta.set(CARET_KEY, this.caretBefore);
     const popped = (event: { stackItem: { meta: Map<unknown, unknown> } }) => {
       const caret = event.stackItem.meta.get(CARET_KEY) as Selection | null | undefined;
@@ -241,7 +243,8 @@ export class EditorController implements EditorBridge {
     const gcFilter = doc.ydoc.gcFilter;
     doc.ydoc.gcFilter = (item) => !this.drawnState && gcFilter(item);
     doc.body.observe(onBody);
-    doc.ydoc.on("beforeTransaction", before);
+    // Not before each one: another listener's transaction can begin before the text is redrawn here.
+    doc.ydoc.on("beforeAllTransactions", before);
     session.undo.on("stack-item-added", added);
     session.undo.on("stack-item-popped", popped);
     this.view.setProps({});
@@ -249,7 +252,7 @@ export class EditorController implements EditorBridge {
       offState();
       doc.ydoc.gcFilter = gcFilter;
       doc.body.unobserve(onBody);
-      doc.ydoc.off("beforeTransaction", before);
+      doc.ydoc.off("beforeAllTransactions", before);
       session.undo.off("stack-item-added", added);
       session.undo.off("stack-item-popped", popped);
     };
@@ -261,7 +264,6 @@ export class EditorController implements EditorBridge {
     this.commitComposition();
     this.offFlush();
     this.unbind?.();
-    this.offSession();
     window.removeEventListener("mouseup", this.mouseUp);
     this.view.destroy();
     this.selectionListeners.clear();
@@ -271,10 +273,12 @@ export class EditorController implements EditorBridge {
 
   // Engine to view.
 
-  private beforeTransaction(): void {
+  private beforeTransactions(): void {
     // The first co-writer's change during a composition: remember the document as drawn, so the composition's
     // offsets, which count in the drawing, can be found again in the changed text when it commits.
     if (this.composed() && !this.changing && !this.deferred && !this.drawnState) this.drawnState = Y.snapshot(this.session.doc.ydoc);
+    // What was typed in a selection follows a move right after the rest of it: the ends are still the same.
+    if (this.session.isFollowingMoves && this.relative) return;
     this.caretBefore = this.getSelection();
     this.relative = null;
     if (this.changing || !this.caretBefore) return;
@@ -323,6 +327,10 @@ export class EditorController implements EditorBridge {
       next = [EMPTY_LINE];
     }
     const previous = this.getSelection();
+    // A co-writer's move leaves the caret's line at its height in the window, wherever its scene went.
+    const caretTop = () => this.view.coordsAtPos(this.view.state.selection.head).top;
+    const top = !this.pending && (this.session.movesArrived || this.session.isFollowingMoves) && this.showsCaret() ? caretTop() : undefined;
+    this.liftMoved(next);
     const tr = this.view.state.tr;
     this.redraw(tr, this.drawn, next);
     this.drawn = next;
@@ -336,14 +344,36 @@ export class EditorController implements EditorBridge {
     this.syncs++;
     this.view.dispatch(tr);
     this.drawnDoc = this.view.state.doc;
+    if (top !== undefined) (this.view.dom.closest(".editor-scroll") ?? this.view.dom).scrollTop += caretTop() - top;
+  }
+
+  /** Whether the writer has the caret in view. */
+  private showsCaret(): boolean {
+    const area = (this.view.dom.closest(".editor-scroll") ?? this.view.dom).getBoundingClientRect(), caret = this.view.coordsAtPos(this.view.state.selection.head);
+    return this.hasFocus() && caret.bottom > area.top && caret.top < area.bottom;
   }
 
   private followingSelection(): TargetSelection | null {
     if (!this.relative) return null;
-    const ydoc = this.session.doc.ydoc;
-    const anchor = Y.createAbsolutePositionFromRelativePosition(this.relative.anchor, ydoc);
-    const head = Y.createAbsolutePositionFromRelativePosition(this.relative.head, ydoc);
+    const [anchor, head] = selectionNow(this.session.doc.ydoc, [this.relative.anchor, this.relative.head]);
     return anchor && head ? { anchor: anchor.index, head: head.index } : null;
+  }
+
+  /**
+   * When all that changed is that a block moved, take the shorter side of the move out of the drawing first; redraw()
+   * then only puts it back. ProseMirror keeps what is drawn before and after a change, so a move made as one change
+   * draws every line between the two places again, with its page breaks and marks.
+   */
+  private liftMoved(next: readonly Paragraph[]): void {
+    const moved = movedBlock(this.drawn, next);
+    if (!moved) return;
+    const [start, end] = moved, { state } = this.view;
+    const tr = state.tr.delete(...topRange(state.doc, start, end));
+    this.decorations = this.decorations.map(tr.mapping, tr.doc);
+    // Not dispatch(): the caret is not where it goes yet, so nobody hears of it.
+    this.view.updateState(state.apply(tr));
+    this.drawnDoc = this.view.state.doc;
+    this.drawn = [...this.drawn.slice(0, start), ...this.drawn.slice(end)];
   }
 
   /**
@@ -358,22 +388,13 @@ export class EditorController implements EditorBridge {
     let tail = 0;
     while (tail < min - head && sameDisplay(previous[previous.length - 1 - tail]!, next[next.length - 1 - tail]!)) tail++;
     if (head === previous.length && head === next.length) return;
-    const continues = (list: readonly Paragraph[], i: number) =>
-      i > 0 && i < list.length && !!list[i]!.dual && list[i]!.dual?.block === list[i - 1]!.dual?.block;
     for (let moved = true; moved; ) {
       moved = false;
       if (head > 0 && (continues(previous, head) || continues(next, head))) (head--, (moved = true));
       if (tail > 0 && (continues(previous, previous.length - tail) || continues(next, next.length - tail))) (tail--, (moved = true));
     }
     const doc = tr.doc;
-    let from = -1, to = -1, count = 0;
-    doc.forEach((child, offset) => {
-      if (count === head && from < 0) from = offset;
-      if (count === previous.length - tail && to < 0) to = offset;
-      count += paragraphCount(child);
-    });
-    if (from < 0) from = doc.content.size;
-    if (to < 0) to = doc.content.size;
+    const [from, to] = topRange(doc, head, previous.length - tail);
     const before = doc.slice(from, to).content;
     const after = Fragment.from(topNodes(next.slice(head, next.length - tail)));
     const start = before.findDiffStart(after);
@@ -392,7 +413,10 @@ export class EditorController implements EditorBridge {
     const sync = !!tr.getMeta(SYNC);
     // During IME composition ProseMirror keeps its own text; it reaches the engine when composition ends.
     if (!sync && tr.docChanged && !this.view.composing) return this.commit(state.apply(tr));
-    if (tr.docChanged) this.decorations = this.decorations.map(tr.mapping, tr.doc);
+    if (tr.docChanged) {
+      this.decorations = this.decorations.map(tr.mapping, tr.doc);
+      this.dropEditedPrintMarks(tr);
+    }
     this.view.updateState(state.apply(tr));
     if (!sync && tr.selectionSet) {
       this.storedMarks = null;
@@ -433,13 +457,7 @@ export class EditorController implements EditorBridge {
     const lead = this.drawnLead;
     const drawnOffset = (offset: number) => (offset <= index ? offset : Math.max(index + count, offset - inserts.length + count));
     const anchors = state ? [index, drawnOffset(selection.anchor), drawnOffset(selection.head)].map((offset) => relativeAt(this.session.doc.body, state, bodyOffset(offset, lead))) : null;
-    let replaced: Map<number, number[]> | null = null;
-    if (state && count) {
-      replaced = new Map();
-      for (const [from, to] of bodyRanges(index, index + count, lead)) {
-        for (const [client, clocks] of charactersAt(this.session.doc.body, state, from, to)) replaced.set(client, [...(replaced.get(client) ?? []), ...clocks].sort((a, b) => a - b));
-      }
-    }
+    const replaced = state && count ? bodyRanges(index, index + count, lead).flatMap(([from, to]) => charactersAt(this.session.doc.body, state, from, to)) : [];
     const absolute = (position: Y.RelativePosition) => Y.createAbsolutePositionFromRelativePosition(position, ydoc)?.index ?? 0;
     const syncs = this.syncs;
     this.change((doc) => {
@@ -452,8 +470,9 @@ export class EditorController implements EditorBridge {
         const now = doc.lead();
         return { anchor: bodyOffset(selection.anchor, now), head: bodyOffset(selection.head, now) };
       }
-      if (replaced) for (const [start, end] of liveRanges(doc.body, replaced).reverse()) doc.deleteRange(doc.positionAt(start)!, doc.positionAt(end)!);
-      // The first replaced character, deleted now, resolves to where it was.
+      // A co-writer can have moved the replaced text since.
+      const now = rangesOf(doc, follow(doc, replaced).map(({ to }) => to));
+      for (const { start, end } of now.reverse()) doc.deleteRange(doc.positionAt(start)!, doc.positionAt(end)!);
       const from = doc.positionAt(absolute(anchors[0]!));
       if (!from) return;
       const end = this.insertTokens(doc, from, inserts);
@@ -1114,7 +1133,17 @@ export class EditorController implements EditorBridge {
   // Decorations.
 
   /** An empty script shows what a scene heading looks like in its first, empty heading. */
-  private withPlaceholder(doc: PMNode): DecorationSet {
+  private visibleDecorations({ doc, selection }: EditorState): DecorationSet {
+    // A selection inside an inline note reveals its original editable text, including adjacent spaces.
+    const open = this.decorations.find(selection.from, selection.to, spec => spec.note);
+    if (open.length) {
+      const hidden = open.flatMap(d => {
+        const pos = doc.resolve(d.from);
+        return [d, ...this.decorations.find(d.from, d.from, spec => spec.noteMarker),
+          ...this.decorations.find(pos.start(), pos.end(), spec => spec.wrap)];
+      });
+      return this.decorations.remove(hidden);
+    }
     const first = doc.firstChild;
     if (doc.childCount !== 1 || !first || first.type !== schema.nodes.paragraph || first.content.size || first.attrs.type !== "sceneHeading") {
       return this.decorations;
@@ -1135,6 +1164,8 @@ export class EditorController implements EditorBridge {
   }
 
   setDecorations(source: string, list: Highlight[]): void {
+    // Switching views takes the editor away before what is drawn in it is cleared.
+    if (this.view.isDestroyed) return;
     const doc = this.view.state.doc;
     const map = this.positionMap(doc);
     const decorations: Decoration[] = [];
@@ -1143,7 +1174,7 @@ export class EditorController implements EditorBridge {
       if (start === undefined) continue;
       const node = doc.nodeAt(start)!;
       const attrs = { class: item.className, ...(item.title ? { title: item.title } : {}) };
-      const spec = { source, onClick: item.onClick };
+      const spec = { source, onClick: item.onClick, look: `${item.className}\n${item.title ?? ""}` };
       if (item.from === undefined || item.to === undefined) {
         decorations.push(Decoration.node(start, start + node.nodeSize, attrs, spec));
         continue;
@@ -1152,6 +1183,11 @@ export class EditorController implements EditorBridge {
       const a = start + 1 + Math.max(0, Math.min(item.from, size)), b = start + 1 + Math.max(0, Math.min(item.to, size));
       if (b > a) decorations.push(Decoration.inline(a, b, attrs, spec));
     }
+    // Drawn highlights follow edits by themselves. A source that sends the same ones again after each pause in
+    // typing costs no redraw, and one that mapping dropped (a split line) is missing here, so it is drawn again.
+    const key = (d: Decoration) => `${d.from}-${d.to}-${d.spec.look}`;
+    const drawn = new Map(this.decorations.find(undefined, undefined, (s) => s.source === source).map((d) => [key(d), d.spec.onClick]));
+    if (drawn.size === decorations.length && decorations.every((d) => drawn.has(key(d)) && drawn.get(key(d)) === d.spec.onClick)) return;
     this.replaceDecorations(source, decorations);
   }
 
@@ -1194,11 +1230,100 @@ export class EditorController implements EditorBridge {
       const $start = doc.resolve(start);
       // A break before a paragraph in a dual block goes above the whole block.
       const pos = inline ? start + 1 + mark.offset : $start.depth > 0 ? $start.before(1) : start;
-      const key = `page-${mark.pageNumber}-${mark.more ? 1 : 0}-${mark.contd ?? ""}-${inline ? node.attrs.type : "block"}`;
+      const key = JSON.stringify([mark, inline ? node.attrs.type : "block"]);
       decorations.push(Decoration.widget(pos, () => pageBreak(mark, inline), { side: -1, key, source: PAGE_SOURCE, ignoreSelection: true }));
     }
     this.pageBreakCount = decorations.length;
+    const showsCaret = this.showsCaret();
     this.replaceDecorations(PAGE_SOURCE, decorations);
+    if (showsCaret && !this.showsCaret()) this.view.dispatch(this.view.state.tr.scrollIntoView());
+  }
+
+  setPrintMarks(marks: PrintMarks): void {
+    // As with page breaks: an equal snapshot is enough only while everything drawn for it is still there.
+    const snapshot = JSON.stringify(marks);
+    if (snapshot === this.printMarks?.snapshot
+      && this.decorations.find(undefined, undefined, (spec) => spec.source === PRINT_SOURCE).length === this.printMarks.count) return;
+    const doc = this.view.state.doc;
+    const map = this.positionMap(doc);
+    const decorations: Decoration[] = [];
+    for (const { paragraphId, text } of marks.continued) {
+      const start = map.get(paragraphId);
+      if (start === undefined) continue;
+      const node = doc.nodeAt(start)!;
+      // Printing drops spaces after the name, so one typed there stands in for the mark's own.
+      const shown = node.textContent.endsWith(" ") ? text.trimStart() : text;
+      // An attribute that CSS draws (editor.css): with no text in the page there is nothing to select, copy or find.
+      decorations.push(Decoration.node(start, start + node.nodeSize, { "data-continued": shown }, { source: PRINT_SOURCE }));
+    }
+    for (const { paragraphId, offset } of marks.hanging) {
+      const start = map.get(paragraphId);
+      if (start === undefined || offset >= doc.nodeAt(start)!.content.size) continue;
+      decorations.push(Decoration.inline(start + 1 + offset, start + 2 + offset, { class: "editor-hang" }, { source: PRINT_SOURCE }));
+    }
+    for (const { paragraphId, from, to } of marks.notes) {
+      const start = map.get(paragraphId);
+      if (start === undefined || to > doc.nodeAt(start)!.content.size) continue;
+      const at = start + 1 + from, end = start + 1 + to, text = doc.textBetween(at, end);
+      decorations.push(Decoration.inline(at, end, { class: "editor-note-fold" }, { source: PRINT_SOURCE, note: true }));
+      decorations.push(Decoration.widget(at, (view, getPos) => {
+        const button = document.createElement("button");
+        button.className = "editor-note-marker";
+        button.type = "button";
+        button.title = text.trim();
+        button.setAttribute("aria-label", `Show note, ${button.title}`);
+        button.onmousedown = event => event.preventDefault();
+        button.onclick = () => {
+          const pos = getPos();
+          if (pos === undefined || view.isDestroyed) return;
+          view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos + graphemeLength(text, 0, true))));
+          view.focus();
+        };
+        return button;
+      }, { side: -1, source: PRINT_SOURCE, noteMarker: true, ignoreSelection: true, key: `note-${text}` }));
+    }
+    for (const { paragraphId, starts, tall } of marks.wraps) {
+      const start = map.get(paragraphId);
+      if (start === undefined) continue;
+      const node = doc.nodeAt(start)!;
+      const spec = { source: PRINT_SOURCE, wrap: true };
+      decorations.push(Decoration.node(start, start + node.nodeSize, { class: "editor-print-wrap" }, spec));
+      for (const offset of starts) {
+        if (offset <= 0 || offset >= node.content.size || node.nodeAt(offset - 1)?.type === schema.nodes.softBreak) continue;
+        decorations.push(Decoration.widget(start + 1 + offset, () => {
+          const end = document.createElement("span");
+          end.className = "editor-wrap-break";
+          return end;
+        }, { side: -1, key: "wrap-break", ...spec, ignoreSelection: true }));
+      }
+      for (const offset of tall) {
+        if (offset >= node.content.size) continue;
+        const at = start + 1 + offset;
+        const text = node.textBetween(offset, Math.min(offset + 16, node.content.size), "", "\n");
+        decorations.push(Decoration.inline(at, at + graphemeLength(text, 0, true), { class: "editor-tall-line" }, spec));
+      }
+    }
+    const drew = !!this.printMarks?.count;
+    this.printMarks = { snapshot, count: decorations.length };
+    if (drew || decorations.length) this.replaceDecorations(PRINT_SOURCE, decorations);
+  }
+
+  /** What printing adds to a paragraph is out of date as soon as its text changes, until the pages are laid out again. */
+  private dropEditedPrintMarks(tr: Transaction): void {
+    // Redrawing around text an input method is composing could end the composition.
+    if (!this.printMarks?.count || this.view.composing) return;
+    const stale: Decoration[] = [];
+    tr.mapping.maps.forEach((map, i) => map.forEach((_from, _to, from, to) => {
+      const later = tr.mapping.slice(i + 1);
+      const $from = tr.doc.resolve(later.map(from, -1)), $to = tr.doc.resolve(later.map(to, 1));
+      // Between paragraphs, the ones on either side did not change.
+      const start = $from.parent.isTextblock ? $from.start() : $from.pos + 1, end = $to.parent.isTextblock ? $to.end() : $to.pos - 1;
+      // Editing outside the note must not make a folded note flash open on every key.
+      const noteChanged = this.decorations.find($from.pos, $to.pos, spec => spec.note || spec.noteMarker).length > 0;
+      if (start <= end) stale.push(...this.decorations.find(start, end, spec =>
+        spec.source === PRINT_SOURCE && (noteChanged || !spec.note && !spec.noteMarker)));
+    }));
+    if (stale.length) this.decorations = this.decorations.remove(stale);
   }
 
   // The bridge.
@@ -1340,7 +1465,7 @@ export class EditorController implements EditorBridge {
     return ids;
   }
 
-  /** A replacement keeps the replaced text's formatting, and is its own undo step (not merged with recent typing). */
+  /** One undo step of its own, changing only the words that differ (see replaceInDocument). */
   replaceText(paragraphId: string, from: number, to: number, text: string): void {
     replaceInDocument(this.session, paragraphId, from, to, text);
   }
@@ -1430,10 +1555,12 @@ function pageBreak(mark: PageBreakMark, inline: boolean): HTMLElement {
     element.textContent = text;
     root.append(element);
   };
-  if (mark.more) part("editor-pagebreak-more", "(MORE)");
+  if (mark.more) part("editor-pagebreak-more", typeof mark.more === "string" ? mark.more : "(MORE)");
+  if (mark.sceneBottom) part("editor-scene-bottom", mark.sceneBottom);
   part("editor-pagebreak-end");
   part("editor-pagebreak-gap");
   part("editor-pagebreak-number", `${mark.pageNumber}.`);
+  if (mark.sceneTop) part("editor-scene-top", mark.sceneTop);
   if (mark.contd) part("editor-pagebreak-contd", mark.contd);
   return root;
 }

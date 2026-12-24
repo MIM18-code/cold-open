@@ -55,7 +55,7 @@ test("a write that waited in the queue checks its destination again before it wr
 test("orderMenuSections orders groups by menu layout and keeps order inside each group", () => {
   const fileSections = orderMenuSections("File", [
     { id: "backlot.handoff", label: "Review Draft in Backlot…", menu: "File", group: "export" },
-    { id: "collab.share", label: "Share for Co-writing…", menu: "File", group: "collab" },
+    { id: "collab.share", label: "Share for Co-writing", menu: "File", group: "collab" },
     { id: "template.new", label: "New from Template…", menu: "File", group: "template" },
     { id: "file.new", label: "New", menu: "File", group: "new" },
     { id: "file.open", label: "Open…", menu: "File", group: "open" },

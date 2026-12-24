@@ -170,7 +170,7 @@ export function register(ctx: ServiceContext): void {
   // in a grants.* setting, which pages cannot set.
   ctx.handle(DICTATION.chooseHelper, async (event) => {
     const window = ctx.windowOf(event.sender);
-    const options: Electron.OpenDialogOptions = { title: "Choose the speech helper", properties: ["openFile"], buttonLabel: "Choose" };
+    const options: Electron.OpenDialogOptions = { title: "Choose Speech Helper", properties: ["openFile"], buttonLabel: "Choose" };
     const result = window && window.isVisible() ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
     const path = result.filePaths[0];
     if (result.canceled || !path) return null;

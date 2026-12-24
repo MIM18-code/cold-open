@@ -32,8 +32,20 @@ test("the preview joins lines of an action paragraph and cuts at a word", () => 
   const paragraphs = [p("sceneHeading", "EXT. PIER - DAY"), p("action", "Gulls wheel\nover   the pier. A long line of cars waits for the boat.")];
   assert.equal(previewText(paragraphs, 0, 2), "Gulls wheel over the pier. A long line of cars waits for the boat.");
   assert.equal(previewText(paragraphs, 0, 2, 30), "Gulls wheel over the pier. A");
-  // A scene of dialogue only has no preview.
-  assert.equal(previewText([p("sceneHeading", "INT. CAR - DAY"), p("character", "MILO"), p("dialogue", "Drive.")], 0, 3), "");
+});
+
+test("a scene of dialogue only previews its opening lines, with who says them", () => {
+  const scene = [
+    p("sceneHeading", "INT. CAR - DAY"),
+    p("character", "MILO (V.O.)"), p("parenthetical", "(low)"), p("dialogue", "Drive."), p("dialogue", "Now."),
+    p("character", "DANA"), p("dialogue", "Where\nto?"), p("note", "Cut this?"),
+  ];
+  const text = previewText(scene, 0, scene.length);
+  assert.match(text, /^MILO[^:]*: Drive\. Now\. DANA: Where to\?$/);
+  assert.equal(previewText(scene, 0, 5, 14).length <= 14, true);
+  // Any action in the scene is still what the card shows.
+  assert.equal(previewText([...scene, p("action", "He floors it.")], 0, scene.length + 1), "He floors it.");
+  assert.equal(previewText([p("sceneHeading", "INT. CAR - DAY"), p("character", "MILO")], 0, 2), "");
 });
 
 test("each card's text stops at the next heading or section, and an omitted or empty scene can't be summarized", () => {
@@ -47,7 +59,7 @@ test("each card's text stops at the next heading or section, and an omitted or e
   const texts = cardTexts(script);
   assert.deepEqual(texts.get(office!.sceneId ?? office!.id), { preview: "Nell waits by the phone.", summarizable: true });
   assert.deepEqual(texts.get(yard!.sceneId ?? yard!.id), { preview: "", summarizable: false });
-  assert.deepEqual(texts.get(car!.sceneId ?? car!.id), { preview: "", summarizable: true });
+  assert.deepEqual(texts.get(car!.sceneId ?? car!.id), { preview: "MILO: Drive.", summarizable: true });
 
   const omitted: Paragraph[] = [
     { ...p("sceneHeading", "OMITTED", { sceneId: "o" }), fdx: { after: [{ name: "OmittedScene", attrs: [], children: [] }] } } as Paragraph,

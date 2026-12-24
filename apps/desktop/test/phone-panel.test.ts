@@ -255,7 +255,7 @@ test("spoken scene dictation on a no-AI Mac stops retry loops, offers Set up for
     h.render(); await flush();
     const tree = h.render();
     assert.equal(h.invokes.filter(i => i.channel === DICTATION.format).length, 1, "stops auto-retrying after needsFormatterSetup");
-    const setupBtn = tree.find(n => n.type === "button" && textOf(n).trim() === "Set up formatter…");
+    const setupBtn = tree.find(n => n.type === "button" && textOf(n).trim() === "Set up AI…");
     const rawBtn = tree.find(n => n.type === "button" && textOf(n).trim() === "Insert raw text");
     const cutsBtn = tree.find(n => n.type === "button" && textOf(n).trim() === "Save to Cuts");
     const saveCutsReviewBtn = tree.find(n => n.type === "button" && textOf(n).trim() === "Save to Cuts for review");

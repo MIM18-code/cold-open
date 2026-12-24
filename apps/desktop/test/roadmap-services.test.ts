@@ -21,7 +21,7 @@ test("a streamed download is not ready until success and a valid installed model
     assert(requests.every((r) => r.url.startsWith("http://127.0.0.1:11434/")));
     assert.equal(requests[0]!.body.insecure, false);
     const incomplete = new OllamaModels((async () => new Response('{"status":"pulling","completed":80}\n')) as typeof fetch);
-    await assert.rejects(() => incomplete.pull(new AbortController().signal, () => { }), /without a verified completion/);
+    await assert.rejects(() => incomplete.pull(new AbortController().signal, () => { }), /ended before finishing/);
 });
 test("pinning verifies the copied digest and removal is limited to an installed app-owned alias", async () => {
     let copied = false, deleted = false;

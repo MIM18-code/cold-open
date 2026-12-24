@@ -1,20 +1,81 @@
-.rewrite-panel { padding: 12px; display: grid; gap: 10px; }
-.rewrite-panel > input { padding: 6px 8px; border: 1px solid var(--line-strong); border-radius: 5px; background: var(--paper); color: var(--ink); width: 100%; }
-.rewrite-panel > p, .beats-view > p { color: var(--ink-2); }
+/* The Notes panel, and the same note entries in Brainstorm. */
+.notes-panel { padding: 8px 0 12px; display: grid; gap: 8px; align-content: start; }
+.notes-top { display: flex; gap: 6px; padding: 0 var(--panel-pad); }
+.notes-top input { flex: 1; min-width: 0; }
+.notes-top .button { flex: none; font-size: var(--text-s); }
+.notes-filters { display: flex; flex-wrap: wrap; gap: 0 2px; padding: 0 calc(var(--panel-pad) - 6px); }
+.notes-filters button {
+  min-height: 24px; padding: 2px 6px; border: 0; border-radius: var(--radius-s); background: transparent;
+  color: var(--ink-2); font-size: var(--text-s); white-space: nowrap;
+}
+.notes-filters button span { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.notes-filters button:hover { background: var(--bg-hover); color: var(--ink); }
+.notes-filters button[aria-pressed="true"] { background: var(--bg-press); color: var(--ink); font-weight: 600; }
+.notes-filters button[aria-pressed="true"] span { color: var(--ink-2); font-weight: 400; }
+.notes-filters .notes-resolved { margin-left: auto; }
+.notes-list { border-top: 1px solid var(--line); min-width: 0; }
+.notes-list > * { border-bottom: 1px solid var(--line); }
+.notes-list > .notes-empty { border: 0; }
+.notes-empty, .notes-format { margin: 0; padding: 4px var(--panel-pad); color: var(--ink-2); font-size: var(--text-s); line-height: 1.45; }
+.notes-empty { padding-top: 14px; }
+
+.note-item { position: relative; min-width: 0; padding: 8px var(--panel-pad) 9px calc(var(--panel-pad) - 3px); border-left: 3px solid transparent; overflow-wrap: anywhere; font-size: var(--text-s); line-height: 1.45; }
+.note-item:focus-visible { outline-offset: -2px; }
+.note-item[aria-current] { background: var(--accent-soft); }
+.note-item.resolved > :not(.note-actions) { color: var(--ink-3); }
+.note-item p, .note-item pre { margin: 0; user-select: text; }
+.note-item h3 { margin: 1px 0 0; font-size: var(--text-s); font-weight: 600; }
+.note-meta { display: flex; flex-wrap: wrap; gap: 0 8px; min-height: 16px; color: var(--ink-2); font-size: var(--text-xs); }
+.note-author { font-weight: 600; }
+.note-quote { font: var(--text-s)/1.45 var(--script-font); color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-text { white-space: pre-wrap; color: var(--ink); font-size: var(--text-m); }
+.note-script { font: var(--text-s)/1.45 var(--script-font); white-space: pre-wrap; overflow-wrap: anywhere; }
+.note-item:not([aria-current]) > .note-script { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.note-lost, .note-error { margin: 0; color: var(--error); font-size: var(--text-s); }
+.note-reply { margin-top: 7px; padding-left: 9px; border-left: 1px solid var(--line-strong); }
+
+/* Over the author line while the pointer is there; a row of its own for the current note and for keyboard users. */
+.note-actions {
+  position: absolute; top: 4px; right: calc(var(--panel-pad) - 6px); display: flex; flex-wrap: wrap; justify-content: flex-end; max-width: calc(100% - 12px);
+  background: var(--bg-raised); border-radius: var(--radius-s); opacity: 0;
+}
+.note-item:hover > .note-actions, .note-item:focus-within > .note-actions { opacity: 1; box-shadow: var(--shadow-1); }
+.note-item[aria-current] > .note-actions, .note-item:focus-visible > .note-actions, .note-item:has(:focus-visible) > .note-actions {
+  position: static; justify-content: flex-start; max-width: none; margin: 4px 0 0 -6px; background: transparent; box-shadow: none; opacity: 1;
+}
+.note-actions button, .note-link { min-height: 22px; padding: 1px 6px; border: 0; border-radius: var(--radius-s); background: transparent; color: var(--ink-2); font-size: var(--text-xs); white-space: nowrap; }
+.note-actions button:hover:not(:disabled), .note-link:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }
+.note-actions button:disabled, .note-link:disabled { display: none; }
+
+.note-editor { display: grid; gap: 7px; padding: 10px var(--panel-pad); background: var(--bg-raised); min-width: 0; }
+.notes-panel > .note-editor { border-top: 1px solid var(--line); }
+.note-editor input:not([type]), .note-editor textarea { width: 100%; min-width: 0; }
+.note-editor textarea { resize: vertical; font-size: var(--text-m); line-height: 1.45; }
+.note-editor p { margin: 0; }
+.note-hint { color: var(--ink-2); font-size: var(--text-s); }
+.note-fields { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: var(--text-s); }
+.note-fields input[aria-label="Author"] { flex: 1; }
+.note-fields input[type="color"] { flex: none; width: 30px; height: 26px; padding: 2px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--paper); }
+.note-fields label { display: inline-flex; align-items: center; gap: 6px; }
+.note-fields label input { margin: 0; }
+.note-link { margin-left: auto; color: var(--link); font-size: var(--text-s); }
+.note-submit { display: flex; justify-content: flex-end; gap: 6px; }
+.note-submit .button { font-size: var(--text-s); }
+.editor-pm .note-passage { background: color-mix(in srgb, var(--accent) 13%, transparent); }
+
+/* An idea: the words, then a quiet byline. */
+.note-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-height: 22px; }
+.note-item.idea .note-meta { color: var(--ink-3); }
+.note-foot > .note-actions { position: static; margin: 0 -6px 0 auto; max-width: none; background: transparent; }
+.note-item:is(:hover, :focus-within, [aria-current]) > .note-foot > .note-actions { opacity: 1; }
+.note-item.idea h3 { margin: 0; font-size: var(--text-m); }
+.note-item.idea > .note-quote { margin-top: 1px; }
+.note-meta .note-link { margin: 0; min-height: 0; padding: 0; font-size: inherit; }
+.note-meta .note-link:hover { background: transparent; text-decoration: underline; }
+
+/* The box AI setup and voice packs use for each choice. */
 .rewrite-item { padding: 12px; border: 1px solid var(--line); background: var(--paper); border-radius: 7px; overflow-wrap: anywhere; }
 .rewrite-item h3 { margin: 0 0 5px; font-size: 14px; }
 .rewrite-item small { color: var(--ink-2); }
 .rewrite-item p { white-space: pre-wrap; margin: 8px 0; user-select: text; }
-.rewrite-actions { display: flex; flex-wrap: wrap; gap: 5px; }
-.rewrite-actions button { font-size: 12px; }
-.rewrite-excerpt { font: 13px/1.5 var(--script-font); white-space: pre-wrap; max-height: 220px; overflow: auto; user-select: text; }
-.rewrite-reply { padding: 8px 0 0 10px; border-left: 2px solid var(--line-strong); margin-top: 10px; }
-.rewrite-item.resolved { border-style: dashed; }
-.beats-view { padding: 24px; overflow: auto; height: 100%; }
-.beats-view > div { display: grid; grid-template-columns: repeat(auto-fit,minmax(250px,1fr)); align-items: start; gap: 14px; margin-top: 18px; }
-.dialogue-desk { display: grid; gap: 10px; }
-.dialogue-edit { border: 1px solid var(--line); border-radius: 7px; padding: 12px; }
-.dialogue-edit textarea { display: block; width: 100%; padding: 8px; color: var(--ink); background: var(--paper); border: 1px solid var(--line-strong); font: 14px/1.5 var(--script-font); min-height: 90px; }
-.dialogue-edit small { color: var(--ink-2); }
-.dialogue-edit .dialogue-actions { display: flex; gap: 8px; margin-top: 8px; }
-.rewrite-panel .link-button { background: none; border: 0; padding: 0; color: var(--link); text-decoration: underline; cursor: pointer; font: inherit; }
+.modal-body .rewrite-excerpt { font: 13px/1.5 var(--script-font); white-space: pre-wrap; max-height: 220px; overflow: auto; user-select: text; }

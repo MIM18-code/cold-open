@@ -83,7 +83,7 @@ test("a refused apply drops the reviewed plan, so the next try previews again in
   });
   const first = await h.preview();
   await assert.rejects(h.apply(first.id), /preview again/);
-  await assert.rejects(h.apply(first.id), /Review a current import plan first/);
+  await assert.rejects(h.apply(first.id), /Preview the changes first/);
   assert.deepEqual(h.calls.filter(c => c.startsWith("apply")), ["apply t-new"]);
   refuse = false;
   const second = await h.preview();
@@ -109,7 +109,7 @@ test("after a refused apply the writer's scene match still previews, without cho
   const decision = [{ incomingNumber: "1", action: "match", sceneId: "board-2" }];
   const resolved = await h.preview(decision);
   await assert.rejects(h.apply(resolved.id), /preview again/);
-  await assert.rejects(h.apply(resolved.id), /Review a current import plan first/);
+  await assert.rejects(h.apply(resolved.id), /Preview the changes first/);
   assert.equal((await h.preview(decision)).unresolved.length, 0);
 });
 
@@ -137,7 +137,7 @@ test("after Backlot restarts, the next preview finds its new service and keeps t
 test("a reviewed plan cannot be applied from another document in the same window", async () => {
   const h = await contractHandoff(() => ({ revision: 5, planToken: "t", plan: { unresolved: [] } }));
   const plan = await h.preview();
-  await assert.rejects(h.apply(plan.id, { ...testScript, sessionId: "other" }), /Review a current import plan/);
+  await assert.rejects(h.apply(plan.id, { ...testScript, sessionId: "other" }), /Preview the changes first/);
   assert.deepEqual(h.calls, ["production-state", "preview"]);
 });
 

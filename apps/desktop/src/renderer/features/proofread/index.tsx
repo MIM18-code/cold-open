@@ -5,16 +5,15 @@ import { FINDING_KINDS, FINDING_KIND_LABELS } from "@screenplay/engine";
 import { useSyncExternalStore } from "react";
 
 import { AI_SETTINGS } from "../../../shared/channels/ai.ts";
-import type { Feature } from "../../core/app.ts";
+import { app, type Feature } from "../../core/app.ts";
 import { useSetting } from "../../core/hooks.ts";
+import { assertOpened } from "../../core/save-sheet.ts";
 import { Boundary } from "../assistant/Boundary.tsx";
 import { ProofreadPanel } from "./Panel.tsx";
-import { ProofreadStore } from "./store.ts";
+import { proofreader } from "./format-check.ts";
 import "./proofread.css";
-import { app } from "../../core/app.ts";
 
-let store: ProofreadStore | null = null;
-const getStore = () => (store ??= new ProofreadStore(app));
+const getStore = () => proofreader(app);
 
 function Panel() {
   return <Boundary label="Proofread"><ProofreadPanel store={getStore()} /></Boundary>;
@@ -47,7 +46,7 @@ function ProofreadToggle({ kind }: { kind: (typeof FINDING_KINDS)[number] }) {
 export function ProofreadSettings() {
   return (
     <div className="proofread-settings">
-      <p className="proofread-settings-hint">Spellcheck and screenplay checks run locally on this Mac as you write and never need AI. They only suggest; nothing changes until you accept it.</p>
+      <p className="proofread-settings-hint">Check as you type</p>
       <div className="proofread-settings-checks">
         {FINDING_KINDS.filter((kind) => kind !== "ai").map((kind) => <ProofreadToggle key={kind} kind={kind} />)}
       </div>
@@ -65,6 +64,11 @@ const feature: Feature = {
   status: [{ id: "proofread", order: 80, component: Status }],
   settings: [{ id: "proofread", title: "Proofreading", order: 30, component: Settings }],
   commands: [
+    { id: "proofread.format", label: "Check Script Format", menu: "Tools", group: "proofread", run: (a) => {
+      assertOpened(a.session);
+      a.flushPending();
+      proofreader(a).reviewFormat();
+    } },
     { id: "proofread.next", label: "Next Proofreading Suggestion", menu: "Tools", group: "proofread", accelerator: "CmdOrCtrl+;", run: () => getStore().next(1) },
     { id: "proofread.previous", label: "Previous Proofreading Suggestion", menu: "Tools", group: "proofread", run: () => getStore().next(-1) },
     { id: "proofread.checkScene", label: "Check Scene with AI", menu: "Tools", group: "proofread", run: (a) => (a.togglePanel("proofread", true), getStore().checkWithAi("scene")) },

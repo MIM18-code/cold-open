@@ -71,13 +71,28 @@ test("typing, navigation, individual decisions and Undo preserve the writer and 
   await expect(editor).toContainText("Are we late?");
 });
 
+test("the changes are still marked after a look at the outline and the cards", async () => {
+  await select("action", 0, 3);
+  await page.keyboard.type("Blue");
+  const marks = page.locator(".editor-pm .tracked-add"), status = page.getByRole("button", { name: "Tracking on · 1 change" });
+  await expect(marks.first()).toBeVisible();
+  for (const view of ["outline", "cards"] as const) {
+    await page.evaluate(v => window.__app.setView(v), view);
+    await expect(page.locator(".editor-pm")).toHaveCount(0);
+    await expect(status).toBeVisible();
+    await page.evaluate(() => window.__app.setView("script"));
+    await expect(marks.first()).toBeVisible();
+    await expect(status).toBeVisible();
+  }
+});
+
 test("Reject All needs confirmation, Undo restores both proposals, and Accept All keeps the edits", async () => {
   const panel = page.locator(".track-review"), editor = page.locator(".editor-pm");
   await select("action", 0, 0);
   await page.keyboard.type("Two ");
   await select("speech", 0, 0);
   await page.keyboard.type("Hey! ");
-  const rejectAll = panel.getByRole("button", { name: "Reject All…" });
+  const rejectAll = panel.getByRole("button", { name: "Reject all…" });
   await rejectAll.click();
   await expect(panel).toContainText("1 of 2");
   await confirmNextPrompt(electronApp);
@@ -88,7 +103,7 @@ test("Reject All needs confirmation, Undo restores both proposals, and Accept Al
   await runCommand(page, "editor.undo");
   await expect(panel).toContainText("1 of 2");
   await confirmNextPrompt(electronApp);
-  await panel.getByRole("button", { name: "Accept All…" }).click();
+  await panel.getByRole("button", { name: "Accept all…" }).click();
   await expect(panel).toContainText("No changes to review");
   await expect(editor).toContainText("Two Red lights blink.");
   await expect(editor).toContainText("Hey! Are we late?");
@@ -112,4 +127,92 @@ test("a reopened script can still reject a tracked edit after tracking was turne
     await expect(again.page.locator(".editor-pm")).toContainText("Red lights blink.");
     await expect(again.page.getByTitle("Review tracked changes")).toHaveCount(0);
   } finally { await close(again.electronApp, again.page); }
+});
+
+test("restoring a whole draft from Draft History brings its proposal back to be rejected, and Undo leaves the later draft", async () => {
+  const panel = page.locator(".track-review"), editor = page.locator(".editor-pm");
+  const history = page.getByRole("dialog", { name: "Draft history" });
+  await select("action", 4, 4);
+  await page.keyboard.type("harbor ");
+  await runCommand(page, "history.open");
+  await page.getByRole("textbox", { name: "Version name" }).fill("With a proposal");
+  await page.getByRole("button", { name: "Save version" }).click();
+  await expect(page.locator(".history-row")).toHaveCount(1);
+  await history.getByRole("button", { name: "Close" }).click();
+  await panel.getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(panel).toContainText("No changes to review");
+  await runCommand(page, "history.open");
+  await electronApp.evaluate(() => { (globalThis as { e2eMessageBox?: () => number }).e2eMessageBox = () => 0; });
+  await page.getByRole("button", { name: "Restore…" }).click();
+  await expect(page.getByText("Draft restored.")).toBeVisible();
+  await history.getByRole("button", { name: "Close" }).click();
+  await expect(panel).toContainText("1 of 1");
+  await expect(panel.locator("ins")).toHaveText("harbor ");
+  await panel.getByRole("button", { name: "Reject", exact: true }).click();
+  await expect(panel).toContainText("No changes to review");
+  await expect(editor).toContainText("Red lights blink.");
+  await runCommand(page, "editor.undo");
+  await expect(panel).toContainText("1 of 1");
+  await runCommand(page, "editor.undo");
+  await expect(panel).toContainText("No changes to review");
+  await expect(editor).toContainText("Red harbor lights blink.");
+});
+
+test("a scene moved in the outline is one change, and rejecting it moves the scene back with its later edits", async () => {
+  const track = page.getByRole("checkbox", { name: "Track changes", exact: true }), panel = page.locator(".track-review");
+  await track.uncheck();
+  await page.evaluate(() => {
+    const s = window.__app.session;
+    s.edit(() => s.doc.load({ titlePage: [], paragraphs: ["PIER", "FERRY", "MARKET"].flatMap((place, i) => [
+      { id: "h" + i, type: "sceneHeading" as const, sceneId: "s" + i, runs: [{ text: `EXT. ${place} - NIGHT` }] },
+      { id: "a" + i, type: "action" as const, runs: [{ text: "Red lights blink." }] },
+    ]) }));
+    s.undo.clear();
+    window.__app.setView("outline");
+  });
+  await track.check();
+  const order = () => page.evaluate(() => window.__app.session.doc.paragraphs().map(p => p.id).join(" "));
+  await page.locator('.outline-scene[data-scene-id="s2"] .outline-heading').focus();
+  await page.keyboard.press("Alt+ArrowUp");
+  await expect.poll(order).toBe("h0 a0 h2 a2 h1 a1");
+  await expect(panel).toContainText("1 of 1");
+  await expect(panel.locator(".track-moved")).toHaveText("EXT. MARKET - NIGHT");
+  await expect(panel).toContainText("Was after EXT. FERRY - NIGHT");
+  await page.evaluate(() => window.__app.setView("script"));
+  await expect(page.locator(".editor-pm .tracked-move")).toHaveText("EXT. MARKET - NIGHT");
+  await select("a2", 0, 3);
+  await page.keyboard.type("Blue");
+  await expect(panel).toContainText("1 of 2");
+  await panel.getByRole("button", { name: "Reject", exact: true }).click();
+  await expect.poll(order).toBe("h0 a0 h1 a1 h2 a2");
+  await expect(page.locator(".editor-pm")).toContainText("Blue lights blink.");
+  await expect(panel.locator("del")).toHaveText("Red");
+  await runCommand(page, "editor.undo");
+  await expect(panel).toContainText("2 of 2");
+  await expect.poll(order).toBe("h0 a0 h2 a2 h1 a1");
+});
+
+test("restoring one scene from Draft History tracks only the words that differ", async () => {
+  const panel = page.locator(".track-review"), editor = page.locator(".editor-pm");
+  const history = page.getByRole("dialog", { name: "Draft history" });
+  await runCommand(page, "history.open");
+  await page.getByRole("textbox", { name: "Version name" }).fill("Red lights");
+  await page.getByRole("button", { name: "Save version" }).click();
+  await expect(page.locator(".history-row")).toHaveCount(1);
+  await history.getByRole("button", { name: "Close" }).click();
+  await select("action", 0, 3);
+  await page.keyboard.type("Amber");
+  await panel.getByRole("button", { name: "Accept", exact: true }).click();
+  await runCommand(page, "history.open");
+  await electronApp.evaluate(() => { (globalThis as { e2eMessageBox?: () => number }).e2eMessageBox = () => 0; });
+  await page.getByLabel("Version restore scope").selectOption({ label: "EXT. CITY PIER - NIGHT" });
+  await page.getByRole("button", { name: "Restore…" }).click();
+  await expect(page.getByText("Scene restored.")).toBeVisible();
+  await history.getByRole("button", { name: "Close" }).click();
+  await expect(editor).toContainText("Red lights blink.");
+  await expect(panel).toContainText("1 of 1");
+  await expect(panel.locator("del")).toHaveText("Amber");
+  await expect(panel.locator("ins")).toHaveText("Red");
+  await panel.getByRole("button", { name: "Reject", exact: true }).click();
+  await expect(editor).toContainText("Amber lights blink.");
 });

@@ -4,7 +4,7 @@
  */
 import * as Y from "yjs";
 import type { ScreenplayDoc, TextPosition } from "./doc.ts";
-import { resolveTextAnchor } from "./anchors.ts";
+import { recordTextAnchorMoves, resolveTextAnchor } from "./anchors.ts";
 import { fdxOffset, fdxPositionLookup, fdxPositions } from "./fdx.ts";
 import { plainText, type Script, type XmlNode } from "./model.ts";
 import { DEFAULT_EXTRAS } from "./revisions.ts";
@@ -370,6 +370,12 @@ export function planParagraphSplit(doc: ScreenplayDoc, paragraphId: string, offs
         }
         mirror(doc);
     };
+}
+/** After an Undo or Redo: keep the notes on text it brought back, also in the saved file (see recordAnchorMove). */
+export function followUndoneScriptNotes(doc: ScreenplayDoc): void {
+    // Both stores, without working out which one answers for a note: that reads the whole script, on every Undo.
+    for (const { start, end } of [...Object.values(ownAnchors(doc)), ...Object.values(legacyAnchors(doc) ?? {})])
+        recordTextAnchorMoves(doc, { start: start.relative, end: end.relative });
 }
 /** The shared resolver (relative positions first, then paragraph IDs, then the unique quote), then a multi-paragraph
  * range whose stored offsets still cover the same text. Anything else becomes an explicit orphan. */

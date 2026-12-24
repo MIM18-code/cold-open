@@ -6,7 +6,7 @@ import { executeTool, scriptTools, type ToolContext } from "./tools.ts";
 
 export const MAX_AGENT_STEPS = 12;
 export const TOOL_RESULT_BUDGET = 120_000;
-export const FALLBACK_NOTE = "Tool calls could not be read. Used the trimmed script.";
+export const FALLBACK_NOTE = "Script lookup failed. Answered from a shortened script.";
 const stepLimit = (proposals: Suggestion[]): AgentAnswer => ({ text: "Stopped after 12 steps. Ask about a smaller part of the script to continue.", proposals, note: "Step limit reached" });
 
 export interface AgentAnswer {
@@ -116,11 +116,11 @@ export async function runAgent(options: AgentOptions): Promise<AgentAnswer> {
       check(signal);
       if (!(error instanceof AiClientError) || error.code !== "tool-parse") throw error;
       if (++parseFailures < 2) {
-        options.onStep?.("Retrying tool call");
+        options.onStep?.("Retrying script lookup");
         continue;
       }
       if (step === MAX_AGENT_STEPS - 1) return finish(stepLimit(proposals));
-      options.onStep?.("Using the trimmed script");
+      options.onStep?.("Answering from a shortened script");
       const answer = await request(options.fallback, options.onDelta);
       return { text: answer.text, proposals, note: FALLBACK_NOTE, ...(answeredModel ? { model: answeredModel } : {}) };
     }
@@ -138,7 +138,7 @@ export async function runAgent(options: AgentOptions): Promise<AgentAnswer> {
     // Reserve enough room for a valid error result for every remaining call in this batch.
     const budgetError = JSON.stringify({ ok: false, error: "Tool result budget reached. Answer from the evidence already read." });
     if (remaining < budgetError.length * turn.toolCalls.length) {
-      if (atLimit) return finish({ text: "Stopped at the script reading limit.", proposals, note: "Tool result limit reached" });
+      if (atLimit) return finish({ text: "Stopped at the script reading limit.", proposals, note: "Script reading limit reached" });
       // One last turn to answer from what was read; these short results sit outside the budget.
       atLimit = limited = true;
       for (const call of turn.toolCalls) messages.push({ role: "tool", toolCallId: call.id, name: call.name, content: budgetError });

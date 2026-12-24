@@ -12,14 +12,14 @@ const RATE=24000, MAX_BYTES=512*1024*1024;
 
 /** Normalize supported local WAVs to 24 kHz mono PCM16 without retaining the whole script in memory. */
 export function monoPcm24k(bytes: Uint8Array): Buffer {
-  if(!validWave(bytes))throw new Error("An utterance is not a supported WAV file.");
+  if(!validWave(bytes))throw new Error("A spoken line is not a supported WAV file.");
   const b=Buffer.from(bytes.buffer,bytes.byteOffset,bytes.byteLength);let codec=0,channels=0,rate=0,bits=0,samples:Buffer|undefined;
   for(let at=12;at+8<=b.length;){const name=b.toString("ascii",at,at+4),length=b.readUInt32LE(at+4),end=at+8+length;if(end>b.length)throw new Error("Truncated WAV chunk.");
     if(name==="fmt "){codec=b.readUInt16LE(at+8);channels=b.readUInt16LE(at+10);rate=b.readUInt32LE(at+12);bits=b.readUInt16LE(at+22);}
     if(name==="data")samples=b.subarray(at+8,end);at=end+length%2;
   }
   if(!samples||!(codec===1&&bits===16||codec===3&&bits===32))throw new Error("Unsupported audio sample format.");
-  const step=bits/8,frames=Math.floor(samples.length/(step*channels));if(!frames)throw new Error("The utterance contains no samples.");
+  const step=bits/8,frames=Math.floor(samples.length/(step*channels));if(!frames)throw new Error("A spoken line contained no audio.");
   const outFrames=Math.max(1,Math.round(frames*RATE/rate)),out=Buffer.alloc(outFrames*2);
   const value=(frame:number)=>{let n=0;for(let c=0;c<channels;c++){const at=(Math.min(frame,frames-1)*channels+c)*step;n+=codec===1?samples!.readInt16LE(at)/32768:samples!.readFloatLE(at);}n/=channels;return Number.isFinite(n)?Math.max(-1,Math.min(1,n)):0;};
   for(let i=0;i<outFrames;i++){const at=i*rate/RATE,lo=Math.floor(at),f=at-lo,n=value(lo)*(1-f)+value(lo+1)*f;out.writeInt16LE(Math.max(-32768,Math.min(32767,Math.round(n*32767))),i*2);}

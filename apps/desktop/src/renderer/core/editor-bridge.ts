@@ -2,6 +2,8 @@
 // this and registers it with app.setEditor(); everything else reads app.editor (null while no editor is mounted).
 import type { ElementType, Mark, Marks, Run } from "@screenplay/engine";
 
+import type { DocumentSession } from "./session.ts";
+
 /** A caret position: a paragraph and a character offset into its text. */
 export interface Position {
   paragraphId: string;
@@ -45,8 +47,22 @@ export interface PageBreakMark {
   offset: number;
   pageNumber: string;
   /** Text to show at the bottom of the previous page and top of the new one, such as (MORE) and (CONT'D). */
-  more?: boolean;
+  more?: boolean | string;
   contd?: string;
+  sceneBottom?: string;
+  sceneTop?: string;
+}
+
+/** What printing adds to the script's own lines. Drawn, but never part of the text, a selection, a copy or a search. */
+export interface PrintMarks {
+  /** Cues that print with an automatic (CONT'D), and the text printed after the name. */
+  continued: { paragraphId: string; text: string }[];
+  /** Hyphens that print just past the margin, so the line ends where the printed one does. */
+  hanging: Position[];
+  /** Text omitted from a printed line. The writer can still open and edit the note. */
+  notes: { paragraphId: string; from: number; to: number }[];
+  /** Printed line starts within paragraphs where the browser uses a different font. */
+  wraps: { paragraphId: string; starts: number[]; tall: number[] }[];
 }
 
 /** Suggested text drawn in grey after a caret position. It is not part of the script until accepted. */
@@ -65,6 +81,8 @@ export interface NewParagraph {
 }
 
 export interface EditorBridge {
+  /** Show another document. App.setSession calls this before anyone hears of the new session (see there). */
+  bind?(session: DocumentSession): void;
   focus(): void;
   getSelection(): Selection | null;
   setSelection(anchor: Position, head?: Position): void;
@@ -94,6 +112,8 @@ export interface EditorBridge {
   /** Show or clear a suggestion. → accepts it while the caret sits at its position, as one undoable edit. */
   setGhostText(ghost: GhostText | null): void;
   setPageBreaks(breaks: PageBreakMark[]): void;
+  /** Editing a paragraph takes its marks away until the next call, so a cue being retyped never shows a stale one. */
+  setPrintMarks?(marks: PrintMarks): void;
   /**
    * Where a text position inside a selection is drawn, in window coordinates, for a control that floats beside the
    * selection. Null with nothing selected, while the script does not have focus, while the writer is still dragging

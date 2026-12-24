@@ -10,8 +10,9 @@ import { prepareNativeSource, nativeSources } from './prepare-native-source.mjs'
 const root = resolve(import.meta.dirname, '..');
 const PUBLIC_DOCS = ['NATIVE_SOURCE.md', 'OPTIONAL_DOWNLOADS.md', 'app-architecture.md', 'sync-protocol.md', 'templates.md', 'table-read.md'];
 
-// Only these two published guide samples double as fixtures for the desktop tests.
+// The desktop app embeds this walkthrough and its tests use these two guide samples.
 export const GUIDE_SAMPLES = new Map([
+  ['docs/guide/videos/cowriting-tailscale.mp4', '7b9a40aec8065ea07c460fe8d81e58b963914ecfc434f82ab5b0041a399d90a6'],
   ['docs/guide/sample/Night-Ferry.fountain', '61db5aa7ab2141f48568dbe0446be6e922e8b944d22e153a3f1316e64b441826'],
   ['docs/guide/sample/Night-Ferry-tagged.fdx', '12ba3c98353cfbe4ec31a5027905680733e21543c696b55d8c8f4283fb6e46d5'],
 ]);
@@ -19,7 +20,7 @@ export const GUIDE_SAMPLES = new Map([
 export function publicPath(path) {
   if (GUIDE_SAMPLES.has(path)) return true;
   const parts = path.split('/');
-  if (parts.some((part) => ['.git', 'node_modules', 'dist', 'release', '.build', 'test-results', 'playwright-report', '.claude', '__pycache__'].includes(part))) return false;
+  if (parts.some((part) => ['.git', 'node_modules', 'dist', 'release', '.build', 'bench', 'test-results', 'playwright-report', '.claude', '__pycache__'].includes(part))) return false;
   if (/\.(tsbuildinfo|log)$/.test(path)) return false;
   if (/^(apps\/(desktop|mobile)|packages\/(engine|relay|dictation)|native\/(speech-helper|voice-helper|window-tabs)|licenses)\//.test(path)) return true;
   if (/^docs\/phone-remote\//.test(path)) return true;

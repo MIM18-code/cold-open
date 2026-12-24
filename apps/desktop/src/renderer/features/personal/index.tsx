@@ -6,7 +6,7 @@ import type { DocumentSession } from "../../core/session.ts";
 const baselines = new WeakMap<DocumentSession, number>();
 function Goal() { const [enabled] = useSetting("personal.goals", false); return enabled ? <GoalValue /> : null; }
 function GoalValue() { const s = useSession(), script = useScript(700), [target] = useSetting("personal.wordGoal", 500); const words = script.paragraphs.filter(p => !["note", "section", "synopsis"].includes(p.type)).reduce((n, p) => n + countWords(p.runs.filter(r => !r.note).map(r => r.text).join("")), 0); if (!baselines.has(s))
-    baselines.set(s, words); const delta = words - baselines.get(s)!; return <span title="Private net word change for this document session. Revisions and deletions may lower it.">Session: {delta >= 0 ? "+" : ""}{delta} / {target} words</span>; }
+    baselines.set(s, words); const delta = words - baselines.get(s)!; return <span title="Words added since the script was opened">{delta >= 0 ? "+" : ""}{delta} / {target} words</span>; }
 function preset(name: "writing" | "rewriting" | "rehearsal") { app.setFocusMode(false); app.setView("script"); if (app.ui.leftPanel)
     app.togglePanel(app.ui.leftPanel, false); if (app.ui.rightPanel)
     app.togglePanel(app.ui.rightPanel, false); app.togglePanel("navigator", true); if (name === "rewriting")
@@ -21,7 +21,7 @@ function TargetInput({ value, onCommit }: { value: number; onCommit: (n: number)
     }
     else
         setText(String(value)); };
-    return <input aria-label="Session word target" type="number" min={1} max={100000} value={text} onChange={e => setText(e.target.value)} onBlur={commit} onKeyDown={e => { if (e.key === "Enter")
+    return <input aria-label="Words per session" type="number" min={1} max={100000} value={text} onChange={e => setText(e.target.value)} onBlur={commit} onKeyDown={e => { if (e.key === "Enter")
         commit(); }}/>;
 }
 const PRESET_LABELS = { writing: "Writing", rewriting: "Rewriting", rehearsal: "Rehearsal" } as const;
@@ -31,12 +31,26 @@ function Settings() { const [enabled, setEnabled] = useSetting("personal.goals",
     left: string | null;
     right: string | null;
     focus: boolean;
-} | null>("personal.workspace", null), [note, setNote] = useState(""); return <div className="roadmap-dialog"><h3>Workspace presets</h3><div>{(["writing", "rewriting", "rehearsal"] as const).map(name => <button className="button" key={name} title={PRESET_TITLES[name]} onClick={() => preset(name)}>{PRESET_LABELS[name]}</button>)}</div><button className="button" onClick={() => { void setCustom({ view: app.ui.view, left: app.ui.leftPanel, right: app.ui.rightPanel, focus: !!app.ui.focusMode }); setNote("Workspace saved locally. Document contents are unchanged."); }}>Save current workspace</button><button className="button" disabled={!custom} onClick={() => { if (!custom)
-    return; app.setFocusMode(custom.focus); if (app.views.some(v => v.id === custom.view))
-    app.setView(custom.view); if (app.ui.leftPanel)
-    app.togglePanel(app.ui.leftPanel, false); if (app.ui.rightPanel)
-    app.togglePanel(app.ui.rightPanel, false); if (custom.left)
-    app.togglePanel(custom.left, true); if (custom.right)
-    app.togglePanel(custom.right, true); }}>Restore saved workspace</button>{note && <p role="status">{note}</p>}<h3>Optional private session goal</h3><label><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)}/>Show a word goal in the status bar</label>{enabled && <label>Session word target<TargetInput value={target} onCommit={n => void setTarget(n)}/></label>}<p>Off by default. Turning goals off hides the status bar counter and stops counting. There are no streaks, reminders, analytics or story judgments. Counts are net document changes, not a measure of writing quality.</p></div>; }
-const feature: Feature = { id: "personal", settings: [{ id: "personal", title: "Workspace & optional goals", order: 60, component: Settings }], status: [{ id: "personal.goal", order: 70, component: Goal }], commands: (["writing", "rewriting", "rehearsal"] as const).map(name => ({ id: `workspace.preset.${name}`, label: `${name[0]!.toUpperCase() + name.slice(1)} Workspace`, menu: "View" as const, group: "workspace-presets", run: () => preset(name) })) };
+} | null>("personal.workspace", null), [note, setNote] = useState(""); return <div>
+  <label className="check"><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)}/><span>Show a word goal in the status bar<small>Counts words added since the script was opened.</small></span></label>
+  {enabled && <label className="field personal-goal"><span>Words per session</span><TargetInput value={target} onCommit={n => void setTarget(n)}/></label>}
+  <h4>Arrange the window for</h4>
+  <div className="preference-actions">{(["writing", "rewriting", "rehearsal"] as const).map(name => <button className="button" key={name} title={PRESET_TITLES[name]} onClick={() => preset(name)}>{PRESET_LABELS[name]}</button>)}</div>
+  <h4>My arrangement</h4>
+  <div className="preference-actions">
+    <button className="button" onClick={() => { void setCustom({ view: app.ui.view, left: app.ui.leftPanel, right: app.ui.rightPanel, focus: !!app.ui.focusMode }); setNote("Saved the view and sidebars that are open now."); }}>Save what's open now</button>
+    <button className="button" disabled={!custom} onClick={() => { if (!custom) return;
+      app.setFocusMode(custom.focus);
+      if (app.viewFor(custom.view)) app.setView(custom.view);
+      if (app.ui.leftPanel) app.togglePanel(app.ui.leftPanel, false);
+      if (app.ui.rightPanel) app.togglePanel(app.ui.rightPanel, false);
+      if (custom.left) app.togglePanel(custom.left, true);
+      if (custom.right) app.togglePanel(custom.right, true); }}>Use it</button>
+  </div>
+  {note && <p role="status">{note}</p>}
+</div>; }
+const feature: Feature = { id: "personal", settings: [{ id: "personal", title: "Word goal and window layout", order: 60, component: Settings }], status: [{ id: "personal.goal", order: 70, component: Goal }], commands: [
+  { id: "personal.wordGoal", label: "Word Goal…", menu: "Tools", group: "settings", run: () => app.openModal("workspace.settings", { section: "personal" }) },
+  ...(["writing", "rewriting", "rehearsal"] as const).map(name => ({ id: `workspace.preset.${name}`, label: `${name[0]!.toUpperCase() + name.slice(1)} Layout`, menu: "View" as const, group: "workspace-presets", run: () => preset(name) })),
+] };
 export default feature;

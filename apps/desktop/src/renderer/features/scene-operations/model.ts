@@ -22,15 +22,15 @@ export type SceneOperation = {
 };
 export function applySceneOperation(session: DocumentSession, expected: number, operation: SceneOperation): string {
     if (session.readOnly || session.version !== expected)
-        throw new Error("The draft changed. Reopen the scene preview.");
+        throw new Error("The draft changed. Close Edit Scene and open it again.");
     const doc = session.doc, ps = doc.paragraphs(), scenes = scenesOf(ps), scene = scenes.find(s => s.sceneId === operation.sceneId);
     if (!scene)
-        throw new Error("The source scene was removed.");
+        throw new Error("That scene is no longer in the script. Choose another scene.");
     refuseProductionDraft(doc, scene);
     let result = scene.headingId, change: () => void;
     if (operation.kind === "move") {
         if (operation.before && !scenes.some(s => s.sceneId === operation.before))
-            throw new Error("The destination scene was removed.");
+            throw new Error("The destination scene is no longer in the script. Choose another scene.");
         change = () => moveScene(doc, scene.sceneId, operation.before);
     }
     else if (operation.kind === "merge") {
@@ -38,14 +38,14 @@ export function applySceneOperation(session: DocumentSession, expected: number, 
         if (!previous || previous.end !== scene.start)
             throw new Error("Only adjacent scenes within the same section can merge.");
         if (previous.paragraphIds.some(id => doc.paragraph(id).sceneNumber) || isOmitted(doc.paragraph(previous.headingId)))
-            throw new Error("The preceding scene is numbered or omitted.");
+            throw new Error("The previous scene is numbered or omitted.");
         // Keep the heading as an action paragraph, rather than silently deleting words or note targets.
         change = () => { doc.setType(scene.headingId, "action"); };
         result = previous.headingId;
     }
     else if (operation.kind === "split") {
         if (!scene.paragraphIds.includes(operation.at.paragraphId) || operation.at.paragraphId === scene.headingId)
-            throw new Error("Place the caret inside the scene body before splitting.");
+            throw new Error("Place the cursor inside the scene body before splitting.");
         const trimmedHeading = operation.heading.trim();
         if (!SCENE_HEADING_PREFIX.test(trimmedHeading) || operation.heading.length > 300)
             throw new Error("Start the new heading with INT., EXT., INT./EXT., EXT./INT., I/E, or EST. followed by a location (up to 300 characters).");
@@ -68,7 +68,7 @@ export function applySceneOperation(session: DocumentSession, expected: number, 
         const attached = all.filter(r => { if (!targets.has(r.id)) return false; const target = targets.get(r.id); return ids.has(target ? target.paragraphId : r.anchor!.paragraphId); });
         const replies = all.filter(r => r.parentId && attached.some(parent => parent.id === r.parentId)), copyRecords = [...attached, ...replies];
         if (all.length + copyRecords.length > 400)
-            throw new Error("Copying this scene’s notes would exceed the project-item limit.");
+            throw new Error("Copying this scene’s notes would exceed the 400-item limit. Uncheck copying notes or delete older notes, beats, or cuts first.");
         const newRecords = new Map(copyRecords.map(r => [r.id, createRecord(r.kind, r.title, r.text, { ...r })]));
         result = copies[0]!.id;
         change = () => { copies.forEach((p, i) => doc.insertParagraph(scene.end + i, p)); for (const r of copyRecords) {

@@ -247,8 +247,8 @@ export class FolderSync {
     const real = info.isDirectory() && !info.isSymbolicLink() ? await realpath(this.folder).catch(() => null) : null;
     if (real !== null && (real === this.realFolder || (info.dev === this.folderId?.dev && info.ino === this.folderId.ino))) return true;
     const what = info.isSymbolicLink() ? "a link" : real === null ? "something that is not a folder" : "a folder somewhere else";
-    this.broken = new UnsafeFileError(this.folder, `Folder sync stopped for this script: ${basename(this.folder)} was replaced by ${what}, `
-      + "so nothing in it is read or written now. The script in this window is unchanged; save it, then check the folder.");
+    this.broken = new UnsafeFileError(this.folder, `Folder sync stopped because ${basename(this.folder)} was replaced by ${what}. `
+      + "Cold Open no longer reads or writes to that folder. The script in this window is unchanged. Save it, then check the folder.");
     this.stopWatching();
     throw this.broken;
   }

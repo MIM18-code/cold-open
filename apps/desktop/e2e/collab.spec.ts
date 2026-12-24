@@ -62,8 +62,10 @@ test("two instances share, join, edit in both and converge", async () => {
     const invite = await share(host.page);
     expect(invite).toMatch(/^screenplay:\/\/join\?host=127\.0\.0\.1%3A\d+&room=/);
     await expect(host.page.locator(".collab-invite-read")).toHaveValue(/&access=read$/);
-    await expect(host.page.getByText("File › Join Co-writing Session…")).toBeVisible();
+    await expect(host.page.getByText("File > Join Co-writing Session…")).toBeVisible();
     await expect(host.page.locator(".collab-status-text")).toHaveText("Waiting for a co-writer");
+    await expect(host.page.locator(".collab-statusbar")).toContainText("Waiting for a co-writer");
+    await expect(host.page.locator(".collab-watch")).toHaveCount(0);
 
     // The guest joins through the dialog and gets the host's script, not its own blank page.
     await join(guest.page, invite);
@@ -82,6 +84,7 @@ test("two instances share, join, edit in both and converge", async () => {
 
     // Presence: two people in each status bar and panel.
     await expect(host.page.locator(".collab-statusbar .collab-count")).toHaveText("2");
+    await expect(host.page.locator(".collab-statusbar")).toContainText("Connected");
     await expect(guest.page.locator(".collab-statusbar .collab-count")).toHaveText("2");
     await expect(guest.page.locator(".collab-person")).toHaveCount(2);
     await expect(guest.page.locator(".collab-status-text")).toHaveText("Connected");
@@ -137,7 +140,7 @@ test("a clicked relay invite opens a separate preview and joins only after confi
     expect(await paragraphs(guest.page)).toContain("My unsaved draft.");
     expect(await paragraphs(host.page)).not.toContain("My unsaved draft.");
     await confirmNextPrompt(host.electronApp);
-    await host.page.getByRole("button", { name: "Leave Session" }).click();
+    await host.page.getByRole("button", { name: "Leave session" }).click();
     await expect(second.locator(".collab-status-text")).toHaveText("Connected");
   } finally {
     await quit(host.electronApp);
@@ -188,7 +191,13 @@ for (const lan of [true, false]) {
       await expect.poll(() => host.electronApp.evaluate(({ clipboard }) => clipboard.readText())).toBe(tailscale.invite);
       await runCommand(host.page, "collab.copyReadOnlyInvite");
       await expect.poll(() => host.electronApp.evaluate(({ clipboard }) => clipboard.readText())).toBe(tailscale.readOnlyInvite);
-      await expect(host.page.getByRole("heading", { name: "Ready to write together remotely" })).toBeVisible();
+      const setup = host.page.locator(".collab-remote");
+      await expect(setup.getByRole("status")).toHaveText("Tailscale is on for this Mac.");
+      await expect(setup).toContainText("separate accounts");
+      await expect(setup.getByRole("heading")).toHaveText(["1. Send the Tailscale link", "2. Send the Cold Open invite"]);
+      await expect(setup.getByText("100.114.165.59", { exact: true })).toBeVisible();
+      await expect(setup.getByRole("link", { name: "Tailscale Machines" })).toHaveAttribute("href", "https://console.tailscale.com/admin/machines");
+      await expect(host.page.locator(".collab-status-text")).toHaveText("Waiting for a co-writer");
       await expectHidden(host.electronApp);
     } finally { await quit(host.electronApp); }
   });
@@ -219,10 +228,63 @@ test("remote setup withholds local invites and detects Tailscale when the host c
       ipcMain.removeHandler("sync:host-start");
       ipcMain.handle("sync:host-start", () => ({ ...info, tailscale: { address, invite: remote(info.invite), readOnlyInvite: remote(info.readOnlyInvite) } }));
     }, info);
-    await host.page.getByRole("button", { name: "Check connection again" }).click();
+    await host.page.getByRole("button", { name: "Check Tailscale on this Mac" }).click();
     await expect(host.page.locator(".collab-invite-write")).toHaveValue(/host=100\.80\.0\.1/);
     expect(await canCopy()).toBe(true);
   } finally { await quit(host.electronApp); }
+});
+
+test("the remote setup video plays locally before Tailscale is installed and closes back to setup", async () => {
+  const host = await launch();
+  try {
+    const { page } = host;
+    await runCommand(page, "collab.share");
+    await page.getByRole("radio", { name: /In a different location/ }).check();
+    const watch = page.getByRole("button", { name: /Watch setup/ });
+    await expect(page.locator("video")).toHaveCount(0);
+    await watch.focus();
+    await watch.press("Enter");
+    const video = page.locator(".collab-video video");
+    await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0);
+    await expect(video).toHaveJSProperty("controls", true);
+    await expect(video).toHaveJSProperty("duration", 48);
+    await video.evaluate((v: HTMLVideoElement) => { v.pause(); v.currentTime = v.duration - 2; });
+    await expect.poll(() => video.evaluate((v: HTMLVideoElement) => !v.seeking && v.currentTime === 46 && v.readyState >= 2 && !v.error)).toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(video).toHaveCount(0);
+    await expect(watch).toBeFocused();
+    await watch.click();
+    await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0);
+    await video.dispatchEvent("error");
+    await expect(page.locator(".collab-video [role=alert]")).toBeVisible();
+    await expect(page.locator(".collab-steps")).toBeVisible();
+    await expect(page.locator(".collab-steps")).toContainText("Join Co-writing Session");
+    await page.keyboard.press("Escape");
+    await expect(watch).toBeFocused();
+    await expect(page.locator(".collab-invite-write")).toHaveCount(0);
+  } finally { await quit(host.electronApp); }
+});
+
+test("Join explains a misplaced Tailscale link and lets the writer replace it with a script invite", async () => {
+  const host = await launch();
+  const guest = await launch();
+  try {
+    const invite = await share(host.page);
+    await runCommand(guest.page, "collab.join");
+    const field = guest.page.locator(".collab-join-input");
+    const submit = guest.page.locator(".collab-join-submit");
+    await field.fill("https://login.tailscale.com/example");
+    await expect(submit).toBeDisabled();
+    await expect(guest.page.getByRole("alert")).toContainText("screenplay://");
+    await field.fill(invite);
+    await expect(submit).toBeEnabled();
+    await expect(guest.page.locator(".collab-error")).toHaveCount(0);
+    await submit.click();
+    await expect(host.page.locator(".collab-person")).toHaveCount(2);
+  } finally {
+    await quit(guest.electronApp);
+    await quit(host.electronApp);
+  }
 });
 
 /** A stand-in editor: reports a caret the test sets and records the remote cursors it is asked to draw. */
@@ -415,6 +477,21 @@ test("a 3,000-paragraph script: joining and live edits stay quick", async () => 
     expect(joinMs).toBeLessThan(8000);
     expect(editMs).toBeLessThan(3000);
     expect(await wholeScript(guest.page)).toBe(await wholeScript(host.page));
+
+    // A scene that moves from above the guest's line to below it leaves that line at its height in the window.
+    await guest.page.evaluate(() => { const { editor, session } = (window as any).__app; editor.focus(); editor.setSelection({ paragraphId: session.doc.toScript().paragraphs[1500].id, offset: 3 }); });
+    const caretTop = () => guest.page.evaluate(() => { const { view } = (window as any).__app.editor; return view.coordsAtPos(view.state.selection.head).top; });
+    await guest.page.mouse.move(600, 400);
+    await guest.page.mouse.wheel(0, 200);
+    await expect.poll(caretTop).toBeLessThan(700);
+    const top = await caretTop(), [above, below] = await host.page.evaluate(() => { const scenes = (window as any).__app.session.doc.scenes(); return [scenes[10].sceneId, scenes[300].sceneId]; });
+    await runCommand(host.page, "scenes.operations");
+    await host.page.getByLabel("Scene operation source").selectOption(above);
+    await host.page.getByLabel("Scene operation", { exact: true }).selectOption("move");
+    await host.page.getByLabel("Move scene before").selectOption(below);
+    await host.page.getByRole("button", { name: "Move scene" }).click();
+    await expect.poll(() => guest.page.evaluate(() => (window as any).__app.session.doc.scenes()[299].sceneId)).toBe(above);
+    expect(Math.abs(await caretTop() - top)).toBeLessThan(5);
   } finally {
     await quit(host.electronApp);
     await quit(guest.electronApp);
@@ -428,15 +505,22 @@ test("two Macs sync a saved script through a shared folder", async () => {
   let b: Awaited<ReturnType<typeof launch>> | null = null;
   try {
     await a.page.evaluate(() => {
-      const session = (window as any).__app.session;
+      const app = (window as any).__app;
+      app.togglePanel("collab", true);
+      const session = app.session;
       const id = session.doc.toScript().paragraphs[0].id;
       session.edit(() => session.doc.insertText(id, 0, "EXT. HARBOR - NIGHT"));
     });
+    const folder = a.page.getByRole("region", { name: "Folder sync" });
+    await expect(folder.getByRole("button", { name: "Sync through folder" })).toBeDisabled();
+    await expect(folder).not.toContainText("confirm delivery");
     await a.electronApp.evaluate(({ dialog }, filePath) => {
       dialog.showSaveDialog = (async () => ({ canceled: false, filePath })) as any;
     }, path);
     await runCommand(a.page, "file.saveAs");
     await expect.poll(() => existsSync(path)).toBe(true);
+    await expect(folder.getByRole("button", { name: "Sync through folder" })).toBeEnabled();
+    await expect(folder).toContainText("confirm delivery");
     await runCommand(a.page, "collab.folderSync");
     await expect(a.page.locator(".collab-statusbar")).toHaveText("Folder sync on");
 
@@ -596,7 +680,7 @@ test("links a co-writer puts in a shared sync folder never bring another script'
   }
 });
 
-test("a guest who drops offline and reconnects keeps everyone's work: stranded typing is flagged and A-numbers stay unique", async () => {
+test("a guest who drops offline and reconnects keeps everyone's work: typing goes along with a moved scene and A-numbers stay unique", async () => {
   const host = await launch();
   const guest = await launch();
   const script = (page: Page) => page.evaluate(() => (window as any).__app.session.doc.toScript());
@@ -629,14 +713,17 @@ test("a guest who drops offline and reconnects keeps everyone's work: stranded t
     await host.page.getByLabel("Move scene before").selectOption("");
     await host.page.getByRole("button", { name: "Move scene" }).click();
     await host.page.evaluate(() => { const s = (window as any).__app.session; s.edit(() => s.doc.insertText("a1", 0, "HOST EDIT ")); });
-    await guest.page.evaluate(() => { const s = (window as any).__app.session; s.edit(() => s.doc.insertText("d2", 0, "GUEST TYPED ")); });
+    await guest.page.locator(".ProseMirror").first().click();
+    await guest.page.evaluate(() => (window as any).__app.editor.setSelection({ paragraphId: "d2", offset: 6 }));
+    await guest.page.keyboard.type(" EVER");
     await offline(false);
     await converge();
-    const merged = texts(await script(host.page));
-    expect(merged).toContain("HOST EDIT ");
-    expect(merged).toContain("GUEST TYPED ");
-    await expect(guest.page.getByRole("button", { name: notice })).toBeVisible();
-    await expect(host.page.getByRole("button", { name: notice })).toHaveCount(0);
+    const line = () => host.page.evaluate(() => (window as any).__app.session.doc.toScript().paragraphs.slice(-2).map((p: any) => p.runs.map((r: any) => r.text).join("")));
+    await expect.poll(line).toEqual(["MAYA", "Do not EVER touch the water."]);
+    await guest.page.keyboard.type(", ever");
+    await expect.poll(line).toEqual(["MAYA", "Do not EVER, ever touch the water."]);
+    expect(texts(await script(host.page))).toContain("HOST EDIT ");
+    for (const { page } of [host, guest]) await expect(page.getByRole("button", { name: notice })).toHaveCount(0);
 
     await runCommand(host.page, "structure.numberScenes");
     await runCommand(host.page, "revisions.lockScenes");

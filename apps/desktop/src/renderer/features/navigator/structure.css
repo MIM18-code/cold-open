@@ -23,6 +23,10 @@
   cursor: default; flex: none; transition: border-color 120ms var(--ease), transform 120ms var(--ease);
 }
 .structure-swatch.set { border: 1px solid rgb(0 0 0 / 0.2); }
+/* An uncolored scene shows its color control only while the pointer or the keyboard is on the scene. */
+.structure-swatch:not(.set) { opacity: 0; }
+[data-scene-id]:hover .structure-swatch, [data-scene-id]:focus-within .structure-swatch, .structure-swatch:focus-visible, .structure-swatch[aria-expanded="true"] { opacity: 1; }
+.structure-swatch:not(.set) { border-color: var(--ink-3); background: var(--paper); }
 .structure-swatch:hover { border-color: var(--ink-2); transform: scale(1.1); }
 .structure-swatch.on { box-shadow: 0 0 0 2px var(--paper), 0 0 0 3.5px var(--accent); }
 .structure-palette {
@@ -52,7 +56,44 @@
   background: var(--bg-sunken); border-bottom: 1px solid var(--line);
 }
 
+.structure-loss { display: flex; align-items: center; gap: 8px; padding: 3px 12px 3px 16px; }
+.structure-loss > span { min-width: 0; margin-right: auto; }
+.structure-loss .button { min-height: 22px; padding: 1px 8px; font-size: var(--text-s); white-space: nowrap; }
+.structure-loss .icon-button { min-height: 22px; width: 22px; padding: 0; }
+
+/* The one-row header every planning view starts with. */
+.plan-header {
+  display: flex; flex: none; align-items: center; gap: 12px; height: 38px; padding: 0 12px 0 16px;
+  border-bottom: 1px solid var(--line); background: var(--bg-raised); container-type: inline-size;
+}
+.plan-count { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); font-size: var(--text-s); font-variant-numeric: tabular-nums; }
+.plan-controls { display: flex; flex: none; align-items: center; gap: 8px; margin-left: auto; max-width: 100%; }
+.plan-controls .button, .plan-controls .icon-button, .plan-controls .input {
+  width: auto; min-height: var(--control-height-small); padding-block: 2px; font-size: var(--text-s); white-space: nowrap;
+}
+.plan-controls .segmented button { padding: 2px 10px; font-size: var(--text-s); }
+/* Both side panels open at the smallest window: the controls keep their room and the count goes. */
+@container (max-width: 380px) {
+  .plan-count { display: none; }
+  .plan-controls { flex: 0 1 auto; min-width: 0; }
+}
+
+/* A synopsis field that rests on one line. While it has focus it opens over the rows below, so nothing moves. */
+.structure-oneline { position: relative; display: block; min-width: 0; height: 20px; }
+.structure-oneline > .structure-synopsis { position: absolute; inset: 0 0 auto; width: 100%; height: 20px; margin: 0; padding: 1px 4px; font-size: var(--text-s); line-height: 16px; }
+.structure-oneline > .structure-synopsis:not(:focus) { color: transparent; }
+.structure-oneline > .structure-synopsis:focus { z-index: 6; height: auto; field-sizing: content; }
+.structure-oneline > .structure-synopsis::placeholder { opacity: 0; }
+.structure-oneline > .structure-synopsis:focus::placeholder { opacity: 1; }
+.structure-rest {
+  position: absolute; inset: 0; padding: 2px 5px; pointer-events: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--ink); font-size: var(--text-s); line-height: 16px;
+}
+.structure-rest.preview { color: var(--ink-3); }
+.structure-synopsis:focus + .structure-rest { visibility: hidden; }
+
 /* A read-only script: fields show their text but can't be edited, and nothing drags. */
 .structure-text:disabled, .structure-synopsis:disabled { color: var(--ink-2); border-color: transparent; background: transparent; }
-.structure-swatch:disabled { opacity: 0.55; }
+.structure-swatch.set:disabled { opacity: 0.55; }
+[data-scene-id] .structure-swatch:not(.set):disabled { opacity: 0; }
 .structure-swatch:disabled:hover { border-color: var(--line-strong); transform: none; }

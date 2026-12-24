@@ -37,7 +37,7 @@ const notes = (page: Page) => page.evaluate(() => {
     .map((r) => ({ id: r.id, text: r.text, author: r.author, resolved: !!r.resolved, anchor: r.anchor?.paragraphId, parentId: r.parentId }));
 });
 const box = (page: Page) => page.getByRole("dialog", { name: "Quick note" });
-const tray = (page: Page) => page.getByRole("complementary", { name: "Since last time" });
+const tray = (page: Page) => page.getByRole("complementary", { name: "Notes Since Last Time" });
 
 async function shot(page: Page, name: string): Promise<void> {
   if (!OUT) return;
@@ -72,7 +72,7 @@ test("⌘⇧M opens a small box that saves as you type, with no Save button and 
     await expect(page.locator(".editor-pm")).toBeFocused();
     expect(await notes(page)).toMatchObject([{ text: "Make this quieter", author: "Writer", anchor: "d" }]);
     await runCommand(page, "rewrite.open");
-    await expect(page.locator(".rewrite-item").filter({ hasText: "Make this quieter" })).toBeVisible();
+    await expect(page.locator(".note-item").filter({ hasText: "Make this quieter" })).toBeVisible();
     await page.evaluate(() => (window as any).__app.session.undo.undo());
     expect(await notes(page)).toEqual([]);
   } finally { await close(run.electronApp, run.page); }
@@ -121,7 +121,7 @@ test("a script too full to take another note keeps the box open with the reason,
     await text.fill("One more idea");
     await page.keyboard.press("Escape");
     await expect(box(page)).toBeVisible();
-    await expect(box(page)).toContainText("400 project items");
+    await expect(box(page)).toContainText("already has 400 notes");
     await expect(text).toHaveValue("One more idea");
   } finally { await close(run.electronApp, run.page); }
 });
@@ -236,7 +236,7 @@ test("without a working speech helper the box says what to do and still takes ty
     await page.waitForTimeout(1200);
     await mic.click();
     await expect(box(page).getByRole("status")).toContainText("Dictation isn't set up", { timeout: 20_000 });
-    await expect(box(page).getByRole("status")).toContainText("Settings > Dictation");
+    await expect(box(page).getByRole("status")).toContainText("Settings > Dictation & Voices");
     await shot(page, "quick-note-unavailable-light");
     await page.keyboard.type("Typing still works");
     await page.keyboard.press("Escape");
@@ -292,7 +292,7 @@ test("Since last time lists what arrived while the writer was away, and lets the
     await expect(items.nth(0)).toContainText("Dana");
     await expect(items.nth(1)).toContainText("Ask Mara about the key");
     await expect(items.nth(1).locator(".since-author")).toHaveText("Phone");
-    await expect(tray(page).getByRole("button", { name: "New note" })).toBeEnabled();
+    await expect(tray(page).getByRole("button", { name: "Quick note" })).toBeEnabled();
     await shot(page, "since-last-time-light");
     await page.emulateMedia({ colorScheme: "dark" });
     await shot(page, "since-last-time-dark");
@@ -325,7 +325,7 @@ test("Since last time lists what arrived while the writer was away, and lets the
     await expect(items).toHaveCount(0);
 
     // After the tray is closed it stays closed; a phone note arriving mid-session shows in the status bar instead.
-    await tray(page).getByRole("button", { name: "Close Since last time" }).click();
+    await tray(page).getByRole("button", { name: "Close Notes Since Last Time" }).click();
     await expect(tray(page)).toHaveCount(0);
     await page.evaluate(() => {
       const s = (window as any).__app.session, now = new Date().toISOString();

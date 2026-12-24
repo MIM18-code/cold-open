@@ -127,8 +127,8 @@ export function AssistantPanel() {
   return (
     <div className="assistant">
       <div className="assistant-head panel-header">
-        <span title="Change the provider in Settings, under AI">
-          {active ? `${PROVIDER_LABELS[active.provider]}${active.model ? `, ${active.model}` : ""}` : "Assistant"}
+        <span title="Change the provider in Settings > AI">
+          {active ? `${PROVIDER_LABELS[active.provider]}${active.model ? `, ${active.model}` : ""}` : "Ask"}
         </span>
         {current.messages.length ? <button className="icon-button" onClick={async () => {
           const response = await messageBox({ type: "warning", message: "Clear this conversation?", detail: "Every message in the conversation is removed.", buttons: ["Keep", "Clear"], defaultId: 0, cancelId: 0 });
@@ -141,18 +141,15 @@ export function AssistantPanel() {
       </div> : null}
       <div className="assistant-actions">
         <button className="button" disabled={current.busy} onClick={() => void current.quick("notes", options)}>Notes on this scene</button>
-        <button className="button" disabled={current.busy} onClick={() => void current.quick("summarize", options)}>Summarize scene</button>
+        <button className="button" disabled={current.busy} onClick={() => void current.quick("summarize", options)}>Summarize this scene</button>
         {active && !judgesWholeScript(active.provider)
-          ? <button className="button" disabled title={WHOLE_SCRIPT_NEEDS}>Check continuity across the script <span className="assistant-needs">{WHOLE_SCRIPT_NEEDS}</span></button>
-          : <button className="button" disabled={current.busy} onClick={() => void current.quick("continuity", options)}>Check continuity across the script</button>}
+          ? <button className="button" disabled title={WHOLE_SCRIPT_NEEDS}>Find continuity issues <span className="assistant-needs">{WHOLE_SCRIPT_NEEDS}</span></button>
+          : <button className="button" disabled={current.busy} onClick={() => void current.quick("continuity", options)}>Find continuity issues</button>}
       </div>
       <div className="assistant-log" role="log" aria-live="polite">
-        {current.messages.length === 0 ? (
-          <div className="assistant-empty">
-            Ask about the script{backlotPath ? " or the production" : ""}. Nothing is sent until you ask.
-            {status && ready === false ? <div className="assistant-problem">Set up AI to use this feature. <button className="button" onClick={openAiSetup}>Set up AI…</button></div> : null}
-          </div>
-        ) : current.messages.map((message) => <Message key={message.id} message={message} />)}
+        {!current.messages.length && status && ready === false &&
+          <div><button className="button" onClick={openAiSetup}>Set up AI…</button></div>}
+        {current.messages.map((message) => <Message key={message.id} message={message} />)}
         <div ref={end} />
       </div>
       <div className="assistant-compose">

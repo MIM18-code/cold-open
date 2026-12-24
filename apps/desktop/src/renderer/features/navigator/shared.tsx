@@ -1,10 +1,12 @@
 // Small editing widgets the three structure views share: text that writes to the script when you leave it,
 // a synopsis box that grows with its text, and the scene color picker.
 import { SCENE_COLORS } from "@screenplay/engine";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { app } from "../../core/app.ts";
-import { useSession, useSessionState } from "../../core/hooks.ts";
+import { useScript, useSession, useSessionState } from "../../core/hooks.ts";
+import type { DocumentSession } from "../../core/session.ts";
+import { listed, planningLoss } from "./planning-loss.ts";
 
 import "./structure.css";
 
@@ -40,7 +42,8 @@ function useDraft(value: string, commit: (text: string) => void, pause = 0) {
     Object.assign(state.current, { session, dirty: false, cancelled: false, draft: value, base: value });
     if (draft !== value) setDraft(value);
   }
-  useEffect(() => {
+  // Before the screen shows the new value: after that, the writer can be in the field again.
+  useLayoutEffect(() => {
     state.current.base = value;
     if (!state.current.focused) {
       state.current.draft = value;
@@ -116,30 +119,45 @@ export function EditableText({ value, onCommit, label, placeholder, className, a
   );
 }
 
-/** A multi-line field that grows to fit its text. */
-export function SynopsisField({ value, onCommit, label, className }: {
+/**
+ * A multi-line field that grows to fit its text. With `rest`, it takes one line until it has focus: the text, cut
+ * with an ellipsis, or `rest` in grey while there is none.
+ */
+export function SynopsisField({ value, onCommit, label, className, placeholder = "Synopsis", rest, maxLength }: {
   value: string;
   onCommit(text: string): void;
   label: string;
   className?: string;
+  placeholder?: string;
+  rest?: string;
+  maxLength?: number;
 }) {
   const field = useDraft(value, onCommit, 600);
   const { readOnly } = useSessionState();
   const area = useRef<HTMLTextAreaElement>(null);
+  const oneLine = rest !== undefined;
   useLayoutEffect(() => {
     const el = area.current;
-    if (!el) return;
+    if (!el || oneLine) return;
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight}px`;
-  }, [field.draft]);
-  return (
-    <textarea ref={area} className={`structure-synopsis ${className ?? ""}`} value={field.draft} rows={1} placeholder="Synopsis"
-      aria-label={label} disabled={readOnly}
+  }, [field.draft, oneLine]);
+  const input = (
+    <textarea ref={area} className={`structure-synopsis ${className ?? ""}`} value={field.draft} rows={1} placeholder={placeholder}
+      aria-label={label} disabled={readOnly} maxLength={maxLength}
       onChange={(event) => field.onChange(event.target.value)} onFocus={field.onFocus} onBlur={field.onBlur}
       onKeyDown={(event) => {
         event.stopPropagation();
         if (event.key === "Escape") (field.cancel(), area.current?.blur());
       }} />
+  );
+  if (!oneLine) return input;
+  return (
+    <span className="structure-oneline">
+      {input}
+      {/* A resting textarea cannot cut its text with an ellipsis, so this draws it. The field under it takes the click. */}
+      <span className={`structure-rest ${field.draft ? "" : "preview"}`} aria-hidden={!!field.draft}>{field.draft || rest}</span>
+    </span>
   );
 }
 
@@ -178,15 +196,33 @@ export function ColorButton({ color, onChange, label }: { color: string | undefi
   );
 }
 
-/** A reminder in the views of what a Final Draft file keeps of the structure. */
-export function FdxNotice() {
-  const { format } = useSessionState();
-  if (format !== "fdx") return null;
+/** The row across the top of every planning view: what is in it on the left, its controls on the right. */
+export function PlanHeader({ count, children }: { count: ReactNode; children?: ReactNode }) {
   return (
-    <p className="structure-notice">
-      Final Draft files keep a scene's synopsis (as its index card summary) but not sections or other synopses, so Save leaves
-      those out. Use Save As to keep them in a .screenplay file.
-    </p>
+    <div className="plan-header">
+      <span className="plan-count">{count}</span>
+      <div className="plan-controls">{children}</div>
+    </div>
+  );
+}
+
+/** Documents whose writer has closed the notice below. */
+const dismissedLoss = new WeakSet<DocumentSession>();
+
+/** Says what saving to the open Final Draft or Fountain file would leave out, only while the script holds some of it. */
+export function PlanningNotice() {
+  const session = useSession();
+  const { format } = useSessionState();
+  const script = useScript(200);
+  const [, redraw] = useState(0);
+  const lost = useMemo(() => planningLoss(session.doc, script.paragraphs, format), [session, script, format]);
+  if (!lost.length || dismissedLoss.has(session)) return null;
+  return (
+    <div className="structure-notice structure-loss" role="status">
+      <span>{format === "fdx" ? "Final Draft" : "Fountain"} files leave out {listed(lost)}.</span>
+      <button type="button" className="button" title="Save as a Cold Open file to keep them" onClick={() => void app.runCommand("file.saveAs")}>Save as…</button>
+      <button type="button" className="icon-button" aria-label="Dismiss" title="Dismiss" onClick={() => { dismissedLoss.add(session); redraw((n) => n + 1); }}>×</button>
+    </div>
   );
 }
 

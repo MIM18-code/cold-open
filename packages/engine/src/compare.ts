@@ -162,6 +162,19 @@ export function diffWords(base: string, revised: string): WordDiffPart[] {
   return parts;
 }
 
+/** The one stretch of `base`, from the first difference to the last, that `text` replaces to give `revised`. */
+export function changedSpan(base: string, revised: string): { from: number; to: number; text: string } {
+  // Never between the halves of a surrogate pair: Yjs would keep a broken character.
+  const splits = (text: string, at: number) => /^[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(text.slice(at - 1, at + 1));
+  const shorter = Math.min(base.length, revised.length);
+  let from = 0, tail = 0;
+  while (from < shorter && base[from] === revised[from]) from++;
+  if (from && (splits(base, from) || splits(revised, from))) from--;
+  while (tail < shorter - from && base[base.length - 1 - tail] === revised[revised.length - 1 - tail]) tail++;
+  if (tail && (splits(base, base.length - tail) || splits(revised, revised.length - tail))) tail--;
+  return { from, to: base.length - tail, text: revised.slice(from, revised.length - tail) };
+}
+
 /** Character ranges of inserted text within the revised paragraph's text. */
 export function insertedRanges(parts: readonly WordDiffPart[]): [number, number][] {
   const ranges: [number, number][] = [];

@@ -53,7 +53,7 @@ export function formatDownloadSize(bytes: number): string {
 export function prepareMessage(result: PrepareResult): string {
   const seconds = result.speechMs / 1000;
   const speech = seconds > 5
-    ? `Speech engine ready. Loading took ${seconds.toFixed(1)} seconds because the model compiled for this Mac; later loads take under a second.`
+    ? `Speech engine ready. The first load took ${seconds.toFixed(1)} seconds to prepare for this Mac. Later loads take under a second.`
     : `Speech engine ready in ${seconds.toFixed(1)} seconds.`;
   if (result.modelWarning) return `${speech} The formatting model is not ready: ${result.modelWarning}`;
   if (result.formattedBy?.where === "cloud") return `${speech} Formatting uses ${result.formattedBy.name}.`;

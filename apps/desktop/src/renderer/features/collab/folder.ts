@@ -75,7 +75,7 @@ export class FolderSyncClient {
       this.app.toast("Folder sync is off for this script.");
       return;
     }
-    if (!this.eligible(session)) throw new Error("Save the script as a .screenplay file first. Folder sync works only with the app's own format.");
+    if (!this.eligible(session)) throw new Error("Save the script as a Cold Open file first. Folder sync works only with Cold Open files.");
     await desktop.invoke(SYNC.folderSet, session.path, true);
     await this.start(session);
     this.app.toast(`Syncing through ${this.state.folder?.split("/").pop() ?? "the sync folder"}. Keep it in iCloud Drive or Dropbox next to the script.`, "success");
@@ -142,7 +142,7 @@ export class FolderSyncClient {
     const send = (update: Uint8Array) => void desktop.invoke(SYNC.folderAppend, path, subscription, update).catch((error) => {
       // A late failure belongs to its old subscription, not a newly opened script.
       if (this.session !== session || this.subscription !== subscription) return;
-      const message = `Local sync log did not accept an edit: ${errorMessage(error)}. Save this draft and retry folder sync.`;
+      const message = `Folder sync couldn't save an edit: ${errorMessage(error)}. Save this draft and click Retry folder sync.`;
       if (!this.state.error) this.app.toast(message, "error");
       this.set({ error: message });
     });

@@ -1,16 +1,24 @@
 // One open document: the collaborative ScreenplayDoc, where it lives on disk, whether it has unsaved changes,
 // and undo. Every local edit goes through edit() so undo tracks it and sync can tell local changes from remote.
-import { type Script, type StructuralMoveConflict, strandedByMove, refreshStrandedMoves, strandedMoveRange, ScreenplayDoc, newId, resolveSceneNumberConflicts, sceneNumbersLocked, templateScript, type TemplateId } from "@screenplay/engine";
+import {
+  type MoveKnowledge, type Script, type StructuralMoveConflict, type Unwanted, newMoves, placeTyping, strandedByMove,
+  refreshStrandedMoves, strandedMoveRange, ScreenplayDoc, ScriptUndoManager, newId, resolveSceneNumberConflicts, sceneNumbersLocked, templateScript, type TemplateId,
+} from "@screenplay/engine";
 import * as Y from "yjs";
+import { withdrawCopies } from "./scene-copies.ts";
 
 export type SourceFormat = "screenplay" | "fdx" | "fountain";
 
 /** Transaction origin for edits made in this window. Remote sync updates use their own origins and are not undoable. */
 export const LOCAL_ORIGIN = Symbol("local");
 const FOLLOW_UP = Symbol("follow-up");
+const WHOLE_DRAFT = Symbol("whole-draft");
 
 /** Transaction origin for the renumbering after a merge: synced to every co-writer, and not an edit Undo takes back. */
 export const SCENE_NUMBERS_ORIGIN = Symbol("scene-numbers");
+
+/** Transaction origin for text that goes where a co-writer moved the lines it was typed in: not an edit by the writer. */
+const FOLLOW_MOVE = Symbol("follow-move");
 
 /** Metadata key for the ID that names a script's stores on this Mac: Draft History, the phone inbox, quick notes. */
 export const HISTORY_ID_KEY = "history.documentId";
@@ -36,7 +44,7 @@ type Listener = () => void;
 export class DocumentSession {
   readonly id = newId();
   readonly doc: ScreenplayDoc;
-  readonly undo: Y.UndoManager;
+  readonly undo: ScriptUndoManager;
   /** Where the document was opened from or last saved to, and in which format. Null while untitled. */
   path: string | null;
   /** Fingerprint of the last version opened or saved at path. */
@@ -56,6 +64,12 @@ export class DocumentSession {
   /** The crash-recovery copy this document was restored from; removed once the document is saved or discarded. */
   recoveredFrom: string | null = null;
   moveConflicts: StructuralMoveConflict[] = [];
+  /** Called when a co-writer's move has arrived and what this writer typed at that moment is in its new place. */
+  readonly moveFollowers = new Set<(typing: readonly MoveKnowledge[], unwanted: readonly Unwanted[], withdrawn: string[]) => void>();
+  /** Whether co-writers' moves have arrived and are not followed yet. */
+  movesArrived = false;
+  /** Whether this writer's text is being put where those moves took the text around it. */
+  isFollowingMoves = false;
   /**
    * The ID that names this script's stores on this Mac, fixed for the life of the session: the one its file
    * carried when the session was made (decodeNative), or one this window made later (historyId() in the history
@@ -75,15 +89,15 @@ export class DocumentSession {
     this.name = options.name ?? "Untitled";
     this.historyId = options.historyId !== undefined ? options.historyId : validHistoryId(doc.meta.get(HISTORY_ID_KEY));
     // Only edits made through edit() are undoable; updates from sync or files arrive with other origins.
-    this.undo = new Y.UndoManager([doc.body, doc.meta, doc.scriptNoteAnchors], { trackedOrigins: new Set([LOCAL_ORIGIN]), captureTimeout: 600 });
+    this.undo = new ScriptUndoManager(doc, { trackedOrigins: new Set([LOCAL_ORIGIN]), captureTimeout: 600 });
     // Observers run after the edit. Join their marks and review data to its Undo step even if a slow
     // listener took longer than the capture timeout. The two updates must travel together through Undo.
     this.undo.captureTransaction = transaction => {
       if (this.isFollowUp(transaction) && this.undo.undoStack.length) this.undo.lastChange = Date.now();
       return true;
     };
-    doc.body.observe(this.observeMoves);
-    doc.meta.observe(this.observeMoveKnowledge);
+    doc.ydoc.on("beforeObserverCalls", this.observeMoves);
+    doc.ydoc.on("afterAllTransactions", this.followMoves);
     doc.ydoc.on("update", (_update, origin) => {
       this.version++;
       if (!this.dirty) {
@@ -97,19 +111,28 @@ export class DocumentSession {
     });
   }
 
-  private observeMoves = (_event: Y.YTextEvent, transaction: Y.Transaction): void => {
-    this.moveConflicts = refreshStrandedMoves(this.doc, this.moveConflicts, transaction);
-    if (!transaction.local) {
-      const detected = strandedByMove(this.doc, transaction);
-      if (detected.length) this.moveConflicts = [...this.moveConflicts, ...detected];
-    }
+  private observeMoves = (transaction: Y.Transaction): void => {
+    // Text that is about to go to its place can be in the right line, but after another letter.
+    if (this.moveConflicts.length && (this.readOnly || !this.movesArrived)) this.moveConflicts = refreshStrandedMoves(this.doc, this.moveConflicts, transaction);
+    if (transaction.local || !newMoves(this.doc, transaction).length) return;
+    this.movesArrived = true;
+    this.moveConflicts = [...this.moveConflicts, ...strandedByMove(this.doc, transaction)];
   };
 
-  private observeMoveKnowledge = (_event: Y.YMapEvent<unknown>, transaction: Y.Transaction): void => {
-    if (!(transaction.changed as Map<unknown, unknown>).has(this.doc.body)) {
-      const detected = strandedByMove(this.doc, transaction);
-      if (detected.length) this.moveConflicts = [...this.moveConflicts, ...detected];
-    }
+  /** What this writer typed and its tracked changes go along with what co-writers just moved. */
+  private followMoves = (): void => {
+    const isDue = this.movesArrived && !this.readOnly;
+    this.movesArrived = false;
+    if (!isDue) return;
+    this.isFollowingMoves = true;
+    try {
+      this.doc.ydoc.transact(() => {
+        this.undo.followMarks();
+        const unwanted = this.undo.unwanted.splice(0), withdrawn = withdrawCopies(this, unwanted);
+        const typing = placeTyping(this.doc, this.moveConflicts, unwanted);
+        for (const follow of this.moveFollowers) follow(typing, unwanted, withdrawn);
+      }, FOLLOW_MOVE);
+    } finally { this.isFollowingMoves = false; }
   };
 
   leaveMoveText(id: string): void {
@@ -160,6 +183,23 @@ export class DocumentSession {
 
   isFollowUp(transaction: Y.Transaction): boolean {
     return transaction.meta.has(FOLLOW_UP);
+  }
+
+  /**
+   * Put another version in place of the whole script, as an Undo step of its own. The version brings its own revision
+   * marks, tracked changes and scene numbers, so what follows the writer's typing must leave it as it is.
+   */
+  replaceDraft(change: () => void): void {
+    this.undo.stopCapturing();
+    this.edit(() => {
+      this.doc.ydoc._transaction?.meta.set(WHOLE_DRAFT, true);
+      change();
+    });
+    this.undo.stopCapturing();
+  }
+
+  isWholeDraft(transaction: Y.Transaction): boolean {
+    return transaction.meta.has(WHOLE_DRAFT);
   }
 
   /** The plain script, rebuilt at most once per document change. */
@@ -240,8 +280,8 @@ export class DocumentSession {
   destroy(): void {
     clearTimeout(this.sceneNumbersTimer);
     this.sceneNumbersTimer = undefined;
-    this.doc.body.unobserve(this.observeMoves);
-    this.doc.meta.unobserve(this.observeMoveKnowledge);
+    this.doc.ydoc.off("beforeObserverCalls", this.observeMoves);
+    this.doc.ydoc.off("afterAllTransactions", this.followMoves);
     this.moveConflicts = [];
     this.undo.destroy();
     this.listeners.clear();

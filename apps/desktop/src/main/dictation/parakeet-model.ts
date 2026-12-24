@@ -261,7 +261,7 @@ export class ParakeetModelManager {
   }
 
   download(onProgress?: (progress: SpeechModelProgress) => void): Promise<string> {
-    if (this.removing) return Promise.reject(new Error("The speech model is currently being removed."));
+    if (this.removing) return Promise.reject(new Error("The offline speech engine is being removed."));
     if (this.activeDownload) return this.activeDownload.promise;
     const controller = new AbortController();
     const progress: SpeechModelProgress = { completedBytes: 0, totalBytes: this.manifest.totalBytes };
@@ -402,8 +402,8 @@ export class ParakeetModelManager {
   }
 
   async remove(): Promise<void> {
-    if (this.activeDownload) throw new Error("Cancel the active speech download before removing it.");
-    if (this.removing) throw new Error("The speech model is already being removed.");
+    if (this.activeDownload) throw new Error("Cancel the active download before removing the offline speech engine.");
+    if (this.removing) throw new Error("The offline speech engine is already being removed.");
     this.removing = true;
     try {
       await rm(this.root, { recursive: true, force: true });

@@ -144,7 +144,7 @@ export function PhonePanel() {
                 return;
             }
             if (take.error || !take.elements.length) {
-                const message = take.error || "No formatted elements returned.";
+                const message = take.error || "Couldn't format this text. Try again, or save it to Cuts.";
                 if (isCurrent()) setFormatErrors(prev => ({ ...prev, [key]: { message } }));
                 return;
             }
@@ -199,7 +199,7 @@ export function PhonePanel() {
                         hasScene ? { ...attachment, paragraphId: sceneParagraphId, scene: "after" } : undefined);
                     await desktop.invoke("phone:acknowledge", documentId, item.id, "accepted", item.deviceId);
                     await refresh();
-                    app.toast("Saved to Cuts for review and insertion. The script text is unchanged.", "success");
+                    app.toast("Saved to Cuts. The script text is unchanged.", "success");
                     return;
                 }
                 const elements = fountain
@@ -247,8 +247,8 @@ export function PhonePanel() {
             await acceptPhoneRecord(session, key, record, isCurrent, attachment);
             await desktop.invoke("phone:acknowledge", documentId, item.id, "accepted", item.deviceId);
             await refresh();
-            const destination = item.kind === "bookmark" ? "as a project bookmark"
-                : item.kind === "note" ? "in project notes" : "to Cuts for review and insertion";
+            const destination = item.kind === "bookmark" ? "as a bookmark"
+                : item.kind === "note" ? "to Notes" : "to Cuts";
             app.toast(`Saved ${destination}. The script text is unchanged.`, "success");
         }
         catch (e) {
@@ -313,13 +313,11 @@ export function PhonePanel() {
           </div>
         </li>)}
       </ol>
-      <p className="phone-note">While you are away, this Mac has to stay awake, with Tailscale connected and Cold Open and
-        this script open. Keep this Mac awake, below, stops it going to sleep on its own. If the iPhone can’t reach the Mac, what you write
-        waits on it and sends once it can.</p>
+      <p className="phone-note">Before you leave, turn on “Keep this Mac awake” below. Leave this script open and Tailscale connected.
+        If the Mac goes offline, your iPhone keeps your writing and sends it when the Mac reconnects.</p>
     </>;
-    return <section className="roadmap-dialog phone-panel" aria-label="Phone companion">
-    <div className="panel-header"><h2>Phone companion</h2></div>
-    <p className="phone-lede">Read your script on iPhone. Notes appear in Notes. Review new writing and dictation here before adding them to your script.</p>
+    return <section className="roadmap-dialog phone-panel" aria-label="Phone Companion">
+    <div className="panel-header"><h2>Phone Companion</h2></div>
     {error?.section === "top" && <p role="alert">{error.message}</p>}
     {!status?.active ? <>
       <label className="field"><span>Connect through</span>
@@ -328,8 +326,8 @@ export function PhonePanel() {
             {phoneAddressLabel(a, status.addresses)}</option>)}
         </select>
       </label>
-      <p className="phone-note">{tail ? "Encrypted automatically. Works at home and away, as long as Tailscale is connected on this Mac and the iPhone, on the same account."
-        : "Encrypted automatically. Use the same Wi-Fi on both devices. Start pairing, then scan the code in Cold Open on your iPhone."}</p>
+      <p className="phone-note">{tail ? "Encrypted. Works at home and away while Tailscale is connected to the same account on both devices."
+        : "Encrypted. Use the same Wi-Fi on both devices. Start pairing, then scan the code in Cold Open on your iPhone."}</p>
       <label className="field"><span><input type="checkbox" aria-label="Remember this iPhone"
         checked={remember} onChange={e => setRemember(e.target.checked)} /> Remember this iPhone</span></label>
       <p className={rememberBlocked ? "phone-hint-warn" : "phone-note"}>
@@ -343,7 +341,7 @@ export function PhonePanel() {
         {!tail && <>
           <label className="field"><span><input type="checkbox" aria-label="Also make a Safari link, not encrypted"
             checked={safari && !remember} disabled={remember} onChange={e => setSafari(e.target.checked)} /> Also make a Safari link (not encrypted)</span></label>
-          <small>{remember ? "Only for one-off pairing." : "For the table-read page in Safari. Anyone on this Wi-Fi could read what that page shows and sends. The iPhone app stays encrypted."}</small>
+          <small>{remember ? "Only for one-off pairing." : "For the Table Read page in Safari. Anyone on this Wi-Fi could read what that page shows and sends. The iPhone app stays encrypted."}</small>
         </>}
         <label className="field"><span>Remembered phone port</span><input aria-label="Remembered phone port"
           type="number" min={1024} max={65535} value={port} onChange={e => setPort(e.target.value)} /></label>
@@ -378,12 +376,12 @@ export function PhonePanel() {
           <input aria-label="Private phone pairing link" readOnly value={status.url} /></label>
         <button className="button" onClick={() => void run("phone:copy-link").then(ok => { if (ok) app.toast("Safari link copied.", "success"); })}>Copy Safari link</button>
       </>}
-      {!!status.expiresAt && <button className="button" onClick={() => void stop()}>Stop sharing / revoke link</button>}
+      {!!status.expiresAt && <button className="button" onClick={() => void stop()}>Stop phone link</button>}
       {!status.expiresAt && <button className="button" disabled={busy}
         onClick={() => void run("phone:new-pairing")}>Pair another iPhone</button>}
       {status.url && <>
-        <p>{status.revision === `${session.id}:${version}` ? "The Safari table read has the current draft."
-          : "The Safari table read has an older draft. The app follows the live screenplay."}</p>
+        <p>{status.revision === `${session.id}:${version}` ? "The Safari Table Read has the current draft."
+          : "The Safari Table Read has an older draft. The app follows the live screenplay."}</p>
         <button className="button" disabled={busy} onClick={() => void run("phone:publish", snapshot())}>
           Publish current draft to Safari
         </button>
@@ -393,13 +391,13 @@ export function PhonePanel() {
     {status && steps && (setupOpen ? <section className="phone-setup" aria-label="Use from anywhere">
       {setupBody}
     </section> : <details className="phone-setup phone-setup-fold" aria-label="Use from anywhere">
-      <summary><strong>Use from anywhere</strong> <span>To use the iPhone away from home. Not needed at home.</span></summary>
+      <summary><strong>Use from anywhere</strong> <span>Set up Tailscale. Not needed at home.</span></summary>
       {setupBody}
     </details>)}
     {status && <>
       <label className="field"><span><input type="checkbox" aria-label="Keep this Mac awake while it shares with an iPhone"
         checked={status.keepAwake} disabled={busy} onChange={e => void run("phone:set-keep-awake", e.target.checked)} /> Keep this Mac awake while it shares with an iPhone</span></label>
-      <p className="phone-note">The screen can still turn off and lock. Closing a MacBook’s lid still puts it to sleep unless it is connected to a display, so leave it open and plugged in.</p>
+      <p className="phone-note">The screen can still turn off and lock. If you use a MacBook, plug it in and leave the lid open so it stays awake.</p>
       {status.keepAwake && status.awake && <p className="phone-note">Keeping this Mac awake now.</p>}
     </>}
     <h3>Remembered iPhones</h3>
@@ -411,17 +409,17 @@ export function PhonePanel() {
         : device.lastSeen ? `Last seen ${new Date(device.lastSeen).toLocaleString()}.` : "Waiting for the iPhone."}</p>
       <button className="button" disabled={busy} onClick={() => void revoke(device)}>Revoke {device.name}</button>
     </article>)}
-    <p>A remembered iPhone follows the script it was paired to. If that script is closed, it keeps queueing.
-      Revoking closes its connections immediately.</p>
+    <p>Each remembered iPhone follows one script. If you close that script, your writing waits on the iPhone until you reopen it.
+      Choose Revoke to disconnect the iPhone immediately.</p>
     <button className="button" disabled={busy} onClick={() => void run("phone:choose-folder")}>
       {status?.folderChosen ? "Change iCloud Drive fallback folder…" : "Choose iCloud Drive fallback folder…"}
     </button>
-    <p>Pick the same folder in the iPhone’s Status screen. Items arrive here for review.
-      Accepted and Ignored return to the phone when the live link reconnects.</p>
+    <p>Choose the same folder on the iPhone’s Status screen. When the live link reconnects,
+      the iPhone shows which items you accepted or discarded.</p>
     {error?.section === "devices" && <p role="alert">{error.message}</p>}
     {status?.folderError && <p role="alert">{status.folderError}</p>}
     {status?.connectionError && <p role="alert">{status.connectionError}</p>}
-    <p>Opening another document ends a one-off link. A remembered iPhone resumes when its saved script is open.</p>
+    <p>Opening another script ends a one-off link. A remembered iPhone resumes when its saved script is open.</p>
     <h3>Review inbox</h3>
     <button className="button" disabled={busy || !documentId}
       onClick={() => void run("phone:clear-old-inboxes", documentId)}>Clear inboxes for other scripts…</button>
@@ -458,7 +456,7 @@ export function PhonePanel() {
           <button className="button" disabled={busy} onClick={() => void format(item)}>
             {itemFormatted ? "Format again" : itemFormatError || formatterMissing ? "Retry formatting" : "Format for review"}
           </button>
-          {showSetup && <button className="button" onClick={openAiSetup}>Set up formatter…</button>}
+          {showSetup && <button className="button" onClick={openAiSetup}>Set up AI…</button>}
         </div>
       </>}
       {item.kind === "draft" && <p>Accept inserts after the attached passage.</p>}
@@ -474,7 +472,7 @@ export function PhonePanel() {
       </label>}
       <div className="phone-actions">
         {(!isScene || fountain || itemFormatted) && <button className="button" disabled={session.readOnly || busy || (isScene ? !sceneReady : !passageReady)} onClick={() => void accept(item)}>
-          {isScene ? "Accept scene" : item.kind === "bookmark" ? "Accept bookmark" : item.kind === "note" ? "Accept as project note" : item.kind === "draft" ? "Accept draft" : "Save to Cuts for review"}
+          {isScene ? "Accept scene" : item.kind === "bookmark" ? "Accept bookmark" : item.kind === "note" ? "Accept note" : item.kind === "draft" ? "Accept draft" : "Save to Cuts for review"}
         </button>}
         {isScene && !fountain && !itemFormatted && <>
           <button className="button" disabled={session.readOnly || busy || !sceneReady} onClick={() => void accept(item, { mode: "raw" })}>
@@ -496,7 +494,7 @@ export function PhonePanel() {
     </article>;
     })}
     <p>Items wait here until you accept or discard them, even after sharing stops.
-      Saved scripts keep their inbox when you reopen the file; untitled scripts keep theirs for this session.
+      Saved scripts keep their inbox when you reopen the file. Untitled scripts keep theirs while they stay open.
       If the attached passage changed, Accept is disabled and you can place the item at the cursor instead.</p>
     <button className="button" onClick={() => void refresh()}>Refresh connection</button>
   </section>;

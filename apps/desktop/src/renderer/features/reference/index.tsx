@@ -1,27 +1,17 @@
 // Reference script: a second script open read-only in the right panel, to read beside the one being written and
 // copy from. It is drawn with its own element layout, has a scene jump menu, and Copy puts the selection on the
 // clipboard the way the editor does, so Paste in the script keeps every element type. Compare Drafts is separate.
-import type { Paragraph, Run } from "@screenplay/engine";
+import type { Paragraph } from "@screenplay/engine";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import { app, type Feature } from "../../core/app.ts";
 import { CLIPBOARD_TYPE } from "../editor/clipboard.ts";
 import { copySelection, referenceCss, type TextPoint } from "./model.ts";
 import { cancelReference, chooseReference, clearReferenceError, closeReference, dropReference, referenceStore, type Reference } from "./store.ts";
+import { RunText } from "../../shell/ScriptExcerpt.tsx";
 import "./reference.css";
 
 const PANEL_ID = "reference";
-
-function RunText({ run }: { run: Run }) {
-  let node: ReactNode = run.text;
-  if (run.allCaps) node = <span className="reference-allcaps">{node}</span>;
-  if (run.strikeout) node = <s>{node}</s>;
-  if (run.underline) node = <u>{node}</u>;
-  if (run.italic) node = <em>{node}</em>;
-  if (run.bold) node = <strong>{node}</strong>;
-  if (run.note) node = <span className="reference-note">{node}</span>;
-  return <>{node}</>;
-}
 
 function ParagraphView({ paragraph, index }: { paragraph: Paragraph; index: number }) {
   const align = paragraph.alignment?.toLowerCase();
@@ -216,7 +206,7 @@ function ReferencePanel() {
       </div>
     </> : loading ? <div className="reference-empty"><Loading text={loading} /></div> : <div className="reference-empty">
       <p>Open another script here to read and copy from while you write.</p>
-      <button className="button primary" disabled={busy} onClick={() => void chooseReference()}>Open script…</button>
+      <button className="button primary" disabled={busy} onClick={() => void chooseReference()}>Open reference script…</button>
       <p className="reference-drop-note">Or drop an .fdx, .fountain, .screenplay, .spmd or .txt file here. It opens read-only and is never saved.</p>
       {error ? <div className="reference-error" role="alert">{error}</div> : null}
     </div>}

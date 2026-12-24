@@ -8,7 +8,7 @@ import { ScreenplayDoc, parseFountain, plainText, type Paragraph } from "@screen
 import { clipboardText, readClipboard, readClipboardWithMeta, selectedParagraphs, clipboardJson } from "../src/renderer/features/editor/clipboard.ts";
 import {
   DEFAULT_NEXT, EMPTY_ENTER, characterNames, enterContext, dualDialogueChanges, findMatches, nextElement, parentheticalInput, sceneLocations,
-  repairMessage, suggestions, tabAction, typedText, unwrapParenthetical, wrapParenthetical, writingTip,
+  repairMessage, suggestions, tabAction, typedText, unwrapParenthetical, writingTip,
 } from "../src/renderer/features/editor/rules.ts";
 import { bodyIndexOf, buildDoc, paragraphPositions, sameDisplay, schema, tokensBetween } from "../src/renderer/features/editor/schema.ts";
 
@@ -35,7 +35,7 @@ Coming.
 test("first scene tips follow the configured Return flow and explain Tab on a blank action line", () => {
   assert.match(writingTip("sceneHeading", false, {})!, /Return for action/);
   assert.match(writingTip("sceneHeading", false, { sceneHeading: "character" })!, /Return for character/);
-  assert.match(writingTip("action", true, {})!, /press Tab to enter a character/);
+  assert.match(writingTip("action", true, {})!, /Press Tab for a character/);
   assert.match(writingTip("action", false, {})!, /blank action line/);
   assert.match(writingTip("character", true, {})!, /Return for dialogue/);
   assert.equal(writingTip("dialogue", false, {}), null);
@@ -88,8 +88,6 @@ test("caps elements store uppercase and parentheticals keep their parentheses", 
   assert.deepEqual(parentheticalInput("", 0, "("), { insert: "()", at: 0, caret: 1 });
   assert.deepEqual(parentheticalInput("(beat)", 5, ")"), { insert: "", at: 5, caret: 6 });
   assert.equal(parentheticalInput("(be)", 3, "a"), null);
-  assert.equal(wrapParenthetical("beat"), "(beat)");
-  assert.equal(wrapParenthetical("(beat)"), "(beat)");
   assert.equal(unwrapParenthetical("(beat)"), "beat");
 });
 
@@ -209,7 +207,7 @@ test("the drawing groups dual dialogue into columns and maps positions to the en
 
 test("the writer hears which scenes co-writers' moves left in the script twice", () => {
   assert.equal(repairMessage({ copies: ["y1-2", "y1-3"], headings: ["INT. OFFICE - DAY"], missing: 0 }),
-    "Co-writers moved \"INT. OFFICE - DAY\" at the same time, so the script has two copies. Nothing was deleted: remove the copy you don't want.");
+    "Co-writers moved \"INT. OFFICE - DAY\" at the same time, so the script has two copies. Nothing was deleted. Remove the copy you don't want.");
   assert.match(repairMessage({ copies: ["a", "b"], headings: ["INT. A - DAY", ""], missing: 0 })!, /moved 2 scenes \("INT. A - DAY", "an untitled scene"\)/);
   assert.match(repairMessage({ copies: ["a"], headings: [], missing: 0 })!, /some text in the script twice/);
   // An ID filled in on a line break that had none changes nothing the writer can see.

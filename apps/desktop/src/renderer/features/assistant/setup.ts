@@ -8,11 +8,10 @@ const retries = new Map<object, () => void>();
 export function openAiSetup(): void {
   openAiSetupFor();
 }
-/** `purpose` is a line at the top of the sheet saying which action needs AI. */
 export function openAiSetupFor(purpose?: string): void {
   shown = true;
   void desktop.invoke(AI_CHANNELS.offerSetup).catch(() => undefined);
-  app.openModal("ai.setup", purpose ? { purpose } : undefined);
+  app.openModal("ai.setup", purpose);
 }
 export function offerAiSetup(): void {
   if (shown) return;

@@ -1,13 +1,15 @@
 // Positions in the text as the editor last drew it, carried onto today's text after co-writers changed it: what
 // an input method's composition needs when it commits after a co-writer's edit. Pure functions of the Y.Text.
+import type { MoveSpan } from "@screenplay/engine";
 import * as Y from "yjs";
 
 /**
- * A relative position for a body offset counted in the text as it was at a snapshot: the character that was there,
- * which Yjs then finds in today's text (or where it was, if it is gone). The end of the text is the end of the body.
+ * A relative position for a body offset counted in the text as it was at a snapshot: after the character that was
+ * before it, which Yjs then finds in today's text (or where it was, if it is gone). The start is the first character.
  */
-export function relativeAt(body: Y.Text, state: Y.Snapshot, index: number): Y.RelativePosition {
-  const at = (client: number, clock: number) => Y.createRelativePositionFromJSON({ type: null, tname: "body", item: { client, clock }, assoc: 0 });
+export function relativeAt(body: Y.Text, state: Y.Snapshot, offset: number): Y.RelativePosition {
+  const index = Math.max(0, offset - 1), assoc = offset ? -1 : 0;
+  const at = (client: number, clock: number) => Y.createRelativePositionFromJSON({ type: null, tname: "body", item: { client, clock }, assoc });
   let count = 0;
   for (let item = body._start; item; item = item.right) {
     if (!item.countable) continue;
@@ -25,17 +27,22 @@ export function relativeAt(body: Y.Text, state: Y.Snapshot, index: number): Y.Re
       count++;
     }
   }
-  return Y.createRelativePositionFromJSON({ type: null, tname: "body", item: null, assoc: 0 });
+  return Y.createRelativePositionFromJSON({ type: null, tname: "body", item: null, assoc });
 }
 
-/** The Yjs IDs of the characters between two body offsets counted in the text as it was at a snapshot, by client. */
-export function charactersAt(body: Y.Text, state: Y.Snapshot, from: number, to: number): Map<number, number[]> {
-  const out = new Map<number, number[]>();
-  const add = (client: number, clock: number) => {
-    const clocks = out.get(client);
-    if (clocks) clocks.push(clock);
-    else out.set(client, [clock]);
-  };
+/**
+ * Where the ends of a selection are. A caret goes along with letters that a co-writer moved, and a selection only when
+ * both its ends moved: it doesn't grow over what is in between.
+ */
+export function selectionNow(ydoc: Y.Doc, ends: [Y.RelativePosition, Y.RelativePosition]): (Y.AbsolutePosition | null)[] {
+  const isGone = ({ item }: Y.RelativePosition) => !!item && Y.getItem(ydoc.store, item).deleted;
+  const follows = Y.compareRelativePositions(...ends) || ends.every(isGone);
+  return ends.map(at => Y.createAbsolutePositionFromRelativePosition(at, ydoc, follows));
+}
+
+/** The Yjs IDs of the characters between two body offsets counted in the text as it was at a snapshot. */
+export function charactersAt(body: Y.Text, state: Y.Snapshot, from: number, to: number): MoveSpan[] {
+  const out: MoveSpan[] = [];
   let count = 0;
   for (let item = body._start; item && count < to; item = item.right) {
     if (!item.countable) continue;
@@ -47,38 +54,9 @@ export function charactersAt(body: Y.Text, state: Y.Snapshot, from: number, to: 
     }
     for (let k = 0; k < existed && count < to; k++) {
       if (item.deleted && Y.isDeleted(state.ds, Y.createID(client, clock + k))) continue;
-      if (count >= from) add(client, clock + k);
+      if (count >= from) out.push([client, clock + k, 1]);
       count++;
     }
   }
-  for (const clocks of out.values()) clocks.sort((a, b) => a - b);
   return out;
-}
-
-/** Where those characters are in today's text, as half-open body ranges in order. Characters deleted since are left out. */
-export function liveRanges(body: Y.Text, characters: Map<number, number[]>): [number, number][] {
-  const ranges: [number, number][] = [];
-  let index = 0;
-  for (let item = body._start; item; item = item.right) {
-    if (item.deleted || !item.countable) continue;
-    const clocks = characters.get(item.id.client);
-    if (clocks) {
-      const first = item.id.clock, last = first + item.length;
-      // The first wanted clock in this item, by binary search.
-      let low = 0, high = clocks.length;
-      while (low < high) {
-        const mid = (low + high) >> 1;
-        if (clocks[mid]! < first) low = mid + 1;
-        else high = mid;
-      }
-      for (let k = low; k < clocks.length && clocks[k]! < last; k++) {
-        const at = index + clocks[k]! - first;
-        const previous = ranges.at(-1);
-        if (previous && previous[1] === at) previous[1] = at + 1;
-        else ranges.push([at, at + 1]);
-      }
-    }
-    index += item.length;
-  }
-  return ranges;
 }

@@ -1,8 +1,14 @@
 // Everything proofreading runs on a script, as plain functions: the engine's checks plus spelling through an
 // injected checker (the macOS one in the app, a fake in tests), minus ignored findings and learned words.
 import {
-  type Finding, type FindingKind, type Paragraph, commonTypo, findingId, proofread, scriptVocabulary, spellingWords,
+  type Finding, type FindingKind, type Paragraph, type Script, commonTypo, findingId, proofread, scriptVocabulary, spellingWords,
 } from "@screenplay/engine";
+
+/** Check speeches in context. A page of sides can begin in the middle of perfectly good dialogue. */
+export function formatFindings(script: Script, included?: ReadonlySet<string>): Finding[] {
+  return proofread(script.paragraphs, { kinds: ["structure"], forDelivery: true }).filter(f =>
+    (!included || included.has(f.paragraphId)) && !(script.template === "stage" && f.rule.startsWith("structure.heading-")));
+}
 
 export interface SpellChecker {
   isMisspelled(word: string): boolean;

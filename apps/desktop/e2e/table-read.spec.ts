@@ -149,8 +149,7 @@ test("writing-first navigation and full dialogue reports use the actual document
         { id: "n", type: "note", runs: [{ text: "Check the ending." }] },
       ] });
     });
-    await run.page.getByRole("button", { name: "Plan", exact: true }).click();
-    await run.page.getByRole("menuitemradio", { name: /Outline/ }).click();
+    await run.page.getByRole("button", { name: "Outline", exact: true }).click();
     await run.page.getByRole("button", { name: "Write", exact: true }).click();
     await expect(run.page.locator(".editor-pm")).toBeVisible();
     await runCommand(run.page, "reports.open");
@@ -223,9 +222,9 @@ test("fake TTS drives modes, seeking, pause, notes and read-only listening", asy
     await run.page.getByLabel("Seek to passage", { exact: true }).selectOption("1");
     await expect(run.page.locator(".reader-line")).toHaveText("Go now.");
     await run.page.getByRole("button", { name: "Note at this line", exact: true }).click();
-    await run.page.getByLabel("Project item text", { exact: true }).fill("Try a longer pause.");
-    await run.page.getByRole("dialog").getByRole("button", { name: "Keep note", exact: true }).click();
-    await runCommand(run.page, "tableRead.open");
+    await run.page.getByLabel("Text", { exact: true }).fill("Try a longer pause.");
+    await run.page.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click();
+    // Saving the note leaves the Listen panel where it was.
     await run.page.getByRole("button", { name: "Stop", exact: true }).click();
     const note = await run.page.evaluate(() => [...(window as any).__app.session.doc.meta.values()].find((r: any) => r?.kind === "note"));
     expect(note.anchor.paragraphId).toBe("d2"); expect(note.readSession.revision).toBeTruthy();
@@ -233,7 +232,7 @@ test("fake TTS drives modes, seeking, pause, notes and read-only listening", asy
     expect(calls).not.toContain("The door opens."); expect(calls).not.toContain("MAYA");
     await run.page.getByLabel("Listening mode", { exact: true }).selectOption("range");
     await run.page.getByLabel("Reading range", { exact: true }).selectOption("scene:s2");
-    await expect(run.page.getByText(/Table-read duration:/)).toBeVisible();
+    await expect(run.page.getByText(/^About \d+ min$/)).toBeVisible();
     const before = await run.page.evaluate(() => {
       const app = (window as any).__app; app.session.setReadOnly(true);
       return JSON.stringify(app.session.doc.meta.toJSON());
@@ -371,7 +370,7 @@ test("ChatGPT settings expose plan status and casting asks once before sending b
     });
     await run.page.getByLabel("Provider", { exact: true }).selectOption("chatgpt");
     await expect(run.page.getByRole("button", { name: "Continue with ChatGPT", exact: true })).toBeVisible();
-    await expect(run.page.getByText(/Cold Open is free and has no plan or charges of its own/)).toBeVisible();
+    await expect(run.page.getByText(/requests count toward your ChatGPT plan/)).toBeVisible();
     await expect(run.page.locator("[data-oai-siwc-button] img").first()).toHaveAttribute("src", /chatgpt-logo/);
     await run.page.getByRole("button", { name: "Continue with ChatGPT", exact: true }).click();
     await expect(run.page.getByRole("button", { name: "Enable ChatGPT plan usage", exact: true })).toBeVisible();
@@ -436,7 +435,6 @@ test("an FDX keeps the table read beside the script and restores it on reopen", 
     const scripted = (globalThis as any).e2eMessageBox;
     (globalThis as any).e2eMessageBox = (options: any) => {
       if (/Where should the table read live/.test(options.message)) return 1;
-      if (/cannot keep all project material/.test(options.message)) return 0;
       return scripted ? scripted(options) : 0;
     };
   });
@@ -573,11 +571,10 @@ test("automatic casting skips novelty voices, but a locked novelty choice surviv
     await run.page.evaluate(() => (window as any).__app.setSetting("ai.ollama.endpoint", "http://127.0.0.1:9"));
     await runCommand(run.page, "tableRead.open");
     const maya = run.page.getByLabel("Voice for MAYA", { exact: true }), eli = run.page.getByLabel("Voice for ELI", { exact: true });
-    await expect(run.page.getByText(/Voices match by descriptions, role words, pronouns and first names/)).toBeVisible();
     await run.page.getByRole("button", { name: "Assign distinct voices" }).click();
     await expect(run.page.getByText("Voices were matched by name and pronouns. Set up AI to use this feature.")).toBeVisible();
     // Local fallback stays quiet and never interrupts with a Set up AI modal; the writer can still use the inline button.
-    await expect(run.page.getByRole("dialog", { name: "Set up AI" })).toHaveCount(0);
+    await expect(run.page.getByRole("dialog", { name: "Set Up AI" })).toHaveCount(0);
     await expect(maya).not.toHaveValue("Bells");
     await expect(eli).not.toHaveValue("Bells");
 
@@ -618,7 +615,6 @@ test("automatic casting keeps the cast in one accent, and the writer can change 
     await runCommand(run.page, "tableRead.open");
     const accent = run.page.getByLabel("Accent for automatic casting");
     await expect(accent).toHaveValue("en-us");
-    await expect(run.page.getByText(/Voices are American unless the script gives a character another accent\./)).toBeVisible();
     const maya = run.page.getByLabel("Voice for MAYA", { exact: true }), eli = run.page.getByLabel("Voice for ELI", { exact: true });
     await run.page.getByRole("button", { name: "Assign distinct voices" }).click();
     await expect(maya).toHaveValue(/^(Ava|Samantha)$/);

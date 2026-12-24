@@ -119,7 +119,7 @@ test("clearing old phone inboxes frees project capacity while preserving current
   const root = await mkdtemp(join(tmpdir(), "phone-capacity-")), store = new PhoneInboxStore(root);
   try {
     for (let n = 0; n < 100; n++) await store.append(`project-${String(n).padStart(12, "0")}`, item);
-    await assert.rejects(store.append("new-project-00000001", item), /100 projects/);
+    await assert.rejects(store.append("new-project-00000001", item), /100 scripts/);
     assert.equal(await store.clearOther(["project-000000000000", "project-000000000001"]), 98);
     await store.append("new-project-00000001", item);
     assert.equal((await store.list("project-000000000000")).length, 1);

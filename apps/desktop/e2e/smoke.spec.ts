@@ -25,52 +25,40 @@ test("a 900 by 700 window keeps every writing panel discoverable", async () => {
     });
     await expect(page.locator(".sidepanel")).toHaveCount(2);
     await expect(page.locator(".sidepanel-left")).toBeHidden();
-    // Tabs stay on one row; additional panels are available through More.
-    const strip = page.getByRole("tablist", { name: "right panels" });
-    const first = strip.getByRole("tab").first();
-    await first.focus();
-    await first.press("End");
-    const last = strip.getByRole("tab").last();
-    await expect(last).toBeFocused();
-    await expect(last).toHaveAttribute("aria-selected", "true");
-    const geometry = await strip.evaluate((element) => {
-      const tabs = Array.from(element.querySelectorAll('[role="tab"]'));
-      const selected = element.querySelector('[aria-selected="true"]')!.getBoundingClientRect();
-      const box = element.getBoundingClientRect();
-      return {
-        rows: new Set(tabs.map((tab) => tab.getBoundingClientRect().top)).size,
-        visible: selected.left >= box.left && selected.right <= box.right,
-      };
-    });
-    expect(geometry).toEqual({ rows: 1, visible: true });
-    await last.press("Home");
-    await expect(first).toBeFocused();
-    await expect(first).toHaveAttribute("aria-selected", "true");
-    const more = page.getByRole("button", { name: "More", exact: true });
-    await more.click();
-    const menu = page.getByRole("menu", { name: "More panels" });
-    const available = [
-      ...await strip.getByRole("tab").allTextContents(),
-      ...await menu.getByRole("menuitem").allTextContents(),
-    ].sort();
+    // The header shows the open panel's full name; its menu lists every panel by name.
+    const header = page.locator(".sidepanel-right .panel-picker-title");
+    const menu = page.getByRole("menu", { name: "Panels" });
+    await header.click();
+    const items = menu.getByRole("menuitemradio");
     const registered = await page.evaluate(() => (window as any).__app.panels
       .filter((panel: any) => panel.side === "right").map((panel: any) => panel.title).sort());
-    expect(available).toEqual(registered);
-    await menu.getByRole("menuitem", { name: "Phone", exact: true }).click();
-    await expect(strip.getByRole("tab", { name: "Phone", exact: true })).toBeFocused();
-    await expect(strip.getByRole("tab", { name: "Phone", exact: true })).toHaveAttribute("aria-selected", "true");
-    await expect(menu).toBeHidden();
-    await more.focus();
-    await more.press("ArrowDown");
-    await expect(menu.getByRole("menuitem").first()).toBeFocused();
-    await menu.getByRole("menuitem").first().press("End");
-    await expect(menu.getByRole("menuitem").last()).toBeFocused();
-    await menu.getByRole("menuitem").last().press("Escape");
-    await expect(more).toBeFocused();
-    await expect(menu).toBeHidden();
-    const clippedLabels = await page.locator(".titlebar .header-tool, .sidepanel-tabs button").evaluateAll((buttons) =>
+    expect((await items.allTextContents()).sort()).toEqual(registered);
+    // It opens on the panel in use, and the arrow keys, Home, End and Escape work as in a Mac menu.
+    await expect(menu.locator('[aria-checked="true"]')).toBeFocused();
+    await page.keyboard.press("Home");
+    await expect(items.first()).toBeFocused();
+    await page.keyboard.press("End");
+    await expect(items.last()).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(items.first()).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await expect(header).toBeFocused();
+    // Every panel opens from the menu and shows its whole name, and the menu stays inside the window.
+    for (const title of registered as string[]) {
+      await header.click();
+      const box = (await menu.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(900);
+      expect(box.y + box.height).toBeLessThanOrEqual(700);
+      await menu.getByRole("menuitemradio", { name: title, exact: true }).click();
+      await expect(header).toHaveText(title);
+    }
+    const clippedLabels = await page.locator(".titlebar button, .panel-picker button, .panel-picker-title span").evaluateAll((buttons) =>
       buttons.filter((button) => button.scrollWidth > button.clientWidth + 1).map((button) => button.textContent?.trim()));
-    expect(clippedLabels, "header actions and panel tabs must show their complete labels").toEqual([]);
+    expect(clippedLabels, "header actions and the panel name must show their complete labels").toEqual([]);
+    await page.getByRole("button", { name: /^Close / }).first().click();
+    await expect(page.locator(".sidepanel-right")).toHaveCount(0);
   } finally {
     await close(electronApp, page);
   }
@@ -101,12 +89,13 @@ test("Fit width protects readability and restores the scene sidebar without chan
     await expect(scenes).toBeHidden();
     await expect(toggle).toHaveAttribute("aria-pressed", "false");
     expect(await preferredPanel()).toBe("navigator");
-    await expect.poll(scale).toBeGreaterThanOrEqual(0.67);
+    await expect.poll(scale).toBeGreaterThanOrEqual(0.82);
 
     await expect.poll(() => page.locator(".editor-scroll").evaluate((element) =>
       element.scrollWidth - element.clientWidth)).toBe(0);
+    expect(await page.locator(".editor-p").first().evaluate(el => parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(13);
     const margins = await page.locator(".editor-scroll").evaluate((element) => {
-      const page = element.querySelector(".editor-sheet")!.getBoundingClientRect();
+      const page = element.querySelector(".editor-frame")!.getBoundingClientRect();
       const viewport = element.getBoundingClientRect();
       return [page.left - viewport.left, viewport.left + element.clientWidth - page.right];
     });
@@ -119,7 +108,7 @@ test("Fit width protects readability and restores the scene sidebar without chan
     await toggle.click();
     await expect(scenes).toBeVisible();
     await expect(toggle).toHaveAttribute("aria-pressed", "true");
-    await expect.poll(scale).toBeGreaterThanOrEqual(0.67);
+    await expect.poll(scale).toBeGreaterThanOrEqual(0.82);
     await expect.poll(() => page.locator(".editor-scroll").evaluate((element) =>
       element.scrollWidth - element.clientWidth)).toBeGreaterThan(0);
 

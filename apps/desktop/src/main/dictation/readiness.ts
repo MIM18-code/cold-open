@@ -7,7 +7,7 @@ import { modelMissingMessage, serverDownMessage } from "./errors.ts";
 import type { DictationConfig } from "./config.ts";
 
 export interface FormatterFacts {
-  /** Format with, and the local formatter's settings (Settings > Dictation). */
+  /** Format with, and the local formatter's settings (Settings > Dictation & Voices). */
   config: Pick<DictationConfig, "formatWith" | "formatter">;
   /** The provider chosen in Settings > AI, and its status when it is a cloud provider. */
   aiProvider: ProviderId;
@@ -18,7 +18,7 @@ export interface FormatterFacts {
   ollamaKnown: boolean;
 }
 
-export const SETUP_MESSAGE = "Formatting needs AI. Choose Tools > Set up AI… to use ChatGPT, an API key, or AI on this Mac.";
+export const SETUP_MESSAGE = "Choose a formatting provider in Tools > Set Up AI…";
 
 const trim = (endpoint: string) => endpoint.replace(/\/+$/, "");
 
@@ -31,14 +31,14 @@ export function classifyFormatter(facts: FormatterFacts): FormatterReadiness {
   if (server.ok) return { state: "ready" };
   const name = cloudChosen ? CLOUD_FORMATTER_NAMES[aiProvider] : "";
   if (formatWith === "selected" && cloudChosen) {
-    // ChatGPT's generic signed-out note is written for its sign-in button; here the plain cause reads better.
-    const note = cloud?.note && !/^Continue with ChatGPT/.test(cloud.note) ? cloud.note : undefined;
+    const reason = cloud?.note || (aiProvider === "chatgpt" ? "ChatGPT is signed out." : `The ${name} API key is missing.`);
+    const settings = reason.includes(name) ? "Settings > AI" : `${name} in Settings > AI`;
     return { state: "broken", fix: "ai-settings",
-      message: `Formatting uses ${name}, which isn't ready. ${note ?? (aiProvider === "chatgpt" ? "ChatGPT is signed out." : "Its API key is missing.")} Fix it in Settings > AI, or set up AI on this Mac.` };
+      message: `${reason} Check ${settings} or set up local formatting.` };
   }
   if (formatWith === "local" && cloudChosen && cloud?.ready) {
     return { state: "broken", fix: "dictation-settings",
-      message: `Formatting is set to use only a model on this Mac, and none is ready. To format with ${name}, choose My selected AI model under Format with in Settings > Dictation.` };
+      message: `Formatting is set to use only a model on this Mac, and none is ready. To format with ${name}, choose My selected AI model under Format with in Settings > AI.` };
   }
   const ownOllama = local.provider === "ollama" && trim(local.endpoint) === SETTING_DEFAULTS.endpoint;
   const defaultModel = local.model === SETTING_DEFAULTS.model;
@@ -50,11 +50,11 @@ export function classifyFormatter(facts: FormatterFacts): FormatterReadiness {
   }
   if (ownOllama && local.model.startsWith("inklot-format:")) {
     return { state: "broken", fix: "formatting-models",
-      message: `The formatting model version you chose (${local.model}) is no longer on this Mac. Choose or download one in Settings > Formatting models.` };
+      message: "The formatting model version you chose is no longer on this Mac. Choose or download one in Settings > AI." };
   }
   if (!defaultModel || !ownOllama) return { state: "broken", fix: "dictation-settings", message: modelMissingMessage(config) };
   // Ollama is running but empty: the setup sheet downloads the formatting model.
   if (!server.models.length) return { state: "setup", message: SETUP_MESSAGE };
   return { state: "broken", fix: "formatting-models",
-    message: `The formatting model (${local.model}) isn't on this Mac. Download it in Settings > Formatting models, or use ChatGPT or an API key instead.` };
+    message: `The formatting model (${local.model}) isn't on this Mac. Download it in Settings > AI, or use ChatGPT or an API key instead.` };
 }

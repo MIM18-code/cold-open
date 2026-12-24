@@ -1,12 +1,39 @@
 .shortcut-settings { display: grid; gap: 10px; }
-.shortcut-settings > select, .shortcut-settings > input { width: 100%; background: var(--paper); color: var(--ink); border: 1px solid var(--line-strong); border-radius: 5px; padding: 7px; }
+.shortcut-list { height: clamp(200px, calc(100vh - 290px), 460px); overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); }
+.shortcut-list h3 {
+  position: sticky; top: 0; z-index: 1; margin: 0; padding: 5px 10px; border-bottom: 1px solid var(--line);
+  background: var(--bg-sunken); color: var(--ink-2); font-size: var(--text-s); font-weight: 500;
+}
+.shortcut-list section:not(:first-child) h3 { border-top: 1px solid var(--line); }
+.shortcut-list ul { list-style: none; margin: 0; padding: 3px 0; }
+.shortcut-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-height: 26px; padding: 1px 6px 1px 10px; scroll-margin-top: 28px; }
+.shortcut-list li:hover, .shortcut-list li:focus-within { background: var(--bg-hover); }
+.shortcut-name { flex: 1; min-width: 0; }
+.shortcut-hint { color: var(--ink-2); font-size: var(--text-s); }
+.shortcut-reset, .shortcut-keys { border: 1px solid transparent; border-radius: var(--radius-s); background: transparent; padding: 1px 6px; min-height: 22px; }
+.shortcut-reset { color: var(--ink-2); font-size: var(--text-s); }
+.shortcut-keys { min-width: 76px; text-align: right; letter-spacing: 0.04em; scroll-margin-top: 32px; }
+.shortcut-reset:hover, .shortcut-keys:hover { border-color: var(--line-strong); background: var(--paper); }
+/* A command without a shortcut says so by staying blank until it is pointed at or reached with the keyboard. */
+.shortcut-keys[data-empty="true"] { color: var(--ink-2); letter-spacing: 0; }
+.shortcut-list li:not(:hover, :focus-within) .shortcut-keys[data-empty="true"] { color: transparent; }
+.shortcut-list .recording .shortcut-keys { border-color: var(--focus); background: var(--paper); text-align: center; letter-spacing: 0; }
+.shortcut-note { flex-basis: 100%; display: flex; align-items: center; gap: 6px; padding: 3px 0 5px; font-size: var(--text-s); }
+.shortcut-note > span { flex: 1; min-width: 0; text-align: right; }
+.shortcut-note .button { min-height: 24px; padding: 1px 8px; font-size: var(--text-s); }
+.shortcut-none { margin: 0; padding: 14px 10px; color: var(--ink-2); }
+.shortcut-error { margin: 0; color: var(--error); }
+.shortcut-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.shortcut-footer label { display: flex; align-items: center; gap: 8px; margin-right: auto; white-space: nowrap; }
+.shortcut-footer select { width: auto; }
 .preference-actions { display: flex; flex-wrap: wrap; gap: 7px; }
-.smarttype-settings textarea { font-family: var(--mono-font); }
+.smarttype-lists { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+.smarttype-settings textarea { resize: vertical; }
 :root[data-density="comfortable"] .button, :root[data-density="comfortable"] .icon-button, :root[data-density="comfortable"] .panel-tab { min-height: 36px; padding-top: 7px; padding-bottom: 7px; }
 :root[data-density="comfortable"] { --titlebar-height: 54px; --statusbar-height: 32px; }
 /* Comfortable spacing with macOS document tabs: the title bar sits below the 34px tab row (shell/styles.css). */
 :root[data-density="comfortable"][data-native-tab-bar] { --titlebar-height: 88px; }
-:root[data-density="comfortable"] .shell-workspace { grid-template-rows: var(--titlebar-height) minmax(54px, auto) minmax(0, 1fr) var(--statusbar-height); }
+:root[data-density="comfortable"] .shell-workspace { grid-template-rows: var(--titlebar-height) auto minmax(0, 1fr) var(--statusbar-height); }
 :root[data-ui-size="large"] .titlebar, :root[data-ui-size="large"] .writingbar, :root[data-ui-size="large"] .sidepanel, :root[data-ui-size="large"] .modal, :root[data-ui-size="large"] .workspace-settings { font-size: 16px; }
 :root[data-ui-size="large"] .titlebar-name, :root[data-ui-size="large"] .navigator-heading, :root[data-ui-size="large"] .button, :root[data-ui-size="large"] .field > span, :root[data-ui-size="large"] .panel-tab { font-size: 15px; }
 :root[data-high-contrast="true"] { --ink-3: var(--ink); --line-strong: var(--ink-2); --line: var(--ink-2); }
@@ -14,13 +41,16 @@
 :root[data-paper="white"] .editor-sheet { --paper: #fff; --ink: #151515; --ink-2: #393939; --ink-3: #505050; }
 :root[data-paper="sepia"] .editor-sheet { --paper: #f5edda; --ink: #272016; --ink-2: #514632; --ink-3: #62543c; }
 :root[data-continuous="true"] .editor-sheet { width: min(100%, 950px); min-height: 100%; padding: 30px 28px 90px; }
-:root[data-continuous="true"] .editor-pm { font-size: max(16px, calc(16px * var(--editor-zoom,1))); line-height: 1.55; }
+:root[data-continuous="true"] .editor-pm { font-size: max(16px, calc(16px * var(--editor-zoom,1))); line-height: 1.55; letter-spacing: normal; }
 :root[data-continuous="true"] .editor-p { width: auto; margin-left: 0; min-height: 1.55em; }
 :root[data-continuous="true"] .editor-t-character { margin-left: 20%; }
 :root[data-continuous="true"] .editor-t-dialogue, :root[data-continuous="true"] .editor-t-lyrics { margin-left: 10%; margin-right: 10%; }
 :root[data-continuous="true"] .editor-t-parenthetical { margin-left: 15%; margin-right: 15%; }
 :root[data-continuous="true"] .editor-dual { width: auto; margin-left: 0; gap: 20px; }
 :root[data-continuous="true"] .editor-pagebreak { display: none; }
+:root[data-continuous="true"] .editor-hang { letter-spacing: normal; }
+/* Without the page's own margins, a revision mark goes just past the end of its line's column. */
+:root[data-continuous="true"] .editor-pm .rev-line::after { left: auto; right: -20px; }
 :root[data-continuous="true"] .editor-p[data-scene-number]::before, :root[data-continuous="true"] .editor-p[data-scene-number]::after { display: none; }
 .editor-find-row { flex-wrap: wrap; }
 @media (max-width: 680px) { .editor-find .editor-find-input { max-width: 100%; } :root[data-continuous="true"] .editor-sheet { padding: 24px 14px 70px; } }

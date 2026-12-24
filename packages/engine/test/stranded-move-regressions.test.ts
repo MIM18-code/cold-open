@@ -165,14 +165,14 @@ for (const type of ["sceneHeading", "section"] as const) test(`a fully synced ${
   } finally { close(); }
 });
 
-for (const operation of ["load", "move"]) test(`unrecorded local deletion anchors are not borrowed by a ${operation}`, () => {
+for (const operation of ["load", "move"]) test(`typing around the writer's own typo is found after a ${operation} only when that was recorded`, () => {
   const { a, b, noticesB, sync, close } = pair();
   try {
     if (operation === "load") a.load(script()); else moveScenes(a, ["b"], null);
     b.insertText("bt", 2, "X"); b.insertText("bt", 7, "Y");
     const next = b.splitParagraph("bt", 8, "dialogue");
     b.deleteText("bt", 7, 1); b.insertText(next, 0, "NEW"); sync();
-    assert.deepEqual(noticesB.map(notice => notice.text), operation === "move" ? ["X"] : []);
+    assert.deepEqual(noticesB.map(notice => notice.text), operation === "move" ? ["X", "\nNEW"] : []);
     for (const notice of noticesB) assert.ok(strandedMoveRange(b, notice));
   } finally { close(); }
 });
@@ -276,12 +276,12 @@ test("a plain scene deletion batched with another scene's move never raises a mo
   } finally { close(); }
 });
 
-test("an unrecorded deleted gap conservatively prevents a notice across its tombstones", () => {
+test("typing where both writers knew of an earlier deletion is found", () => {
   const { a, b, noticesB, sync, close } = pair();
   try {
     a.insertText("bt", 2, "discard", { bold: true }); a.deleteText("bt", 2, 7); sync();
     moveScenes(a, ["b"], null); b.insertText("bt", 2, "X", { italic: true }); sync();
-    assert.deepEqual(noticesB, []);
+    assert.deepEqual(noticesB.map(notice => notice.text), ["X"]);
     assert.ok(b.body.toString().includes("X"));
   } finally { close(); }
 });

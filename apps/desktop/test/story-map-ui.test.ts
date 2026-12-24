@@ -38,7 +38,7 @@ before(async () => {
       export const useCaretScene = () => null;
       export const revealScene = () => {};
     `,
-    "shared.tsx": "export const EditableText = () => null; export const ReadOnlyNotice = () => null;",
+    "shared.tsx": "export const EditableText = () => null; export const PlanHeader = () => null; export const PlanningNotice = () => null; export const ReadOnlyNotice = () => null;",
   };
   const result = await build({
     entryPoints: [fileURLToPath(new URL("../src/renderer/features/story-map/view.tsx", import.meta.url))],
@@ -54,12 +54,14 @@ before(async () => {
   javascript = result.outputFiles[0]!.text;
 });
 
-function fixture() {
+type Line = { id: string; type: engine.ElementType; text: string };
+/** Four one-page scenes. `lines` adds paragraphs to scene n. */
+function fixture(lines: (n: number) => Line[] = () => []) {
   const doc = new engine.ScreenplayDoc();
-  doc.load({ titlePage: [], paragraphs: [1, 2, 3, 4].map((n) => ({
-    id: `s${n}`, sceneId: `s${n}`, type: "sceneHeading", startsNewPage: true,
-    runs: [{ text: `INT. ROOM ${n} - DAY` }],
-  })) });
+  doc.load({ titlePage: [], paragraphs: [1, 2, 3, 4].flatMap((n) => [
+    { id: `s${n}`, sceneId: `s${n}`, type: "sceneHeading" as const, startsNewPage: true, runs: [{ text: `INT. ROOM ${n} - DAY` }] },
+    ...lines(n).map(({ id, type, text }) => ({ id, type, runs: [{ text }] })),
+  ]) });
   const point = engine.addStructurePoint(doc, { name: "Midpoint", position: 0.5, sceneId: "s3" });
   const session = new DocumentSession(doc);
   const fixture = {
@@ -70,7 +72,7 @@ function fixture() {
   let cursor = 0;
   let slots: unknown[] = [];
   const componentSlots = new Map<Component, unknown[]>();
-  const module = { exports: {} as { StoryMapView: Component } };
+  const module = { exports: {} as { StoryMapView: Component; blockLabel(width: number, number: string): string } };
   runInNewContext(javascript, {
     module, exports: module.exports, fixture,
     hooks: { useState(initial: unknown) {
@@ -90,7 +92,7 @@ function fixture() {
     return component(props);
   };
   const view = () => render(module.exports.StoryMapView);
-  return { doc, point, session, render, view };
+  return { doc, point, session, render, view, blockLabel: module.exports.blockLabel };
 }
 
 function elements(root: unknown): Element[] {
@@ -179,4 +181,56 @@ test("printed A-page labels reach the ruler, scene references and editable targe
     input.props.onBlur();
     assert.equal(engine.structurePoints(f.doc)[0]!.position, position);
   }
+});
+
+test("a scene block shows its heading where one fits, and its number whole or not at all", () => {
+  const { blockLabel } = fixture();
+  assert.equal(blockLabel(200, "16"), "across");
+  assert.equal(blockLabel(40, "16"), "down");
+  // Two digits fit across a 20 px block; four do not, so the number turns with the heading.
+  assert.equal(blockLabel(20, "16"), "down");
+  assert.equal(blockLabel(20, "116A"), "down-all");
+  assert.equal(blockLabel(14, "16"), "down-all");
+  assert.equal(blockLabel(4, "16"), "none");
+});
+
+test("the presence chart draws each character's scenes at the place and width of the scene blocks", () => {
+  // Nell speaks in scenes 1 and 4 and stands in scene 2. Milo speaks once, in scene 3.
+  const says = (n: number, name: string): Line[] => [{ id: `c${n}`, type: "character", text: name }, { id: `d${n}`, type: "dialogue", text: "Hello." }];
+  const f = fixture((n) => (n === 2 ? [{ id: "a2", type: "action", text: "Nell waits." }] : says(n, n === 3 ? "MILO" : "NELL")));
+  const view = f.view();
+  const chart = find(view, (e) => typeof e.type === "function" && e.type.name === "PresenceChart");
+  const rows = elements(f.render(chart.type as Component, chart.props)).filter((e) => e.props.row?.marks);
+  assert.deepEqual(rows.map((e) => e.props.row.name), ["NELL", "MILO"]);
+  assert.deepEqual(rows[0]!.props.row.marks.map((mark: any) => [mark.scene.sceneId, mark.number, mark.speeches]), [["s1", "1", 1], ["s2", "2", 0], ["s4", "4", 1]]);
+
+  const track = find(view, (e) => typeof e.type === "function" && e.props.pixelsPerPage !== undefined);
+  const blocks = elements(f.render(track.type as Component, track.props));
+  const nell = f.render(rows[0]!.type as Component, rows[0]!.props);
+  assert.equal(nell.props["aria-label"], "NELL, in 3 scenes, 3 pages, Longest gap between lines: 2 pages, scenes 1 to 4");
+  const marks = elements(nell).filter((e) => e.type === "button");
+  assert.equal(marks.length, 3);
+  for (const mark of marks) {
+    const block = blocks.find((e) => e.props["data-scene-id"] === mark.props["data-scene-id"])!;
+    assert.deepEqual([mark.props.style.left, mark.props.style.width], [block.props.style.left, block.props.style.width]);
+    assert.equal(mark.props.className.includes("speaks"), mark.props["data-scene-id"] !== "s2");
+  }
+  assert.equal(marks[1]!.props["aria-label"], "NELL, scene 2, INT. ROOM 2 - DAY, no lines");
+  // One Tab stop for the whole chart.
+  const stops = rows.flatMap((row) => elements(f.render(row.type as Component, row.props))).filter((e) => e.type === "button" && e.props.tabIndex === 0);
+  assert.equal(stops.length, 1);
+});
+
+test("a chart with more characters than fit waits behind Show all", () => {
+  const f = fixture((n) => Array.from({ length: 10 }, (_, i): Line[] => [
+    { id: `c${n}-${i}`, type: "character", text: `GUEST ${"ABCDEFGHIJ"[i]}` }, { id: `d${n}-${i}`, type: "dialogue", text: "Hello." }]).flat());
+  const chart = find(f.view(), (e) => typeof e.type === "function" && e.type.name === "PresenceChart");
+  const draw = () => elements(f.render(chart.type as Component, { ...chart.props, limit: 6 }));
+  const rows = () => draw().filter((e) => e.props.row?.marks).length;
+  const button = () => draw().find((e) => e.props["aria-expanded"] !== undefined)!;
+  assert.equal(rows(), 6);
+  assert.equal(button().props.children, "Show all 10 characters");
+  button().props.onClick();
+  assert.equal(rows(), 10);
+  assert.equal(button().props.children, "Show fewer");
 });

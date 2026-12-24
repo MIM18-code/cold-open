@@ -110,7 +110,7 @@ test("at the reading limit the model gets one turn to answer from what it read",
   const again = harness([{ text: "", toolCalls: [call("read_scene", { scene: "12" })] }, { text: "", toolCalls: [call("read_scene", { scene: "12" }, "c2")] },
     { text: "", toolCalls: [call("read_scene", { scene: "12" }, "c3")] }]);
   again.options.resultBudget = 120;
-  assert.match((await runAgent(again.options)).note!, /Tool result limit/);
+  assert.match((await runAgent(again.options)).note!, /Script reading limit/);
 });
 
 test("agent retains validated proposals as cards and never edits the document", async () => {

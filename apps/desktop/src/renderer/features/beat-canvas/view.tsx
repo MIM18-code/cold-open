@@ -1,80 +1,268 @@
-import { useEffect, useRef, useState } from "react";
+// The Beats view: a board of index cards the writer places anywhere, or the same beats as a list. A beat's title and
+// text are its project record; its place, lane and linked scene are the canvas entry beside it (model.ts).
+import { scenesOf, type Scene } from "@screenplay/engine";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
+
 import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
-import { useDocVersion, useSession, useSessionState } from "../../core/hooks.ts";
-import { records, type ProjectRecord } from "../rewrite/records.ts";
-import { scenesOf } from "@screenplay/engine";
+import { useDocVersion, useScript, useSession, useSessionState, useSetting } from "../../core/hooks.ts";
+import { EditableText, PlanHeader, PlanningNotice, ReadOnlyNotice, SynopsisField } from "../navigator/shared.tsx";
 import { revealScene } from "../navigator/structure-data.ts";
-import { CANVAS_PREFIX, placement, placeBeat, type BeatPlacement } from "./model.ts";
+import { edited } from "../rewrite/drafts.ts";
+import { RECORD_PREFIX, type ProjectRecord } from "../rewrite/records.ts";
+import { arriveAt, useArrival } from "./arrive.ts";
+import {
+  beatName, beatsInOrder, beatSynopsis, beatToSynopsis, BOARD, CANVAS_PREFIX, createBeat, editBeat, freeSpot, MODE_SETTING, placeBeat, placement, removeBeat, synopsisIsEmpty, takenSpots,
+  type BeatPlacement,
+} from "./model.ts";
 import "./canvas.css";
 
-function BeatCard({ record, index, spatial, zoom }: {
-    record: ProjectRecord;
-    index: number;
-    spatial: boolean;
-    zoom: number;
+const ZOOMS = [0.5, 0.75, 1, 1.25];
+const STEPS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+
+/** Run an edit as its own undo step. A refused one (read-only, a co-writer's change) says why. */
+function edit<T>(change: () => T): T | undefined {
+  try {
+    return edited(app.session, change);
+  } catch (error) {
+    app.toast(errorMessage(error), "error");
+    return undefined;
+  }
+}
+
+/** The beat's lane. Written when focus leaves it, and on Save or Close while it is still being typed. */
+function LaneField({ name, position, disabled, onCommit }: { name: string; position: BeatPlacement; disabled: boolean; onCommit(lane: string): void }) {
+  const input = useRef<HTMLInputElement>(null), typed = useRef(false), startedFrom = useRef("");
+  const commit = useRef(() => {});
+  commit.current = () => {
+    const value = input.current?.value;
+    if (!typed.current || value === undefined) return;
+    typed.current = false;
+    // Typed in and put back: nothing to write, so the field takes the latest lane, which a co-writer may have changed.
+    if (value === startedFrom.current) input.current!.value = position.lane;
+    else if (value !== position.lane) onCommit(value);
+  };
+  useEffect(() => {
+    const off = app.onFlush(() => commit.current());
+    return () => { off(); };
+  }, []);
+  // The field stays in place while it is being typed in, so a Save does not take the caret out of it. A lane changed
+  // elsewhere (undo, a co-writer) shows at once unless the writer has typed here since the last write; only typed
+  // text is ever written, so a field merely clicked into cannot put an old lane back.
+  useEffect(() => {
+    if (input.current && !typed.current) input.current.value = position.lane;
+  }, [position.lane, position.revision]);
+  return (
+    <input ref={input} className="structure-text beats-lane" aria-label={`Lane for ${name}`} placeholder={disabled ? "" : "Lane"} title="Lane or storyline" maxLength={80}
+      defaultValue={position.lane} disabled={disabled} spellCheck={false}
+      onInput={() => {
+        if (!typed.current) startedFrom.current = position.lane;
+        typed.current = true;
+      }}
+      onBlur={() => commit.current()} onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} />
+  );
+}
+
+const Beat = memo(function Beat({ record, stored, index, board, zoom, scenes, bare, sourced, readOnly, focus }: {
+  record: ProjectRecord;
+  /** The canvas entry as the document holds it; `index` places a beat that has none. */
+  stored: unknown;
+  index: number;
+  board: boolean;
+  zoom: number;
+  scenes: readonly Scene[];
+  /** The scenes with no synopsis. */
+  bare: ReadonlySet<string>;
+  /** The note this beat was made from is still there. */
+  sourced: boolean;
+  readOnly: boolean;
+  focus: boolean;
 }) {
-    const session = useSession(), position = placement(session.doc.meta.get(CANVAS_PREFIX + record.id), index), [draft, setDraft] = useState<BeatPlacement | null>(null), [error, setError] = useState("");
-    const drag = useRef<{
-        x: number;
-        y: number;
-        position: BeatPlacement;
-    } | null>(null), display = draft ?? position;
-    const apply = (next: BeatPlacement, expected = position.revision) => { try {
-        if (app.session !== session)
-            throw new Error("The document changed.");
-        session.undo.stopCapturing();
-        session.edit(() => placeBeat(session.doc, record.id, next, expected));
-        session.undo.stopCapturing();
-        setError("");
-    }
-    catch (e) {
-        setError(errorMessage(e));
-    }
-    finally {
-        setDraft(null);
-    } };
-    // The lane is written when focus leaves it, and on Save or Close while it is still being typed.
-    const lane = useRef<HTMLInputElement>(null), typed = useRef(false), startedFrom = useRef(""), commitLane = useRef(() => {});
-    commitLane.current = () => { const value = lane.current?.value; if (!typed.current || value === undefined)
-        return; typed.current = false;
-        // Typed in and put back: nothing to write, so the field takes the latest lane, which a co-writer may have changed.
-        if (value === startedFrom.current) {
-            lane.current!.value = position.lane;
-            return;
-        }
-        if (value !== position.lane)
-        apply({ ...position, lane: value }); };
-    useEffect(() => { const off = app.onFlush(() => commitLane.current()); return () => { off(); }; }, []);
-    // The field stays in place while it is being typed in, so a Save does not take the caret out of it. A lane
-    // changed elsewhere (undo, a co-writer) shows at once unless the writer has typed here since the last write;
-    // only typed text is ever written, so a field merely clicked into cannot put an old lane back.
-    useEffect(() => { if (lane.current && !typed.current) lane.current.value = position.lane; }, [position.lane, position.revision]);
-    const scenes = scenesOf(session.doc.paragraphs()), linked = scenes.find((s) => s.sceneId === position.sceneId);
-    return <article className="beat-spatial-card" style={spatial ? { position: "absolute", left: display.x, top: display.y, width: 260 } : undefined}>
-    <button className="beat-move-handle" disabled={session.readOnly} aria-label={`Move beat ${record.title || "Untitled"}`} title="Drag, or use arrow keys; Shift moves ten pixels" onPointerDown={(e) => { if (e.button !== 0)
-        return; e.currentTarget.setPointerCapture(e.pointerId); drag.current = { x: e.clientX, y: e.clientY, position }; }} onPointerMove={(e) => { const start = drag.current; if (start)
-        setDraft({ ...start.position, x: Math.max(0, Math.min(2800, start.position.x + (e.clientX - start.x) / zoom)), y: Math.max(0, Math.min(1800, start.position.y + (e.clientY - start.y) / zoom)) }); }} onPointerUp={(e) => { const start = drag.current; drag.current = null; if (start) {
-        apply({ ...start.position, x: start.position.x + (e.clientX - start.x) / zoom, y: start.position.y + (e.clientY - start.y) / zoom }, start.position.revision);
-        e.currentTarget.releasePointerCapture(e.pointerId);
-    } }} onPointerCancel={() => { drag.current = null; setDraft(null); }} onKeyDown={(e) => { const delta = ({ ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] } as Record<string, number[]>)[e.key]; if (!delta)
-        return; e.preventDefault(); const step = e.shiftKey ? 10 : 1; apply({ ...position, x: position.x + delta[0]! * step, y: position.y + delta[1]! * step }); }}>Move · {record.title || "Untitled beat"}</button>
-    <p>{record.text}</p><label>Lane / storyline <input aria-label={`Lane for ${record.title || "Untitled"}`} maxLength={80} defaultValue={position.lane} ref={lane} disabled={session.readOnly} onInput={() => { if (!typed.current) startedFrom.current = position.lane; typed.current = true; }} onBlur={() => commitLane.current()}/></label>
-    <label>Link to scene <select aria-label={`Scene for ${record.title || "Untitled"}`} value={position.sceneId ?? ""} disabled={session.readOnly} onChange={(e) => apply({ ...position, sceneId: e.target.value || undefined })}><option value="">Unassigned idea</option>{scenes.map((s) => <option key={s.sceneId} value={s.sceneId}>{s.number || ""} {s.heading}</option>)}</select></label>
-    {position.sceneId && !linked && <p role="status">The linked scene was removed. Pick another scene or choose Unassigned idea.</p>}
-    {!spatial && <div className="roadmap-grid">{([["x", "Horizontal (px)"], ["y", "Vertical (px)"]] as const).map(([key, label]) => <label key={key}>{label}<input type="number" aria-label={`${key} position of ${record.title || "Untitled"}`} value={display[key]} disabled={session.readOnly} onChange={(e) => setDraft({ ...display, [key]: Number(e.target.value) })}/></label>)}<button className="button" disabled={session.readOnly || !draft} onClick={() => draft && apply(draft)}>Apply position</button></div>}
-    <div className="rewrite-actions"><button className="button" disabled={session.readOnly} onClick={() => app.openModal("rewrite.edit", { sessionId: session.id, record })}>Edit beat</button>{linked && <button className="button" onClick={() => { app.setView("script"); revealScene(linked.paragraphIds[0]!); }}>Go to linked scene</button>}</div>{error && <p role="alert">{error}</p>}
-  </article>;
+  const position = placement(stored, index);
+  const name = beatName(record);
+  const [moving, setMoving] = useState<{ x: number; y: number } | null>(null);
+  const drag = useRef<{ x: number; y: number; from: BeatPlacement; moved: boolean } | null>(null);
+  const place = (next: BeatPlacement, expected = position.revision) => edit(() => placeBeat(app.session.doc, record.id, next, expected));
+  const linked = scenes.find((scene) => scene.sceneId === position.sceneId);
+
+  const at = (event: PointerEvent) => {
+    const start = drag.current!;
+    return placement({ ...start.from, x: start.from.x + (event.clientX - start.x) / zoom, y: start.from.y + (event.clientY - start.y) / zoom });
+  };
+  const dragging = board && !readOnly ? {
+    onPointerDown(event: PointerEvent<HTMLElement>) {
+      if (event.button !== 0 || (event.target as HTMLElement).closest("input, textarea, select, button:not(.beats-move)")) return;
+      drag.current = { x: event.clientX, y: event.clientY, from: position, moved: false };
+      event.currentTarget.setPointerCapture(event.pointerId);
+    },
+    onPointerMove(event: PointerEvent<HTMLElement>) {
+      const start = drag.current;
+      if (!start || (!start.moved && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 3)) return;
+      start.moved = true;
+      setMoving(at(event));
+    },
+    onPointerUp(event: PointerEvent<HTMLElement>) {
+      const start = drag.current;
+      if (start?.moved) place(at(event), start.from.revision);
+      drag.current = null;
+      setMoving(null);
+    },
+    onPointerCancel() {
+      drag.current = null;
+      setMoving(null);
+    },
+  } : {};
+  const nudge = (event: KeyboardEvent) => {
+    const step = STEPS[event.key];
+    if (!step) return;
+    event.preventDefault();
+    const by = event.shiftKey ? 10 : 1;
+    place({ ...position, x: position.x + step[0] * by, y: position.y + step[1] * by });
+  };
+
+  const title = (
+    <EditableText className="beats-title" value={record.title} label={`Title of ${name}`} placeholder="Untitled beat" autoFocus={focus}
+      onCommit={(text) => edit(() => editBeat(app.session.doc, record.id, { title: text.trim().slice(0, 160) }))} />
+  );
+  const text = (
+    <SynopsisField className="beats-text" value={record.text} label={`Text of ${name}`} placeholder="What happens" maxLength={20000} {...(board ? {} : { rest: "" })}
+      onCommit={(value) => edit(() => editBeat(app.session.doc, record.id, { text: value }))} />
+  );
+  const remove = (
+    <button type="button" className="icon-button beats-remove" aria-label={`Remove ${name}`} title="Remove this beat" disabled={readOnly}
+      onClick={() => {
+        if (edit(() => removeBeat(app.session.doc, record.id))) app.toast("Beat removed. Undo brings it back.");
+      }}>×</button>
+  );
+  const source = sourced ? (
+    <button type="button" className="icon-button beats-note" aria-label={`Note behind ${name}`} title="Show the note this came from" onClick={() => arriveAt("brainstorm", record.noteId!)}>
+      <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 1.5h8v6L7.5 10.5H2zM10 7.5H7.5v3M4 4h4M4 6.2h2.5" fill="none" stroke="currentColor" strokeWidth="1.1" strokeLinejoin="round" strokeLinecap="round" /></svg>
+    </button>
+  ) : null;
+  const synopsis = linked && !readOnly && bare.has(linked.sceneId) && beatSynopsis(record) ? (
+    <button type="button" className="beats-synopsis" title={`Fill the empty synopsis of ${linked.heading || "this scene"} with this beat`} onClick={() => {
+      app.flushPending();
+      if (edit(() => { beatToSynopsis(app.session.doc, record.id); return true; })) app.toast("Added to the scene as its synopsis.", "success");
+    }}>Use as synopsis</button>
+  ) : null;
+  const links = (
+    <>
+      <LaneField name={name} position={position} disabled={readOnly} onCommit={(lane) => place({ ...position, lane })} />
+      <span className="beats-scene">
+        <select className="beats-scene-select" aria-label={`Scene for ${name}`} title={linked?.heading ?? "Link to a scene"} value={position.sceneId ?? ""} disabled={readOnly}
+          onChange={(event) => place({ ...position, sceneId: event.target.value || undefined })}>
+          <option value="">No scene</option>
+          {position.sceneId && !linked ? <option value={position.sceneId} disabled>The linked scene is gone</option> : null}
+          {scenes.map((scene, i) => <option key={scene.sceneId} value={scene.sceneId}>{scene.number ?? i + 1}. {scene.heading || "Untitled scene"}</option>)}
+        </select>
+        {linked ? <button type="button" className="icon-button beats-go" aria-label="Go to linked scene" title="Show the scene in the script" onClick={() => revealScene(linked.headingId)}>→</button> : null}
+      </span>
+    </>
+  );
+  if (!board) return <div className="beats-row" role="group" tabIndex={-1} aria-label={name} data-beat-id={record.id}>{title}{text}{synopsis}{links}<span className="beats-end">{source}{remove}</span></div>;
+  return (
+    <article className={`beats-card ${moving ? "moving" : ""}`} aria-label={name} data-beat-id={record.id} tabIndex={-1}
+      style={{ left: `${(moving ?? position).x}px`, top: `${(moving ?? position).y}px` }} {...dragging}>
+      <header className="beats-head">
+        <button type="button" className="beats-move" disabled={readOnly} aria-label={`Move beat ${name}`} title="Drag, or press an arrow key. Shift moves it farther." onKeyDown={nudge}>
+          <svg width="8" height="12" viewBox="0 0 8 12" aria-hidden="true"><path d="M2 2h.01M6 2h.01M2 6h.01M6 6h.01M2 10h.01M6 10h.01" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
+        </button>
+        {title}
+        {source}
+        {remove}
+      </header>
+      <div className="beats-body">{text}</div>
+      <footer className="beats-foot">{links}{synopsis}</footer>
+    </article>
+  );
+});
+
+export function BeatsView() {
+  const version = useDocVersion();
+  const session = useSession();
+  const { readOnly } = useSessionState();
+  const script = useScript(200);
+  const [mode, setMode] = useSetting<"board" | "list">(MODE_SETTING, "board");
+  const [zoom, setZoom] = useState(1);
+  const [filter, setFilter] = useState("");
+  const [focusId, setFocusId] = useState<string | null>(null);
+  const scroll = useRef<HTMLDivElement>(null), main = useRef<HTMLDivElement>(null);
+  const board = mode !== "list";
+  const scenes = useMemo(() => scenesOf(script.paragraphs), [script]);
+  const bare = useMemo(() => new Set(scenes.filter((scene) => synopsisIsEmpty(script.paragraphs, scene)).map((scene) => scene.sceneId)), [scenes, script]);
+  const all = useMemo(() => beatsInOrder(session.doc).map((record, index) => ({ record, index, stored: session.doc.meta.get(CANVAS_PREFIX + record.id), sourced: !!record.noteId && session.doc.meta.has(RECORD_PREFIX + record.noteId) })), [session, version]);
+  const query = filter.trim().toLowerCase();
+  const items = query ? all.filter(({ record, stored }) => `${record.title} ${record.text} ${placement(stored).lane}`.toLowerCase().includes(query)) : all;
+  useEffect(() => setFilter(""), [session]);
+  useEffect(() => {
+    if (!focusId) return;
+    const timer = setTimeout(() => setFocusId(null), 1500);
+    return () => clearTimeout(timer);
+  }, [focusId]);
+
+  // Opened from the note a beat came from: bring the beat into view and put the keyboard on it.
+  const arrival = useArrival("beats");
+  useEffect(() => {
+    const beat = arrival && main.current?.querySelector<HTMLElement>(`[data-beat-id="${CSS.escape(arrival)}"]`);
+    if (!beat) return;
+    beat.scrollIntoView({ block: "center", inline: "center" });
+    beat.focus({ preventScroll: true });
+  }, [arrival]);
+
+  const add = useCallback((spot?: { x: number; y: number }) => {
+    app.flushPending();
+    const { doc } = app.session, view = scroll.current;
+    const corner = board && view ? { x: view.scrollLeft / zoom, y: view.scrollTop / zoom } : undefined;
+    const id = edit(() => createBeat(doc, spot ?? freeSpot(takenSpots(doc), corner)));
+    if (!id) return;
+    setFilter("");
+    setFocusId(id);
+  }, [board, zoom]);
+  const addAt = (event: MouseEvent<HTMLElement>) => {
+    if (readOnly || (event.target as HTMLElement).closest(".beats-card, .beats-empty")) return;
+    const surface = event.currentTarget.getBoundingClientRect();
+    // The click lands on the new card's title.
+    add({ x: (event.clientX - surface.left) / zoom - 40, y: (event.clientY - surface.top) / zoom - 16 });
+  };
+
+  const beats = items.map(({ record, index, stored, sourced }) => (
+    <Beat key={session.id + record.id} record={record} stored={stored} index={index} board={board} zoom={board ? zoom : 1} scenes={scenes} bare={bare} sourced={sourced} readOnly={readOnly} focus={focusId === record.id} />
+  ));
+  const empty = items.length ? null : (
+    <div className="beats-empty">
+      <p>{all.length ? "No beats match." : readOnly ? "This script has no beats." : board ? "Double-click the board to add a beat." : "Add a beat to start the list."}</p>
+      {all.length || readOnly ? null : <button type="button" className="button" onClick={() => add()}>New beat</button>}
+    </div>
+  );
+  return (
+    <section className="beats" aria-label="Beats">
+      <PlanHeader count={query ? `${items.length} of ${all.length} beats` : `${all.length} ${all.length === 1 ? "beat" : "beats"}`}>
+        {all.length ? <input type="search" className="input beats-filter" aria-label="Filter beats" placeholder="Filter beats" value={filter} onChange={(event) => setFilter(event.target.value)} /> : null}
+        {board && all.length ? (
+          <select className="input beats-zoom" aria-label="Board zoom" value={zoom} onChange={(event) => setZoom(Number(event.target.value))}>
+            {ZOOMS.map((level) => <option key={level} value={level}>{Math.round(level * 100)}%</option>)}
+          </select>
+        ) : null}
+        <div className="segmented" role="group" aria-label="Show beats as">
+          <button type="button" className={board ? "on" : ""} aria-pressed={board} onClick={() => setMode("board")}>Board</button>
+          <button type="button" className={board ? "" : "on"} aria-pressed={!board} onClick={() => setMode("list")}>List</button>
+        </div>
+        {all.length ? <button type="button" className="button" disabled={readOnly} onClick={() => add()}>New beat</button> : null}
+      </PlanHeader>
+      <ReadOnlyNotice />
+      <PlanningNotice />
+      <div className="beats-main" ref={main}>
+        {board ? (
+          <div className="beats-scroll" ref={scroll}>
+            <div className="beats-surface" style={{ width: `${BOARD.width * zoom}px`, height: `${BOARD.height * zoom}px` }} onDoubleClick={addAt}>
+              <div className="beats-plane" style={{ transform: `scale(${zoom})` }}>{beats}</div>
+            </div>
+          </div>
+        ) : <div className="beats-list">{beats}</div>}
+        {empty}
+      </div>
+    </section>
+  );
 }
 
-export function CanvasView() {
-    useDocVersion();
-    const session = useSession(), { readOnly } = useSessionState(), [spatial, setSpatial] = useState(true), [zoom, setZoom] = useState(1), [filter, setFilter] = useState("");
-    const all = records(session.doc, "beat").sort((a, b) => a.created.localeCompare(b.created)), items = all.filter((r) => `${r.title} ${r.text} ${placement(session.doc.meta.get(CANVAS_PREFIX + r.id)).lane}`.toLowerCase().includes(filter.toLowerCase()));
-    return <section className="beat-canvas-view"><div className="beat-canvas-toolbar"><h2>Beat canvas</h2><button className="button primary" disabled={readOnly} onClick={() => void app.runCommand("rewrite.new.beat")}>New beat</button><button className="button" aria-pressed={!spatial} onClick={() => setSpatial(!spatial)}>{spatial ? "Accessible list" : "Spatial canvas"}</button><label>Zoom <select aria-label="Canvas zoom" value={zoom} onChange={(e) => setZoom(Number(e.target.value))}>{[0.5, 0.75, 1, 1.25].map((n) => <option key={n} value={n}>{Math.round(n * 100)}%</option>)}</select></label><input type="search" aria-label="Filter canvas" placeholder="Find a beat or storyline" value={filter} onChange={(e) => setFilter(e.target.value)}/></div>
-    <p>Arrange ideas freely or link them to existing scenes. Moving a card never moves screenplay text. Arrow keys on a card’s Move button also work.</p>
-    <div className={spatial ? "beat-canvas-scroll" : "beat-canvas-list"}><div style={spatial ? { width: 3100 * zoom, height: 2100 * zoom, position: "relative" } : undefined}><div style={spatial ? { width: 3100, height: 2100, transform: `scale(${zoom})`, transformOrigin: "top left" } : undefined}>{items.map((record) => <BeatCard key={session.id + record.id} record={record} index={all.indexOf(record)} spatial={spatial} zoom={zoom}/>)}</div></div></div>{!items.length && <p>{all.length ? "No beats match your filter." : "No beats yet. Choose New beat to add an idea without adding a scene."}</p>}
-  </section>;
-}
-
-export default CanvasView;
+export default BeatsView;

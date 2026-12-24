@@ -3,10 +3,11 @@ import { CHANNELS } from "../../shared/api.ts";
 import type { ServiceContext } from "../context.ts";
 
 /**
- * Main owns files.* (startup file grants), grants.* (native dialog choices) and phone.* (validated phone settings).
+ * Main owns files.* (startup file grants), grants.* (native dialog choices), phone.* (validated phone settings) and
+ * updateCheck.* (what the last update check found).
  * Pages can read these values but must use the owning service to change them.
  */
-export const MAIN_OWNED_PREFIXES: readonly string[] = ["files.", "grants.", "phone."];
+export const MAIN_OWNED_PREFIXES: readonly string[] = ["files.", "grants.", "phone.", "updateCheck."];
 
 export function register(ctx: ServiceContext): void {
   ctx.handle(CHANNELS.settingsGet, () => ctx.settings.all());

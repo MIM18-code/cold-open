@@ -179,6 +179,6 @@ export async function readProductionState(path: string, format?: number): Promis
   if ((await stat(path)).size > MAX_BYTES) throw new Error("That file is too large to be a project.");
   const bytes = await readChosenFile(path, MAX_BYTES);
   const project = JSON.parse(new TextDecoder().decode(bytes));
-  if (format !== undefined && project?.formatVersion !== format) throw new Error("This Cold Open cannot read that project format.");
+  if (format !== undefined && project?.formatVersion !== format) throw new Error("This version of Cold Open can't read that Backlot project.");
   return productionState(project);
 }

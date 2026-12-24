@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { type ElementType, type FindingKind, type Paragraph } from "@screenplay/engine";
 
 import { AI_CHECK_SYSTEM, AI_TYPO_SYSTEM, chunkParagraphs, characterNames, checkPrompt, isReadable, parseAiFindings, sceneParagraphs } from "../src/renderer/features/proofread/aicheck.ts";
-import { SpellCache, computeFindings, spellingFindings } from "../src/renderer/features/proofread/check.ts";
+import { SpellCache, computeFindings, formatFindings, spellingFindings } from "../src/renderer/features/proofread/check.ts";
 
 let n = 0;
 const p = (type: ElementType, text: string): Paragraph => ({ id: `q${++n}`, type, runs: text ? [{ text }] : [] });
@@ -19,6 +19,14 @@ const checker = () => {
   };
 };
 const ALL: ReadonlySet<FindingKind> = new Set(["name", "structure", "punctuation", "spacing", "repeat", "capital", "spelling"]);
+
+test("a delivery check keeps off-page cues as context, leaves spelling alone and respects stage play headings", () => {
+  const dialogue = p("dialogue", "Teh dog went home."), cue = p("character", "KIT");
+  const script = { titlePage: [], paragraphs: [p("sceneHeading", "SCENE ONE"), p("character", "JO"), dialogue, cue] };
+  assert.deepEqual(formatFindings(script, new Set([dialogue.id])), []);
+  assert.deepEqual(formatFindings({ ...script, template: "stage" }).map(f => f.paragraphId), [cue.id]);
+  assert.deepEqual(formatFindings(script).map(f => f.rule), ["structure.heading-prefix", "structure.heading-time", "structure.cue-without-dialogue"]);
+});
 
 test("spelling findings: suggestions with the writer's capitals, one finding per misspelling", () => {
   const spell = new SpellCache(checker());

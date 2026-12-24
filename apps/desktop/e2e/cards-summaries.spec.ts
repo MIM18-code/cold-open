@@ -132,7 +132,7 @@ test("cards show the synopsis or the opening action, and AI summaries fill synop
 
     // A card with a synopsis offers Rewrite only behind its menu.
     await page.getByRole("button", { name: "Summary options for scene 1" }).click();
-    await page.getByRole("menuitem", { name: "Rewrite summary" }).click();
+    await page.getByRole("menuitem", { name: "Rewrite synopsis" }).click();
     await expect.poll(() => synopsisAfter(page, HEADINGS[0]!)).toBe(`${HEADINGS[0]} in brief.`);
     await page.evaluate(() => (window as any).__app.session.undo.undo());
     await expect.poll(() => synopsisAfter(page, HEADINGS[0]!)).toBe("Dana runs for the last ferry.");
@@ -145,7 +145,7 @@ test("cards show the synopsis or the opening action, and AI summaries fill synop
     await card(page, "s5").locator("textarea").blur();
     await expect.poll(() => synopsisAfter(page, HEADINGS[4]!)).toBe("Dawn. The ferry is home.");
     await release(electronApp);
-    await expect(page.locator(".toast-message", { hasText: /got a synopsis while the summary was being written, so it was kept/ })).toBeVisible();
+    await expect(page.locator(".toast-message", { hasText: /got a synopsis while the summary was being written, so that synopsis was kept/ })).toBeVisible();
     expect(await synopsisAfter(page, HEADINGS[4]!)).toBe("Dawn. The ferry is home.");
 
     // Summarize all, cancelled: nothing is written.
@@ -286,7 +286,7 @@ test("summaries share two request slots, keep a synopsis typed while a card wait
 
     // A scene split while its summary is on the way: the summary describes text that moved, so it is dropped.
     await page.getByRole("button", { name: "Summary options for scene 6" }).click();
-    await page.getByRole("menuitem", { name: "Rewrite summary" }).click();
+    await page.getByRole("menuitem", { name: "Rewrite synopsis" }).click();
     await expect.poll(async () => (await requests()).length).toBe(4);
     await page.evaluate(() => {
       const { session } = (window as any).__app;

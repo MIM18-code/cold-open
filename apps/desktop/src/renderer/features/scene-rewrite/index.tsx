@@ -30,7 +30,7 @@ async function openRewrite(a: App) {
 const feature: Feature = {
   id: "scene-rewrite",
   commands: isDesktop ? [
-    { id: "scenes.rewrite", label: "Rewrite Scene in New Window…", menu: "Script", group: "structure", enabled: canRewrite, run: openRewrite },
+    { id: "scenes.rewrite", label: "Rewrite Scene in New Window", menu: "Script", group: "structure", enabled: canRewrite, run: openRewrite },
   ] : [],
   activate(a) {
     if (!isDesktop) return;

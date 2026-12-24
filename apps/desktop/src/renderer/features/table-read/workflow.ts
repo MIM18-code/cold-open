@@ -23,7 +23,7 @@ export function estimatedDuration(cues: ReadCue[], speed: number, gapMs: number)
 export function compareTake(source: Script, paragraphId: string, text: string, options: ReadOptions): ReadCue[] {
   const index = source.paragraphs.findIndex((p) => p.id === paragraphId);
   if (index < 0 || !["dialogue", "lyrics"].includes(source.paragraphs[index]!.type)) {
-    throw new Error("Choose an alternative attached to a dialogue line.");
+    throw new Error("Choose an alternate line attached to a dialogue line.");
   }
   const original = compileReadPlan(source, options).find((cue) => cue.paragraphIds.includes(paragraphId));
   if (!original) throw new Error("This line is outside the readable script.");

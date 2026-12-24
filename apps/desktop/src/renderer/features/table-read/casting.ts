@@ -89,29 +89,6 @@ const MAX_REASON = 300;
 // "evidence" is tolerated and ignored: older prompts asked for paragraph citations, and small models still add them.
 const FIELDS = new Set(["id", "voice", "reason", "evidence", "gender"]);
 
-/** The accepted shape. The parser below is the authority; this mirrors it for readers and future validators. */
-export const CAST_PROPOSAL_SCHEMA = {
-  type: "object",
-  additionalProperties: false,
-  required: ["assignments"],
-  properties: {
-    assignments: {
-      type: "array", minItems: 1, maxItems: MAX_ASSIGNMENTS,
-      items: {
-        type: "object",
-        additionalProperties: false,
-        required: ["id", "voice", "gender"],
-        properties: {
-          id: { type: "string", minLength: 1, maxLength: 160 },
-          gender: { enum: ["female", "male", "unclear"] },
-          voice: { type: "string", minLength: 1, maxLength: 120 },
-          reason: { type: "string", maxLength: MAX_REASON },
-        },
-      },
-    },
-  },
-} as const;
-
 function jsonBody(text: string): unknown {
   const body = text.trim().replace(/^```(?:json)?\s*|\s*```$/g, "").trim();
   try { return JSON.parse(body); } catch { throw new CastingProposalError("The casting response was not valid JSON."); }

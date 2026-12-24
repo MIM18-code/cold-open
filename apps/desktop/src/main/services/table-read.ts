@@ -80,7 +80,7 @@ export function register(ctx: ServiceContext): void {
   ctx.handle(TABLE_READ.remove, async (_event, id: unknown) => {
     if (typeof id !== "string") throw new Error("Invalid voice pack.");
     models.pack(id);
-    if ([...runtimes.values()].some((r) => r.isBusy())) throw new Error("Stop speech jobs before removing a voice pack.");
+    if ([...runtimes.values()].some((r) => r.isBusy())) throw new Error("Stop Table Read or voice generation before removing a voice pack.");
     for (const runtime of runtimes.values()) runtime.releaseModel();
     try { await models.remove(id); }
     finally {
@@ -102,7 +102,7 @@ export function register(ctx: ServiceContext): void {
   });
   ctx.handle(TABLE_READ.cancel, (event) => { installs.get(event.sender.id)?.abort(); exports.get(event.sender.id)?.abort.abort(); runtimes.get(event.sender.id)?.cancel(); });
   ctx.handle(TABLE_READ.clearCache, (event) => {
-    if (exports.has(event.sender.id)) throw new Error("Cancel the export before clearing the cache.");
+    if (exports.has(event.sender.id)) throw new Error("Cancel the audio export before clearing saved speech.");
     return get(event.sender).clearCache();
   });
   ctx.handle("table-read:export", async (event, input: unknown) => {

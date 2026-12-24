@@ -67,9 +67,9 @@ export class ChatgptDirect implements DirectProvider {
       // Renew once: the next request refreshes first. A 401 right after a renewal is not retried again, because a
       // fresh token that is still refused points at the account or its permission, not at an old token.
       if (this.account.expireAccess(sender.profileId, sender.token)) {
-        return new AiError("unauthorized", `ChatGPT did not accept the access token${tail}. Try again: Cold Open renews access first.`);
+        return new AiError("unauthorized", `ChatGPT did not accept your sign-in${tail}. Try again and Cold Open will refresh it.`);
       }
-      return new AiError("unauthorized", `ChatGPT still refuses this account${tail}. Check its plan permission in ChatGPT, or sign out and continue with ChatGPT again.`);
+      return new AiError("unauthorized", `ChatGPT still refuses this account${tail}. Check your plan permission in ChatGPT, or sign out and choose Continue with ChatGPT again.`);
     }
     if (error.code === "subscription_sharing_unsupported_capability") {
       const param = diagnosticText(error.param) || "part of this request";
@@ -97,7 +97,7 @@ export class ChatgptDirect implements DirectProvider {
       const data = await boundedJson(response, signal, response.ok ? CATALOG_LIMIT : undefined);
       signal.throwIfAborted();
       if (!response.ok) throw this.redacted(this.failure(response.status, data, requestIdOf(response), sender), token);
-      if (!Array.isArray(data.models)) throw new AiError("bad-response", "ChatGPT returned no model catalog.");
+      if (!Array.isArray(data.models)) throw new AiError("bad-response", "ChatGPT returned no model list.");
       const models = data.models.map(object).filter((m) => m.visibility === "list" && typeof m.slug === "string" && typeof m.display_name === "string")
         .map((m) => ({ id: m.slug as string, label: m.display_name as string }));
       this.catalog = { profileId: sender.profileId, at: Date.now(), models };
@@ -143,7 +143,7 @@ export class ChatgptDirect implements DirectProvider {
           throw this.redacted(this.failure(response.status, data, requestIdOf(response), sender), token);
         }
       }
-      if (!response.body) throw new AiError("bad-response", "ChatGPT returned no response stream.");
+      if (!response.body) throw new AiError("bad-response", "ChatGPT returned no response.");
       let buffer = "", text = "", completed = false;
       let turn: AiTurn | undefined;
       const decoder = new TextDecoder();
@@ -158,7 +158,7 @@ export class ChatgptDirect implements DirectProvider {
           if (!data || data === "[DONE]") continue;
           let event: Record<string, unknown>;
           try { event = object(JSON.parse(data)); }
-          catch { throw new AiError("bad-response", "ChatGPT returned an invalid stream event."); }
+          catch { throw new AiError("bad-response", "ChatGPT returned an unreadable response."); }
           if (event.type === "response.failed" || event.type === "response.incomplete" || event.type === "error") {
             signal.throwIfAborted();
             const failure = object(event.response);
@@ -178,7 +178,7 @@ export class ChatgptDirect implements DirectProvider {
         if (completed) break;
       }
       signal.throwIfAborted();
-      if (!completed) throw new AiError("bad-response", "ChatGPT stream ended before completion. No result was used.");
+      if (!completed) throw new AiError("bad-response", "ChatGPT stopped before finishing the answer. No result was used.");
       if (turn) {
         this.account.accessWorked(sender.profileId);
         return turn;
@@ -187,9 +187,9 @@ export class ChatgptDirect implements DirectProvider {
       if (chat.json) {
         let value: unknown;
         try { value = JSON.parse(text); }
-        catch { throw new AiError("bad-response", "ChatGPT completed with invalid JSON. No result was used."); }
+        catch { throw new AiError("bad-response", "ChatGPT returned an unreadable answer. No result was used."); }
         if (value === null || typeof value !== "object" || Array.isArray(value)) {
-          throw new AiError("bad-response", "ChatGPT did not return a JSON object.");
+          throw new AiError("bad-response", "ChatGPT returned an unexpected answer format. No result was used.");
         }
       }
       this.account.accessWorked(sender.profileId);

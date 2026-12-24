@@ -5,16 +5,18 @@ import { MARKS, type ElementType, type Mark } from "@screenplay/engine";
 import { CHANNELS } from "../../../shared/api.ts";
 import type { App, Command, Feature } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
-import { useSetting } from "../../core/hooks.ts";
+import { useApp, useSetting } from "../../core/hooks.ts";
 import { desktop } from "../../core/platform.ts";
 import type { DocumentSession } from "../../core/session.ts";
-import { inOtherTextField } from "../../core/keyboard.ts";
+import { clearFieldUndo, installFieldUndo, undoInField } from "../../core/field-undo.ts";
+import { inOtherTextField, installComposition } from "../../core/keyboard.ts";
 import { find } from "./find.ts";
 import { DEFAULT_NEXT, ELEMENT_LABELS, ELEMENT_SHORTCUTS, dualDialogueChanges, repairMessage } from "./rules.ts";
-import { ElementPicker, ElementStatus, MarkButtons, ScriptView, ZOOM_STEPS } from "./view.tsx";
+import { ElementPicker, MarkButtons, ScriptView, ZOOM_STEPS } from "./view.tsx";
 import "./editor.css";
 
-const hasEditor = (a: App) => !!a.editor;
+/** A dialog covers the script, and may have a Find of its own. */
+const canFind = (a: App) => !!a.editor && !a.ui.modal;
 const canEdit = (a: App) => !!a.editor && a.ui.view === "script" && !a.session.readOnly && !a.ui.modal && !inOtherTextField();
 
 function setZoom(a: App, direction: 1 | -1 | 0): void {
@@ -26,11 +28,12 @@ function setZoom(a: App, direction: 1 | -1 | 0): void {
   if (steps[0] !== undefined) void a.setSetting("editor.zoom", steps[0]);
 }
 function ZoomControl() {
+  const onScript = useApp((a) => a.ui.view === "script");
   const [zoom, setZoomValue] = useSetting("editor.zoom", 1);
   const [mode, setMode] = useSetting<"fit" | "fixed">("editor.zoomMode", "fit");
+  if (!onScript) return null;
   return <label className="editor-zoom-control">
-    <span>Zoom</span>
-    <select aria-label="Script zoom" value={mode === "fit" ? "fit" : String(zoom)} onChange={(event) => {
+    <select aria-label="Script zoom" title="Zoom" value={mode === "fit" ? "fit" : String(zoom)} onChange={(event) => {
       const value = event.target.value;
       if (value === "fit") void setMode("fit");
       else { void setZoomValue(Number(value)); void setMode("fixed"); }
@@ -42,13 +45,12 @@ function ZoomControl() {
 }
 
 /**
- * Undo and Redo on the script, when the script (or nothing that takes text) has focus. A read-only script takes
- * nothing back. In a text field outside the script they do nothing: undoing the script from there would change
- * text the writer is not looking at, and a native undo is unsafe because Chromium keeps one undo stack per page,
- * shared with the script's editable text, so it could rewrite the script behind the engine's back.
+ * Undo and Redo on the script, or on the text field that has focus. Undoing the script from another field would change
+ * text the writer is not looking at. A read-only script takes nothing back.
  */
 function undo(a: App, action: "undo" | "redo"): void {
-  if (a.session.readOnly || inOtherTextField()) return;
+  if (inOtherTextField()) { undoInField(action); return; }
+  if (a.session.readOnly) return;
   if (action === "undo") a.session.undo.undo();
   else a.session.undo.redo();
 }
@@ -62,7 +64,7 @@ function toggleDualDialogue(a: App): void {
   const ends = [doc.indexOf(selection.anchor.paragraphId), doc.indexOf(selection.head.paragraphId)].sort((x, y) => x - y);
   const changes = dualDialogueChanges(paragraphs, ends[0]!, ends[1]!);
   if (!changes) {
-    a.toast("Put the caret in a character's dialogue that sits next to another character's.", "info");
+    a.toast("Put the cursor in a character's dialogue that sits next to another character's.", "info");
     return;
   }
   a.session.edit(() => {
@@ -104,14 +106,13 @@ function EditorSettings() {
           if (event.target.value === "fit") void setZoomMode("fit");
           else { void setZoomSetting(Number(event.target.value)); void setZoomMode("fixed"); }
         }}>
-          <option value="fit">Fit width (may resize when sidebars open)</option>
-          {ZOOM_STEPS.map((step) => <option key={step} value={step}>{Math.round(step * 100)}% (fixed)</option>)}
+          <option value="fit">Fit width</option>
+          {ZOOM_STEPS.map((step) => <option key={step} value={step}>{Math.round(step * 100)}%</option>)}
         </select>
-        <small>Fixed percentages stay the same when you open a sidebar. The page scrolls horizontally when necessary.</small>
       </label>
-      <label className="field"><span><input type="checkbox" checked={tips} onChange={(event) => setTips(event.target.checked)} /> Show writing tips in new scripts</span></label>
+      <label className="check"><input type="checkbox" checked={tips} onChange={(event) => setTips(event.target.checked)} /><span>Show what Return and Tab do in a new script</span></label>
       <div className="field">
-        <span>After Return, start a new</span>
+        <span>What Return starts next</span>
         <table className="data">
           <tbody>
             {types.map((type) => (
@@ -134,14 +135,14 @@ function EditorSettings() {
 
 const feature: Feature = {
   id: "editor",
-  views: [{ id: "script", title: "Script", order: 0, component: ScriptView }],
+  views: [{ id: "script", title: "Write", order: 0, component: ScriptView }],
   commands: [
     { id: "editor.undo", label: "Undo", menu: "Edit", group: "undo", accelerator: "CmdOrCtrl+Z", run: (a) => undo(a, "undo") },
     { id: "editor.redo", label: "Redo", menu: "Edit", group: "undo", accelerator: "CmdOrCtrl+Shift+Z", run: (a) => undo(a, "redo") },
-    { id: "editor.find", label: "Find…", menu: "Edit", group: "find", accelerator: "CmdOrCtrl+F", enabled: hasEditor, run: () => find.show(false) },
-    { id: "editor.findNext", label: "Find Next", menu: "Edit", group: "find", accelerator: "CmdOrCtrl+G", enabled: hasEditor, run: () => find.next() },
-    { id: "editor.findPrevious", label: "Find Previous", menu: "Edit", group: "find", accelerator: "CmdOrCtrl+Shift+G", enabled: hasEditor, run: () => find.next(true) },
-    { id: "editor.replace", label: "Find and Replace…", menu: "Edit", group: "find", accelerator: "CmdOrCtrl+Alt+F", enabled: hasEditor, run: () => find.show(true) },
+    { id: "editor.find", label: "Find…", menu: "Edit", group: "find", accelerator: "CmdOrCtrl+F", enabled: canFind, run: () => find.show(false) },
+    { id: "editor.findNext", label: "Find Next", menu: "Edit", group: "find", accelerator: "CmdOrCtrl+G", enabled: canFind, run: () => find.next() },
+    { id: "editor.findPrevious", label: "Find Previous", menu: "Edit", group: "find", accelerator: "CmdOrCtrl+Shift+G", enabled: canFind, run: () => find.next(true) },
+    { id: "editor.replace", label: "Find and Replace…", menu: "Edit", group: "find", accelerator: "CmdOrCtrl+Alt+F", enabled: canFind, run: () => find.show(true) },
     ...elementCommands,
     markCommand("bold", "Bold", "B"),
     markCommand("italic", "Italic", "I"),
@@ -151,12 +152,15 @@ const feature: Feature = {
     { id: "editor.zoomOut", label: "Zoom Out", menu: "View", group: "zoom", accelerator: "CmdOrCtrl+-", run: (a) => setZoom(a, -1) },
     // Cmd+0 is General, as in Final Draft, so Actual Size adds Option.
     { id: "editor.zoomReset", label: "Actual Size", menu: "View", group: "zoom", accelerator: "CmdOrCtrl+Alt+0", run: (a) => setZoom(a, 0) },
-    { id: "editor.zoomFit", label: "Fit Script to Width", menu: "View", group: "zoom", run: (a) => a.setSetting("editor.zoomMode", "fit") },
+    { id: "editor.zoomFit", label: "Fit Width", menu: "View", group: "zoom", run: (a) => a.setSetting("editor.zoomMode", "fit") },
   ],
   toolbar: [{ id: "editor.element", order: 0, component: ElementPicker }, { id: "editor.marks", order: 1, component: MarkButtons }],
-  status: [{ id: "editor.element", order: 0, component: ElementStatus }, { id: "editor.zoom", order: 70, component: ZoomControl }],
-  settings: [{ id: "editor", title: "Editor", order: 10, component: EditorSettings }],
+  status: [{ id: "editor.zoom", order: 99, component: ZoomControl }],
+  settings: [{ id: "editor", title: "Page", order: 10, component: EditorSettings }],
   activate(a) {
+    installFieldUndo();
+    installComposition();
+    a.onSession(clearFieldUndo);
     // The Format menu's check marks follow the element and the text style at the caret.
     let offSelection: (() => void) | null = null;
     let editor = a.editor;
@@ -193,18 +197,19 @@ const feature: Feature = {
         current.pasteLiteral!(text);
       }, (error) => { a.toast(errorMessage(error), "error"); });
     });
-    // A read-only follower leaves repairing repeated paragraph IDs to its writers (ScreenplayDoc.setRepairs). A
-    // repair keeps both copies of the text, so the writer hears that something is in the script twice.
+    // A read-only follower leaves repairing repeated paragraph IDs to its writers.
     let offState = () => {};
     const follow = (session: DocumentSession) => {
       offState();
       const apply = () => session.doc.setRepairs(!session.readOnly);
       apply();
       const offStateChange = session.onState(apply);
-      const offRepair = session.doc.onRepair((report) => {
+      // Let the move finish before announcing a copy. Identical moves can collapse into one scene.
+      const offRepair = session.doc.onRepair((report) => queueMicrotask(() => {
+        if (a.session !== session || report.scenes?.every(([copy]) => !session.doc.has(copy))) return;
         const message = repairMessage(report);
         if (message) a.toast(message, "info");
-      });
+      }));
       offState = () => (offStateChange(), offRepair());
     };
     follow(a.session);

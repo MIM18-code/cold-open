@@ -44,8 +44,7 @@ for (const reload of [false, true]) for (const typistFirst of [false, true]) tes
     assert.deepEqual(noticesA, []);
     assert.equal(noticesB.length, 1);
     const conflict = noticesB[0]!;
-    assert.deepEqual([conflict.paragraphId, conflict.text, conflict.currentParagraphId, conflict.heading],
-      ["b-text", "RECOVER ", "a-text", "INT. B - DAY"]);
+    assert.deepEqual([conflict.paragraphId, conflict.text, conflict.heading], ["b-text", "RECOVER ", "INT. B - DAY"]);
     const oldPosition = plainText(b.paragraph("a-text").runs);
     assert.ok(oldPosition.includes("RECOVER "));
     b.insertText("a", 0, "Unrelated ");

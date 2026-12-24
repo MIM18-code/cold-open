@@ -124,7 +124,7 @@ export class IncomingFormatter {
           }
           if (take.needsFormatterSetup) {
             // Main replaces the error with the exact cause, such as Ollama not running, and where to fix it.
-            this.deps.notify(`Incoming text kept. ${take.error || "Set up a formatter in Settings > Dictation, or switch Auto-format off."}`, true);
+            this.deps.notify(`Incoming text kept. ${take.error || "Set up formatting in Settings > AI, or switch Auto-format off."}`, true);
             continue;
           }
           const reason = hold.replace(/\.$/, "")

@@ -128,7 +128,7 @@ export function titleParagraphs(node: XmlNode): TitleParagraph[] {
   });
 }
 
-const plain = (paragraph: TitleParagraph) => paragraph.runs.map((run) => run.text).join("");
+const plain = (paragraph: Pick<TitleParagraph, "runs">) => paragraph.runs.map((run) => run.text).join("");
 
 /**
  * Guess the fields of a Final Draft title page, which stores only positioned lines. Centered lines near the top
@@ -136,8 +136,12 @@ const plain = (paragraph: TitleParagraph) => paragraph.runs.map((run) => run.tex
  * lines at the foot are the contact block. Used to fill the Title Page dialog; printing uses the lines as they are.
  */
 export function fieldsFromTitlePage(node: XmlNode): TitleField[] {
+  return fieldsFromTitleLines(titleParagraphs(node));
+}
+
+export function fieldsFromTitleLines(paragraphs: Pick<TitleParagraph, "align" | "runs" | "spaceBefore">[]): TitleField[] {
   let row = 0;
-  const lines = titleParagraphs(node).map((paragraph) => {
+  const lines = paragraphs.map((paragraph) => {
     row += paragraph.spaceBefore;
     const line = { text: plain(paragraph).replace(/\t+/g, "   ").trim(), align: paragraph.align, row };
     row += 1;

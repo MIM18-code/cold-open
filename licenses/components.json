@@ -165,12 +165,51 @@
     },
     {
       "kind": "npm",
+      "name": "@zip.js/zip.js",
+      "version": "2.28.1",
+      "license": "BSD-3-Clause",
+      "repository": {
+        "type": "git",
+        "url": "git+https://github.com/gildas-lormeau/zip.js.git"
+      },
+      "files": [
+        "@zip.js__zip.js@2.28.1/LICENSE"
+      ]
+    },
+    {
+      "kind": "npm",
       "name": "jose",
       "version": "6.2.12",
       "license": "MIT",
       "repository": "panva/jose",
       "files": [
         "jose@6.2.12/LICENSE.md"
+      ]
+    },
+    {
+      "kind": "npm",
+      "name": "parse5",
+      "version": "8.1.1",
+      "license": "MIT",
+      "repository": {
+        "type": "git",
+        "url": "git://github.com/inikulin/parse5.git"
+      },
+      "files": [
+        "parse5@8.1.1/LICENSE"
+      ]
+    },
+    {
+      "kind": "npm",
+      "name": "entities",
+      "version": "9.0.0",
+      "license": "BSD-2-Clause",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/fb55/entities.git"
+      },
+      "files": [
+        "entities@9.0.0/LICENSE"
       ]
     },
     {

@@ -12,13 +12,14 @@
 // each insert a copy; the document keeps both, and the later copy gets new paragraph and scene IDs on every
 // peer (see doc.ts), so nothing either writer typed into either copy is lost.
 // strandedByMove (structural-move-conflicts.ts) finds the left-behind text on the typist's replica when the move
-// arrives, so their session can select it for manual cutting and pasting.
-import * as Y from "yjs";
+// arrives, and placeTyping puts it after the copy of the character it was typed after. If that is gone, the typist's
+// session can select the text for manual cutting and pasting.
 import type { ScreenplayDoc } from "./doc.ts";
-import { MOVE_KNOWLEDGE_PREFIX, MOVE_KNOWLEDGE_LIMIT, isMoveKnowledge, moveDeletions, type MoveKnowledge } from "./move-knowledge.ts";
+import { recordMove } from "./move-knowledge.ts";
 import { compareNumbers, numberBetween, paginate, sceneEighths, type Pagination } from "./pagination.ts";
 import { NON_PRINTING, type FdxDocumentExtras, type Paragraph, type Script, type XmlNode, plainText } from "./model.ts";
-import { characterName } from "./reports.ts";
+import { renamedArcBeats } from "./silent-cast.ts";
+import { characterName, goesBy, silentIn, type OtherNames } from "./reports.ts";
 import { storedFdx } from "./shapes.ts";
 import { sceneLetters, templateSceneNumbering } from "./template-rules.ts";
 
@@ -110,35 +111,27 @@ function movedOrder(count: number, ranges: readonly [number, number][], anchor: 
 function moveRanges(doc: ScreenplayDoc, paragraphs: readonly Paragraph[], ranges: [number, number][], anchor: number): boolean {
   if (ranges.some(([start, end]) => anchor > start && anchor < end)) return false;
   if (movedOrder(paragraphs.length, ranges, anchor).every((value, index) => value === index)) return false;
-  doc.ydoc.transact(transaction => {
-    const before = Y.createDeleteSet();
-    for (const [client, spans] of transaction.deleteSet.clients) before.clients.set(client, spans.map(span => ({ clock: span.clock, len: span.len })));
-    const sv = btoa(Array.from(Y.encodeStateVector(doc.ydoc), byte => String.fromCharCode(byte)).join(""));
+  doc.ydoc.transact(() => {
+    const moved = [...doc.moveListeners].map(listener => listener(ranges, anchor));
     // Text before the first line break belongs to the first paragraph (lead() in doc.ts). When that paragraph moves,
     // or something lands above it, put the text after its line break first so it goes with it.
-    const lead = doc.lead();
-    if (lead && (ranges[0]![0] === 0 || anchor === 0)) {
-      const text = sliceDelta(doc.body.toDelta() as DeltaOp[], 0, lead);
-      doc.body.delete(0, lead);
-      doc.body.applyDelta([{ retain: 1 }, ...text]);
-    }
+    if (ranges[0]![0] === 0 || anchor === 0) doc.absorbLead();
     const markers = markerOffsets(doc, paragraphs);
     const total = doc.body.length;
     const at = (index: number) => (index < paragraphs.length ? markers[index]! : total);
     const delta = doc.body.toDelta() as DeltaOp[];
     const slices = ranges.map(([start, end]) => sliceDelta(delta, at(start), at(end)));
-    let target = at(anchor);
-    for (let i = ranges.length - 1; i >= 0; i--) {
-      const [start, end] = ranges[i]!;
-      const from = at(start), length = at(end) - from;
-      doc.body.delete(from, length);
-      if (from < target) target -= length;
-    }
-    doc.body.applyDelta([...(target > 0 ? [{ retain: target }] : []), ...slices.flat()]);
-    const knowledge: MoveKnowledge = { sv, at: Y.getState(doc.ydoc.store, doc.ydoc.clientID), ...moveDeletions(doc, transaction, before) };
-    const key = `${MOVE_KNOWLEDGE_PREFIX}${doc.ydoc.clientID}`, previous = doc.meta.get(key);
-    const kept = Array.isArray(previous) ? previous.filter(isMoveKnowledge).map(({ sv, at, spans, chars }) => ({ sv, at, spans, chars })) : [];
-    doc.meta.set(key, [...kept, knowledge].slice(-MOVE_KNOWLEDGE_LIMIT));
+    recordMove(doc, () => {
+      let target = at(anchor);
+      for (let i = ranges.length - 1; i >= 0; i--) {
+        const [start, end] = ranges[i]!;
+        const from = at(start), length = at(end) - from;
+        doc.body.delete(from, length);
+        if (from < target) target -= length;
+      }
+      doc.body.applyDelta([...(target > 0 ? [{ retain: target }] : []), ...slices.flat()]);
+    });
+    for (const done of moved) done?.();
   });
   return true;
 }
@@ -178,6 +171,11 @@ export function moveSection(doc: ScreenplayDoc, sectionId: string, beforeId: str
   return moveRanges(doc, paragraphs, [sectionRange(paragraphs, index)], anchorIndex(paragraphs, beforeId));
 }
 
+/** Move the paragraphs from one to another, both included, to just before a third (null for the end of the script). */
+export function moveParagraphs(doc: ScreenplayDoc, firstId: string, lastId: string, beforeId: string | null): boolean {
+  return moveRanges(doc, doc.paragraphs(), [[doc.indexOf(firstId), doc.indexOf(lastId) + 1]], beforeId === null ? doc.paragraphs().length : doc.indexOf(beforeId));
+}
+
 /** The ID to pass as `beforeId` to land just after a scene: the paragraph that follows it, or null at the end of the script. */
 export function sceneEndAnchor(script: Script, sceneId: string): string | null {
   const block = sceneBlocks(script.paragraphs).find((b) => b.sceneId === sceneId);
@@ -210,17 +208,6 @@ export function sectionEndAnchor(script: Script, sectionId: string): string | nu
 }
 
 // ---- Text edits
-
-/** Replace a paragraph's text, changing only the part that differs so formatting and cursors elsewhere survive. */
-function replaceText(doc: ScreenplayDoc, id: string, next: string): void {
-  const current = plainText(doc.paragraph(id).runs);
-  if (current === next) return;
-  let prefix = 0;
-  while (prefix < current.length && prefix < next.length && current[prefix] === next[prefix]) prefix++;
-  let suffix = 0;
-  while (suffix < current.length - prefix && suffix < next.length - prefix && current[current.length - 1 - suffix] === next[next.length - 1 - suffix]) suffix++;
-  doc.replaceText(id, prefix, current.length - suffix, next.slice(prefix, next.length - suffix));
-}
 
 function cleanText(text: string): string {
   return text.replace(/\r\n?/g, "\n").trim();
@@ -257,7 +244,7 @@ function setSynopsisAfter(doc: ScreenplayDoc, paragraphs: readonly Paragraph[], 
   const existing = synopsisIndex(paragraphs, ownerIndex);
   doc.ydoc.transact(() => {
     if (existing >= 0) {
-      if (next) replaceText(doc, paragraphs[existing]!.id, next);
+      if (next) doc.rewriteText(paragraphs[existing]!.id, next);
       else doc.deleteParagraph(paragraphs[existing]!.id);
     } else if (next) {
       doc.insertParagraph(ownerIndex + 1, { type: "synopsis", runs: [{ text: next }] });
@@ -325,6 +312,30 @@ export function setSceneColor(doc: ScreenplayDoc, sceneId: string, color: string
   doc.setField(heading.id, "fdx", Object.keys(fdx).length ? fdx : undefined);
 }
 
+/** Say that a character without a line is in a scene (true), or is not though its action names them (false), or neither. */
+export function setSilentCast(doc: ScreenplayDoc, sceneId: string, name: string, there: boolean | undefined): void {
+  const { paragraphs } = doc.toScript();
+  const heading = paragraphs[ownerIndexOfScene(paragraphs, sceneId)]!;
+  const { [name]: _old, ...rest } = heading.silentCast ?? {};
+  doc.setField(heading.id, "silentCast", { ...rest, ...(there === undefined ? {} : { [name]: there }) });
+}
+
+/** Carry what scenes say about a character's silent appearances, and Final Draft's notes on them, over to a new name. */
+export function renameSilentCast(doc: ScreenplayDoc, from: string, to: string): void {
+  doc.ydoc.transact(() => {
+    for (const heading of doc.paragraphs()) {
+      if (heading.type !== "sceneHeading") continue;
+      const { silentCast } = heading;
+      if (silentCast && from in silentCast) {
+        const { [from]: there, ...rest } = silentCast;
+        doc.setField(heading.id, "silentCast", { ...rest, [to]: there === true || rest[to] === true });
+      }
+      const fdx = heading.fdx && renamedArcBeats(heading.fdx, from, to);
+      if (fdx) doc.setField(heading.id, "fdx", fdx);
+    }
+  });
+}
+
 /** Colors in Final Draft's beat board picker, as "#RRGGBB". */
 export const SCENE_COLORS: readonly { name: string; value: string }[] = [
   { name: "Red", value: "#E5484D" },
@@ -380,6 +391,8 @@ export interface SceneSummary {
   timeOfDay?: string;
   /** Characters who speak in the scene, in order of first cue. */
   characters: string[];
+  /** Characters said to be in the scene without a line. */
+  silent: string[];
   /** Length in eighths of a page (the unit schedules use), and the printed page the scene starts on. */
   eighths: number;
   page?: string;
@@ -400,12 +413,13 @@ function wordCount(paragraph: Paragraph): number {
  * One summary per scene, in script order. Page lengths come from pagination; pass one that was already
  * computed to avoid laying out the script again.
  */
-export function sceneSummaries(script: Script, options: { pagination?: Pagination } = {}): SceneSummary[] {
+export function sceneSummaries(script: Script, options: { pagination?: Pagination; names?: OtherNames } = {}): SceneSummary[] {
   const { paragraphs } = script;
   const blocks = sceneBlocks(paragraphs);
   if (!blocks.length) return [];
   const pagination = options.pagination ?? paginate(script);
   const eighths = sceneEighths(script, pagination);
+  const names: OtherNames = options.names ?? new Map();
   return blocks.map((block, index) => {
     const heading = paragraphs[block.start]!;
     const text = plainText(heading.runs);
@@ -415,7 +429,7 @@ export function sceneSummaries(script: Script, options: { pagination?: Paginatio
       const paragraph = paragraphs[i]!;
       words += wordCount(paragraph);
       if (paragraph.type === "character") {
-        const name = characterName(plainText(paragraph.runs));
+        const name = goesBy(names, characterName(plainText(paragraph.runs)));
         if (name && !characters.includes(name)) characters.push(name);
       }
     }
@@ -426,7 +440,7 @@ export function sceneSummaries(script: Script, options: { pagination?: Paginatio
     return {
       sceneId: block.sceneId, headingId: heading.id, index,
       ...(heading.sceneNumber !== undefined ? { number: heading.sceneNumber } : {}),
-      heading: text, ...parts, characters,
+      heading: text, ...parts, characters, silent: silentIn(heading, characters, names),
       eighths: eighths.get(block.sceneId) ?? 0,
       ...(position ? { page: pagination.pages[position.page]?.number } : {}),
       words, synopsis: synopsis ? plainText(synopsis.runs) : "",
@@ -494,7 +508,7 @@ export function addSection(doc: ScreenplayDoc, options: { title?: string; depth?
 
 export function setSectionTitle(doc: ScreenplayDoc, sectionId: string, title: string): void {
   if (doc.paragraph(sectionId).type !== "section") throw new RangeError(`Paragraph ${sectionId} is not a section.`);
-  replaceText(doc, sectionId, cleanText(title).replace(/\n/g, " "));
+  doc.rewriteText(sectionId, cleanText(title).replace(/\n/g, " "));
 }
 
 /** Remove a section title and its synopsis. Its scenes stay where they are, under the section before it. */
@@ -639,11 +653,6 @@ export function setSceneNumbersLocked(doc: ScreenplayDoc, locked: boolean): void
 /** Order of two scene numbers: 1 < 2 < 12 < 12A < 12AA < 12B < 13, and A1 < B1 < 1. */
 export function compareSceneNumbers(a: string, b: string): number {
   return compareNumbers(a, b);
-}
-
-/** The number for a scene added between two numbered scenes while numbers are locked (12A after 12, A1 before 1). */
-export function sceneNumberBetween(previous: string | undefined, next: string | undefined, used: ReadonlySet<string> = new Set()): string {
-  return numberBetween(previous, next, used);
 }
 
 /** Numbers for unnumbered scenes that keep every existing number: each new scene gets an A-number from its neighbours. */

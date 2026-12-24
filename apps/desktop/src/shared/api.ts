@@ -89,6 +89,8 @@ export const CHANNELS = {
   settingsSet: "settings:set",
   /** main → renderer: settings changed in another window. */
   settingsChanged: "settings:changed",
+  /** renderer → main: whether this window is recording a new shortcut, so its keys must not run menu commands. */
+  recordShortcut: "shell:record-shortcut",
   openExternal: "shell:open-external",
   pasteMatchStyle: "clipboard:paste-match-style",
 } as const;

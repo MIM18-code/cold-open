@@ -37,6 +37,8 @@ export interface Finding {
 export interface ProofreadOptions {
   /** Kinds to run. Default: all except spelling and ai, which the app runs itself. */
   kinds?: readonly FindingKind[];
+  /** Check unfinished speeches too, including the cue the writer may still be typing. */
+  forDelivery?: boolean;
 }
 
 /** A small, fast, stable string hash (cyrb53), written in base 36. */
@@ -267,23 +269,25 @@ function transitionFindings(paragraph: Paragraph, text: string): Finding[] {
     rule: "structure.transition", message: "A transition ends with TO: or a period.", replacement: fix }];
 }
 
-function dialogueFindings(paragraphs: readonly Paragraph[], texts: readonly string[]): Finding[] {
+function dialogueFindings(paragraphs: readonly Paragraph[], texts: readonly string[], forDelivery: boolean): Finding[] {
   const out: Finding[] = [];
-  const printing = paragraphs.map((_, i) => i).filter((i) => PRINTING(paragraphs[i]!));
+  const printing = paragraphs.map((_, i) => i).filter(i => PRINTING(paragraphs[i]!) && /[^\s\u0001]/.test(texts[i]!));
   printing.forEach((index, position) => {
     const paragraph = paragraphs[index]!;
     const text = texts[index]!;
-    if (!text.trim()) return;
     const previous = position > 0 ? paragraphs[printing[position - 1]!]!.type : null;
-    if ((paragraph.type === "dialogue" || paragraph.type === "parenthetical") && previous !== "character" && previous !== "dialogue" && previous !== "parenthetical") {
+    if ((paragraph.type === "dialogue" || paragraph.type === "parenthetical") && previous !== "character" && previous !== "dialogue" && previous !== "parenthetical" && previous !== "lyrics") {
       const rule = `structure.${paragraph.type}-without-cue`;
       out.push({ id: findingId(rule, paragraph.id, text), paragraphId: paragraph.id, from: 0, to: text.length, kind: "structure", rule,
         message: `This ${paragraph.type} has no character cue above it.` });
     }
     if (paragraph.type === "character") {
-      const next = position + 1 < printing.length ? paragraphs[printing[position + 1]!]! : null;
-      // A cue at the end of the script is still being written.
-      if (next && next.type !== "dialogue" && next.type !== "parenthetical") {
+      let after = position + 1;
+      if (forDelivery) {
+        while (after < printing.length && paragraphs[printing[after]!]!.type === "parenthetical") after++;
+      }
+      const next = after < printing.length ? paragraphs[printing[after]!]!.type : null;
+      if ((next || forDelivery) && next !== "dialogue" && next !== "lyrics" && next !== "parenthetical") {
         out.push({ id: findingId("structure.cue-without-dialogue", paragraph.id, text), paragraphId: paragraph.id, from: 0, to: text.length, kind: "structure",
           rule: "structure.cue-without-dialogue", message: "This character cue has no dialogue after it." });
       }
@@ -397,11 +401,11 @@ export function proofread(paragraphs: readonly Paragraph[], options: ProofreadOp
   const texts = paragraphs.map(checkedText);
   const findings: Finding[] = [];
   if (kinds.has("name")) findings.push(...nameFindings(paragraphs, texts));
-  if (kinds.has("structure")) findings.push(...dialogueFindings(paragraphs, texts));
+  if (kinds.has("structure")) findings.push(...dialogueFindings(paragraphs, texts, !!options.forDelivery));
   paragraphs.forEach((paragraph, index) => {
     const text = texts[index]!;
     if (!PRINTING(paragraph)) return;
-    if (kinds.has("structure")) {
+    if (kinds.has("structure") && /[^\s\u0001]/.test(text)) {
       if (paragraph.type === "sceneHeading") findings.push(...headingFindings(paragraph, text));
       if (paragraph.type === "transition") findings.push(...transitionFindings(paragraph, text));
     }

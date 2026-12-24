@@ -36,7 +36,7 @@ export class OllamaModels {
     private async call(path: string, init: RequestInit = {}): Promise<Response> {
         const response = await this.request(this.origin + path, { ...init, redirect: "error", signal: init.signal ?? AbortSignal.timeout(5000), headers: { "content-type": "application/json" } });
         if (!response.ok)
-            throw new Error(`Ollama model request failed (${response.status}). Start Ollama and retry.`);
+            throw new Error(`Ollama returned an error (HTTP ${response.status}). Try again.`);
         return response;
     }
     async list(): Promise<InstalledModel[]> {
@@ -47,7 +47,7 @@ export class OllamaModels {
         return localModels(JSON.parse(text));
     }
     async pull(signal: AbortSignal, progress: (p: ModelProgress) => void): Promise<InstalledModel> {
-        progress({ state: "downloading", status: "Requesting the model manifest" });
+        progress({ state: "downloading", status: "Starting download…" });
         const response = await this.call("/api/pull", { method: "POST", signal, body: JSON.stringify({ model: FORMATTER_MODEL, stream: true, insecure: false }) });
         if (!response.body)
             throw new Error("Ollama returned no download progress.");
@@ -89,10 +89,10 @@ export class OllamaModels {
             await reader.cancel().catch(() => { });
         }
         if (!success)
-            throw new Error("The download ended without a verified completion. Resume it before using this model.");
+            throw new Error("The download ended before finishing. Resume it before using this model.");
         const model = (await this.list()).find((m) => m.name === FORMATTER_MODEL);
         if (!model)
-            throw new Error("Ollama has not registered a complete local model. Resume or repair the download.");
+            throw new Error("Ollama doesn't have the complete model yet. Resume or repair the download.");
         progress({ state: "ready", status: "Download verified by Ollama" });
         return model;
     }
@@ -102,7 +102,7 @@ export class OllamaModels {
             throw new Error("Invalid model digest.");
         const source = (await this.list()).find((m) => m.name === FORMATTER_MODEL && m.digest === digest);
         if (!source)
-            throw new Error("The source model changed. Refresh its version before pinning it.");
+            throw new Error("The downloaded model changed. Choose Check again before keeping this version.");
         // Aliases already pinned in Ollama carry the old app name, so it stays in the alias.
         const name = `inklot-format:sha-${digest.slice(0, 24)}`;
         await this.call("/api/copy", { method: "POST", body: JSON.stringify({ source: FORMATTER_MODEL, destination: name }) });
@@ -116,7 +116,7 @@ export class OllamaModels {
             throw new Error("Only a Cold Open-pinned alias can be removed here.");
         const model = (await this.list()).find((m) => m.name === name);
         if (!model || model.digest !== digest)
-            throw new Error("The model changed or was already removed. Refresh first.");
+            throw new Error("The model changed or was already removed. Choose Check again first.");
         await this.call("/api/delete", { method: "DELETE", body: JSON.stringify({ model: name }) });
     }
 }

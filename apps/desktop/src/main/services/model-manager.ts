@@ -42,7 +42,7 @@ export function register(ctx: ServiceContext): void {
         if (job)
             throw new Error("A local-model download is already running.");
         if (options?.fromAiSetup !== true) {
-            const answer = await dialog.showMessageBox(window, { type: "question", message: "Set up the formatting model on this Mac?", detail: "Cold Open starts Ollama, installing it if needed, then downloads and checks the formatting model. Allow about 4 GB for the download. Your screenplay stays on this Mac. Existing pinned versions stay selected.", buttons: ["Cancel", "Download model"], defaultId: 0, cancelId: 0 });
+            const answer = await dialog.showMessageBox(window, { type: "question", message: "Set up the formatting model on this Mac?", detail: "Cold Open starts Ollama, installing it if needed, then downloads and checks the formatting model. Allow about 4 GB for the download. Your screenplay stays on this Mac. Any version you already chose stays selected.", buttons: ["Cancel", "Download Model"], defaultId: 0, cancelId: 0 });
             if (answer.response !== 1) return null;
         }
         if (job)
@@ -74,7 +74,7 @@ export function register(ctx: ServiceContext): void {
             return await done;
         }
         catch (e) {
-            emit({ state: abort.signal.aborted ? "paused" : "error", status: abort.signal.aborted ? "Paused. Resume to reuse valid downloaded data." : (e instanceof Error ? e.message : String(e)).slice(0, 400) });
+            emit({ state: abort.signal.aborted ? "paused" : "error", status: abort.signal.aborted ? "Paused. Start the download again to keep what already downloaded." : (e instanceof Error ? e.message : String(e)).slice(0, 400) });
             throw e;
         }
         finally {
@@ -87,7 +87,7 @@ export function register(ctx: ServiceContext): void {
         job.abort.abort(); });
     ctx.handle("models:use", async (_event, digest: unknown) => {
         if (typeof digest !== "string" || job)
-            throw new Error("Finish the download and refresh the model version first.");
+            throw new Error("Finish the download first, then choose Check again.");
         const pin = await models.pin(digest);
         const previous = pins().filter((p) => p.name !== pin.name);
         ctx.settings.set(PINS, [...previous.slice(-19), pin]);
@@ -102,7 +102,7 @@ export function register(ctx: ServiceContext): void {
             throw new Error("Finish or pause the download first.");
         const pin = pins().find((p) => p.name === name);
         if (!pin || !(await models.list()).some((m) => m.name === pin.name && m.digest === pin.digest))
-            throw new Error("This pinned version is missing or changed. Refresh or repair it before use.");
+            throw new Error("This version is missing or changed. Choose Check again or repair it before using it.");
         ctx.settings.set("dictation.provider", "ollama");
         ctx.settings.set("dictation.endpoint", "http://127.0.0.1:11434");
         ctx.settings.set("dictation.localConfirmed", true);
@@ -111,11 +111,11 @@ export function register(ctx: ServiceContext): void {
     });
     ctx.handle("models:remove", async (event, name: unknown) => {
         if (job)
-            throw new Error("Finish or cancel the download first.");
+            throw new Error("Finish or pause the download first.");
         const pin = pins().find((p) => p.name === name), window = ctx.windowOf(event.sender);
         if (!pin || !window)
             throw new Error("Choose an installed Cold Open version.");
-        const answer = await dialog.showMessageBox(window, { type: "warning", message: "Remove this pinned formatter version?", detail: "This removes only Cold Open’s named alias. Shared Ollama source models and files still referenced by other aliases remain. Removing the selected version disables formatting until you select another version.", buttons: ["Keep", "Remove pinned version"], defaultId: 0, cancelId: 0 });
+        const answer = await dialog.showMessageBox(window, { type: "warning", message: "Remove this formatting model version?", detail: "This removes only Cold Open’s copy. Other models in Ollama stay untouched. Removing the selected version turns off local formatting until you choose another one.", buttons: ["Keep", "Remove Version"], defaultId: 0, cancelId: 0 });
         if (answer.response !== 1)
             return false;
         await models.remove(pin.name, pin.digest);

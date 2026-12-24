@@ -1,0 +1,6 @@
+.model-manager-installed { color: var(--ink); }
+.model-manager-version { display: flex; align-items: center; gap: 6px; padding: 7px 0; border-top: 1px solid var(--line); }
+.model-manager-version > span { display: grid; flex: 1; min-width: 0; }
+.model-manager-version strong { font-weight: 500; overflow-wrap: anywhere; }
+.model-manager-version small { color: var(--ink-2); font-size: var(--text-xs); }
+.model-manager .preference-actions { margin-bottom: 12px; }

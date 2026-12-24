@@ -107,7 +107,7 @@ export async function confirmStopSharing(): Promise<boolean> {
         type: "warning",
         message: "Stop sharing with the phone?",
         detail: "The pairing link stops working. Remembered iPhones stay connected. To remove one, use Revoke beside it.",
-        buttons: ["Keep", "Stop sharing"],
+        buttons: ["Keep", "Stop Phone Link"],
         defaultId: 0,
         cancelId: 0,
     });

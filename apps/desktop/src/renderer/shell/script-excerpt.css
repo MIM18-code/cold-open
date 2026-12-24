@@ -1,0 +1,17 @@
+/* Element positions on a 60-character line, as on the page. A narrow dialog keeps them in proportion. */
+.script-excerpt { font-family: var(--script-font); font-size: var(--text-s); line-height: 1.35; max-width: 62ch; margin: 0 auto; }
+.script-excerpt.labeled { max-width: 78ch; }
+.script-excerpt > div { margin-top: 1.35em; }
+.script-excerpt > div:first-child { margin-top: 0; }
+.script-excerpt.labeled > div { display: grid; grid-template-columns: 13ch minmax(0, 1fr); gap: 2ch; align-items: baseline; }
+.script-excerpt small { font-family: var(--ui-font); font-size: var(--text-xs); color: var(--ink-2); }
+.script-excerpt p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.script-excerpt [data-element="character"] p { padding-left: 36%; }
+.script-excerpt [data-element="dialogue"] p { padding: 0 25% 0 17%; }
+.script-excerpt [data-element="parenthetical"] p { padding: 0 32% 0 26%; }
+.script-excerpt [data-element="transition"] p { text-align: right; }
+.script-excerpt :is([data-element="sceneHeading"], [data-element="character"], [data-element="transition"], [data-element="shot"]) p { text-transform: uppercase; }
+.script-excerpt :is([data-element="dialogue"], [data-element="parenthetical"]) { margin-top: 0; }
+.script-excerpt :is([data-element="newAct"], [data-element="endOfAct"]) p { text-align: center; text-transform: uppercase; }
+.run-note { background: color-mix(in srgb, var(--warn) 20%, var(--paper)); color: var(--ink-2); border-radius: 2px; }
+.run-allcaps { text-transform: uppercase; }

@@ -6,7 +6,7 @@ export function downloadSize(bytes: number): string {
 }
 export function memoryWarning(pack: VoicePackState, memoryGB?: number): string {
   return memoryGB !== undefined && memoryGB < pack.memoryGB
-    ? `This Mac has ${Math.round(memoryGB)} GB of memory; ${pack.label} needs at least ${pack.memoryGB} GB. It may stall or stop other apps.` : "";
+    ? `This Mac has ${Math.round(memoryGB)} GB of memory, and ${pack.label} needs at least ${pack.memoryGB} GB. It may stall or stop other apps.` : "";
 }
 export function playbackPack(models: VoicePackState[], engine: ReadEngine, memoryGB = 0): VoicePackState | undefined {
   if (engine !== "qwen") return models.find((p) => p.id === engine);

@@ -1,33 +1,47 @@
-// The outline: sections (acts, sequences) and scenes as a collapsible tree. Section titles and synopses edit in place,
-// scenes and sections reorder by drag, and a section can be added at the top level or inside another section.
-import { addSection, formatEighths, removeSection, sectionEndAnchor, type OutlineSection, type SceneSummary } from "@screenplay/engine";
-import { useEffect, useMemo, useState } from "react";
+// The outline: sections (acts, sequences) and scenes as a collapsible tree, one line per scene: number, heading,
+// synopsis (or the scene's opening words while it has none), who is in it and its length. Section titles and synopses
+// edit in place, scenes and sections reorder by drag, and a section can be added at the top level or inside another.
+import { addSection, characterPresence, formatEighths, removeSection, sectionEndAnchor, type OutlineSection, type SceneSummary } from "@screenplay/engine";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 
 import { app, type Feature } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useSessionState } from "../../core/hooks.ts";
+import { cardTexts } from "../cards/preview.ts";
 import { reorderClass, useReorderItem, useReorderMonitor } from "../navigator/reorder.ts";
-import { ColorButton, EditableText, FdxNotice, ReadOnlyNotice, SynopsisField } from "../navigator/shared.tsx";
+import { ColorButton, EditableText, PlanHeader, PlanningNotice, ReadOnlyNotice, SynopsisField } from "../navigator/shared.tsx";
 import {
-  editSceneColor, editSectionTitle, editSynopsis, flattenOutline, moveByDrop, moveSceneByKey, revealScene, useCaretScene, useStructure,
+  editSceneColor, editSectionTitle, editSynopsis, flattenOutline, moveByDrop, moveSceneByKey, revealScene, useCaretPlace, useCaretScene, useStructure,
   type FlatItem,
 } from "../navigator/structure-data.ts";
 import "./outline.css";
 
-function SceneRow({ scene, level, active, locked }: { scene: SceneSummary; level: number; active: boolean; locked: boolean }) {
+/** Who is in a scene: the speakers in the order they first speak, then anyone only named in its action. */
+interface SceneCast {
+  speaking: readonly string[];
+  silent: readonly string[];
+}
+const NO_CAST: SceneCast = { speaking: [], silent: [] };
+const indent = (level: number) => ({ "--level": level }) as CSSProperties;
+
+function SceneRow({ scene, level, active, locked, preview, cast }: {
+  scene: SceneSummary; level: number; active: boolean; locked: boolean; preview: string; cast: SceneCast;
+}) {
   const { ref, edge, dragging } = useReorderItem<HTMLDivElement>("outline", { kind: "scene", id: scene.sceneId }, { drag: !locked });
+  const number = scene.number ?? scene.index + 1;
+  const { speaking, silent } = cast;
   return (
-    <div ref={ref} className={`outline-scene ${active ? "on" : ""} ${reorderClass({ edge, dragging })}`} data-scene-id={scene.sceneId}
-      style={{ paddingLeft: 12 + level * 20 }}>
-      <div className="outline-scene-line">
-        <span className="structure-number">{scene.number ?? scene.index + 1}</span>
-        <ColorButton color={scene.color} label={`Color of scene ${scene.number ?? scene.index + 1}`} onChange={(color) => editSceneColor(scene.sceneId, color)} />
-        <button className="outline-heading" onClick={() => revealScene(scene.headingId)} title={locked ? "Show in the script" : "Show in the script. Option+↑ or ↓ moves the scene."}
-          aria-keyshortcuts={locked ? undefined : "Alt+ArrowUp Alt+ArrowDown"}>{scene.heading || "Untitled scene"}</button>
-        <span className="structure-length">{scene.eighths ? formatEighths(scene.eighths) : ""}</span>
-      </div>
-      <SynopsisField className="outline-synopsis" value={scene.synopsis} label={`Synopsis of scene ${scene.number ?? scene.index + 1}`}
+    <div ref={ref} className={`outline-scene ${active ? "on" : ""} ${reorderClass({ edge, dragging })}`} data-scene-id={scene.sceneId} aria-current={active || undefined} style={indent(level)}>
+      <ColorButton color={scene.color} label={`Color of scene ${number}`} onChange={(color) => editSceneColor(scene.sceneId, color)} />
+      <span className="structure-number">{number}</span>
+      <button className="outline-heading" onClick={() => revealScene(scene.headingId)} title={locked ? "Show in the script" : "Show in the script. Option+↑ or ↓ moves the scene."}
+        aria-keyshortcuts={locked ? undefined : "Alt+ArrowUp Alt+ArrowDown"}>{scene.heading || "Untitled scene"}</button>
+      <SynopsisField className="outline-synopsis" value={scene.synopsis} label={`Synopsis of scene ${number}`} rest={preview}
         onCommit={(text) => editSynopsis({ kind: "scene", id: scene.sceneId }, text)} />
+      <span className="outline-cast" title={[speaking.join(", "), silent.length ? `No lines: ${silent.join(", ")}` : ""].filter(Boolean).join("\n")}>
+        {[...speaking, ...silent].join(", ")}
+      </span>
+      <span className="structure-length">{scene.eighths ? formatEighths(scene.eighths) : ""}</span>
     </div>
   );
 }
@@ -39,21 +53,21 @@ function SectionRow({ section, level, open, count, focusId, locked, onToggle, on
   const { ref, edge, dragging } = useReorderItem<HTMLDivElement>("outline", { kind: "section", id: section.id }, { drag: !locked });
   return (
     <div ref={ref} className={`outline-section outline-section-${Math.min(section.depth, 3)} ${reorderClass({ edge, dragging })}`} data-section-id={section.id}
-      style={{ paddingLeft: 4 + level * 20 }}>
-      <div className="outline-section-line">
-        <button className="icon-button outline-chevron" aria-label={open ? "Collapse section" : "Expand section"} aria-expanded={open} onClick={onToggle}>
-          <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" style={{ transform: open ? "rotate(90deg)" : undefined }}>
-            <path d="M3 1l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </button>
-        <EditableText className="outline-title" value={section.title} label="Section title" placeholder="Section title" autoFocus={focusId === section.id}
-          onCommit={(title) => editSectionTitle(section.id, title)} />
-        <span className="structure-length">{count} {count === 1 ? "scene" : "scenes"}</span>
+      style={indent(level)}>
+      <button className="icon-button outline-chevron" aria-label={open ? "Collapse section" : "Expand section"} aria-expanded={open} onClick={onToggle}>
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" style={{ transform: open ? "rotate(90deg)" : undefined }}>
+          <path d="M3 1l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+      <EditableText className="outline-title" value={section.title} label="Section title" placeholder="Section title" autoFocus={focusId === section.id}
+        onCommit={(title) => editSectionTitle(section.id, title)} />
+      <SynopsisField className="outline-synopsis" value={section.synopsis} label={`Synopsis of ${section.title || "section"}`} rest=""
+        onCommit={(text) => editSynopsis({ kind: "section", id: section.id }, text)} />
+      <span className="outline-section-end">
         <button className="icon-button outline-action" title="Add a section inside this one" aria-label="Add subsection" disabled={locked} onClick={onAddChild}>+</button>
         <button className="icon-button outline-action" title="Remove this section title (its scenes stay)" aria-label="Remove section" disabled={locked} onClick={onRemove}>×</button>
-      </div>
-      <SynopsisField className="outline-synopsis" value={section.synopsis} label={`Synopsis of ${section.title || "section"}`}
-        onCommit={(text) => editSynopsis({ kind: "section", id: section.id }, text)} />
+        <span className="structure-length">{count} {count === 1 ? "scene" : "scenes"}</span>
+      </span>
     </div>
   );
 }
@@ -75,6 +89,8 @@ function sceneCount(section: OutlineSection): number {
 function Outline() {
   const structure = useStructure(150);
   const caret = useCaretScene(structure);
+  const scroller = useRef<HTMLDivElement>(null);
+  useCaretPlace("outline", scroller, caret, 3);
   const { readOnly } = useSessionState();
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [focusId, setFocusId] = useState<string | null>(null);
@@ -100,6 +116,16 @@ function Outline() {
     return out;
   }, [items, collapsed]);
 
+  const texts = useMemo(() => cardTexts(structure.script, 240), [structure]);
+  const casts = useMemo(() => {
+    const silent = new Map<string, string[]>();
+    for (const { name, scenes } of characterPresence(structure.script, structure.names)) {
+      for (const { sceneId, speeches } of scenes) if (!speeches) silent.set(sceneId, [...silent.get(sceneId) ?? [], name]);
+    }
+    return new Map(structure.summaries.map((s): [string, SceneCast] => [s.sceneId, { speaking: s.characters, silent: silent.get(s.sceneId) ?? [] }]));
+  }, [structure]);
+  const count = structure.summaries.length;
+
   const toggle = (id: string) => setCollapsed((current) => {
     const next = new Set(current);
     if (!next.delete(id)) next.add(id);
@@ -119,14 +145,18 @@ function Outline() {
 
   return (
     <div className="outline">
-      <div className="outline-toolbar">
+      <PlanHeader count={`${count} ${count === 1 ? "scene" : "scenes"}`}>
+        {sections.length ? (
+          <>
+            <button className="button" disabled={collapsed.size >= sections.length} onClick={() => setCollapsed(new Set(sections))}>Collapse all</button>
+            <button className="button" disabled={!collapsed.size} onClick={() => setCollapsed(new Set())}>Expand all</button>
+          </>
+        ) : null}
         <button className="button" disabled={readOnly} onClick={() => add(null)}>Add section</button>
-        <button className="button" disabled={!sections.length} onClick={() => setCollapsed(new Set(sections))}>Collapse all</button>
-        <button className="button" disabled={!collapsed.size} onClick={() => setCollapsed(new Set())}>Expand all</button>
-      </div>
+      </PlanHeader>
       <ReadOnlyNotice />
-      <FdxNotice />
-      <div className="outline-scroll" role="group" aria-label="Outline" onKeyDown={(event) => moveSceneByKey(event, readOnly)}>
+      <PlanningNotice />
+      <div ref={scroller} className="outline-scroll" role="group" aria-label="Outline" onKeyDown={(event) => moveSceneByKey(event, readOnly)}>
         {visible.map((item) => {
           if (item.kind === "section") {
             const section = item.section;
@@ -137,9 +167,10 @@ function Outline() {
             );
           }
           const scene = structure.scenes.get(item.sceneId);
-          return scene ? <SceneRow key={scene.sceneId} scene={scene} level={item.level} active={scene.sceneId === caret} locked={readOnly} /> : null;
+          return scene ? <SceneRow key={scene.sceneId} scene={scene} level={item.level} active={scene.sceneId === caret} locked={readOnly}
+            preview={texts.get(scene.sceneId)?.preview ?? ""} cast={casts.get(scene.sceneId) ?? NO_CAST} /> : null;
         })}
-        {!items.length ? <div className="empty-note">No scenes yet. Add a section to start an outline, or write scene headings in the script.</div> : null}
+        {!items.length ? <div className="empty-note">Add a section, or write a scene heading in the script.</div> : null}
       </div>
     </div>
   );

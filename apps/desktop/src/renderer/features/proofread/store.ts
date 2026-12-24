@@ -9,11 +9,12 @@ import type { App } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import { desktop } from "../../core/platform.ts";
+import { requestReveal } from "../../core/reveal.ts";
 import { runAi, type AiRun } from "../assistant/client.ts";
 import { needsAiSetup } from "../assistant/setup-state.ts";
 import { replaceInParagraph } from "./apply.ts";
 import { AI_CHECK_SYSTEM, AI_TYPO_SYSTEM, type Chunk, characterNames, checkPrompt, chunkParagraphs, isReadable, parseAiFindings, sceneParagraphs } from "./aicheck.ts";
-import { SpellCache, computeFindings, inScriptOrder, scriptFindings, spellingFindings, type CheckOptions } from "./check.ts";
+import { SpellCache, computeFindings, formatFindings, inScriptOrder, scriptFindings, spellingFindings, type CheckOptions } from "./check.ts";
 
 export const IGNORED_KEY = "proofread.ignored";
 export const LEARNED_KEY = "proofread.learned";
@@ -78,6 +79,7 @@ export class ProofreadStore {
   /** Findings to show: not ignored, in script order, engine and spelling and AI together. */
   findings: Finding[] = [];
   ignoredCount = 0;
+  formatReview: { included?: ReadonlySet<string> } | null = null;
   selectedId: string | null = null;
   ai: AiState = { running: false };
   /** What "Check with AI" covers. A run started from the Commands palette sets it too, so the panel shows what ran. */
@@ -147,14 +149,16 @@ export class ProofreadStore {
       this.aiQuotes.clear();
       this.localIgnored.clear();
       this.localLearned.clear();
+      this.formatReview = null;
       this.selectedId = null;
       this.runNow();
-      // The editor may draw the new document after this, which clears its marks: draw them again once it has.
+      // Taking the new document cleared the marks. Draw them again even when the check finds the same things.
       this.decoratedSession = null;
     });
     // The editor and the settings can change without the document changing.
     let lastKinds = this.kindsKey();
     const offApp = this.app.subscribe(() => {
+      if (this.formatReview && this.app.ui.rightPanel !== "proofread") this.showAll();
       const kinds = this.kindsKey();
       if (kinds !== lastKinds) {
         lastKinds = kinds;
@@ -252,6 +256,7 @@ export class ProofreadStore {
    * mostly the edited paragraph is checked again.
    */
   private async runInSteps(): Promise<void> {
+    if (this.formatReview) return this.runNow();
     const pass = ++this.pass;
     const paragraphs = this.app.session.doc.paragraphs();
     const options = this.checkOptions();
@@ -278,8 +283,33 @@ export class ProofreadStore {
   runNow(): void {
     clearTimeout(this.timer);
     this.pass++;
+    if (this.formatReview) {
+      const script = this.app.session.script();
+      this.finish(script.paragraphs, formatFindings(script, this.formatReview.included));
+      return;
+    }
     const paragraphs = this.app.session.doc.paragraphs();
     this.finish(paragraphs, computeFindings(paragraphs, this.checkOptions()));
+  }
+
+  reviewFormat(included?: ReadonlySet<string>): void {
+    const app = this.app;
+    if (app.ui.modal) app.closeModal();
+    if (app.ui.focusMode) app.setFocusMode(false);
+    app.togglePanel("proofread", true);
+    this.formatReview = included ? { included } : {};
+    this.runNow();
+    const first = this.findings[0];
+    if (first && !app.editor) requestReveal(app.session, { paragraphId: first.paragraphId, offset: first.from });
+    app.setView("script");
+    if (first) this.reveal(first);
+    this.emit();
+  }
+
+  showAll(): void {
+    this.formatReview = null;
+    this.schedule(0);
+    this.emit();
   }
 
   private finish(paragraphs: readonly Paragraph[], findings: Finding[]): void {
@@ -296,9 +326,13 @@ export class ProofreadStore {
     return !!paragraph && quote !== undefined && plainText(paragraph.runs).slice(finding.from, finding.to).replace(/[\n\u0001]/g, " ") === quote;
   }
 
+  ignoredIds(): Set<string> {
+    return new Set([...readList(this.app.session, IGNORED_KEY), ...this.localIgnored]);
+  }
+
   private refresh(): void {
-    const ignored = new Set([...readList(this.app.session, IGNORED_KEY), ...this.localIgnored]);
-    const ai = this.aiFindings.filter((finding) => !coveredBySpelling(finding, this.base, this.paragraphs));
+    const ignored = this.ignoredIds();
+    const ai = this.formatReview ? [] : this.aiFindings.filter((finding) => !coveredBySpelling(finding, this.base, this.paragraphs));
     const all = [...this.base, ...ai];
     const order = new Map([...this.paragraphs.keys()].map((id, index) => [id, index]));
     const shown = all.filter((finding) => !ignored.has(finding.id));
@@ -374,8 +408,12 @@ export class ProofreadStore {
   }
 
   restoreIgnored(): void {
-    this.localIgnored.clear();
-    if (!this.app.session.readOnly) writeList(this.app.session, IGNORED_KEY, []);
+    const session = this.app.session;
+    // Restoring a check on sides must leave decisions about the rest of the draft alone.
+    const scope = this.formatReview && new Set(this.base.map(f => f.id));
+    if (scope) for (const id of scope) this.localIgnored.delete(id);
+    else this.localIgnored.clear();
+    if (!session.readOnly) writeList(session, IGNORED_KEY, scope ? readList(session, IGNORED_KEY).filter(id => !scope.has(id)) : []);
     this.refresh();
   }
 
@@ -424,6 +462,7 @@ export class ProofreadStore {
 
   async checkWithAi(scope: AiScope): Promise<void> {
     if (this.ai.running) return;
+    if (this.formatReview) this.showAll();
     const token = ++this.aiToken;
     this.aiScope = scope;
     const script = this.app.session.script();
@@ -453,7 +492,7 @@ export class ProofreadStore {
         this.setAi({ running: true, progress: chunks.length > 1 ? `Checking part ${index + 1} of ${chunks.length}` : typosOnly ? "Checking for typos" : "Checking" });
         const answer = await this.askChunk(chunk, names, typosOnly ? AI_TYPO_SYSTEM : AI_CHECK_SYSTEM, status.active.provider);
         if (token !== this.aiToken) return;
-        if (!isReadable(answer)) throw new Error("The model's answer could not be read. Try again, or choose a larger model in Settings.");
+        if (!isReadable(answer)) throw new Error("The model's answer could not be read. Try again, or choose a larger model in Settings > AI.");
         for (const finding of parseAiFindings(answer, chunk, { typosOnly })) {
           kept.push(finding);
           this.aiQuotes.set(finding.id, chunk.lines.find((line) => line.paragraph.id === finding.paragraphId)!.text.slice(finding.from, finding.to));

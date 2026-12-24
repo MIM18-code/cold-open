@@ -36,6 +36,9 @@ async function inject(page: Page): Promise<void> {
 
 async function scan(page: Page, state: string, theme: string): Promise<StateResult> {
   await inject(page);
+  // A dialog caught half faded in has no contrast to measure. Endless ones, like a spinner's, are not waited for.
+  await page.evaluate(() => Promise.all(document.getAnimations()
+    .filter((a) => a.effect?.getComputedTiming().endTime !== Infinity).map((a) => a.finished.catch(() => {}))));
   const raw = await page.evaluate(async (tags) => {
     const r = await (window as any).axe.run(document, { runOnly: tags });
     return {
@@ -100,6 +103,10 @@ test("axe-core WCAG 2.x A/AA scan of every view, panel and common dialog", async
     await page.evaluate((script) => {
       const a = (window as any).__app;
       a.session.edit(() => a.session.doc.load(script));
+      // A structure point pinned to a scene, so the Story Map shows a marker with its distance from the target.
+      a.session.edit(() => {
+        for (const [field, value] of [["name", "Midpoint"], ["position", 0.5], ["sceneId", "s2"]]) a.session.doc.meta.set(`structurePoint.axe.${field}`, value);
+      });
     }, SCRIPT as any);
     await page.waitForSelector(".ProseMirror");
 
@@ -119,6 +126,12 @@ test("axe-core WCAG 2.x A/AA scan of every view, panel and common dialog", async
     type Opener = { name: string; open: () => Promise<void> };
     const states: Opener[] = [];
 
+    // One saved template, so New from Template is scanned with My templates in it.
+    await runCommand(page, "template.save");
+    await page.getByRole("textbox", { name: "Name" }).fill("Scanned template");
+    await page.keyboard.press("Enter");
+    await page.getByRole("dialog").waitFor({ state: "detached" });
+
     states.push({ name: "write-view-editor-focused", open: async () => { await page.locator(".ProseMirror").first().click(); await page.evaluate(() => (window as any).__app.editor.setSelection({ paragraphId: "d1", offset: 4 })); } });
     states.push({ name: "find-replace-bar", open: async () => { await runCommand(page, "editor.replace"); } });
     for (const p of catalog.panels) {
@@ -130,12 +143,34 @@ test("axe-core WCAG 2.x A/AA scan of every view, panel and common dialog", async
       if (v === "script") continue;
       states.push({ name: `view:${v}`, open: async () => { await page.evaluate((id) => (window as any).__app.setView(id), v); } });
     }
-    for (const id of ["template.new", "layout.edit", "title-page.edit", "backlot.handoff"]) {
+    for (const id of ["template.new", "template.save", "layout.edit", "title-page.edit", "backlot.handoff"]) {
       states.push({ name: `dialog:${id}`, open: async () => { await runCommand(page, id).catch(() => undefined); await page.evaluate((m) => { const a = (window as any).__app; if (a.ui.modal?.id !== m) a.openModal(m); }, id); } });
     }
+    for (const id of ["characters.names", "characters.scenes"]) {
+      states.push({ name: `dialog:${id}`, open: async () => { await page.evaluate((m) => (window as any).__app.openModal(m, { name: (window as any).__app.session.script().paragraphs.find((p: any) => p.type === "character").runs[0].text }), id); } });
+    }
     states.push({ name: "dialog:localFeatures.open", open: async () => { await runCommand(page, "localFeatures.open"); } });
-    states.push({ name: "dialog:fdxNotes.new", open: async () => {
+    states.push({ name: "dialog:dialogue.review", open: async () => {
+      await page.evaluate(() => (window as any).__app.setSetting("dialogue.words", true));
+      await runCommand(page, "dialogue.review");
+      await page.locator(".dialogue-text:focus").waitFor();
+      await page.keyboard.press("Enter");
+      await page.keyboard.type(" More.");
+      await page.getByRole("button", { name: "Apply", exact: true }).waitFor();
+    } });
+    states.push({ name: "dialog:fdxNotes.edit", open: async () => {
       await page.evaluate(() => (window as any).__app.editor.setSelection({ paragraphId: "a1", offset: 0 }, { paragraphId: "a1", offset: 9 }));
+      await page.evaluate(() => { const a = (window as any).__app, at = a.editor.getSelection(); a.openModal("fdxNotes.edit", { sessionId: a.session.id, version: a.session.version, attach: { from: at.anchor, to: at.head } }); });
+    } });
+    states.push({ name: "notes-with-form", open: async () => {
+      await page.evaluate(() => {
+        const a = (window as any).__app, now = new Date().toISOString();
+        a.session.edit(() => a.session.doc.meta.set("workbench.record.axe-general-note-1", { id: "axe-general-note-1", revision: "r", kind: "note", title: "Later", text: "Think about the ending.", created: now, updated: now, author: "Dana" }));
+        a.editor.setSelection({ paragraphId: "a1", offset: 0 }, { paragraphId: "a1", offset: 9 });
+      });
+      await runCommand(page, "fdxNotes.new");
+      await page.getByLabel("Note text").fill("Check this.");
+      await page.getByRole("button", { name: "Save", exact: true }).click();
       await runCommand(page, "fdxNotes.new");
     } });
     for (const s of catalog.settings) {

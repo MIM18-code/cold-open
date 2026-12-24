@@ -82,7 +82,7 @@ before(async () => {
       resolveDir: fileURLToPath(new URL("..", import.meta.url)),
     },
     bundle: true, write: false, format: "cjs", platform: "node", jsx: "automatic",
-    packages: "external", loader: { ".css": "empty" }, plugins: [mocks()],
+    packages: "external", loader: { ".css": "empty", ".mp4": "empty" }, plugins: [mocks()],
   });
   javascript = result.outputFiles[0]!.text;
 });
@@ -192,7 +192,7 @@ test("A relay host leaving is told that sharing again starts a new session, not 
   const note = find(tree, (element) => element.props?.className === "collab-note" && text(element).startsWith("Leaving disconnects"));
   assert.match(text(note), /Sharing again starts a new session/);
   const leave = find(tree, (element) => element.props?.className === "button collab-stop")!;
-  assert.equal(text(leave), "Leave Session");
+  assert.equal(text(leave), "Leave session");
 
   // A guest's own invite still works, so the guest text keeps its promise.
   const guest = load({ mode: "guest", status: "connected", participants: [{ ...SELF, host: false }, { ...OTHER, host: true }] }, 0);

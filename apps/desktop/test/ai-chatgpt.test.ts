@@ -220,7 +220,7 @@ test("a failing remote revoke retries with backoff, then clears locally and poin
   await h.account.signOut();
   assert.equal(h.forms.filter((form) => form.has("token_type_hint")).length, 6);
   assert.equal((await h.store.read()).profiles[0]!.tokens, undefined);
-  assert.match((await h.account.status()).note!, /Remote revocation was not confirmed/);
+  assert.match((await h.account.status()).note!, /ChatGPT did not confirm the sign-out/);
 });
 
 test("returning registration and subject mismatches preserve the active account", async (t) => {
@@ -364,7 +364,7 @@ test("ChatGPT never returns tool calls from an incomplete stream", async (t) => 
   const h = await harness(t); await h.account.signIn();
   const tools = [{ name: "list_scenes", description: "List scenes", parameters: { type: "object", properties: {} } }];
   const direct = new ChatgptDirect(h.account, async () => sse({ type: "response.output_item.done", item: { type: "function_call", call_id: "c", name: "list_scenes", arguments: "{}" } }));
-  await assert.rejects(direct.turn({ ...chat, tools, json: false }, new AbortController().signal), /before completion/);
+  await assert.rejects(direct.turn({ ...chat, tools, json: false }, new AbortController().signal), /before finishing the answer/);
 });
 
 test("partial, malformed, failed, incomplete and invalid-JSON streams never produce a usable result", async (t) => {
@@ -437,7 +437,7 @@ test("input and response bytes are bounded; a 401 keeps the credentials and rene
   assert.equal(calls, 0);
   await assert.rejects(direct.stream(chat, new AbortController().signal), /too much data/);
   const denied = new ChatgptDirect(h.account, async () => new Response(JSON.stringify({ detail: "not accepted" }), { status: 401, headers: { "x-request-id": "req_123" } }));
-  await assert.rejects(denied.stream(chat, new AbortController().signal), /did not accept the access token \(HTTP 401, not accepted, request ID req_123\)/);
+  await assert.rejects(denied.stream(chat, new AbortController().signal), /did not accept your sign-in \(HTTP 401, not accepted, request ID req_123\)/);
   // OpenAI: never erase credentials over a 401; the next request refreshes and the refresh result decides.
   assert.equal((await h.account.status()).signedIn, true);
   assert.equal((await h.store.read()).profiles[0]!.tokens!.expiresAt, 0);
@@ -620,7 +620,7 @@ test("sign-out revokes access-only grants and warns when their remote revocation
     assert.equal(revocations[0]!.get("token_type_hint"), "access_token");
     assert.equal(revocations[0]!.get("client_id"), "oaiapp_test");
     assert.equal((await h.store.read()).profiles[0]!.tokens, undefined);
-    if (status !== 200) assert.match((await h.account.status()).note!, /Remote revocation was not confirmed/);
+    if (status !== 200) assert.match((await h.account.status()).note!, /ChatGPT did not confirm the sign-out/);
   }
 });
 
@@ -650,7 +650,7 @@ test("a 401 renews once; a 401 right after renewal reports the account instead o
   const h = await harness(t); await h.account.signIn();
   const denied = new ChatgptDirect(h.account, async (url, init) => String(url).includes("/oauth/") || String(init?.body ?? "").includes("grant_type")
     ? (h.account as any).deps.fetch(url, init) : new Response(JSON.stringify({ error: { code: "subscription_sharing_invalid_user" } }), { status: 401 }));
-  await assert.rejects(denied.stream(chat, new AbortController().signal), /did not accept the access token \(HTTP 401, subscription_sharing_invalid_user\)/);
+  await assert.rejects(denied.stream(chat, new AbortController().signal), /did not accept your sign-in \(HTTP 401, subscription_sharing_invalid_user\)/);
   await assert.rejects(denied.stream(chat, new AbortController().signal), /still refuses this account/);
   assert.equal((await h.account.status()).signedIn, true);
 });
@@ -732,7 +732,7 @@ test("signing out one account isn't marked unconfirmed by another account's lost
   failRefresh!(new TypeError("fetch failed"));
   await renewing; await out;
   assert.equal((await h.store.read()).profiles.find((p) => p.id === first)!.tokens, undefined);
-  assert.doesNotMatch((await account.status()).note ?? "", /Remote revocation was not confirmed/, "the first account's revocation went through");
+  assert.doesNotMatch((await account.status()).note ?? "", /ChatGPT did not confirm the sign-out/, "the first account's revocation went through");
 });
 
 test("a renewal whose answer never arrived (or came from a 5xx) makes a later sign-out warn; a refusal does not", async (t) => {
@@ -748,20 +748,20 @@ test("a renewal whose answer never arrived (or came from a 5xx) makes a later si
   await assert.rejects(account.accessToken(new AbortController().signal));
   // Settled well before sign-out, so nothing is in flight when it runs.
   await account.signOut();
-  assert.match((await account.status()).note ?? "", /Remote revocation was not confirmed/);
+  assert.match((await account.status()).note ?? "", /ChatGPT did not confirm the sign-out/);
   drop = false;
   await account.signIn();
   h.setRefreshStatus(503);
   await account.status(); account.expireAccess();
   await assert.rejects(account.accessToken(new AbortController().signal));
   await account.signOut();
-  assert.match((await account.status()).note ?? "", /Remote revocation was not confirmed/, "a gateway error may follow a rotation");
+  assert.match((await account.status()).note ?? "", /ChatGPT did not confirm the sign-out/, "a gateway error may follow a rotation");
   await account.signIn();
   h.setRefreshStatus(400);
   await account.status(); account.expireAccess();
   await assert.rejects(account.accessToken(new AbortController().signal));
   await account.signOut();
-  assert.doesNotMatch((await account.status()).note ?? "", /Remote revocation was not confirmed/, "a refusal rotated nothing");
+  assert.doesNotMatch((await account.status()).note ?? "", /ChatGPT did not confirm the sign-out/, "a refusal rotated nothing");
 });
 
 test("a renewal cut off by signing in again marks the account the sign-in saved", async (t) => {
@@ -787,7 +787,7 @@ test("a renewal cut off by signing in again marks the account the sign-in saved"
   const activeId = (await account.status()).activeProfile;
   assert.equal((await h.store.read()).profiles.find((p) => p.id === activeId)!.strandedToken, true);
   await account.signOut();
-  assert.match((await account.status()).note ?? "", /Remote revocation was not confirmed/);
+  assert.match((await account.status()).note ?? "", /ChatGPT did not confirm the sign-out/);
 });
 
 test("a renewal that rotated the token and then lost the plan permission makes sign-out warn", async (t) => {
@@ -802,7 +802,7 @@ test("a renewal that rotated the token and then lost the plan permission makes s
   const restarted = new ChatgptOAuth({ store: h.store, fetch: h.transport, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen, now: h.clock });
   assert.match((await restarted.status()).note ?? "", /could not revoke/);
   await h.account.signOut();
-  assert.match((await h.account.status()).note ?? "", /Remote revocation was not confirmed/);
+  assert.match((await h.account.status()).note ?? "", /ChatGPT did not confirm the sign-out/);
 });
 
 test("a dropped rotated token is remembered across a restart and a new sign-in, and sign-out then clears it", async (t) => {
@@ -815,11 +815,11 @@ test("a dropped rotated token is remembered across a restart and a new sign-in, 
   const restarted = new ChatgptOAuth({ store: h.store, fetch: h.transport, openBrowser: h.openBrowser, issuer: h.issuer, listen: h.listen, now: h.clock });
   await restarted.signIn();
   await restarted.signOut();
-  assert.match((await restarted.status()).note ?? "", /Remote revocation was not confirmed/);
+  assert.match((await restarted.status()).note ?? "", /ChatGPT did not confirm the sign-out/);
   // Once sign-out has reported it, the next sign-in and sign-out are clean.
   await restarted.signIn();
   await restarted.signOut();
-  assert.doesNotMatch((await restarted.status()).note ?? "", /Remote revocation was not confirmed/);
+  assert.doesNotMatch((await restarted.status()).note ?? "", /ChatGPT did not confirm the sign-out/);
 });
 
 test("sign-out stops inference at once even while a renewal is still settling", async (t) => {
@@ -1185,7 +1185,7 @@ test("a sign-in cancelled by sign-out while it waits on the keychain saves nothi
   holding = false;
   await account.signOut();
   const notice = (await account.status()).note;
-  assert.match(notice ?? "", /Remote revocation was not confirmed/);
+  assert.match(notice ?? "", /ChatGPT did not confirm the sign-out/);
   const sealsAfterSignOut = seals;
   open();
   assert.match(await signingIn, /Cancelled/);

@@ -32,8 +32,8 @@ export interface ChecklistStep {
 }
 
 export function setupChecklist({ tailscale, remembered, folderChosen, showing }: ChecklistInput): ChecklistStep[] {
-  const back = showing === "remembered" ? " A pairing code is showing now: choose Pair another iPhone to bring Connect through back."
-    : showing === "one-off" ? " A pairing code is showing now: choose Stop sharing / revoke link to bring Connect through back." : "";
+  const back = showing === "remembered" ? " Choose Pair another iPhone to see the Connect through menu again."
+    : showing === "one-off" ? " Choose Stop phone link to see the Connect through menu again." : "";
   return [
     {
       id: "installed", title: "Tailscale is installed on this Mac", done: tailscale.installed,
@@ -61,7 +61,7 @@ export function setupChecklist({ tailscale, remembered, folderChosen, showing }:
     {
       id: "iphone", title: "An iPhone has paired through Tailscale", done: pairedForAway(remembered),
       detail: "Install Tailscale on the iPhone and sign in with the same account. Then, with the iPhone here at " +
-        "the Mac, choose Tailscale under Connect through, tick Remember this iPhone and start pairing." + back,
+        "the Mac, choose Tailscale under Connect through, check Remember this iPhone and start pairing." + back,
     },
     {
       id: "folder", title: "This Mac has an iCloud Drive folder", done: folderChosen, optional: true,

@@ -2,9 +2,10 @@
 // points from the top-left corner of the paper. Characters are spaced at the pagination's pitch (Final Draft
 // 13's 7.02 points), so every line ends where pagination measured it.
 import {
-  PAGE_NUMBER_RIGHT, pageRevisions, plainText, revisionLabel, type Pagination, type PageLayout, type RevisionState, type Run, type Script,
+  PAGE_NUMBER_RIGHT, dualElement, inlineNoteGaps, pageRevisions, plainText, revisionLabel, type Line, type Pagination, type PageLayout, type RevisionState, type Run, type Script,
 } from "@screenplay/engine";
 
+import type { PageBreakMark, PrintMarks } from "../../core/editor-bridge.ts";
 import type { TitleLine } from "../title-page/titlepage.ts";
 import type { SceneNumberSide } from "./options.ts";
 
@@ -59,7 +60,7 @@ export interface DrawOptions {
 }
 
 /** Where Final Draft prints revision marks, in inches from the left edge (its Revisions Location). */
-function markColumn(state: RevisionState): number {
+export function markColumn(state: RevisionState): number {
   const location = Number.parseFloat(state.fdx?.find(([name]) => name === "Location")?.[1] ?? "");
   return Number.isFinite(location) && location > 0 ? location : 7.75;
 }
@@ -166,12 +167,19 @@ function escape(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+/**
+ * Spaces at the ends of a text element print: a line is drawn as one element per run, and a run often starts or ends
+ * with the space between two words. It has to be on each element, since the browser's own style for SVG text wins
+ * over what the svg element would pass down.
+ */
+const KEEP_SPACES = 'style="white-space: pre"';
+
 /** One page as an SVG element sized to the paper. */
 export function pageSvg(drawing: PageDrawing, page: PageLayout): string {
   const width = page.width * POINTS, height = page.height * POINTS;
   const spacing = (pitch(page) - COURIER_ADVANCE).toFixed(4);
   const texts = drawing.items.map((item) => {
-    const attrs = [`x="${item.x.toFixed(2)}"`, `y="${item.y.toFixed(2)}"`];
+    const attrs = [`x="${item.x.toFixed(2)}"`, `y="${item.y.toFixed(2)}"`, KEEP_SPACES];
     if (item.bold) attrs.push('font-weight="bold"');
     if (item.italic) attrs.push('font-style="italic"');
     if (item.underline) attrs.push('text-decoration="underline"');
@@ -183,7 +191,7 @@ export function pageSvg(drawing: PageDrawing, page: PageLayout): string {
     return `<text ${attrs.join(" ")}>${escape(item.text)}</text>`;
   });
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${page.width}in" height="${page.height}in" `
-    + `font-family="Courier, 'Courier New', monospace" font-size="${FONT_SIZE}" letter-spacing="${spacing}" fill="#000" style="white-space: pre">`
+    + `font-family="Courier, 'Courier New', monospace" font-size="${FONT_SIZE}" letter-spacing="${spacing}" fill="#000">`
     + `<rect width="${width}" height="${height}" fill="${/^#[0-9a-f]{6}$/i.test(drawing.background ?? "") ? drawing.background : "#fff"}"/>${texts.join("")}</svg>`;
 }
 
@@ -204,26 +212,59 @@ ${pages}
 
 // ----- Editor page breaks and the caret's page -------------------------------------------------------------
 
-export interface PageBreak {
-  paragraphId: string;
-  offset: number;
-  pageNumber: string;
-  more?: boolean;
-  contd?: string;
+const lineText = (line: Line) => line.runs.map((run) => run.text).join("");
+
+/** What the printed pages add to the script's own lines, for the editor to draw the same. */
+export function printMarks(pagination: Pagination, script?: Script): PrintMarks {
+  const marks: PrintMarks = { continued: [], hanging: [], notes: [], wraps: [] };
+  for (const p of script?.paragraphs ?? []) {
+    for (const [from, to] of inlineNoteGaps(p)) marks.notes.push({ paragraphId: p.id, from, to });
+  }
+  const fallback = new Set<string>();
+  for (const sheet of pagination.pages) for (const line of sheet.lines) if (line.tall) fallback.add(line.paragraphId);
+  const wraps = new Map<string, PrintMarks["wraps"][number]>();
+  const { page } = pagination.layout;
+  for (const sheet of pagination.pages) {
+    let first = true;
+    for (const line of sheet.lines) {
+      if (line.generated) continue;
+      if (fallback.has(line.paragraphId)) {
+        const paragraphId = line.paragraphId;
+        let wrap = wraps.get(paragraphId);
+        if (!wrap) wraps.set(paragraphId, wrap = { paragraphId, starts: [], tall: [] });
+        else if (!first) wrap.starts.push(line.from);
+        if (line.tall) wrap.tall.push(line.from);
+      }
+      first = false;
+      if (line.suffix) marks.continued.push({ paragraphId: line.paragraphId, text: line.suffix });
+      const element = pagination.layout.elements[line.type];
+      const own = line.column ? dualElement(element, line.column) : element;
+      // The first line starts at the element's hanging indent, so its room is from there.
+      const room = Math.floor((own.right - own.left - (line.from === 0 ? own.firstIndent ?? 0 : 0)) * page.charsPerInch + 1e-6);
+      const text = lineText(line);
+      if (text.length === room + 1 && text.endsWith("-") && !line.suffix) marks.hanging.push({ paragraphId: line.paragraphId, offset: line.to - 1 });
+    }
+  }
+  marks.wraps = [...wraps.values()];
+  return marks;
 }
 
 /** Where each page after the first starts, for the editor to draw. */
-export function pageBreaks(pagination: Pagination): PageBreak[] {
-  const breaks: PageBreak[] = [];
+export function pageBreaks(pagination: Pagination): PageBreakMark[] {
+  const breaks: PageBreakMark[] = [];
   pagination.pages.forEach((page, index) => {
     if (index === 0) return;
     const first = page.lines.find((line) => !line.generated && line.paragraphId);
     if (!first) return;
     const contd = page.lines.find((line) => line.generated === "contd" && line.type === "character");
-    const more = pagination.pages[index - 1]!.lines.some((line) => line.generated === "more" && line.type === "character");
+    const previous = pagination.pages[index - 1]!.lines;
+    const sceneTop = page.lines.find(line => line.generated === "contd" && line.type === "action");
+    const sceneBottom = previous.find(line => line.generated === "more" && line.type === "transition");
+    const more = previous.find((line) => line.generated === "more" && line.type === "character");
     breaks.push({
       paragraphId: first.paragraphId, offset: first.from, pageNumber: page.number,
-      ...(more ? { more } : {}), ...(contd ? { contd: contd.runs.map((run) => run.text).join("") } : {}),
+      ...(sceneTop ? { sceneTop: lineText(sceneTop) } : {}), ...(sceneBottom ? { sceneBottom: lineText(sceneBottom) } : {}),
+      ...(more ? { more: lineText(more) } : {}), ...(contd ? { contd: lineText(contd) } : {}),
     });
   });
   return breaks;

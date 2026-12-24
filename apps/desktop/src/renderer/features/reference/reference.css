@@ -46,8 +46,6 @@
 }
 .reference-t-section { color: var(--ink-3); font-family: var(--ui-font); font-weight: 600; }
 .reference-t-synopsis, .reference-t-note { color: var(--ink-3); }
-.reference-note { background: color-mix(in srgb, var(--warn) 20%, var(--paper)); color: var(--ink-2); border-radius: 2px; }
-.reference-allcaps { text-transform: uppercase; }
 
 .reference-dual { display: flex; gap: 4%; margin-top: var(--reference-line); }
 .reference-column { flex: 1 1 0; min-width: 0; }

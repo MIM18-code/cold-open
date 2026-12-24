@@ -1,21 +1,26 @@
 // The Scenes panel on the left: every scene with its number, heading, synopsis and length. Click to jump to it in
 // the script, drag to reorder, filter by text. Also the Go to Scene command and the Number Scenes commands.
-import { formatEighths, numberScenes, removeSceneNumbers, type SceneSummary } from "@screenplay/engine";
+import { formatEighths, numberScenes, removeSceneNumbers, type OtherNames, type SceneSummary } from "@screenplay/engine";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 
 import { app, type Feature, type ModalProps } from "../../core/app.ts";
-import { useSessionState } from "../../core/hooks.ts";
+import { useApp, useSession, useSessionState } from "../../core/hooks.ts";
 import { isDesktop } from "../../core/platform.ts";
+import { MenuButton } from "../../shell/MenuButton.tsx";
+import { formatAccelerator } from "../../shell/Shell.tsx";
 import { rewriteHeading } from "../scene-rewrite/model.ts";
+import { StartList } from "../workspace-memory/recent.tsx";
 import { reorderClass, useReorderItem, useReorderListEnd, useReorderMonitor } from "./reorder.ts";
 import {
   flattenOutline, moveByDrop, moveSceneBy, revealScene, useCaretScene, useStructure, type FlatItem, type Structure,
 } from "./structure-data.ts";
+import { headingLines } from "./structure-model.ts";
 import "./navigator.css";
 
-function matches(scene: SceneSummary, query: string): boolean {
+function matches(scene: SceneSummary, query: string, names: OtherNames): boolean {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  const haystack = `${scene.number ?? ""} ${scene.heading} ${scene.synopsis} ${scene.characters.join(" ")}`.toLowerCase();
+  const cast = [...scene.characters, ...scene.silent], others = [...names].flatMap(([other, name]) => cast.includes(name) ? [other] : []);
+  const haystack = `${scene.number ?? ""} ${scene.heading} ${scene.synopsis} ${[...cast, ...others].join(" ")}`.toLowerCase();
   return words.every((word) => haystack.includes(word));
 }
 
@@ -24,14 +29,17 @@ const SceneRow = memo(function SceneRow({ scene, active, draggable, tabStop }: {
   useEffect(() => {
     if (active) ref.current?.scrollIntoView({ block: "nearest" });
   }, [active, ref]);
+  const { place, when } = headingLines(scene);
   return (
     <div ref={ref} role="option" aria-selected={active} tabIndex={tabStop ? 0 : -1} data-scene-id={scene.sceneId}
+      title={scene.heading || undefined}
       className={`navigator-row ${active ? "on" : ""} ${reorderClass({ edge, dragging })}`}
       onClick={(event) => { event.currentTarget.focus(); revealScene(scene.headingId); }}>
       <span className="navigator-stripe" style={scene.color ? { background: scene.color } : undefined} />
       <span className="structure-number">{scene.number ?? scene.index + 1}</span>
       <span className="navigator-text">
-        <span className="navigator-heading">{scene.heading || "Untitled scene"}</span>
+        <span className="navigator-heading">{place}</span>
+        {when ? <span className="navigator-when">{when}</span> : null}
         {scene.synopsis ? <span className="navigator-synopsis">{scene.synopsis}</span> : null}
       </span>
       <span className="structure-length">{scene.eighths ? formatEighths(scene.eighths) : ""}</span>
@@ -51,16 +59,19 @@ function SectionLabel({ id, title, level }: { id: string; title: string; level: 
 function Navigator() {
   const structure = useStructure();
   const [query, setQuery] = useState("");
+  const session = useSession();
+  useEffect(() => setQuery(""), [session]);
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const caret = useCaretScene(structure);
   const { readOnly } = useSessionState();
+  const pristine = useApp((a) => a.session.pristine);
   const canRewrite = isDesktop && !readOnly && caret && rewriteHeading(app.session.doc, app.editor?.currentParagraphId() ?? null);
   const filtering = query.trim() !== "";
   const listEnd = useReorderListEnd<HTMLDivElement>("navigator", !filtering && !readOnly);
   useReorderMonitor("navigator", moveByDrop);
 
   const rows = useMemo(() => {
-    if (filtering) return structure.summaries.filter((scene) => matches(scene, query)).map((scene): FlatItem => ({ kind: "scene", sceneId: scene.sceneId, level: 0 }));
+    if (filtering) return structure.summaries.filter((scene) => matches(scene, query, structure.names)).map((scene): FlatItem => ({ kind: "scene", sceneId: scene.sceneId, level: 0 }));
     return flattenOutline(structure.outline);
   }, [structure, query, filtering]);
   const visible = rows.filter((r): r is Extract<FlatItem, { kind: "scene" }> => r.kind === "scene").map((r) => r.sceneId);
@@ -71,6 +82,7 @@ function Navigator() {
   };
   const focusedIndex = structure.summaries.findIndex((s) => s.sceneId === tabStop);
 
+  if (pristine && structure.summaries.every((scene) => !scene.heading)) return <div className="navigator"><StartList /></div>;
   return (
     <div className="navigator">
       <div className="navigator-filter">
@@ -121,17 +133,18 @@ function Navigator() {
           <div className="empty-note">{filtering ? "No scene matches." : "No scenes yet. Add a scene heading in the script to see it here."}</div>
         ) : null}
       </div>
-      <div className="navigator-foot navigator-foot-actions">
+      <div className="navigator-foot">
         <span>{summary(structure)}</span>
-        <span className="navigator-move-actions">
-          {isDesktop && <button type="button" className="navigator-rewrite" disabled={!canRewrite}
-            title="Rewrite the current scene on a blank page in a new window"
-            onClick={() => void app.runCommand("scenes.rewrite")}>Rewrite scene…</button>}
-          <button type="button" title="Move focused scene earlier (Option+↑)" aria-label="Move focused scene earlier" disabled={filtering || readOnly || focusedIndex <= 0}
-            onClick={() => move(tabStop, -1)}>↑</button>
-          <button type="button" title="Move focused scene later (Option+↓)" aria-label="Move focused scene later" disabled={filtering || readOnly || focusedIndex < 0 || focusedIndex >= structure.summaries.length - 1}
-            onClick={() => move(tabStop, 1)}>↓</button>
-        </span>
+        <MenuButton className="icon-button navigator-more" label="Scene actions" menuLabel="Scene actions" title="Move or rewrite this scene" align="right"
+          groups={[
+            { items: [
+              { id: "earlier", label: "Move Scene Earlier", shortcut: formatAccelerator("Alt+Up"), disabled: filtering || readOnly || focusedIndex <= 0, run: () => move(tabStop, -1) },
+              { id: "later", label: "Move Scene Later", shortcut: formatAccelerator("Alt+Down"), disabled: filtering || readOnly || focusedIndex < 0 || focusedIndex >= structure.summaries.length - 1, run: () => move(tabStop, 1) },
+            ] },
+            { items: isDesktop ? [{ id: "rewrite", label: "Rewrite Scene in New Window", disabled: !canRewrite, run: () => void app.runCommand("scenes.rewrite") }] : [] },
+          ]}>
+          <svg width="14" height="4" viewBox="0 0 14 4" aria-hidden="true" fill="currentColor"><circle cx="2" cy="2" r="1.4" /><circle cx="7" cy="2" r="1.4" /><circle cx="12" cy="2" r="1.4" /></svg>
+        </MenuButton>
       </div>
     </div>
   );
@@ -140,7 +153,8 @@ function Navigator() {
 function summary(structure: Structure): string {
   const count = structure.summaries.length;
   const eighths = structure.summaries.reduce((total, scene) => total + scene.eighths, 0);
-  return `${count} ${count === 1 ? "scene" : "scenes"}${eighths ? `, ${formatEighths(eighths)} pages` : ""}`;
+  // Eighths add up the scenes, as a breakdown counts them. The status bar counts sheets of paper, which is more.
+  return `${count} ${count === 1 ? "scene" : "scenes"}${eighths ? ` · ${formatEighths(eighths)} pp` : ""}`;
 }
 
 function GoToScene({ close }: ModalProps) {
@@ -152,7 +166,7 @@ function GoToScene({ close }: ModalProps) {
     const q = query.trim();
     if (!q) return structure.summaries;
     const exact = structure.summaries.filter((scene) => scene.number === q);
-    return [...exact, ...structure.summaries.filter((scene) => !exact.includes(scene) && matches(scene, q))];
+    return [...exact, ...structure.summaries.filter((scene) => !exact.includes(scene) && matches(scene, q, structure.names))];
   }, [structure, query]);
   useEffect(() => {
     list.current?.children[index]?.scrollIntoView({ block: "nearest" });

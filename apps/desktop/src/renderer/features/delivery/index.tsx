@@ -27,7 +27,7 @@ const feature: Feature = {
   id: "delivery",
   commands: [{
     id: "delivery.open",
-    label: "Delivery PDF with Watermarks…",
+    label: "Watermarked PDF…",
     menu: "File",
     group: "export",
     run: (a) => openDelivery(a),
@@ -38,7 +38,7 @@ const feature: Feature = {
     group: "export",
     run: (a) => openDelivery(a, { sides: [] }),
   }],
-  modals: [{ id: "delivery.main", title: "Preview delivery PDF / sides", width: "wide", component: DeliveryModalLoader }],
+  modals: [{ id: "delivery.main", title: "Watermarked PDF and Sides", width: "wide", component: DeliveryModalLoader }],
 };
 
 export default feature;

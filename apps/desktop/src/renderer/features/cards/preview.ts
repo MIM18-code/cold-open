@@ -1,8 +1,8 @@
-// What a card shows when its scene has no synopsis, and the text sent to the AI for a summary. Plain functions of a
+// What a card or outline row shows when its scene has no synopsis, and the text sent to the AI for a summary. Plain functions of a
 // script, with no app or DOM imports, so desktop unit tests can run them in Node.
-import { isOmitted, sceneBlocks, type Paragraph, type Run, type Script } from "@screenplay/engine";
+import { characterName, isOmitted, sceneBlocks, type Paragraph, type Run, type Script } from "@screenplay/engine";
 
-/** Paragraph types a preview reads from: the scene's description, never its dialogue, cues or transitions. */
+/** Paragraph types a preview reads from first: the scene's description, never its dialogue, cues or transitions. */
 const PREVIEW_TYPES: ReadonlySet<Paragraph["type"]> = new Set(["action", "general"]);
 
 /** Fountain reads "FADE OUT." as action unless it is forced with ">"; it is still a transition, not a preview. */
@@ -26,7 +26,8 @@ function cut(text: string, max: number): string {
 
 /**
  * The opening action of the scene that starts at paragraph `start` and ends before `end`: its action paragraphs
- * in order, joined, up to `max` characters. Empty when the scene has no action.
+ * in order, joined, up to `max` characters. A scene of dialogue only shows how the talk opens: "MILO: Drive."
+ * Empty when the scene has neither.
  */
 export function previewText(paragraphs: readonly Paragraph[], start: number, end: number, max = 400): string {
   let text = "";
@@ -37,17 +38,32 @@ export function previewText(paragraphs: readonly Paragraph[], start: number, end
     const line = visible(paragraph.runs);
     if (line && !TRANSITION_LIKE.test(line)) text = text ? `${text} ${line}` : line;
   }
-  return cut(text, max);
+  return cut(text || openingDialogue(paragraphs, start, end, max), max);
+}
+
+function openingDialogue(paragraphs: readonly Paragraph[], start: number, end: number, max: number): string {
+  let text = "", speaker = "";
+  for (let i = start + 1; i < end && text.length < max; i++) {
+    const paragraph = paragraphs[i]!;
+    if (paragraph.type === "character") speaker = characterName(visible(paragraph.runs));
+    else if (paragraph.type === "dialogue" || paragraph.type === "lyrics") {
+      const line = visible(paragraph.runs);
+      if (!line) continue;
+      text += `${text ? " " : ""}${speaker ? `${speaker}: ` : ""}${line}`;
+      speaker = "";
+    }
+  }
+  return text;
 }
 
 export interface CardText {
-  /** The opening action, shown while the scene has no synopsis. */
+  /** The scene's opening words, shown while it has no synopsis. */
   preview: string;
   /** Whether a summary can be asked for: the scene has text beyond its heading and isn't omitted. */
   summarizable: boolean;
 }
 
-/** What each card shows and offers, by scene ID. */
+/** What each card and outline row shows and offers, by scene ID. */
 export function cardTexts(script: Script, max = 400): Map<string, CardText> {
   const texts = new Map<string, CardText>();
   for (const block of sceneBlocks(script.paragraphs)) {

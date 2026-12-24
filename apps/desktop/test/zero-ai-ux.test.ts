@@ -23,6 +23,7 @@ interface TestApi {
   breakdown: Feature;
   DictationPanel: Component;
   DictationSettings: Component;
+  FormatWithSetting: Component;
   dictationController: { formatText(text: string): Promise<void>; insertPlainTranscript(): void; unresolved(): boolean; discardTake(): void };
   dictationStore: { state: any };
   AiSettings: Component;
@@ -87,7 +88,7 @@ before(async () => {
         export { default as proofread, ProofreadSettings } from "./src/renderer/features/proofread/index.tsx";
         export { default as breakdown } from "./src/renderer/features/breakdown/index.tsx";
         export { DictationPanel } from "./src/renderer/features/dictation/Panel.tsx";
-        export { DictationSettings } from "./src/renderer/features/dictation/Settings.tsx";
+        export { DictationSettings, FormatWithSetting } from "./src/renderer/features/dictation/Settings.tsx";
         export * as dictationController from "./src/renderer/features/dictation/controller.ts";
         export { store as dictationStore } from "./src/renderer/features/dictation/store.ts";
         export { AiSettings } from "./src/renderer/features/assistant/Settings.tsx";
@@ -297,7 +298,7 @@ test("Dictate never pops Settings over the panel on formatting failure, offers i
 
   const tree = render(api.DictationPanel);
   const insertBtn = all(tree, (e) => e.type === "button" && text(e.props.children) === "Insert plain transcript");
-  const setupBtn = all(tree, (e) => e.type === "button" && text(e.props.children) === "Set up formatter…");
+  const setupBtn = all(tree, (e) => e.type === "button" && text(e.props.children) === "Set up AI…");
   assert.equal(insertBtn.length, 1);
   assert.equal(setupBtn.length, 1);
 
@@ -319,9 +320,10 @@ test("Model Manager shows calm status message on initial Ollama failure, reservi
   const initial = render(ModelManager);
   assert.equal(all(initial, (e) => e.props.role === "alert").length, 0);
   const statuses = all(initial, (e) => e.props.role === "status").map((e) => text(e));
-  assert.ok(statuses.some((s) => /Ollama is not running/.test(s) && /Set up formatting on this Mac/.test(s)));
+  assert.ok(statuses.includes("Ollama is not running."));
+  assert.equal(all(initial, (e) => e.type === "button" && text(e.props.children) === "Set up formatting on this Mac…").length, 1);
 
-  const refreshBtn = all(initial, (e) => e.type === "button" && text(e.props.children) === "Refresh model status")[0]!;
+  const refreshBtn = all(initial, (e) => e.type === "button" && text(e.props.children) === "Check again")[0]!;
   refreshBtn.props.onClick();
   await flush();
   const afterClick = render(ModelManager);
@@ -353,7 +355,7 @@ test("Table Read Assign distinct voices uses quiet AI call without popping setup
   const before = render(api.ReaderPanel);
   const fullText = text(before);
   assert.doesNotMatch(fullText, /the local model reads the character/);
-  assert.match(fullText, /Optional AI can help cast ambiguous characters/);
+  assert.doesNotMatch(fullText, /Set up AI/, "nothing about AI until casting could have used it");
 
   const assign = all(before, (e) => e.type === "button" && text(e.props.children) === "Assign distinct voices")[0]!;
   await assign.props.onClick();
@@ -364,35 +366,26 @@ test("Table Read Assign distinct voices uses quiet AI call without popping setup
   assert.equal(all(after, (e) => e.type === "button" && text(e.props.children) === "Set up AI…").length, 1);
 });
 
-test("Local Features shows Ollama-specific copy when Ollama isn't running, keeping sign-in text only for ChatGPT", async () => {
-  const { api, fixture, render } = load();
-  const LocalFeatures = api.localFeatures.settings![0]!.component;
-  fixture.invoke = async (channel) => {
-    if (channel === AI_CHANNELS.status) return { active: { provider: "ollama" }, providers: [{ provider: "ollama", ready: false }] };
-    if (channel === "table-read:models") return [];
-    if (channel === "table-read:status") return { engines: [], models: [], memoryGB: 16, cacheBytes: 0 };
-    return { helperPath: "", exists: false };
-  };
-  render(LocalFeatures);
+test("Table read voices holds the voices and saved speech, with no copy about AI sign-in or formatting models", async () => {
+  const { api, fixture, invoked, render } = load();
+  const section = api.localFeatures.settings![0]!;
+  assert.equal(section.title, "Table read voices");
+  fixture.invoke = async (channel) => channel === "table-read:models" ? [] : undefined;
+  render(section.component);
   await flush();
-  const ollamaTree = render(LocalFeatures);
-  assert.doesNotMatch(text(ollamaTree), /Sign-in alone does not enable/);
-  assert.match(text(ollamaTree), /Ollama is not running on this Mac yet/);
-
-  const chatgptLoad = load();
-  const LocalFeatures2 = chatgptLoad.api.localFeatures.settings![0]!.component;
-  chatgptLoad.fixture.invoke = async (channel) => {
-    if (channel === AI_CHANNELS.status) return { active: { provider: "chatgpt" }, providers: [{ provider: "chatgpt", ready: false }] };
-    if (channel === "table-read:models") return [];
-    if (channel === "table-read:status") return { engines: [], models: [], memoryGB: 16, cacheBytes: 0 };
-    return { helperPath: "", exists: false };
-  };
-  chatgptLoad.render(LocalFeatures2);
+  const tree = render(section.component);
+  assert.doesNotMatch(text(tree), /Ollama|Sign-in|formatting/i);
+  const clear = all(tree, (e) => e.type === "button" && text(e.props.children) === "Clear saved speech")[0]!;
+  const detail = clear.props["aria-describedby"];
+  assert.ok(detail);
+  assert.match(text(all(tree, (e) => e.props.id === detail)), /all scripts/);
+  clear.props.onClick();
   await flush();
-  assert.match(text(chatgptLoad.render(LocalFeatures2)), /Sign-in alone does not enable an unavailable integration/);
+  assert.ok(JSON.stringify(invoked).includes("table-read:clear-cache"));
+  assert.ok(all(render(section.component), (e) => e.props.role === "status").some((e) => /Cleared/.test(text(e))));
 });
 
-test("Settings > Dictation checks real local server readiness and tucks raw Ollama fields under Advanced local server settings", async () => {
+test("Settings says when local formatting is not set up, and the raw server fields stay closed", async () => {
   const { api, fixture, modals, render } = load();
   fixture.invoke = async (channel) => {
     if (channel === DICTATION.formatter) return { where: "local", model: "qwen3.5:4b" };
@@ -400,28 +393,34 @@ test("Settings > Dictation checks real local server readiness and tucks raw Olla
     if (channel === DICTATION.status) return { helperPath: "", exists: false };
     return undefined;
   };
-  render(api.DictationSettings);
+  render(api.FormatWithSetting);
   await flush();
-  const tree = render(api.DictationSettings);
-  const full = text(tree);
-  assert.doesNotMatch(full, /Formatting uses qwen3\.5:4b on this Mac/);
-  assert.match(full, /Local formatting is not set up yet\./);
-
-  const details = all(tree, (e) => e.type === "details" && text(e).includes("Advanced local server settings"));
-  assert.equal(details.length, 1);
-  assert.equal(details[0]!.props.open, undefined, "Advanced local server settings must start collapsed");
-  const detailsText = text(details[0]!);
-  assert.match(detailsText, /Model server/);
-  assert.match(detailsText, /Endpoint/);
-  assert.match(detailsText, /Model/);
-  assert.match(detailsText, /This server runs the model on this computer/);
-
-  const setupLink = all(tree, (e) => e.type === "button" && text(e.props.children) === "Set up AI")[0]!;
+  const tree = render(api.FormatWithSetting);
+  assert.doesNotMatch(text(tree), /Formatting uses qwen3\.5:4b on this Mac/);
+  assert.match(text(tree), /Local formatting is not set up yet\./);
+  const setupLink = all(tree, (e) => e.type === "button" && text(e.props.children) === "Set up AI…")[0]!;
   setupLink.props.onClick();
   assert.deepEqual(modals.map((m) => m.id), ["ai.setup"]);
+
+  const dictation = load();
+  dictation.fixture.invoke = fixture.invoke;
+  dictation.render(dictation.api.DictationSettings);
+  await flush();
+  const details = all(dictation.render(dictation.api.DictationSettings), (e) => e.type === "details");
+  assert.equal(details.length, 1);
+  assert.equal(details[0]!.props.open, undefined, "Advanced must start collapsed");
+  assert.match(text(details[0]!), /Speech helper/);
+
+  const manager = load();
+  manager.fixture.invoke = async () => { throw new Error("fetch failed"); };
+  // The local server's own fields sit with the formatting model, closed until a writer needs them.
+  const server = all(manager.render(manager.api.modelManager.settings![0]!.component), (e) => e.type === "details" && /Use another model or server/.test(text(e)));
+  assert.equal(server.length, 1);
+  assert.equal(server[0]!.props.open, undefined);
+  for (const label of [/Model server/, /Server address/, /Formatting model/, /This server runs the model on this computer/]) assert.match(text(server[0]!), label);
 });
 
-test("Settings > AI opens with zero-AI note, moves proofreading checkboxes to Proofreading settings, and shows Backlot errors as alerts", async () => {
+test("Settings > AI moves proofreading checkboxes to Proofreading settings, and shows Backlot errors as alerts", async () => {
   const { api, fixture, render } = load();
   fixture.invoke = async (channel) => {
     if (channel === AI_CHANNELS.status) return { active: { provider: "ollama" }, encryption: true, chatgpt: { available: false, signedIn: false }, providers: [{ provider: "ollama", ready: false }] };
@@ -432,7 +431,6 @@ test("Settings > AI opens with zero-AI note, moves proofreading checkboxes to Pr
   render(api.AiSettings);
   await flush();
   const tree = render(api.AiSettings);
-  assert.match(text(tree), /Writing, saving, and exporting never need AI\. Configure a provider below only if you want optional AI features\./);
   // Non-AI proofreading checkboxes are no longer inside Settings > AI.
   assert.doesNotMatch(text(tree), /Spelling/);
 
@@ -453,7 +451,7 @@ test("Settings > AI opens with zero-AI note, moves proofreading checkboxes to Pr
   }
 });
 
-test("Breakdown panel uses neutral copy when no AI provider is ready and Blank Page hint is writing-first", async () => {
+test("Breakdown panel uses neutral copy when no AI provider is ready", async () => {
   const { api, fixture, render } = load();
   fixture.invoke = async (channel) => {
     if (channel === AI_CHANNELS.status) return { active: { provider: "ollama" }, providers: [{ provider: "ollama", ready: false }] };
@@ -462,15 +460,5 @@ test("Breakdown panel uses neutral copy when no AI provider is ready and Blank P
   const BreakdownPanel = api.breakdown.panels![0]!.component;
   const panelTree = render(BreakdownPanel);
   assert.doesNotMatch(text(panelTree), /Suggestions from the local model/);
-  assert.match(text(panelTree), /Cast comes from character cues\. Optional AI suggestions use your configured provider\./);
-
-  const blank = load({ titlePage: [], paragraphs: [{ id: "empty", type: "sceneHeading", runs: [] }] });
-  const viewTree = blank.render(blank.api.ScriptView);
-  const welcome = all(viewTree, (e) => e.props.className === "editor-welcome");
-  assert.equal(welcome.length, 1);
-  const welcomeText = text(welcome[0]!);
-  assert.match(welcomeText, /Writing, saving, and exporting never need AI/);
-  assert.match(welcomeText, /Optional:/);
-  assert.match(welcomeText, /Format Draft/);
-  assert.doesNotMatch(welcomeText, /\bTab\b/);
+  assert.match(text(panelTree), /AI suggestions use the provider in Settings > AI\./);
 });

@@ -90,8 +90,8 @@ test("pasting compact Final Draft plain text or HTML formats cleanly and skips A
 
     await stubFormatterReadiness(electronApp);
     // Enable Auto-format incoming text, then paste structured Final Draft RTF: AI formatter must NOT run.
-    await page.getByRole("button", { name: /Auto-format (on|off) incoming text/ }).click();
-    await expect(page.getByRole("button", { name: /Auto-format (on|off) incoming text/ })).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "Auto-format incoming text" }).click();
+    await expect(page.getByRole("button", { name: "Auto-format incoming text" })).toHaveAttribute("aria-pressed", "true");
 
     await page.evaluate(
       ({ rtf, text }) => {

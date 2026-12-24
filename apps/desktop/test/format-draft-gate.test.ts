@@ -41,11 +41,11 @@ test("broken: each cause gets its own message and fix", () => {
   const signedOut = classifyFormatter(facts({ aiProvider: "chatgpt", cloud: { ready: false, note: "Sign in with ChatGPT again." } }));
   assert.equal(signedOut.state, "broken");
   assert.equal((signedOut as FormatterProblem).fix, "ai-settings");
-  assert.match((signedOut as FormatterProblem).message, /^Formatting uses ChatGPT, which isn't ready\. Sign in with ChatGPT again\./);
-  const generic = classifyFormatter(facts({ aiProvider: "chatgpt", cloud: { ready: false, note: "Continue with ChatGPT to connect an eligible plan." } })) as FormatterProblem;
-  assert.equal(generic.message, "Formatting uses ChatGPT, which isn't ready. ChatGPT is signed out. Fix it in Settings > AI, or set up AI on this Mac.");
+  assert.match((signedOut as FormatterProblem).message, /Sign in with ChatGPT again\./);
+  const generic = classifyFormatter(facts({ aiProvider: "chatgpt", cloud: { ready: false } })) as FormatterProblem;
+  assert.equal(generic.message, "ChatGPT is signed out. Check Settings > AI or set up local formatting.");
   const noKey = classifyFormatter(facts({ aiProvider: "anthropic", cloud: { ready: false, note: "Add an API key." } })) as FormatterProblem;
-  assert.match(noKey.message, /Claude, which isn't ready\. Add an API key\./);
+  assert.match(noKey.message, /Add an API key\. Check Claude in Settings > AI/);
 
   const stopped = classifyFormatter(facts({ ollamaKnown: true })) as FormatterProblem;
   assert.equal(stopped.fix, "ai-setup");

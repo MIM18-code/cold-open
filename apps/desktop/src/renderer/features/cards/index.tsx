@@ -1,6 +1,6 @@
 // Index cards: one card per scene in a grid, with the synopsis editable on the card, a color stripe, and drag and
 // drop to reorder. Acts and sequences (sections) show as full-width dividers. A card without a synopsis shows the
-// scene's opening action in grey; with an AI provider set up, a card can ask for a short summary as its synopsis.
+// scene's opening words in grey; with an AI provider set up, a card can ask for a short summary as its synopsis.
 import { formatEighths, type OutlineSection, type SceneSummary } from "@screenplay/engine";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -11,9 +11,9 @@ import { useSessionState, useSetting } from "../../core/hooks.ts";
 import { desktop } from "../../core/platform.ts";
 import { destinationName } from "../assistant/provider.ts";
 import { reorderClass, useReorderItem, useReorderMonitor } from "../navigator/reorder.ts";
-import { ColorButton, EditableText, FdxNotice, ReadOnlyNotice, SynopsisField } from "../navigator/shared.tsx";
+import { ColorButton, EditableText, PlanHeader, PlanningNotice, ReadOnlyNotice, SynopsisField } from "../navigator/shared.tsx";
 import {
-  editSceneColor, editSectionTitle, editSynopsis, flattenOutline, moveByDrop, moveSceneByKey, revealScene, useCaretScene, useStructure,
+  editSceneColor, editSectionTitle, editSynopsis, flattenOutline, moveByDrop, moveSceneByKey, revealScene, useCaretPlace, useCaretScene, useStructure,
 } from "../navigator/structure-data.ts";
 import { cardTexts, type CardText } from "./preview.ts";
 import { summaries, useSummaries } from "./summaries.ts";
@@ -49,7 +49,7 @@ function SummaryMenu({ scene, label }: { scene: SceneSummary; label: string }) {
         title="Summary options" onClick={() => setOpen(!open)}>⋯</button>
       {open ? (
         <span className="cards-ai-popup" role="menu">
-          <button role="menuitem" onClick={() => (setOpen(false), void summaries.summarize(scene.sceneId, true))}>Rewrite summary</button>
+          <button role="menuitem" onClick={() => (setOpen(false), void summaries.summarize(scene.sceneId, true))}>Rewrite synopsis</button>
           <span className="cards-ai-note">Replaces this synopsis. Undo brings it back.</span>
         </span>
       ) : null}
@@ -85,7 +85,7 @@ function Card({ scene, active, locked, text, ai, busy, running }: {
   const { ref, edge, dragging } = useReorderItem<HTMLElement>("cards", { kind: "scene", id: scene.sceneId }, { axis: "x", drag: !locked });
   return (
     <article ref={ref} className={`cards-card ${active ? "on" : ""} ${reorderClass({ edge, dragging }, "x")}`} data-scene-id={scene.sceneId}
-      aria-label={scene.heading || "Untitled scene"} tabIndex={0} aria-keyshortcuts={locked ? undefined : "Alt+ArrowLeft Alt+ArrowRight"}
+      aria-label={scene.heading || "Untitled scene"} aria-current={active || undefined} tabIndex={0} aria-keyshortcuts={locked ? undefined : "Alt+ArrowLeft Alt+ArrowRight"}
       onKeyDown={(event) => { if (event.key === "Enter" && event.target === event.currentTarget) { event.preventDefault(); revealScene(scene.headingId); } }}
       onDoubleClick={(event) => {
         if (!(event.target as HTMLElement).closest("textarea, input, button")) revealScene(scene.headingId);
@@ -105,7 +105,9 @@ function Card({ scene, active, locked, text, ai, busy, running }: {
         {busy || (ai && !locked) ? <SummaryControl scene={scene} text={text} provider={ai} busy={busy} running={running} /> : null}
       </div>
       <footer className="cards-foot">
-        <span className="cards-characters" title={scene.characters.join(", ")}>{scene.characters.slice(0, 3).join(", ")}</span>
+        <span className="cards-characters" title={[scene.characters.join(", "), scene.silent.length ? `No lines: ${scene.silent.join(", ")}` : ""].filter(Boolean).join("\n")}>
+          {[...scene.characters, ...scene.silent].slice(0, 3).join(", ")}
+        </span>
         <span className="structure-length">{scene.eighths ? formatEighths(scene.eighths) : ""}{scene.page ? ` · p. ${scene.page}` : ""}</span>
       </footer>
     </article>
@@ -126,6 +128,8 @@ function Cards() {
   const structure = useStructure(150);
   const [size, setSize] = useSetting<CardSize>("cards.size", "medium");
   const caret = useCaretScene(structure);
+  const scroller = useRef<HTMLDivElement>(null);
+  useCaretPlace("cards", scroller, caret, 1);
   const { readOnly } = useSessionState();
   useReorderMonitor("cards", moveByDrop);
   const items = useMemo(() => flattenOutline(structure.outline), [structure]);
@@ -141,31 +145,28 @@ function Cards() {
   const missing = structure.summaries.filter((s) => !s.synopsis && texts.get(s.sceneId)?.summarizable).length;
   return (
     <div className="cards" data-size={size}>
-      <div className="cards-toolbar">
-        <span className="cards-count">{count} {count === 1 ? "card" : "cards"}</span>
-        <div className="cards-toolbar-end">
-          {ai.batch ? (
-            <span className="cards-batch" role="status">
-              Summarized {ai.batch.done} of {ai.batch.total}
-              <button className="button" onClick={() => summaries.cancel()}>Cancel</button>
-            </span>
-          ) : aiName && !readOnly ? (
-            <button className="button cards-summarize-all" disabled={!missing} onClick={() => void summaries.summarizeAll()}
-              title={missing ? `Write a short synopsis with ${aiName} for each card without one. Cards that have a synopsis keep it.`
-                : "Every card with scene text has a synopsis."}>
-              Summarize all cards
-            </button>
-          ) : null}
-          <div className="segmented" role="group" aria-label="Card size">
-            {SIZES.map((s) => (
-              <button key={s.id} className={s.id === size ? "on" : ""} aria-pressed={s.id === size} onClick={() => setSize(s.id)}>{s.label}</button>
-            ))}
-          </div>
+      <PlanHeader count={`${count} ${count === 1 ? "card" : "cards"}`}>
+        {ai.batch ? (
+          <span className="cards-batch" role="status">
+            Summarized {ai.batch.done} of {ai.batch.total}
+            <button className="button" onClick={() => summaries.cancel()}>Cancel</button>
+          </span>
+        ) : aiName && !readOnly ? (
+          <button className="button cards-summarize-all" disabled={!missing} onClick={() => void summaries.summarizeAll()}
+            title={missing ? `Write a short synopsis with ${aiName} for each card without one. Cards that have a synopsis keep it.`
+              : "Every card with scene text has a synopsis."}>
+            Summarize all cards
+          </button>
+        ) : null}
+        <div className="segmented" role="group" aria-label="Card size">
+          {SIZES.map((s) => (
+            <button key={s.id} className={s.id === size ? "on" : ""} aria-pressed={s.id === size} onClick={() => setSize(s.id)}>{s.label}</button>
+          ))}
         </div>
-      </div>
+      </PlanHeader>
       <ReadOnlyNotice />
-      <FdxNotice />
-      <div className="cards-scroll" onKeyDown={(event) => moveSceneByKey(event, readOnly)}>
+      <PlanningNotice />
+      <div ref={scroller} className="cards-scroll" onKeyDown={(event) => moveSceneByKey(event, readOnly)}>
         {count || items.length ? (
           <div className="cards-grid">
             {items.map((item) => {

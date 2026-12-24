@@ -41,6 +41,12 @@ test("accepting a fix keeps the replaced text's formatting, also at the start of
   assert.deepEqual(s.doc.paragraph("a").runs, [{ text: "The", bold: true }, { text: " dog sees " }, { text: "the", italic: true }, { text: " cat." }]);
 });
 
+test("a fix or suggestion over several words leaves the formatting on the ones that stay", () => {
+  const s = session([{ id: "a", type: "action", runs: [{ text: "Nell " }, { text: "never", italic: true }, { text: " open the " }, { text: "red", bold: true }, { text: " door quick." }] }]);
+  replaceInParagraph(fakeApp(s), "a", 5, 34, "never opens the red door quickly");
+  assert.deepEqual(s.doc.paragraph("a").runs, [{ text: "Nell " }, { text: "never", italic: true }, { text: " opens the " }, { text: "red", bold: true }, { text: " door quickly." }]);
+});
+
 test("an accepted fix is its own undo step, even right after typing", () => {
   const s = session([{ id: "a", type: "action", runs: [{ text: "Nell sees teh dog." }] }]);
   s.edit(() => s.doc.insertText("a", 18, " Then"));
@@ -86,6 +92,24 @@ test("Ignore and Learn on a read-only script stay in this window and never write
   store.restoreIgnored();
   assert.equal(writes, 0);
   assert.ok(store.findings.some((finding) => finding.id === repeat.id), "back after restore");
+});
+
+test("restoring format suggestions on sides leaves skipped issues elsewhere in the script alone", () => {
+  const s = session([
+    { id: "a", type: "sceneHeading", runs: [{ text: "INT. ROOM" }] },
+    { id: "b", type: "sceneHeading", runs: [{ text: "EXT. PARK" }] },
+  ]);
+  const store = new ProofreadStore(fakeApp(s));
+  store.runNow();
+  const [first, second] = store.findings;
+  store.ignore(first!);
+  store.ignore(second!);
+  store.formatReview = { included: new Set(["b"]) };
+  store.runNow();
+  assert.equal(store.ignoredCount, 1);
+  store.restoreIgnored();
+  assert.deepEqual(store.findings.map(f => f.id), [second!.id]);
+  assert.deepEqual(s.doc.meta.get(IGNORED_KEY), [first!.id]);
 });
 
 test("typing where nothing is found leaves the marks and the panel alone; an edit to a flagged line redraws them", () => {

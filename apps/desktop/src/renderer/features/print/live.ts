@@ -10,24 +10,21 @@ import { app as openApp, type App } from "../../core/app.ts";
 import type { EditorBridge } from "../../core/editor-bridge.ts";
 import { useApp } from "../../core/hooks.ts";
 import { SETTINGS, paginationKey, readPrintSettings, seedSharedPagination, sharedPagination } from "./options.ts";
-import { pageBreaks } from "./pages.ts";
+import { latestPagination, onPagination, publishPagination } from "./latest.ts";
+import { pageBreaks, printMarks } from "./pages.ts";
+
+export { latestPagination };
 
 const DELAY = 300;
 
-let current: Pagination | null = null;
-const listeners = new Set<() => void>();
-
-function publish(next: Pagination): void {
-  current = next;
-  for (const listener of listeners) listener();
-}
-
 export function usePagination(): Pagination | null {
-  return useSyncExternalStore((onChange) => (listeners.add(onChange), () => listeners.delete(onChange)), () => current);
+  return useSyncExternalStore(onPagination, latestPagination);
 }
 
-export function latestPagination(): Pagination | null {
-  return current;
+/** Everything the editor draws from the printed pages. */
+function drawInEditor(editor: EditorBridge, pagination: Pagination, script: Script): void {
+  editor.setPageBreaks(pageBreaks(pagination));
+  editor.setPrintMarks?.(printMarks(pagination, script));
 }
 
 function settingsKey(app: App): string {
@@ -59,8 +56,8 @@ export function startLivePagination(app: App): () => void {
   let pending: { id: number; script: Script; key: string } | undefined;
 
   const apply = (pagination: Pagination) => {
-    publish(pagination);
-    app.editor?.setPageBreaks(pageBreaks(pagination));
+    publishPagination(pagination);
+    if (app.editor) drawInEditor(app.editor, pagination, app.session.script());
   };
   const runSynchronous = () => {
     try { apply(currentPagination(app)); }
@@ -132,7 +129,8 @@ export function startLivePagination(app: App): () => void {
   const offApp = app.subscribe(() => {
     if (app.editor !== editor) {
       editor = app.editor;
-      if (editor && current) editor.setPageBreaks(pageBreaks(current));
+      const pagination = latestPagination();
+      if (editor && pagination) drawInEditor(editor, pagination, app.session.script());
     }
     const next = settingsKey(app);
     if (next !== settings) { settings = next; schedule(); }

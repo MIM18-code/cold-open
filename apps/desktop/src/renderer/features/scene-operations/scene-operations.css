@@ -4,5 +4,5 @@
   background: var(--bg-raised); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-2);
   font-size: var(--text-s); font-weight: 500; color: var(--ink); white-space: nowrap; cursor: default;
 }
-.scene-split-float:hover { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+.scene-split-float:hover { background: var(--accent-fill); color: var(--accent-ink); border-color: transparent; }
 .scene-split-float:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

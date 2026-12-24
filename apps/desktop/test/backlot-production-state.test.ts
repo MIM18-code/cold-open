@@ -138,7 +138,7 @@ test("an api 1 Backlot has its project file read, and a closed Backlot's file is
   assert.deepEqual(await f.read(), { source: "file", state: wanted });
   assert.ok(!f.seen.includes("/production-state"));
   withContract = true;
-  assert.deepEqual(await f.read(), { source: "none", reason: "newer-backlot", message: "This Backlot is newer than Cold Open knows. Update Cold Open." });
+  assert.deepEqual(await f.read(), { source: "none", reason: "newer-backlot", message: "This version of Backlot is newer than Cold Open supports. Update Cold Open." });
 });
 
 test("a closed Backlot whose file this Cold Open cannot read is reported as not running, by the title it last gave", async (t) => {
@@ -170,7 +170,7 @@ test("a chosen project's Backlot whose production state names another project is
   await f.writeRun();
   const result = await f.read();
   assert.equal(result.source, "none");
-  assert.match(result.message, /another project/);
+  assert.match(result.message, /different project/);
 });
 
 test("a handoff connection's panel reads a closed Backlot's file as a chosen project does, then follows Backlot to its new port and token, never resending the old token", async (t) => {
@@ -214,7 +214,7 @@ test("the schedule counts only when the service, the handoff and the reply name 
   health = { revision: 418, contract: contract("project-b") };
   const other = await f.read();
   assert.equal(other.reason, "error");
-  assert.match(other.message, /another project open/);
+  assert.match(other.message, /different project open/);
   health = { contract: contract(expected.projectId) };
   assert.deepEqual(await f.read(), { source: "none", reason: "error", message: "Backlot returned an unreadable response." });
 });

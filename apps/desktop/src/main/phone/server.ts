@@ -366,7 +366,7 @@ export class PhoneServer {
                 return reply(409, { error: "That receipt ID was already used for different content." });
             if (!delivery) {
                 if (!this.shared && (this.inbox.length + this.inFlight >= 100 || this.deliveries.size >= 1000))
-                    return reply(409, { error: "The desktop inbox or pairing receipt limit is full. Review it and pair again." });
+                    return reply(409, { error: "The Review inbox is full, or this pairing reached its send limit. Review the inbox and pair again." });
                 const cue = anchored
                     ? { id: "", paragraphId: body.paragraphId, text: body.sourceText }
                     : this.snapshot.cues.find((cue) => cue.id === body.cueId);
@@ -394,7 +394,7 @@ export class PhoneServer {
                 if (this.deliveries.get(body.id) === delivery) this.deliveries.delete(body.id);
                 if (e instanceof Error && e.message.includes("already used"))
                     return reply(409, { error: e.message });
-                return reply(503, { error: "The desktop inbox could not be saved. Keep this text and retry." });
+                return reply(503, { error: "The Review inbox could not be saved. Keep this text and retry." });
             }
         }
         return reply(404, { error: "Not found." });

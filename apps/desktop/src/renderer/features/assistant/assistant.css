@@ -20,7 +20,6 @@
   flex: 1; overflow: auto; padding: 12px 14px; display: flex; flex-direction: column;
   gap: 12px; user-select: text;
 }
-.assistant-empty { color: var(--ink-3); padding: 12px 0; font-size: var(--text-s); line-height: 1.45; }
 .assistant-message { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--text-s); line-height: 1.4; }
 
 .assistant-user {
@@ -96,7 +95,6 @@
 .ai-settings-path { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
 /* OpenAI's guidelines: say near the composer when requests use the writer's ChatGPT plan. */
 .assistant-plan { display: flex; gap: 8px; align-items: baseline; padding: 4px 12px; font-size: 12px; color: var(--ink-2); }
-.assistant-plan .link-button { background: none; border: 0; padding: 0; color: var(--link); text-decoration: underline; cursor: pointer; font: inherit; }
 /* OpenAI's approved "Continue with ChatGPT" formats: black with the white logo; white with the black logo in dark mode. */
 .siwc-button { display: inline-flex; align-items: center; gap: 8px; padding: 7px 14px; border-radius: 999px; border: 1px solid #000; background: #000; color: #fff; font: inherit; font-weight: 500; cursor: pointer; }
 .siwc-button:disabled { opacity: 0.55; cursor: default; }
@@ -110,9 +108,11 @@
 :root[data-theme="dark"] .siwc-button .siwc-logo-on-black { display: none; }
 :root[data-theme="dark"] .siwc-button .siwc-logo-on-white { display: inline; }
 .ai-setup { display: grid; gap: 16px; line-height: 1.5; }
-.ai-setup-purpose { font-weight: 600; color: var(--ink); }
-.ai-setup > p, .ai-setup h3 { margin: 0; }
+.ai-setup > p { margin: 0; }
 .ai-setup .rewrite-item { padding: 16px; }
-.ai-setup .rewrite-item > p { margin: 8px 0 12px; }
+.ai-setup .rewrite-item p:first-child { margin-top: 0; }
+.ai-setup .rewrite-item p:last-child { margin-bottom: 0; }
 .ai-setup progress { display: block; width: 100%; }
 .ai-setup-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+.ai-settings-setup, .ai-settings details, .ai-settings > .ai-settings-row { margin-bottom: 14px; }

@@ -113,7 +113,6 @@ test("typing a short scene with Enter and Tab gives Final Draft's elements", asy
   await expect(page.locator(".editor-pm > .editor-p")).toHaveCount(8);
   await expect(page.locator(".editor-t-parenthetical")).toHaveText("(beat)");
   await expect(page.locator(".editor-element-picker")).toHaveValue("transition");
-  await expect(page.locator(".editor-status")).toHaveText("Transition");
 
   // Enter on an empty character becomes action; Backspace at the start joins paragraphs.
   await page.keyboard.press("Enter");
@@ -351,7 +350,7 @@ test("find highlights matches and Replace All is one undo step", async () => {
 
   await command(page, "editor.replace");
   await page.getByLabel("Replace with").fill("Nell");
-  await page.getByRole("button", { name: "Replace All" }).dispatchEvent("click");
+  await page.getByRole("button", { name: "Replace all" }).dispatchEvent("click");
   // The character cue stores the replacement in caps, as typing would.
   expect(await rows(page)).toEqual([["action", "Nell sees Nell."], ["character", "NELL"], ["dialogue", "Marathon."]]);
   await expect(page.locator(".editor-find-count")).toHaveText("0 matches");
@@ -402,6 +401,19 @@ test("element commands, marks, a co-writer's edit, and the drawing channels", as
   }, list[1]!);
   expect(await selection(page)).toMatchObject({ head: { paragraphId: list[1], offset: 12 } });
   await expect(page.locator(".editor-t-action")).toHaveText("Still, Nell waits by the door.");
+
+  // So it does after a change from another panel that Track Changes records.
+  await page.evaluate((id) => {
+    const { session } = (window as any).__app;
+    session.doc.meta.set("trackChanges.enabled", true);
+    session.edit(() => session.doc.insertText(id, 0, "Now "));
+  }, list[1]!);
+  expect(await selection(page)).toMatchObject({ head: { paragraphId: list[1], offset: 16 } });
+  await page.evaluate(() => {
+    const { session } = (window as any).__app;
+    session.undo.undo();
+    session.doc.meta.set("trackChanges.enabled", false);
+  });
 
   // Scene numbers in both margins, page breaks, remote cursors and decorations with click handlers.
   const sceneNumber = await page.locator(".editor-t-sceneHeading").evaluate((el) => [getComputedStyle(el, "::before").content, getComputedStyle(el, "::after").content]);

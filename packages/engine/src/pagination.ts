@@ -186,6 +186,18 @@ function printed(paragraph: Paragraph, caps: boolean): Printed {
   return { text: runs.map((run) => run.text).join(""), runs, source };
 }
 
+/** Source ranges hidden when printing a paragraph with inline notes, including redundant spaces. */
+export function inlineNoteGaps(paragraph: Paragraph): [number, number][] {
+  if (!paragraph.runs.some(run => run.note) || onlyNotes(paragraph) || NON_PRINTING.has(paragraph.type)) return [];
+  const ranges: [number, number][] = [];
+  let next = 0;
+  for (const offset of printed(paragraph, false).source) {
+    if (offset > next) ranges.push([next, offset]);
+    next = offset + 1;
+  }
+  return ranges;
+}
+
 /** A paragraph that holds only inline notes prints nothing, not even a blank line. */
 function onlyNotes(paragraph: Paragraph): boolean {
   return paragraph.runs.some((run) => run.note) && paragraph.runs.every((run) => run.note || !run.text.trim());
@@ -284,12 +296,12 @@ function hasContd(text: string): boolean {
   return /\(\s*CONT['’]?D\s*\)|\(\s*CONTINUED\s*\)|\(\s*CONT\.?\s*\)/i.test(text);
 }
 
-/** Final Draft can store indents and spacing on a single paragraph; they win over the element's settings. */
-function paragraphLayout(paragraph: Paragraph, element: ElementLayout, linesPerInch: number): ElementLayout {
+/** One FDX paragraph's indents, spacing and alignment override its element settings in Write and print. */
+export function paragraphOverrides(paragraph: Paragraph, linesPerInch = PAGE.linesPerInch): Partial<ElementLayout> | undefined {
   const attrs = paragraph.fdx?.attrs;
   const align = paragraph.alignment?.toLowerCase();
-  if (!attrs && !align) return element;
-  const out = { ...element };
+  if (!attrs && !align) return;
+  const out: Partial<ElementLayout> = {};
   if (align === "center" || align === "right" || align === "left") out.align = align;
   const value = (name: string) => {
     const found = Number.parseFloat(attrs?.find(([key]) => key === name)?.[1] ?? "");
@@ -305,21 +317,26 @@ function paragraphLayout(paragraph: Paragraph, element: ElementLayout, linesPerI
 }
 
 function makePiece(paragraph: Paragraph, ctx: Context, column?: 1 | 2): Piece {
-  let element = paragraphLayout(paragraph, ctx.layout.elements[paragraph.type], ctx.layout.page.linesPerInch);
+  const overrides = paragraphOverrides(paragraph, ctx.layout.page.linesPerInch);
+  let element = ctx.layout.elements[paragraph.type];
+  if (overrides) element = { ...element, ...overrides };
   if (column) element = dualElement(element, column);
   const text = printed(paragraph, element.caps);
   return { paragraph, element, text, from: 0, to: text.text.length, ...(column ? { column } : {}) };
 }
+
+/** The two dual-dialogue columns, in inches: how wide each is and where they start. */
+export const DUAL_COLUMN = { width: 2.88, left: [1.5, 4.611] } as const;
 
 /**
  * Dual dialogue squeezes the speech area (cue, parenthetical and dialogue indents) into a column 2.88" wide (29
  * characters of dialogue): the left one starts at the action margin, the right one at 4.61" (measured on Final
  * Draft 13's PDFs: both columns wrap at 29 characters and the right one starts 332 points from the edge).
  */
-function dualElement(element: ElementLayout, column: 1 | 2): ElementLayout {
+export function dualElement(element: ElementLayout, column: 1 | 2): ElementLayout {
   const area = { left: 2.5, right: 6.0 };
-  const width = 2.88;
-  const origin = column === 1 ? 1.5 : 4.611;
+  const { width } = DUAL_COLUMN;
+  const origin = DUAL_COLUMN.left[column - 1]!;
   const scale = width / (area.right - area.left);
   const map = (x: number) => origin + (x - area.left) * scale;
   return { ...element, align: "left", left: map(element.left), right: Math.min(origin + width, map(element.right)) };

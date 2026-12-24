@@ -114,7 +114,7 @@ export async function tailscaleTls(root: string, network: TailNetwork, exec: Run
     return phoneTls(await pem(cert, 256000), await pem(key, 32000), network.hostname);
   } catch {
     throw new Error("Tailscale could not obtain HTTPS. In the Tailscale admin console, open DNS, enable MagicDNS, " +
-      "then HTTPS Certificates → Enable HTTPS. This publishes the Mac’s DNS name in certificate transparency logs. " +
+      "then HTTPS Certificates > Enable HTTPS. This publishes the Mac’s DNS name in certificate transparency logs. " +
       "Retry here after enabling it. If already enabled, check that this Mac’s Tailscale CLI can issue certificates. " +
       "No HTTP fallback was used.");
   } finally { await rm(folder, { recursive: true, force: true }); }

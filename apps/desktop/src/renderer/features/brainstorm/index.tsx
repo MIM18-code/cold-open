@@ -2,23 +2,70 @@
 // note, so typing starts at once; Dictate is one button away and never starts by itself. It drives the same note box
 // as the floating quick note (New Note, Cmd+Shift+M), so what is typed here is an ordinary project note and also
 // shows in the Notes panel.
-import { useEffect, useRef } from "react";
-import { type Feature } from "../../core/app.ts";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { app, type Feature } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
 import { useDocVersion, useSession, useSessionState } from "../../core/hooks.ts";
 import { MicIcon } from "../dictation/Panel.tsx";
 import { closeQuickNote, flushQuickNote, openQuickNote, quickNoteId, quickNoteState, setQuickCaret, setQuickText, toggleQuickMic, useQuickNote } from "../quick-notes/box.ts";
-import { ProjectItem } from "../rewrite/index.tsx";
-import { records } from "../rewrite/records.ts";
+import { arriveAt, useArrival } from "../beat-canvas/arrive.ts";
+import { beatsInOrder, createBeatFromNote } from "../beat-canvas/model.ts";
+import { edited } from "../rewrite/drafts.ts";
+import { recordItem, type NoteItem } from "../rewrite/notes.ts";
+import { NoteRow, replyTo } from "../rewrite/panel.tsx";
+import { records, type ProjectRecord } from "../rewrite/records.ts";
 import "./brainstorm.css";
 
 const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
 
+const openForm = (record: ProjectRecord, isNew = false) => app.openModal("rewrite.edit", { sessionId: app.session.id, record, isNew });
+const editNote = (item: NoteItem) => openForm(item.record!);
+const replyToNote = (item: NoteItem) => openForm(replyTo(item.record!), true);
+
+function makeBeat(item: NoteItem): void {
+  try {
+    edited(app.session, () => createBeatFromNote(app.session.doc, { id: item.record!.id, title: item.title, text: item.text }));
+  } catch (error) {
+    app.toast(errorMessage(error), "error");
+  }
+}
+
+/** The open notes. `typing` is the one still in the box above; `arrival` one a beat's link led to, listed even when resolved. */
+const Ideas = memo(function Ideas({ typing, arrival }: { typing: string | null; arrival: string | null }) {
+  const version = useDocVersion(), session = useSession(), { readOnly } = useSessionState();
+  const [active, setActive] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => { setNow(Date.now()); const timer = setInterval(() => setNow(Date.now()), 60_000); return () => clearInterval(timer); }, [version]);
+  const { items, beats, authors } = useMemo(() => {
+    const all = records(session.doc, "note");
+    const replies = Map.groupBy(all.filter((r) => r.parentId).reverse(), (r) => r.parentId!);
+    const open = all.filter((r) => !r.parentId && r.id !== typing && (!r.resolved || r.id === arrival));
+    return {
+      items: open.map((r) => recordItem(session.doc, r, replies.get(r.id) ?? [])),
+      beats: new Map(beatsInOrder(session.doc).flatMap((beat) => (beat.noteId ? [[beat.noteId, beat] as const] : []))),
+      authors: new Set(open.flatMap((r) => [r, ...(replies.get(r.id) ?? [])]).map((r) => r.author || "Writer")),
+    };
+  }, [session, version, typing, arrival]);
+  if (!items.length) return null;
+  return <>
+    <h2 className="brainstorm-heading">Notes <span>{items.length}</span></h2>
+    <div className="brainstorm-list" data-notes>{items.map((item) => {
+      const beat = beats.get(item.record!.id);
+      return <NoteRow key={item.key} item={item} active={item.key === active} readOnly={readOnly} now={now} idea={{ author: authors.size > 1 }}
+        onActivate={(picked) => setActive(picked.key)} onEdit={editNote} onReply={replyToNote}
+        action={beat ? null : <button disabled={readOnly} title="Add a beat with these words. The note stays." onClick={() => makeBeat(item)}>Make beat</button>}
+        link={beat ? <button type="button" className="note-link" title="Show the beat made from this note" onClick={() => arriveAt("beats", beat.id)}>Beat</button> : null} />;
+    })}</div>
+  </>;
+});
+
 function BrainstormView() {
-  useDocVersion();
   const session = useSession();
   const { readOnly } = useSessionState();
   const box = useQuickNote();
-  const area = useRef<HTMLTextAreaElement>(null);
+  const area = useRef<HTMLTextAreaElement>(null), page = useRef<HTMLElement>(null);
+  const arrival = useArrival("brainstorm");
+  const arriving = useRef(arrival);
   // A quick note started on the script is finished on arrival, so the page always opens on a fresh one. Leaving the
   // page keeps the note (it is already saved) and closes the box, so it doesn't follow the writer to Write.
   useEffect(() => {
@@ -27,12 +74,18 @@ function BrainstormView() {
   }, []);
   // Runs after the effect above, so a note it just finished is replaced. Keep a fresh note ready: on arrival, after Done, and after another script opens.
   useEffect(() => { if (!box.open && !readOnly) openQuickNote(); }, [box.open, readOnly, session]);
-  useEffect(() => { if (box.open) area.current?.focus(); }, [box.open, box.focusTick]);
+  useEffect(() => {
+    if (!box.open) return;
+    // Opened from a beat: its note takes the first focus, and the box takes it from then on.
+    const note = arriving.current && page.current?.querySelector<HTMLElement>(`[data-note="r:${CSS.escape(arriving.current)}"]`);
+    arriving.current = null;
+    if (!note) return area.current?.focus();
+    note.scrollIntoView({ block: "center" });
+    note.focus({ preventScroll: true });
+  }, [box.open, box.focusTick]);
   const recording = box.mic === "recording", busy = box.mic === "working" || box.mic === "starting";
   const caret = (el: HTMLTextAreaElement): [number, number] => [el.selectionStart, el.selectionEnd];
-  const typing = quickNoteId();
-  const notes = records(session.doc, "note").filter((r) => !r.parentId && !r.resolved && r.id !== typing);
-  return <section className="brainstorm" aria-label="Brainstorm">
+  return <section ref={page} className="brainstorm" aria-label="Brainstorm">
     <div className="brainstorm-column">
       <div className="brainstorm-compose">
         <textarea ref={area} aria-label="New note" rows={6} maxLength={20000} value={box.open ? box.text : ""} disabled={readOnly || !box.open}
@@ -57,8 +110,7 @@ function BrainstormView() {
         </div>
         <p className="brainstorm-message" role="status">{readOnly ? "This script is read-only." : box.message}</p>
       </div>
-      {notes.length > 0 && <h2 className="brainstorm-heading">Notes <span>{notes.length}</span></h2>}
-      <div className="brainstorm-list">{notes.map((record) => <ProjectItem key={record.id} record={record} />)}</div>
+      <Ideas typing={quickNoteId()} arrival={arrival} />
     </div>
   </section>;
 }

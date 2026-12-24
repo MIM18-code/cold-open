@@ -55,9 +55,9 @@ export async function chooseTableReadStorage(session: DocumentSession): Promise<
     type: "question",
     message: "Where should the table read live?",
     detail: "Voice assignments, pronunciations and listening notes are not part of a Final Draft or Fountain file. "
-      + "Save a .screenplay master to keep everything in one script file, or keep a table-read file next to this script. "
+      + "Save a Cold Open copy to keep everything in one script file, or keep a table-read file next to this script. "
       + "You can change this later in Listen.",
-    buttons: ["Save a .screenplay master…", "Keep a table-read file next to this script", "Not now"],
+    buttons: ["Save Cold Open Copy…", "Keep Table-Read File Next to Script", "Not Now"],
     defaultId: 1, cancelId: 2,
   });
   if (choice === 0) { setSidecarMode(path, "master"); return "master"; }
@@ -82,7 +82,7 @@ export async function writeTableReadSidecar(session: DocumentSession, options: {
   const path = session.path, format = tableReadScriptFormat(session);
   if (!isDesktop || !path || !format || session.readOnly) return false;
   // The guard is for the file beside the script as it opened; a copy saved elsewhere has its own.
-  if (!options.force && (sidecarMode(path) !== "sidecar" || refusedAtOpen.get(session) === path)) return false;
+  if (!options.force && !keepsTableReadFile(session)) return false;
   const existing = await readTableReadSidecar(path).catch(() => null);
   // A sidecar that already exists is updated even when the writer has just removed the last cast row: leaving the
   // old file in place would restore data the writer deleted. Without either data or a file there is nothing to do.
@@ -94,6 +94,13 @@ export async function writeTableReadSidecar(session: DocumentSession, options: {
   await desktop.invoke(TABLE_READ.writeSidecar, path, JSON.stringify(sidecar, null, 2));
   if (options.force) { setSidecarMode(path, "sidecar"); refusedAtOpen.delete(session); }
   return true;
+}
+
+/** Whether saving this script over its own file also saves its table read, in a file next to it. */
+export function keepsTableReadFile(session: DocumentSession): boolean {
+  const path = session.path;
+  return isDesktop && !!path && !!tableReadScriptFormat(session) && !session.readOnly
+    && sidecarMode(path) === "sidecar" && refusedAtOpen.get(session) !== path;
 }
 
 /** Restore, review or refuse. Never attaches across a mismatch; never writes in a read-only session. */
@@ -121,7 +128,7 @@ export async function restoreTableRead(
     type: "warning",
     message: source === "bundle" ? "This table-read bundle does not match this script." : "This table-read file does not match this script.",
     detail: "Nothing was attached and neither file was changed. The cast, pronunciations and notes stay with the script they were made for.",
-    buttons: ["Keep it"], defaultId: 0, cancelId: 0,
+    buttons: ["Keep It"], defaultId: 0, cancelId: 0,
   });
   return "mismatch";
 }

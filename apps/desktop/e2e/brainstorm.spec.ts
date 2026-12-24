@@ -38,21 +38,21 @@ test("Brainstorm sits left of Write, opens ready to type, and keeps each idea as
     await expect(text).toBeFocused();
     await expect(page.getByRole("region", { name: "Brainstorm" }).getByRole("button", { name: "Dictate" })).toHaveAttribute("aria-pressed", "false");
     await expect(page.getByRole("dialog", { name: "Quick note" })).toHaveCount(0);
-    await expect(nav.locator(".plan-trigger")).toHaveText("Plan");
-    await expect(nav.locator(".plan-trigger")).not.toHaveClass(/\bon\b/);
-    // The script's Dictate and Continue at end act on the page, so they leave with it; Focus stays.
+    await expect(brainstorm).toHaveAttribute("aria-current", "page");
+    await expect(nav.locator('[aria-current="page"]')).toHaveCount(1);
+    // The script's Dictate and Go to End act on the page, and so does Focus, so they leave with it.
     const tools = page.getByRole("toolbar", { name: "Writing tools" });
     await expect(tools.getByRole("button", { name: "Dictate" })).toHaveCount(0);
-    await expect(tools.getByRole("button", { name: "Continue at end" })).toHaveCount(0);
+    await expect(tools.getByRole("button", { name: "Go to end" })).toHaveCount(0);
     await expect(tools.getByRole("button", { name: /Format Draft/ })).toHaveCount(0);
-    await expect(tools.getByRole("button", { name: "Focus" })).toBeVisible();
+    await expect(tools.getByRole("button", { name: "Focus" })).toHaveCount(0);
 
     await page.keyboard.type("The garbage truck shows up a day early");
     await expect.poll(() => notes(page)).toEqual([{ text: "The garbage truck shows up a day early", kind: "note", anchor: undefined }]);
     await page.keyboard.press(`${KEY}+Enter`);
     await expect(text).toHaveValue("");
     await expect(text).toBeFocused();
-    await expect(page.locator(".brainstorm-list .rewrite-item")).toHaveCount(1);
+    await expect(page.locator(".brainstorm-list .note-item")).toHaveCount(1);
     await page.keyboard.type("Open on the dumpster");
     await shot(page, "brainstorm");
 
@@ -60,7 +60,7 @@ test("Brainstorm sits left of Write, opens ready to type, and keeps each idea as
     await write.click();
     await expect(page.locator(".editor-pm")).toBeVisible();
     await expect(tools.getByRole("button", { name: "Dictate" })).toBeVisible();
-    await expect(tools.getByRole("button", { name: "Continue at end" })).toBeVisible();
+    await expect(tools.getByRole("button", { name: "Go to end" })).toBeVisible();
     await expect(page.getByRole("dialog", { name: "Quick note" })).toHaveCount(0);
     expect((await notes(page)).map((n) => n.text).sort()).toEqual(["Open on the dumpster", "The garbage truck shows up a day early"]);
 
@@ -74,11 +74,12 @@ test("Brainstorm sits left of Write, opens ready to type, and keeps each idea as
     await expect.poll(async () => (await notes(page)).map((n) => n.text)).toContain("Started on the script");
     await write.click();
 
-    // Planning views stay in the Plan menu; Brainstorm isn't repeated there.
+    // In a narrow window the planning views share one Plan menu; Brainstorm isn't repeated there.
+    await run.electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(900, 700));
     await nav.locator(".plan-trigger").click();
     await expect(page.getByRole("menu", { name: "Planning views" }).getByRole("menuitemradio", { name: /Brainstorm/ })).toHaveCount(0);
     await page.getByRole("menu", { name: "Planning views" }).getByRole("menuitemradio").first().click();
     await expect(tools.getByRole("button", { name: "Dictate" })).toHaveCount(0);
-    await expect(tools.getByRole("button", { name: "Continue at end" })).toHaveCount(0);
+    await expect(tools.getByRole("button", { name: "Go to end" })).toHaveCount(0);
   } finally { await close(run.electronApp, run.page); }
 });

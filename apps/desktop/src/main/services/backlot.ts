@@ -157,7 +157,7 @@ export function register(ctx: ServiceContext): void {
         if (!servesProductionState(running.contract)) return { source: "file", state: await readProductionState(path) };
         // The service, the handoff (when there is one) and the reply must all name the same project.
         if (known.projectId !== undefined && running.contract!.projectId !== known.projectId)
-            throw new Error("Backlot has another project open than the one this script was handed to. Choose the open Backlot project again.");
+            throw new Error("Backlot has a different project open than the one linked to this script. Choose the Backlot project again.");
         const projectId = running.contract!.projectId;
         if (running.epoch && running.instance) {
             const cached = serviceCache.get(path);
@@ -248,7 +248,7 @@ export function register(ctx: ServiceContext): void {
         if (!w || busy.has(id)) throw new Error("Finish the current Backlot request first.");
         if (typeof choiceId !== "string") throw new Error("Choose a Backlot project from the list again.");
         const entry = runningChoices.get(id)?.get(choiceId);
-        if (!entry) throw new Error("That Backlot project list is out of date. Refresh and try again.");
+        if (!entry) throw new Error("That Backlot project list is out of date. Try again or choose the project folder directly.");
         busy.add(id);
         try {
             const answer = await dialog.showMessageBox(w, {
@@ -281,7 +281,7 @@ export function register(ctx: ServiceContext): void {
             const existing = links.read(id, script);
             const defaultPath = existing ? dirname(existing.project) : await singleProjectFolder();
             const choice = await dialog.showOpenDialog(w, {
-                title: mode === "panel" ? "Choose a Backlot project folder" : "Choose the folder for the project open in Backlot",
+                title: mode === "panel" ? "Choose Backlot Project Folder" : "Choose Open Backlot Project Folder",
                 message: "Select the folder Backlot created for your project, then click Select Project.",
                 buttonLabel: "Select Project",
                 properties: ["openFile", "openDirectory"], filters: [{ name: "Backlot project", extensions: ["json"] }], defaultPath,
@@ -382,10 +382,10 @@ export function register(ctx: ServiceContext): void {
     ctx.handle("backlot:apply", async (event, planId: unknown, script: BacklotScript) => {
         const id = event.sender.id, c = connections.get(id), p = pending.get(id), w = ctx.windowOf(event.sender);
         if (!c || !p || p.spent || p.id !== planId || !w || busy.has(id) || !linked(id, script, c))
-            throw new Error("Review a current import plan first.");
+            throw new Error("Preview the changes first.");
         if (p.result.plan.unresolved.length)
-            throw new Error("Resolve ambiguous scene identities and preview again before applying.");
-        if (!p.token) throw new Error("Review the missing scenes and preview again before applying.");
+            throw new Error("Match the changed scenes and preview again before updating Backlot.");
+        if (!p.token) throw new Error("Review the missing scenes and update the preview before updating Backlot.");
         busy.add(id);
         try {
             const answer = await dialog.showMessageBox(w, { type: "warning", message: `Update “${c.title}” in Backlot with this draft?`, detail: `${p.result.plan.added?.length ?? 0} new scenes, ${p.result.plan.omit?.length ?? 0} omitted scenes, and ${p.result.addedElements ?? 0} new breakdown elements. ${CAST_MODE_LABELS[p.options.castMode]}. You can undo this in Backlot.\n\nA backup copy of this draft stays in the project folder. Later edits stay in Cold Open until you send another update. No shooting days are reordered and no call sheets are sent.`, buttons: ["Cancel", "Update Backlot"], defaultId: 0, cancelId: 0 });
@@ -397,7 +397,7 @@ export function register(ctx: ServiceContext): void {
             if (current.revision !== p.result.revision)
                 throw new Error("Backlot changed since the preview. Preview again.");
             if (createHash("sha256").update(await readBounded(p.path, 8000000)).digest("hex") !== p.hash)
-                throw new Error("The captured FDX changed. Preview again.");
+                throw new Error("The draft copy changed since the preview. Preview again.");
             // A plan token is single-use and dies with Backlot's service, so a refused apply needs a new preview, not a retry.
             // The plan stays, spent, so that preview can still check the writer's scene choices against it.
             if (event.sender.isDestroyed() || !linked(id, script, c)) throw new Error("The reviewed project changed.");

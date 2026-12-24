@@ -1,6 +1,6 @@
 # Document templates
 
-`Format > Document Layout and Templates…` applies one of five templates to the open script. `File > New from Template…` starts a new script with one. A template sets the page drawing, the page breaks the format needs, the scene-number convention and, for a new script, its act structure.
+`Format > Document Layout and Templates…` applies one of five templates to the open script. `File > New from Template…` starts a new script with one, or with a template the writer saved. A template sets the page drawing, the page breaks the format needs, the scene-number convention and, for a new script, its act structure.
 
 Templates are stored in the document (`meta.template`) and as Final Draft `ElementSettings` and `PageLayout` nodes. The editor, pagination, PDF export and FDX export all read the same values. Template identity is kept in `.screenplay` files. An exported FDX keeps the layout, current page breaks and scene numbers, but not the template name, because FDX has no field for it.
 
@@ -29,6 +29,16 @@ The multi-camera template can underline action sentences that say a character en
 | Feature screenplay | One empty scene heading |
 
 Act counts are starting points. Add, remove or rename act paragraphs with New Act and End of Act; nothing in the template depends on a fixed number of acts.
+
+## The writer's own templates
+
+`File > Save as Template…` writes a `.screenplay` file to `Templates` in the app's user data folder, named by the writer. `New from Template…` lists those files first. `features/document-style/own-templates.ts` decides what is kept.
+
+A template is not a copy of the script's document. It is a new document built from a fixed list: title page, element settings and other layout elements, the built-in template it follows, the app's SmartType lists, structure points, and either the paragraphs or only the act headings. Anything not on the list is left out, so a new kind of metadata stays out of templates until someone adds it. Raw Final Draft data on paragraphs and runs is cut to layout and font attributes. Inline notes, note paragraphs and omitted scenes are dropped, and paragraph, scene and dual-dialogue IDs are new.
+
+Starting a script runs the same copy again into another new document. The template file, and every script made from it, therefore have no Yjs history or paragraph ID in common, and no Draft History ID. A folder sync or a save over another file treats them as unrelated scripts.
+
+The main process (`main/templates/store.ts`) takes names, never paths. It checks each name, ignores links and other files in the folder, writes through a temporary file, and marks a file it cannot read as damaged. A window opened for a template receives `?template=my:<name>`, checked by the same rules.
 
 ## Applying to an existing script
 

@@ -133,7 +133,7 @@ test("a one-off home pairing offers the Safari link only when asked, and says it
   assert.equal(plain.url, "");
   assert.equal(JSON.parse(plain.pairing).v, 3);
   assert.match(f.dialogs.at(-1)!, /The link is encrypted\./);
-  assert.match(f.dialogs.at(-1)!, /Stop sharing revokes the link\./);
+  assert.match(f.dialogs.at(-1)!, /Stop Phone Link revokes the link\./);
   assert.match(f.dialogs.at(-1)!, /Writing, dictation and scene suggestions wait in the Review inbox/);
   assert.doesNotMatch(f.dialogs.at(-1)!, /Safari/);
   await f.call("phone:stop");
@@ -141,7 +141,7 @@ test("a one-off home pairing offers the Safari link only when asked, and says it
   assert.match(both.url, /^http:\/\/[\d.]+:\d+\/#[\w-]{43}$/);
   assert.notEqual(new URL(both.url).hash.slice(1), JSON.parse(both.pairing).secret);
   assert.match(f.dialogs.at(-1)!, /The Safari link is not/);
-  assert.match(f.dialogs.at(-1)!, /Stop sharing revokes both links\./);
+  assert.match(f.dialogs.at(-1)!, /Stop Phone Link revokes both links\./);
   const status = await f.status();
   assert.equal(status.url, both.url);
   assert.equal(status.urlEncrypted, false);

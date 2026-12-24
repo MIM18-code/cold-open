@@ -15,7 +15,9 @@ import * as phone from "./phone.ts";
 import * as modelManager from "./model-manager.ts";
 import * as projectSearch from "./project-search.ts";
 import * as productionBaseline from "./production-baseline.ts";
+import * as templates from "./templates.ts";
+import * as updates from "./updates.ts";
 
 export function registerServices(ctx: ServiceContext): void {
-  for (const service of [files, settings, spelling, print, sync, dictation, ai, tableRead, tableReadFiles, history, projectSearch, modelManager, phone, backlot, productionBaseline]) service.register(ctx);
+  for (const service of [files, settings, spelling, print, sync, dictation, ai, tableRead, tableReadFiles, history, projectSearch, modelManager, phone, backlot, productionBaseline, updates, templates]) service.register(ctx);
 }

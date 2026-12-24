@@ -31,7 +31,7 @@ export interface RuntimeOptions {
   ollamaInstalled?: () => boolean;
 }
 
-/** Set by Settings > AI's "Set up local AI for me": Cold Open starts its own Ollama at launch. */
+/** The local setup button starts Cold Open's copy of Ollama at launch. */
 const MANAGED_OLLAMA = "grants.startLocalAI";
 const ollamaAppInstalled = () => existsSync("/Applications/Ollama.app") || existsSync(join(homedir(), "Applications/Ollama.app"));
 
@@ -41,7 +41,7 @@ export function checkHelper(path: string): Promise<HelperStatus> {
     try {
       accessSync(path, constants.X_OK);
     } catch {
-      return resolve({ ok: false, path, message: `The speech helper at ${path} is not executable. Run "chmod +x" on it, or build it again.` });
+      return resolve({ ok: false, path, message: "The speech helper can't run. Choose Find automatically in Settings > Dictation & Voices, or reinstall Cold Open." });
     }
     execFile(path, ["engines"], { timeout: 10_000 }, (error, stdout) => {
       if (error) return resolve({ ok: false, path, message: `The speech helper at ${path} did not run: ${error.message}` });
@@ -143,9 +143,9 @@ export class DictationRuntime {
 
   async removeModel(): Promise<SpeechModelStatus> {
     if (!this.options.parakeet) throw new Error("Parakeet downloads are not configured.");
-    if (this.removingModel) throw new Error("The speech model is already being removed.");
+    if (this.removingModel) throw new Error("The offline speech engine is already being removed.");
     if (this.activeAudio > 0) {
-      throw new Error("Wait for the current dictation recording to finish before removing the speech model.");
+      throw new Error("Wait for the current dictation recording to finish before removing the offline speech engine.");
     }
     this.removingModel = true;
     try {

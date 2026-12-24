@@ -197,7 +197,7 @@ export class AiRunner {
     if (chosen) return chosen;
     if (provider !== "ollama") return this.automatic(provider, tier, signal, apiKey);
     const picked = pickOllamaModel(await this.installedOllama(signal));
-    if (!picked) throw new AiError("not-configured", "Ollama has no models installed. Choose Tools > Set up AI… to download one, or choose another provider.");
+    if (!picked) throw new AiError("not-configured", "Ollama has no models installed. Choose Tools > Set Up AI… to download one, or choose another provider.");
     return picked;
   }
 
@@ -432,7 +432,7 @@ export class AiRunner {
         const used = chosen ?? pickOllamaModel(models.map((name) => ({ name }))) ?? models[0]!;
         return { ok: true, message: `Connected. ${models.length} model${models.length === 1 ? "" : "s"} installed.`, model: used };
       }
-      return { ok: true, message: `Connected. The key works (${models.length} models listed).` };
+      return { ok: true, message: `Connected. The key works (${models.length} ${models.length === 1 ? "model" : "models"} listed).` };
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : String(error) };
     }

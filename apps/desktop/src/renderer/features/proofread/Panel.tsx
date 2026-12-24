@@ -55,11 +55,14 @@ export function ProofreadPanel({ store }: { store: ProofreadStore }) {
   const { ai } = store;
   return (
     <div className="proofread">
-      <div className="proofread-summary panel-header">
-        <span>{store.findings.length ? `${store.findings.length} suggestion${store.findings.length === 1 ? "" : "s"}` : "No suggestions"}</span>
-        {store.ignoredCount ? <button className="icon-button" title="Show ignored suggestions again" onClick={() => store.restoreIgnored()}>{store.ignoredCount} ignored, restore</button> : null}
-      </div>
-      <div className="proofread-ai-row">
+      {(store.findings.length > 0 || store.ignoredCount > 0) && <div className="proofread-summary panel-header">
+        {store.findings.length > 0 && <span>{store.findings.length} suggestion{store.findings.length === 1 ? "" : "s"}</span>}
+        {store.ignoredCount > 0 && <button className="icon-button" title="Show ignored suggestions again" onClick={() => store.restoreIgnored()}>Restore ignored ({store.ignoredCount})</button>}
+      </div>}
+      {store.formatReview ? <div className="proofread-ai-row">
+        <span>{store.formatReview.included ? "Included text" : "Script format"}</span>
+        <button className="button" onClick={() => store.showAll()}>All suggestions</button>
+      </div> : <div className="proofread-ai-row">
         <select aria-label="What to check" value={store.aiScope} disabled={ai.running} onChange={(event) => store.setAiScope(event.target.value as AiScope)}>
           <option value="scene">This scene</option>
           <option value="script">Whole script</option>
@@ -70,10 +73,10 @@ export function ProofreadPanel({ store }: { store: ProofreadStore }) {
         <span className="proofread-ai-status" role="status">
           {ai.running ? ai.progress : ai.error ? <span className="proofread-error">{ai.error}{ai.setupRequired && <button className="button" onClick={openAiSetup}>Set up AI…</button>}</span> : ai.kept !== undefined ? `${ai.kept} found` : ""}
         </span>
-      </div>
+      </div>}
       <div className="proofread-list">
-        {/* "Clean" only once nothing is pending: not while the AI check runs, and not after it failed. */}
-        {groups.length === 0 && !ai.running && !ai.error ? <div className="empty-note">The script looks clean.</div> : null}
+        {groups.length === 0 && (store.formatReview || (!ai.running && !ai.error)) ?
+          <div className="empty-note">{store.formatReview ? "No formatting issues to review." : "No suggestions to review."}</div> : null}
         {groups.map((group) => (
           <section key={group.kind}>
             <h3>{FINDING_KIND_LABELS[group.kind]} <span>{group.items.length}</span></h3>

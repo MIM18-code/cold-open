@@ -52,8 +52,8 @@ export function Status({ pair, status, takes, folderError: syncFolderError = "",
           void phoneFolder.pick().then(chosen => { if (chosen) { setFolderChosen(true); setFolderError(""); } },
             e => setFolderError(errorText(e)));
         }} />
-        <Caption>Choose the same folder in the Mac’s Phone Companion. When live delivery fails,
-          this iPhone saves pending items there. Accepted and Ignored arrive when the live link returns.</Caption>
+        <Caption>Choose the same folder in Phone Companion on the Mac. If the Mac is offline, this iPhone saves pending items there.
+          When the live link reconnects, you’ll see which items the Mac accepted or discarded.</Caption>
         {(folderError || syncFolderError) && <Label accessibilityRole="alert" style={{ color: c.danger }}>{folderError || syncFolderError}</Label>}
       </View>}
       {pair.remembered && (!terminal || pair.legacy) && (unsent.length > 0 || resend.length > 0) && <View style={{ gap: 8 }}>

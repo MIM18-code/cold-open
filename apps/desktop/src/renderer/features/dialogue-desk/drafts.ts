@@ -1,5 +1,7 @@
-import type { DocumentSession } from "../../core/session.ts";
+import { plainText } from "@screenplay/engine";
 import * as Y from "yjs";
+
+import type { DocumentSession } from "../../core/session.ts";
 import {
   createRecord, DRAFT_TEXT_PREFIX, editDraftText, putRecord, records, RECORD_PREFIX,
 } from "../rewrite/records.ts";
@@ -32,6 +34,44 @@ export function discardDialogueDraft(session: DocumentSession, id: string, recor
       session.doc.meta.delete(DRAFT_TEXT_PREFIX + current.dialogueDraft.textKey);
     }
   });
+}
+
+export interface DraftVersion { recordId: string; base: string; text: string; }
+
+/** Every draft not yet applied, by the paragraph it rewrites. Co-writers can each have left one on the same paragraph. */
+export function unappliedDrafts(session: DocumentSession): Map<string, DraftVersion[]> {
+  const drafts = new Map<string, DraftVersion[]>();
+  for (const { id, text, dialogueDraft: draft } of records(session.doc, "alternative").sort((a, b) => a.created.localeCompare(b.created))) {
+    if (!draft) continue;
+    const own = drafts.get(draft.paragraphId), version = { recordId: id, base: draft.base, text };
+    if (own) own.push(version);
+    else drafts.set(draft.paragraphId, [version]);
+  }
+  return drafts;
+}
+
+export interface DraftTarget { paragraphId: string; recordId?: string; }
+
+/**
+ * Put drafts into the script as one undo step, which also takes back the drafts' removal. Only the changed words are
+ * replaced, so formatting, notes and revision marks on the rest of a line stay. Nothing is applied if any line changed.
+ */
+export function applyDialogueDrafts(session: DocumentSession, targets: readonly DraftTarget[]): void {
+  session.undo.stopCapturing();
+  session.edit(() => {
+    const drafts = targets.flatMap((target) => {
+      const draft = dialogueDraft(session, target.paragraphId, target.recordId);
+      return draft ? [{ ...target, ...draft }] : [];
+    });
+    if (drafts.some(({ paragraphId, base }) => !session.doc.has(paragraphId) || plainText(session.doc.paragraph(paragraphId).runs) !== base)) {
+      throw new Error("The script changed after this draft was started.");
+    }
+    for (const { paragraphId, recordId, text } of drafts) {
+      session.doc.rewriteText(paragraphId, text);
+      discardDialogueDraft(session, paragraphId, recordId);
+    }
+  });
+  session.undo.stopCapturing();
 }
 
 export function saveDialogueDraft(

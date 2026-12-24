@@ -12,6 +12,7 @@ import { PDFDocument } from "pdf-lib";
 
 import { CliError, EXIT, cliArguments, parseCommand, type ExportOptions } from "../src/main/cli/args.ts";
 import { runExport } from "../src/main/cli/export.ts";
+import { createRecord, putRecord } from "../src/renderer/features/rewrite/records.ts";
 import { encodeNative } from "../src/renderer/core/fileformat.ts";
 import { printDrawings } from "../src/renderer/features/print/export-core.ts";
 import { paginateForPrint, readPrintSettings } from "../src/renderer/features/print/options.ts";
@@ -204,10 +205,10 @@ test("unreadable inputs and undeliverable scripts have their own exit codes", as
 
 test("a .screenplay file exports, and what FDX and Fountain can't keep is named", async () => {
   const doc = ScreenplayDoc.fromScript(script(2));
-  doc.meta.set("workbench.record.n1", { kind: "note", text: "A note" });
+  putRecord(doc, createRecord("note", "", "A note"));
   const { dir, options, deps } = setup({ fountain: "out.fountain", pdf: "out.pdf" }, encodeNative(doc, "Native"), "Native.screenplay");
   const result = await runExport({ ...options, input: "Native.screenplay" }, deps);
   assert.ok(result.outputs[0]!.pages! >= 2);
-  assert.deepEqual(result.warnings, ["Left out of out.fountain: Anchored notes and replies. Save a .screenplay master to keep these items."]);
+  assert.deepEqual(result.warnings, ["Left out of out.fountain: 1 note. A Cold Open file (.screenplay) keeps everything."]);
   assert.match(readFileSync(join(dir, "out.fountain"), "utf8"), /INT\. ROOM 2 - DAY/);
 });

@@ -60,6 +60,7 @@ try {
         if (channel === "files:write") { window.__exports.push(args); return; }
         if (channel === "print:print") { window.__print = args[0]; return { printed: false, reason: "test", testBytes: 123 }; }
         if (channel === "settings:get") return settings;
+        if (channel === "updates:state") return { current: "fixture", update: null };
         if (channel === "settings:set") { settings[args[0]] = args[1]; for (const fn of listeners.get("settings:changed") ?? []) fn(...args); return; }
         if (channel === "files:list-autosaves" || channel === "files:recent") return [];
         if (channel === "files:autosave-dir") return "/tmp/screenplay-fixture";
@@ -159,22 +160,21 @@ try {
   assert.equal((await rows()).some((r) => r[1].includes("zzz")), false);
   await page.keyboard.press("Escape"); check("Find chosen from the command palette keeps focus and typing stays out of the script");
   await page.evaluate(() => { window.__app.editor.setSelection({ paragraphId: "speech", offset: 7 }); window.__app.editor.focus(); });
-  await page.getByRole("button", { name: "Plan", exact: false }).click();
-  await page.getByRole("menuitemradio", { name: /Cards/ }).click();
+  await page.getByRole("button", { name: "Cards", exact: true }).click();
   await page.getByRole("button", { name: "Write", exact: true }).click();
   assert.deepEqual(await page.evaluate(() => window.__app.editor.getSelection().head), { paragraphId: "speech", offset: 7 }); check("view switches preserve the writing position");
   await page.getByRole("button", { name: "Focus", exact: true }).click();
   assert.equal(await page.locator(".sidepanel-left").isVisible(), false);
   await page.locator(".editor-pm").click(); await page.keyboard.press("Escape");
   assert.equal(await page.locator(".sidepanel-left").isVisible(), true); check("focus mode and Escape restore navigation");
-  await page.getByRole("button", { name: "Keyboard shortcuts", exact: true }).click();
-  const shortcuts = page.getByRole("dialog", { name: "Keyboard shortcuts", exact: true }); await shortcuts.waitFor();
-  await page.getByRole("textbox", { name: "Search shortcuts" }).fill("dialogue");
-  assert.ok(await shortcuts.locator("tr").filter({ hasText: "Dialogue" }).count());
+  await page.evaluate(() => window.__app.runCommand("writing.shortcuts"));
+  const shortcuts = page.getByRole("dialog", { name: "Keyboard Shortcuts", exact: true }); await shortcuts.waitFor();
+  await page.getByRole("searchbox", { name: "Search shortcuts" }).fill("dialogue");
+  assert.ok(await shortcuts.getByRole("button", { name: "Dialogue, ⌘5", exact: true }).count());
   await shortcuts.getByRole("button", { name: "Close" }).last().focus(); await page.keyboard.press("Shift+Tab");
   assert.equal(await page.evaluate(() => !!document.activeElement.closest('[role="dialog"]')), true);
   await page.keyboard.press("Escape"); check("searchable shortcut reference traps keyboard focus");
-  await page.getByRole("button", { name: /^Commands/ }).click();
+  await page.getByRole("button", { name: /^Command Palette/ }).click();
   // The palette clears the last query in an effect after it opens, so wait for the full list.
   await expect.poll(() => page.getByRole("option").count()).toBeGreaterThan(40);
   for (let i = 0; i < 45; i++) await page.keyboard.press("ArrowDown");
@@ -182,10 +182,10 @@ try {
   assert.equal(await selected.count(), 1); assert.equal(await selected.isVisible(), true);
   await page.keyboard.press("Escape"); check("all command-palette results are rendered and keyboard reachable");
   await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByRole("button", { name: "Draft formatting", exact: true }).click();
-  await page.getByRole("button", { name: "Configure formatter…" }).click();
-  assert.equal(await page.getByRole("button", { name: "Dictation", exact: true }).getAttribute("aria-current"), "page");
-  await page.keyboard.press("Escape"); check("settings navigation and formatter setup deep-link work");
+  await page.getByRole("dialog", { name: "Settings", exact: true }).waitFor();
+  await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Writing", exact: true }).click();
+  assert.equal(await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Writing", exact: true }).getAttribute("aria-current"), "page");
+  await page.keyboard.press("Escape"); check("settings navigation works");
 
   // The reading UI calls the real player and browser Audio; model/network work alone is a fixture.
   await load();
@@ -223,7 +223,7 @@ try {
   if (output) { await mkdir(output, { recursive: true }); await page.screenshot({ path: join(output, "table-read-fast.png") }); }
   await page.getByLabel("Voice engine", { exact: true }).selectOption("ming");
   assert.equal(await page.getByRole("button", { name: "Play", exact: true }).isDisabled(), true);
-  assert.ok((await page.locator(".table-reader").innerText()).includes("Three documented English presets"));
+  assert.ok((await page.locator(".table-reader").innerText()).includes("Three English voices"));
   await installAndLoad("ming");
   check("Premium local has a separate readiness state and honest voice-count limitation");
   await page.getByRole("button", { name: "Reports", exact: true }).click();
@@ -258,7 +258,7 @@ try {
     await page.evaluate(() => { delete document.documentElement.dataset.theme; });
     await load();
     await page.evaluate(() => window.__app.runCommand("phone.open"));
-    await page.getByText(/^Encrypted automatically/).waitFor();
+    await page.getByText(/^Encrypted\./).waitFor();
     assert.equal(await page.getByLabel("Phone connection protection", { exact: true }).count(), 0);
     assert.equal(await page.getByRole("button", { name: /certificate/i }).count(), 0);
     await page.getByText("Advanced", { exact: true }).click();
@@ -278,7 +278,7 @@ try {
     await page.waitForFunction(() => window.__app.ui.toasts.some(t => t.message?.includes("Duplicate scene numbers")));
     assert.equal(await page.evaluate(() => window.__exports.length), exportsBefore);
     await page.evaluate(() => window.__app.runCommand("revisions.numberConflicts"));
-    await page.getByRole("dialog", { name: "Review scene number conflicts", exact: true }).waitFor();
+    await page.getByRole("dialog", { name: "Scene Number Conflicts", exact: true }).waitFor();
     if (output) await page.screenshot({ path: join(output, "scene-number-review.png") });
     await page.getByRole("textbox", { name: "New number for EXT. PARKING GARAGE - LATER", exact: true }).fill("12B");
     await page.getByRole("button", { name: "Apply this number", exact: true }).last().click();
@@ -293,7 +293,7 @@ try {
     await page.evaluate(() => window.__app.runCommand("delivery.open"));
     await page.getByLabel("Delivery type", { exact: true }).selectOption("sides");
     await page.getByLabel("Sides character", { exact: true }).selectOption("MARA");
-    await page.getByRole("checkbox", { name: "Compact actor booklet (repaginate selected scenes)", exact: true }).check();
+    await page.getByRole("checkbox", { name: "Fit scenes on fewer pages", exact: true }).check();
     const frame = page.frameLocator('iframe[title="Delivery page preview"]');
     await expect.poll(() => frame.locator("svg text").allTextContents()).toContain("Someone stayed to watch the");
     assert((await frame.locator("svg text").allTextContents()).join(" ").includes("Someone stayed to watch the credits."));

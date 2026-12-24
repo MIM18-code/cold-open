@@ -14,7 +14,7 @@ import { PDFDocument, PDFRawStream, decodePDFRawStream } from "pdf-lib";
 import { DocumentSession } from "../src/renderer/core/session.ts";
 import { structureOf } from "../src/renderer/features/navigator/structure-model.ts";
 import { paginateForPrint, paginationKey, printOptions, readPrintSettings, seedSharedPagination, sharedPagination } from "../src/renderer/features/print/options.ts";
-import { drawPages, pageAt, pageBreaks, pageSvg, printDocument } from "../src/renderer/features/print/pages.ts";
+import { drawPages, pageAt, pageBreaks, pageSvg, printDocument, printMarks } from "../src/renderer/features/print/pages.ts";
 import { buildPdf, describeUnprintable, pageList, pdfCharacters, unprintable } from "../src/renderer/features/print/pdf.ts";
 import {
   fdxTitlePage, fieldsFromTitlePage, fieldsOf, mergeFields, titleFields, titlePageLines, titlePageNode, valuesOf, withTitlePage,
@@ -135,6 +135,25 @@ test("page breaks for the editor and the caret's page", () => {
   assert.equal(pageAt(pagination, "missing"), -1);
 });
 
+test("the editor gets what printing adds: automatic (CONT'D)s, hanging hyphens and the script's own (MORE)", () => {
+  const speech = (id: string, cue: string) => [
+    { id: `c${id}`, type: "character" as const, runs: [{ text: cue }] }, { id: `d${id}`, type: "dialogue" as const, runs: [{ text: "Hello?" }] },
+  ];
+  const beat = (id: string, text = "Nothing.") => ({ id, type: "action" as const, runs: [{ text }] });
+  const hyphen = "Kit counts out the money twice under the lamps and there half-heartedly pays.";
+  const script: Script = { titlePage: [], paragraphs: [
+    ...speech("1", "KIT"), beat("a1"), ...speech("2", "KIT (V.O.)"), beat("a2"), ...speech("3", "KIT (CONT'D)"), beat("a3", hyphen), ...speech("4", "MARA"),
+  ] };
+  const marks = printMarks(paginateForPrint(script, readPrintSettings({})));
+  assert.deepEqual(marks.continued, [{ paragraphId: "c2", text: " (CONT'D)" }]);
+  const offset = hyphen.indexOf("-");
+  assert.equal(offset, 61, "the hyphen is the 62nd character of a 61-character line");
+  assert.deepEqual(marks.hanging, [{ paragraphId: "a3", offset }]);
+  assert.deepEqual(printMarks(paginateForPrint(script, readPrintSettings({ "print.autoContinueds": false }))).continued, []);
+  const long: Script = { titlePage: [], paragraphs: [...speech("1", "KIT"), { id: "d", type: "dialogue", runs: [{ text: sentences(100) }] }] };
+  assert.deepEqual(pageBreaks(engine.paginate(long, { more: "(CONTINUES)" })).map(({ more, contd }) => [more, contd]), [["(CONTINUES)", "KIT (CONT'D)"]]);
+});
+
 test("PDF export: one page per sheet plus the title page, at Letter size", async () => {
   const script = longScript();
   const pagination = paginateForPrint(script, readPrintSettings({}));
@@ -159,6 +178,9 @@ test("SVG pages and the print document", () => {
   assert.match(svg, /^<svg [^>]*viewBox="0 0 612 792"/);
   assert.match(svg, /&lt;Draft &amp; co&gt;/);
   assert.match(svg, /letter-spacing="-0\.17/);
+  // A run that starts or ends with a space keeps it: set on each text element, where the browser's own style would win.
+  const texts = svg.match(/<text [^>]*>/g)!;
+  assert.ok(texts.length > 10 && texts.every((text) => text.includes('style="white-space: pre"')));
   const html = printDocument(drawings, pagination.layout.page, "A <title>");
   assert.match(html, /@page \{ size: 8\.5in 11in; margin: 0; \}/);
   assert.equal(html.match(/class="page"/g)!.length, drawings.length);

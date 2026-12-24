@@ -5,3 +5,7 @@
 .title-page-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
 .title-page-fields:disabled .field input, .title-page-fields:disabled .field textarea { color: var(--ink-2); background: var(--bg-sunken); }
 .title-page-fields .field { margin-bottom: 12px; }
+.title-page-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 380px); gap: 24px; align-items: start; }
+.title-page-preview { background: #fff; border-radius: 2px; box-shadow: var(--paper-shadow); }
+.title-page-preview svg { display: block; width: 100%; height: 100%; }
+@media (max-width: 760px) { .title-page-columns { grid-template-columns: 1fr; } .title-page-preview { display: none; } }

@@ -69,6 +69,8 @@ function validParagraph(value: unknown, own: boolean, tags: ReturnType<typeof ta
   if (paragraph.startsNewPage === true) clean.startsNewPage = true;
   if (typeof paragraph.depth === "number" && Number.isInteger(paragraph.depth) && paragraph.depth > 0) clean.depth = paragraph.depth;
   if (paragraph.boneyard === true) clean.boneyard = true;
+  const { silentCast } = paragraph;
+  if (own && silentCast && typeof silentCast === "object") clean.silentCast = Object.fromEntries(Object.entries(silentCast).filter(([, there]) => typeof there === "boolean"));
   if (own && paragraph.fdx && typeof paragraph.fdx === "object") clean.fdx = structuredClone(paragraph.fdx);
   return [clean];
 }

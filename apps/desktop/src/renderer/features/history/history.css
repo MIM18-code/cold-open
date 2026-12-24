@@ -1,9 +1,43 @@
-.history-browser > p { color: var(--ink-2); }
-.history-create { display: flex; gap: 8px; margin: 12px 0; }
-.history-create input { flex: 1; min-width: 0; padding: 7px 9px; color: var(--ink); background: var(--paper); border: 1px solid var(--line-strong); border-radius: 5px; }
-.history-list { max-height: 32vh; overflow: auto; }
-.history-list article { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
-.history-list article > :first-child { flex: 1; text-align: left; white-space: normal; }
-.history-preview pre { max-height: 30vh; overflow: auto; white-space: pre-wrap; background: var(--paper); padding: 12px; font: 13px/1.5 var(--script-font); user-select: text; }
-.history-preview select { width: 100%; }
-@media (max-width: 650px) { .history-create { flex-wrap: wrap; } .history-create input { flex-basis: 100%; } }
+/* Versions on the left, what changed since the selected one on the right. */
+.modal-body:has(> .history-browser) { padding: 0; overflow: hidden; flex: 1; min-height: 0; }
+.history-browser { display: grid; grid-template-columns: minmax(260px, 340px) minmax(0, 1fr); height: min(640px, calc(100vh - 116px)); }
+.history-browser p { margin: 0; color: var(--ink-2); font-size: var(--text-s); }
+.history-browser p[role="alert"] { padding: 12px 16px; color: var(--error); }
+
+.history-side { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
+.history-side > p { padding: 10px 12px; }
+.history-side > p[role="status"] { padding-top: 0; }
+.history-create { display: flex; gap: 6px; padding: 12px; }
+.history-create input { flex: 1; min-width: 0; padding: 4px 8px; }
+.history-list { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 0 8px 8px; list-style: none; }
+.history-list li { display: flex; align-items: center; border-radius: var(--radius-s); }
+.history-list li:hover { background: var(--bg-hover); }
+.history-list li.on { background: var(--accent-soft); }
+.history-row { display: flex; align-items: baseline; gap: 10px; flex: 1; min-width: 0; min-height: 26px; padding: 4px 4px 4px 8px; border: 0; border-radius: var(--radius-s); background: transparent; text-align: left; cursor: default; }
+.history-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history-name.quiet { color: var(--ink-2); }
+.history-browser time { flex: none; color: var(--ink-2); font-size: var(--text-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.history-more { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--radius-s); background: transparent; color: var(--ink-2); opacity: 0; }
+.history-more:hover, .history-more[aria-expanded="true"] { background: var(--bg-press); }
+.history-list li:hover .history-more, .history-list li.on .history-more, .history-more:focus-visible, .history-more[aria-expanded="true"] { opacity: 1; }
+.history-row:focus-visible, .history-more:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
+/* The list scrolls, so the menu is placed against its button on the window and flips up near the bottom. */
+.history-list .menu-button { anchor-name: --history-more; anchor-scope: --history-more; }
+.history-list .menu { position: fixed; inset: auto; position-anchor: --history-more; position-area: bottom span-left; margin: 4px 0; position-try-fallbacks: flip-block; }
+
+.history-preview { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.history-head { display: grid; gap: 4px; padding: 14px 16px 12px; border-bottom: 1px solid var(--line); }
+.history-title { display: flex; align-items: baseline; gap: 10px; }
+.history-title strong { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.history-export { color: var(--ink-2); font-size: var(--text-s); overflow-wrap: anywhere; }
+.history-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.history-changes { flex: 1; min-height: 0; overflow: auto; }
+.history-changes > p { padding: 10px 16px; }
+/* The pane scrolls, not the list inside it. */
+.history-changes .compare-list { overflow: visible; border-width: 1px 0 0; border-radius: 0; }
+.history-text { padding: 10px 16px 14px; font-size: var(--text-s); }
+.history-text summary { width: fit-content; color: var(--ink-2); cursor: default; }
+.history-text summary:focus-visible { outline: var(--focus-ring); border-radius: var(--radius-s); }
+.history-text pre { margin: 10px 0; white-space: pre-wrap; font: 13px/1.5 var(--script-font); user-select: text; }
+.history-restore { display: flex; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--line); }
+.history-restore select { flex: 1; min-width: 0; max-width: 360px; }

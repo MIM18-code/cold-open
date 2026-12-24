@@ -134,7 +134,7 @@ test("a script dropped on the panel opens there; other files are refused and the
     await runCommand(page, "file.open");
     await expect(page.locator(".titlebar-name")).toHaveText("Night-Ferry");
     await page.evaluate(() => (window as any).__app.togglePanel("reference", true));
-    await expect(page.getByRole("button", { name: "Open script…" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Open reference script…" })).toBeVisible();
 
     const drop = (name: string, text: string) => page.evaluate(([n, t]) => {
       const data = new DataTransfer();
@@ -161,7 +161,7 @@ test("a script dropped on the panel opens there; other files are refused and the
     await runCommand(page, "reference.close");
     expect(await page.evaluate(() => (window as any).__app.ui.rightPanel)).toBeNull();
     await page.evaluate(() => (window as any).__app.togglePanel("reference", true));
-    await expect(page.getByRole("button", { name: "Open script…" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Open reference script…" })).toBeVisible();
   } finally {
     await close(electronApp, page);
   }
@@ -270,7 +270,7 @@ test("copies the panel doesn't own are left alone, a whole heading pastes as a h
     await runCommand(page, "reference.close");
     await page.waitForTimeout(700);
     await page.evaluate(() => (window as any).__app.togglePanel("reference", true));
-    await expect(page.getByRole("button", { name: "Open script…" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Open reference script…" })).toBeVisible();
     await expect(page.locator(".reference-file")).toHaveCount(0);
   } finally {
     await close(electronApp, page);
@@ -307,7 +307,7 @@ test("a jumped-to scene survives switching panels, and a first open can be cance
     await expect(page.locator(".reference-loading")).toContainText("Opening Slow.fountain…");
     expect(await closeEnabled()).toBe(true);
     await page.locator(".reference-loading").getByRole("button", { name: "Cancel" }).click();
-    await expect(page.getByRole("button", { name: "Open script…" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Open reference script…" })).toBeVisible();
     await page.waitForTimeout(900);
     await expect(page.locator(".reference-file")).toHaveCount(0);
     expect(await closeEnabled()).toBe(false);
@@ -316,7 +316,7 @@ test("a jumped-to scene survives switching panels, and a first open can be cance
     // it. The text is no longer scrolled to the bottom then, so only the kept jump says which scene it is.
     await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1280, 900));
     await chooseNext(electronApp, reference);
-    await page.getByRole("button", { name: "Open script…" }).click();
+    await page.getByRole("button", { name: "Open reference script…" }).click();
     await expect(page.locator(".reference-file strong")).toHaveText("Night-Ferry-tagged.fdx");
     const jump = page.getByLabel("Jump to scene");
     await jump.selectOption({ label: "6. EXT. ISLAND DOCK - DAWN" });

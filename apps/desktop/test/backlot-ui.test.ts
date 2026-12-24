@@ -194,7 +194,7 @@ test("Bridge modal pre-populates connection, preserves revisionLabel/castMode, c
   assert.doesNotMatch(text(view), /\.inklot-drafts|immutable FDX copy|retained, not silently pruned|Cast reconciliation/i);
 
   // Edit castMode and revisionLabel, then pick another project -> user values must stay intact.
-  const castSelect = all(view).find((el) => el.type === "select" && el.props["aria-label"] === "Backlot cast mode")!;
+  const castSelect = all(view).find((el) => el.type === "select" && el.props["aria-label"] === "Cast updates")!;
   castSelect.props.onChange({ target: { value: "sync" } });
   view = render();
   const labelInput = all(view).find((el) => el.type === "input" && el.props["aria-label"] === "Backlot revision label")!;
@@ -202,11 +202,11 @@ test("Bridge modal pre-populates connection, preserves revisionLabel/castMode, c
   labelInput.props.onChange({ target: { value: "Pink Draft" } });
   view = render();
 
-  const chooseBtn = all(view).find((el) => el.type === "button" && text(el.props.children) === "Switch Backlot project…")!;
+  const chooseBtn = all(view).find((el) => el.type === "button" && text(el.props.children) === "Change project…")!;
   chooseBtn.props.onClick();
   view = await flush();
   assert.match(text(view), /Second Film/);
-  assert.equal(all(view).find((el) => el.type === "select" && el.props["aria-label"] === "Backlot cast mode")!.props.value, "sync");
+  assert.equal(all(view).find((el) => el.type === "select" && el.props["aria-label"] === "Cast updates")!.props.value, "sync");
   assert.equal(all(view).find((el) => el.type === "input" && el.props["aria-label"] === "Backlot revision label")!.props.value, "Pink Draft");
 
   // Duplicate scene numbers block preview before calling backlot:preview.
@@ -223,7 +223,7 @@ test("Bridge modal pre-populates connection, preserves revisionLabel/castMode, c
   ];
   previewBtn().props.onClick();
   view = await flush();
-  assert.match(text(view), /Apply is disabled until the unmatched scene above is resolved and previewed again/);
+  assert.match(text(view), /Match the scene above and update the preview before updating Backlot/);
   assert.equal(all(view).find((el) => el.type === "button" && text(el.props.children) === "Update Backlot…")!.props.disabled, true);
 
   // Editing while preview is open shows a one-click Refresh preview button.
@@ -236,7 +236,7 @@ test("Bridge modal pre-populates connection, preserves revisionLabel/castMode, c
     { id: "h2", sceneId: "s2", sceneNumber: "1", type: "sceneHeading", runs: [{ text: "EXT. STREET - DAY" }] },
   ];
   view = render();
-  const refreshBtn = all(view).find((el) => el.type === "button" && text(el.props.children) === "Refresh preview");
+  const refreshBtn = all(view).find((el) => el.type === "button" && text(el.props.children) === "Update preview");
   assert.ok(refreshBtn, "expected Refresh preview button after script edit");
   refreshBtn.props.onClick();
   view = await flush();
@@ -249,16 +249,16 @@ test("Bridge modal pre-populates connection, preserves revisionLabel/castMode, c
     { id: "h2", sceneId: "s2", sceneNumber: "2", type: "sceneHeading", runs: [{ text: "EXT. STREET - DAY" }] },
   ];
   unresolved = [];
-  all(view).find((el) => el.type === "button" && text(el.props.children) === "Refresh preview")!.props.onClick();
+  all(view).find((el) => el.type === "button" && text(el.props.children) === "Update preview")!.props.onClick();
   view = await flush();
-  assert.equal(all(view).find((el) => el.type === "button" && text(el.props.children) === "Refresh preview"), undefined, "Refresh preview clears once re-captured");
+  assert.equal(all(view).find((el) => el.type === "button" && text(el.props.children) === "Update preview"), undefined, "Refresh preview clears once re-captured");
 
   // Apply succeeds, acceptProductionBaseline throws -> plan MUST be cleared!
   const applyBtn = all(view).find((el) => el.type === "button" && text(el.props.children) === "Update Backlot…")!;
   assert.equal(applyBtn.props.disabled, false);
   applyBtn.props.onClick();
   view = await flush();
-  assert.match(text(view), /baseline could not be saved: disk full/);
+  assert.match(text(view), /couldn't save the record of what was sent: disk full/);
   assert.equal(all(view).find((el) => el.type === "button" && text(el.props.children) === "Update Backlot…"), undefined, "spent Apply button must disappear after apply even if baseline save fails");
 });
 

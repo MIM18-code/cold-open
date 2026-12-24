@@ -1,4 +1,5 @@
 import { expect, test, type ElectronApplication } from "@playwright/test";
+import { TextReader, Uint8ArrayWriter, ZipWriter } from "@zip.js/zip.js/lib/zip-native.js";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -108,6 +109,72 @@ test("opening a PDF beside a dirty script leaves its unsaved text in the origina
   } finally { await close(electronApp, page); }
 });
 
+test("File > Open previews each Celtx script and saves the selected one without write access to the project", async () => {
+  const { electronApp, page, userData } = await launch();
+  const source = join(userData, "Boat.celtx"), saved = join(userData, "Second.screenplay");
+  try {
+    const archive = new ZipWriter(new Uint8ArrayWriter(), { useWebWorkers: false });
+    await archive.add("script-a.html", new TextReader('<title>First</title><p class="sceneheading">INT. HALL - DAY</p>'));
+    await archive.add("script-b.html", new TextReader('<title>Second</title><p class="sceneheading">EXT. RIVER - DAY</p>' +
+      '<p class="action">A boat drifts.<span class="note" text="Check tide"></span></p>'));
+    await archive.add("script-c.html", new TextReader('<p class="action"><br></p>'));
+    const original = Buffer.from(await archive.close());
+    writeFileSync(source, original);
+    await openNext(electronApp, source);
+    await runCommand(page, "file.open");
+    const preview = page.getByRole("region", { name: "Screenplay preview" });
+    await expect(preview).toContainText("INT. HALL");
+    await page.getByRole("combobox", { name: "Script", exact: true }).selectOption("1");
+    await expect(preview).toContainText("A boat drifts.");
+    await expect(preview).toContainText("[Check tide]");
+    await expect(page.locator(".pdf-import")).toContainText("1 scene · 1 note");
+    await expect(page.locator(".pdf-import")).toContainText("1 of the 3 scripts");
+    await page.getByRole("button", { name: "Open editable copy" }).click();
+    await expect(page.locator(".editor-pm")).toContainText("EXT. RIVER");
+    await expect(page.locator(".editor-pm")).not.toContainText("INT. HALL");
+    expect(await page.evaluate(() => {
+      const s = window.__app.session;
+      return [s.path, s.dirty, s.name, s.format, s.script().paragraphs[1]?.runs.at(-1)?.note];
+    })).toEqual([null, true, "Second", "screenplay", true]);
+    await electronApp.evaluate(({ dialog }, path) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath: path });
+    }, saved);
+    await runCommand(page, "file.save");
+    await expect(page.evaluate(path => window.desktop!.invoke("files:write", path, "copy"), source)).rejects.toThrow(/Save dialog/);
+    expect(readFileSync(source)).toEqual(original);
+    expect(await page.evaluate(() => window.__app.session.path)).toBe(saved);
+  } finally { await close(electronApp, page); }
+});
+
+test("a damaged import leaves the draft alone, and importing beside unsaved text opens a separate copy", async () => {
+  const { electronApp, page, userData } = await launch();
+  try {
+    const path = join(userData, "Night.fadein");
+    writeFileSync(path, "broken");
+    await openNext(electronApp, path);
+    await runCommand(page, "file.importEditor");
+    await expect(page.locator(".pdf-import [role=alert]")).toContainText("damaged");
+    await expect(page.getByRole("button", { name: "Open editable copy" })).toBeDisabled();
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    expect(await page.evaluate(() => window.__app.session.pristine)).toBe(true);
+    await page.locator(".editor-pm").focus();
+    await page.keyboard.type("INT. DEPOT - NIGHT");
+    const archive = new ZipWriter(new Uint8ArrayWriter(), { useWebWorkers: false });
+    await archive.add("document.xml", new TextReader('<document><paragraphs><para><style basestyle="Action"/>' +
+      '<text revision="1">Clouds gather.</text></para></paragraphs></document>'));
+    writeFileSync(path, await archive.close());
+    const next = electronApp.waitForEvent("window");
+    await runCommand(page, "file.importEditor");
+    const copy = await next;
+    await expect(copy.locator(".pdf-import")).toContainText("1 revision set");
+    await copy.getByRole("button", { name: "Open editable copy" }).click();
+    await expect(copy.locator(".editor-pm")).toContainText("Clouds gather.");
+    await expect(page.locator(".editor-pm")).toContainText("INT. DEPOT - NIGHT");
+    expect(await page.evaluate(() => window.__app.session.dirty)).toBe(true);
+    await copy.evaluate(() => { window.__app.session.dirty = false; });
+  } finally { await close(electronApp, page); }
+});
+
 test("an alternate imported from Final Draft swaps into the script and ordinary Save keeps both takes", async () => {
   const path = join(mkdtempSync(join(tmpdir(), "cold-open-dialogue-")), "Gate.fdx");
   writeFileSync(path, '<FinalDraft DocumentType="Script" Version="5"><Content>' +
@@ -118,11 +185,11 @@ test("an alternate imported from Final Draft swaps into the script and ordinary 
   try {
     await expect(page.locator(".editor-pm")).toContainText("Save a seat.");
     await runCommand(page, "rewrite.alternatives");
-    await expect(page.getByLabel("Rewrite material type")).toHaveValue("alternative");
-    await expect(page.locator(".rewrite-item")).toContainText("AVA");
-    await expect(page.locator(".rewrite-item")).toContainText("Wait for me.");
+    await expect(page.getByRole("button", { name: "Alternates 1" })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator(".note-item")).toContainText("AVA");
+    await expect(page.locator(".note-item")).toContainText("Wait for me.");
     await electronApp.evaluate(() => { (globalThis as { e2eMessageBox?: () => number }).e2eMessageBox = () => 0; });
-    await page.getByRole("button", { name: "Swap into draft…" }).click();
+    await page.getByRole("button", { name: "Swap in…" }).click();
     await expect(page.locator(".editor-pm")).toContainText("Wait for me.");
     await runCommand(page, "file.save");
     const xml = readFileSync(path, "utf8");

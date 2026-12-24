@@ -262,3 +262,18 @@ for (const [name, open] of [["Fountain", () => parseFountain(SCENE)], ["FDX", ()
     }
   });
 }
+
+test("rewriteText replaces the words that differ, whole emoji included, and leaves the other runs alone", () => {
+  const doc = ScreenplayDoc.fromScript({ titlePage: [], paragraphs: [{ id: "d", type: "dialogue", runs: [
+    { text: "Wait" }, { text: "😀", bold: true }, { text: ", the red\nvan is " }, { text: "ours", italic: true }, { text: "." },
+  ] }] });
+  doc.rewriteText("d", "Wait😁, a blue\nvan is ours, I think.");
+  assert.deepEqual(doc.paragraph("d").runs, [
+    { text: "Wait" }, { text: "😁", bold: true }, { text: ", a blue\nvan is " }, { text: "ours, I think", italic: true }, { text: "." },
+  ]);
+  assert.equal(doc.paragraphs().length, 1, "a line break in the speech stays inside it");
+  doc.rewriteText("d", "");
+  assert.deepEqual(doc.paragraph("d").runs, []);
+  doc.rewriteText("d", "Go.");
+  assert.deepEqual(doc.paragraph("d").runs, [{ text: "Go." }]);
+});

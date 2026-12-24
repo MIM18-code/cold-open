@@ -8,7 +8,7 @@ import { PDFDocument } from "pdf-lib";
 
 import type { PrintRequest } from "../../shared/channels/print.ts";
 import { fdxText, fountainText, readSession } from "../../renderer/features/file/formats.ts";
-import { nativeOnlyFeatures } from "../../renderer/features/file/preflight.ts";
+import { exchangeLosses } from "../../renderer/features/file/preflight.ts";
 import { documentInfo, pdfFontNeeds, printDrawings, systemPdfRequest } from "../../renderer/features/print/export-core.ts";
 import { SETTINGS, paginateForPrint, readPrintSettings } from "../../renderer/features/print/options.ts";
 import { buildPdf, charName, pageList, type Unprintable } from "../../renderer/features/print/pdf.ts";
@@ -71,7 +71,7 @@ export async function runExport(options: ExportOptions, deps: ExportDeps): Promi
   try {
     assertUniqueSceneNumbers(script);
   } catch (error) {
-    throw new CliError(EXIT.script, message(error).replace(/ Review Production.*$/, " Fix them in Production > Scene Number Conflicts, save, and export again."));
+    throw new CliError(EXIT.script, message(error).replace(/ Review Production.*$/, " Fix them in Production > Scene Number Conflicts…, save, and export again."));
   }
 
   const files: { output: OutputResult; data: Uint8Array | string }[] = [];
@@ -103,8 +103,8 @@ export async function runExport(options: ExportOptions, deps: ExportDeps): Promi
       files.push({ output: { format, path, pages, titlePage: drawings[0]?.key === "title", fonts: system ? "system" : "courier",
         ...(unprintable.length ? { unprintable } : {}) }, data });
     } else {
-      const lost = nativeOnlyFeatures(session.doc, format);
-      if (lost.length) warnings.push(`Left out of ${basename(path)}: ${lost.join(", ")}. Save a .screenplay master to keep these items.`);
+      const lost = exchangeLosses(session.doc, format).filter((loss) => !loss.minor);
+      if (lost.length) warnings.push(`Left out of ${basename(path)}: ${lost.map((loss) => loss.text).join(", ")}. A Cold Open file (.screenplay) keeps everything.`);
       if (format === "fdx") {
         const { xml, warnings: skipped } = fdxText(session);
         if (skipped.length) warnings.push(`Final Draft can't hold ${plural(skipped.length, "item")}, left out of ${basename(path)}: ${skipped.join("; ")}`);

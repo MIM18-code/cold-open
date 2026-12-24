@@ -132,6 +132,10 @@ await build({
       document("screenplay", "Screenplay", "Editor", "Owner"),
       document("fdx", "Final Draft Document", "Editor", "Alternate"),
       document("fountain", "Fountain Screenplay", "Editor", "Alternate"),
+      document("highland", "Highland Document", "Viewer", "Alternate"),
+      document("fadein", "Fade In Document", "Viewer", "Alternate"),
+      document("osf", "Open Screenplay Format", "Viewer", "Alternate"),
+      document("celtx", "Celtx Project", "Viewer", "Alternate"),
       document("coldopentakes", "Cold Open Takes", "Viewer", "Alternate"),
       // Takes files an iPhone made before the rename still open in Finder.
       document("inklottakes", "Cold Open Takes", "Viewer", "Alternate"),

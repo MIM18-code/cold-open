@@ -98,19 +98,17 @@ test("a writer's day: type, check, restructure, compare, rename, dictate, export
     await page.waitForSelector(".editor-pm");
     await countCommands(page);
 
-    // The welcome gives way to tips as each key becomes useful.
+    // A blank page shows the first heading's shape, and tips follow as each key becomes useful.
+    await expect(page.locator(".editor-view")).toHaveText("", { useInnerText: true });
     await expect(page.locator(".editor-pm .editor-placeholder")).toHaveAttribute("data-placeholder", "INT. LOCATION - DAY");
-    await expect(page.locator(".editor-welcome")).toContainText("Format Draft");
-    await expect(page.locator(".editor-welcome")).not.toContainText("Tab");
 
     // Type a scene with Enter, Tab and SmartType, the way Final Draft writers do.
     await page.evaluate(() => (window as any).__app.editor.focus());
     await page.keyboard.type("int. kitchen - night");
-    await expect(page.locator(".editor-welcome")).toHaveCount(0);
     await expect(page.locator(".editor-hint")).toContainText("Return for action");
     await expect(page.locator(".editor-pm .editor-placeholder")).toHaveCount(0);
     await enter(page);
-    await expect(page.locator(".editor-hint")).toContainText("press Tab to enter a character");
+    await expect(page.locator(".editor-hint")).toContainText("Press Tab for a character’s name");
     await page.keyboard.type("Maya opens the fridge.");
     await enter(page);
     await page.keyboard.press("Tab");
@@ -215,9 +213,9 @@ test("a writer's day: type, check, restructure, compare, rename, dictate, export
 
     // The navigator: a click puts the caret at the start of that scene's heading.
     const yard = await idOf(page, "EXT. YARD - NIGHT");
-    await page.locator(".navigator-row", { hasText: "EXT. YARD - NIGHT" }).click();
+    await page.locator(".navigator-row", { hasText: "YARD" }).click();
     await expect.poll(() => caret(page)).toEqual({ paragraphId: yard, offset: 0 });
-    await expect(page.locator(".navigator-row.on")).toContainText("EXT. YARD - NIGHT");
+    await expect(page.locator(".navigator-row.on")).toContainText("YARD");
 
     // Index cards: drag the yard card before the kitchen card; the script view shows the new order.
     const kitchen = await idOf(page, "INT. KITCHEN - NIGHT");
@@ -332,6 +330,10 @@ test("a Final Draft script exported as Fountain keeps its title page", async () 
     expect(await page.evaluate(() => (window as any).__app.session.script().titlePage)).toEqual([]);
     const fountain = join(folder, "keys.fountain");
     await answerDialogs(electronApp, { save: fountain });
+    // Its revision marks can't go to Fountain, so the export asks first.
+    await electronApp.evaluate(() => {
+      (globalThis as { e2eMessageBox?: (options: { buttons: string[] }) => number }).e2eMessageBox = ({ buttons }) => buttons.indexOf("Export Anyway");
+    });
     await runCommand(page, "file.exportFountain");
     await expect.poll(() => existsSync(fountain)).toBe(true);
     expect(readFileSync(fountain, "utf8")).toMatch(/^Title:\s*_?KEYS_?/m);

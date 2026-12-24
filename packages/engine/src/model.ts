@@ -71,6 +71,11 @@ export interface Paragraph {
   /** Stable scene identity, meaningful on scene headings. Defaults to the heading's paragraph ID. */
   sceneId?: string;
   sceneNumber?: string;
+  /**
+   * On a scene heading: characters without a line who are in the scene (true), and ones its action names who are not
+   * (false). The writer says so, or a Final Draft file does.
+   */
+  silentCast?: Record<string, boolean>;
   /** Paragraphs inside a dual-dialogue block: which block, and left (1) or right (2) column. */
   dual?: { block: string; side: 1 | 2 };
   /** Paragraph alignment when it was set explicitly ("Center" for centered text). */

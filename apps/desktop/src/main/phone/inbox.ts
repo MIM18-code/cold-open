@@ -38,7 +38,7 @@ export class PhoneInboxStore {
                 typeof r.paragraphId !== "string" || typeof r.revision !== "string" || typeof r.created !== "string" ||
                 (r.sourceText !== undefined && typeof r.sourceText !== "string") ||
                 (r.deviceId !== undefined && (typeof r.deviceId !== "string" || !/^[-\w]{12,80}$/.test(r.deviceId))))) {
-                throw new Error("The saved phone inbox is damaged; its contents were not overwritten.");
+                throw new Error("The saved phone inbox is damaged. Its contents were not overwritten.");
             }
             return rows;
         } finally {
@@ -68,7 +68,7 @@ export class PhoneInboxStore {
             const existing = await openForRead(path);
             if (existing) await existing.close();
             if (!existing && (await readdir(this.root)).filter(n => n.endsWith(".json")).length >= 100) {
-                throw new Error("The phone inbox already stores 100 projects. Clear old inboxes in Phone Companion first.");
+                throw new Error("The Review inbox already stores 100 scripts. Use Clear inboxes for other scripts… in Phone Companion first.");
             }
             await replaceFile(path, path + "." + randomUUID() + ".saving", JSON.stringify(rows));
         });

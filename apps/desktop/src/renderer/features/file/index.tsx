@@ -4,24 +4,33 @@ import { assertUniqueSceneNumbers, isTemplateId, plainText, sceneEighths, sexFro
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { CHANNELS, NATIVE_EXTENSION, type OpenedFile } from "../../../shared/api.ts";
+import { EDITOR_IMPORTS, editorFormat } from "../../../shared/import-formats.ts";
+import { ownTemplateName } from "../../../shared/channels/templates.ts";
 import { app, type App, type Feature, type ModalProps } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useSession, useSessionState } from "../../core/hooks.ts";
 import { baseName, fdxText, fountainText, isPdf, readSession, windowTitle } from "./formats.ts";
+import { EditorImport } from "./editor-import-modal.tsx";
 import { PdfImport } from "./pdf-import.tsx";
-import { nativeOnlyFeatures } from "./preflight.ts";
+import { exchangeLosses, exchangeQuestion, type ExchangeAnswer, type ExchangeFormat, type Loss } from "./preflight.ts";
 import { decodeNative, encodeNative, mergeNativeFromDisk, sharesHistory } from "../../core/fileformat.ts";
 import { desktop, isDesktop, messageBox } from "../../core/platform.ts";
+import { assertOpened, assertStillOpen, chooseDestination } from "../../core/save-sheet.ts";
 import { currentPagination } from "../print/live.ts";
+import { confirmFormat } from "../proofread/format-check.ts";
+import { holdExportedVersion } from "../history/exported.ts";
 import { historyId, recordVersion } from "../history/index.tsx";
 import { resolveSceneNumbersForDelivery } from "../revisions/settle.ts";
-import { chooseTableReadStorage, restoreTableReadForOpen, writeTableReadSidecar } from "../table-read/sidecar-files.ts";
+import { chooseTableReadStorage, keepsTableReadFile, restoreTableReadForOpen, writeTableReadSidecar } from "../table-read/sidecar-files.ts";
 import { backlotScript } from "../backlot/link.ts";
+import { openTemplate } from "../document-style/own-templates-ui.tsx";
 import { persistProductionBaseline, prepareProductionBaselineSave, productionHeadingIdentities, restoreProductionBaseline, sessionBaseline } from "../backlot/baseline.ts";
 import { DocumentSession, LOCAL_ORIGIN, type SourceFormat } from "../../core/session.ts";
 
+const EDITOR_FILTER = { name: "Highland, Fade In, Open Screenplay Format and Celtx", extensions: [...EDITOR_IMPORTS] };
 const OPEN_FILTERS = [
-  { name: "Screenplays", extensions: [NATIVE_EXTENSION, "fdx", "fountain", "spmd", "txt", "pdf"] },
+  { name: "Screenplays", extensions: [NATIVE_EXTENSION, "fdx", "fountain", "spmd", "txt", "pdf", ...EDITOR_IMPORTS] },
+  EDITOR_FILTER,
   { name: "All files", extensions: ["*"] },
 ];
 const NATIVE_FILTER = [{ name: "Screenplay", extensions: [NATIVE_EXTENSION] }];
@@ -53,8 +62,8 @@ export function serialize(session: DocumentSession, format: SourceFormat): Uint8
       // page whose text is gone) is named.
       const other = warnings.find((warning) => !warning.startsWith("Skipped "));
       app.toast(other
-        ? `Final Draft can't hold ${items} in this script: ${other}`
-        : `Final Draft can't hold ${items} (notes, sections or synopses outside a scene heading); they were left out.`, "info");
+        ? `Final Draft can't hold ${items} in this script. ${other}`
+        : `Cold Open left ${items} out of the Final Draft file. Check notes, sections and synopses outside scene headings.`, "info");
     }
     return xml;
   }
@@ -89,18 +98,19 @@ function checkReadable(file: OpenedFile): void {
 
 async function openFile(file: OpenedFile, waitingIn = app.session): Promise<void> {
   app.flushPending();
-  const pdf = isPdf(file.name, file.data);
-  if (app.session !== waitingIn || !takesFile(waitingIn, file.path) || app.ui.modal?.id === "file.importPdf") {
-    if (!pdf) checkReadable(file);
+  const preview = editorFormat(file.name) ? "file.importEditor" : isPdf(file.name, file.data) ? "file.importPdf" : null;
+  const importing = () => app.ui.modal?.id === "file.importPdf" || app.ui.modal?.id === "file.importEditor";
+  if (app.session !== waitingIn || !takesFile(waitingIn, file.path) || importing()) {
+    if (!preview) checkReadable(file);
     await desktop.invoke(nextDocumentChannel(), file.path);
     return;
   }
-  if (pdf) {
-    app.openModal("file.importPdf", { file, session: waitingIn });
+  if (preview) {
+    app.openModal(preview, { file, session: waitingIn });
     return;
   }
   const opened = await restoredSessionFromFile(file);
-  if (app.session !== waitingIn || !takesFile(app.session, file.path) || app.ui.modal?.id === "file.importPdf") {
+  if (app.session !== waitingIn || !takesFile(app.session, file.path) || importing()) {
     opened.destroy();
     opened.doc.ydoc.destroy();
     if (app.session.path !== file.path) await desktop.invoke(nextDocumentChannel(), file.path);
@@ -124,28 +134,58 @@ export async function openPath(path: string): Promise<void> {
   if (app.session.path !== path) await openFile(file, waitingIn);
 }
 
-const exchangeAcknowledgments = new WeakMap<DocumentSession, Set<string>>();
-async function confirmExchange(session: DocumentSession, format: SourceFormat): Promise<boolean> {
-  if (format === "screenplay") return true;
-  const lost = nativeOnlyFeatures(session.doc, format);
-  if (!lost.length) return true;
-  const key = format + ":" + lost.join("|");
-  if (exchangeAcknowledgments.get(session)?.has(key)) return true;
-  const version = session.version;
-  const response = await messageBox({ type: "warning", message: `This ${format.toUpperCase()} file cannot keep all project material.`,
-    detail: lost.join("\n") + "\n\nThe screenplay text is retained, but these items will not be present when reopening the exchange file. Save a .screenplay master first to keep them. Cancel does not write the file.",
-    buttons: ["Continue exchange save", "Cancel and keep working"], defaultId: 1, cancelId: 1 });
-  if (response !== 0) return false;
-  if (app.session !== session || session.version !== version) throw new Error("The draft changed during export review. Review the current version before saving.");
-  let acknowledged = exchangeAcknowledgments.get(session); if (!acknowledged) { acknowledged = new Set(); exchangeAcknowledgments.set(session,acknowledged); }
-  acknowledged.add(key); return true;
+/** The kinds of loss each document's writer has been told about and accepted, as "format:kind". */
+const acceptedLosses = new WeakMap<DocumentSession, Set<string>>();
+const kindsOf = (losses: readonly Loss[]) => losses.filter((loss) => !loss.minor).map((loss) => loss.kind);
+function acceptLosses(session: DocumentSession, format: ExchangeFormat, kinds: readonly string[]): void {
+  const accepted = acceptedLosses.get(session) ?? new Set<string>();
+  for (const kind of kinds) accepted.add(`${format}:${kind}`);
+  acceptedLosses.set(session, accepted);
+}
+/** Whether a file written now would leave out a kind of thing the writer hasn't been told about. */
+function losesUnnamed(session: DocumentSession, format: SourceFormat, tableReadKept = false): boolean {
+  return format !== "screenplay" && kindsOf(exchangeLosses(session.doc, format, { tableReadKept }))
+    .some((kind) => !acceptedLosses.get(session)?.has(`${format}:${kind}`));
+}
+/**
+ * Asks once per kind of loss, format and document, so saving again in the same format, or adding one more tag, doesn't.
+ * A co-writer can add another kind while the question is up; then it asks again.
+ */
+async function confirmExchange(target: App, session: DocumentSession, format: SourceFormat, action: "save" | "export", tableReadKept = false): Promise<ExchangeAnswer> {
+  while (format !== "screenplay" && losesUnnamed(session, format, tableReadKept)) {
+    const lost = exchangeLosses(session.doc, format, { tableReadKept });
+    const inFdx = exchangeLosses(session.doc, "fdx", { tableReadKept });
+    const native = session.format === "screenplay" && !!session.path;
+    const question = exchangeQuestion(session.name, format, action, lost, inFdx, native);
+    const cancel = question.buttons.length - 1;
+    const answer = question.answers[await messageBox({ type: "warning", message: question.message, detail: question.detail,
+      buttons: question.buttons, defaultId: cancel, cancelId: cancel })] ?? "cancel";
+    if (answer === "cancel") return answer;
+    assertStillOpen(session, action, target);
+    if (answer === "continue") acceptLosses(session, format, kindsOf(lost));
+    // The question has already said what a Final Draft copy leaves out, unless that is something Fountain didn't lose.
+    if (answer === "fdx") acceptLosses(session, "fdx", kindsOf(inFdx).filter((kind) => kindsOf(lost).includes(kind)));
+    if (answer !== "continue") return answer;
+  }
+  return "continue";
+}
+/**
+ * Write the script, asking first about anything the format leaves out. Checked at the moment of writing too: a co-writer
+ * can add something while a sheet is up or an earlier save is still writing. Any answer but "continue" wrote nothing.
+ */
+async function writeNamingLosses(target: App, session: DocumentSession, path: string, format: SourceFormat, tableReadKept = false): Promise<ExchangeAnswer> {
+  for (;;) {
+    const answer = await confirmExchange(target, session, format, "save", tableReadKept);
+    if (answer !== "continue") return answer;
+    if (await saveTo(session, path, format, false, () => !losesUnnamed(session, format, tableReadKept))) return answer;
+  }
 }
 /** Origin for disk state merged in before a save; like sync updates, it is not undoable. */
 const DISK_MERGE_ORIGIN = Symbol("disk-merge");
 const saveQueues = new WeakMap<DocumentSession, Promise<unknown>>();
 async function saveTo(session: DocumentSession, path: string, format: SourceFormat, samePathOnly = false, stillCurrent: () => boolean = () => true): Promise<boolean> {
   const write = async () => {
-    if (samePathOnly && (session.path !== path || session.format !== "screenplay" || session.readOnly || !stillCurrent())) return false;
+    if (!stillCurrent() || samePathOnly && (session.path !== path || session.format !== "screenplay" || session.readOnly)) return false;
   const expectedHash = session.path === path ? session.fileHash ?? undefined : undefined;
   const previousScript = backlotScript(session);
   // A native file carries its local-history identity, so snapshots taken later never have to write one into a
@@ -216,28 +256,35 @@ export async function save(target: App = app): Promise<boolean> {
   // A section title or synopsis still being typed goes into the document first, so Save writes what the writer sees.
   target.flushPending();
   const session = target.session;
+  assertOpened(session);
   if (!session.path || session.path.startsWith("browser:") && !isDesktop) return saveAs(target);
   try {
-    if ((await chooseTableReadStorage(session)) === "master") return saveAs(target, "screenplay");
-    if (!(await confirmExchange(session, session.format))) return false;
-    await saveTo(session, session.path, session.format);
+    const storage = await chooseTableReadStorage(session);
+    assertStillOpen(session, "save", target);
+    if (storage === "master") return saveAs(target, "screenplay");
+    const answer = await writeNamingLosses(target, session, session.path, session.format, keepsTableReadFile(session));
+    if (answer === "fdx" || answer === "screenplay") return saveAs(target, answer);
+    if (answer === "cancel") return false;
     await writeTableReadAfterSave(session, target);
     return true;
   } catch (error) {
     if (!String(error).includes("FILE_CHANGED:")) throw error;
     const choice = await messageBox({
       type: "warning", message: "This script was changed outside this window.",
-      detail: "Your edits are still here. To avoid overwriting the other version, save a separate copy or deliberately reload the file.",
-      buttons: ["Save a copy…", "Reload disk version…", "Cancel"], defaultId: 0, cancelId: 2,
+      detail: "Your edits are still here. Save a separate copy to keep both versions, or reload the file from disk.",
+      buttons: ["Save a Copy…", "Reload Disk Version…", "Cancel"], defaultId: 0, cancelId: 2,
     });
-    if (choice === 0) return saveAs(target, session.format);
+    if (choice === 0) {
+      assertStillOpen(session, "save", target);
+      return saveAs(target, session.format);
+    }
     if (choice === 1) {
       // The writer may have moved to another script while this sheet was up.
       if (target.session !== session) return false;
       const yes = await messageBox({
         type: "warning", message: "Replace your unsaved draft with the disk version?",
-        detail: "Any changes not present in the disk file will be lost. Save a copy instead to keep both.",
-        buttons: ["Keep my draft", "Reload disk version"], defaultId: 0, cancelId: 0,
+        detail: "Any edits not in the file on disk will be lost. Save a copy instead to keep both.",
+        buttons: ["Keep My Draft", "Reload Disk Version"], defaultId: 0, cancelId: 0,
       });
       if (yes !== 1 || target.session !== session) return false;
       // The draft can still change while the disk file is read: typing, Undo, a production setting such as Revision
@@ -265,16 +312,25 @@ export async function save(target: App = app): Promise<boolean> {
 export async function saveAs(target: App = app, format: SourceFormat = "screenplay"): Promise<boolean> {
   target.flushPending();
   const session = target.session;
-  if (format !== "screenplay" && (await chooseTableReadStorage(session)) === "master") return saveAs(target, "screenplay");
-  if (!(await confirmExchange(session, format))) return false;
+  assertOpened(session);
+  if (format !== "screenplay") {
+    const storage = await chooseTableReadStorage(session);
+    assertStillOpen(session, "save", target);
+    if (storage === "master") return saveAs(target, "screenplay");
+  }
+  const answer = await confirmExchange(target, session, format, "save");
+  if (answer === "fdx" || answer === "screenplay") return saveAs(target, answer);
+  if (answer === "cancel") return false;
   const extension = format === "screenplay" ? NATIVE_EXTENSION : format;
-  const path = await desktop.invoke<string | null>(CHANNELS.saveDialog, {
+  const path = await chooseDestination(session, {
     title: format === "screenplay" ? "Save" : `Export ${format === "fdx" ? "Final Draft" : "Fountain"}`,
     defaultPath: `${session.name}.${extension}`,
     filters: format === "screenplay" ? NATIVE_FILTER : [{ name: format === "fdx" ? "Final Draft" : "Fountain", extensions: [extension] }],
-  });
+  }, "save", target);
   if (!path) return false;
-  await saveTo(session, path, format);
+  const late = await writeNamingLosses(target, session, path, format);
+  if (late === "fdx" || late === "screenplay") return saveAs(target, late);
+  if (late === "cancel") return false;
   await writeTableReadAfterSave(session, target);
   return true;
 }
@@ -282,13 +338,19 @@ export async function saveAs(target: App = app, format: SourceFormat = "screenpl
 async function exportAs(format: "fdx" | "fountain"): Promise<void> {
   app.flushPending();
   const session = app.session;
+  assertOpened(session);
   resolveSceneNumbersForDelivery(session);
   assertUniqueSceneNumbers(session.script());
-  if (!(await confirmExchange(session, format))) return;
+  const answer = await confirmExchange(app, session, format, "export");
+  if (answer === "fdx") return exportAs("fdx");
+  if (answer === "screenplay") { await saveAs(app, "screenplay"); return; }
+  if (answer === "cancel") return;
   // Deliver the exact checked version even if a co-writer edits while the save dialog is open.
+  assertStillOpen(session, "export");
   assertUniqueSceneNumbers(session.script());
-  const data = serialize(session, format);
-  const path = await desktop.invoke<string | null>(CHANNELS.saveDialog, {
+  if (!await confirmFormat(app, session.script(), "export")) return;
+  const data = serialize(session, format), keep = holdExportedVersion(session);
+  const path = await chooseDestination(session, {
     title: `Export ${format === "fdx" ? "Final Draft" : "Fountain"}`,
     defaultPath: `${session.name}.${format}`,
     filters: [{ name: format === "fdx" ? "Final Draft" : "Fountain", extensions: [format] }],
@@ -296,22 +358,26 @@ async function exportAs(format: "fdx" | "fountain"): Promise<void> {
   if (!path) return;
   await desktop.invoke(CHANNELS.writeFile, path, data);
   app.toast(`Exported ${path.split("/").pop()}`, "success");
+  await keep?.(path);
 }
 
 async function exportSex(): Promise<void> {
   app.flushPending();
   const session = app.session;
+  assertOpened(session);
   resolveSceneNumbersForDelivery(session);
   assertUniqueSceneNumbers(session.script());
   // toScript already projects tags authored in the app, so their definitions resolve here.
   const script = session.script();
+  const headings = new Set(script.paragraphs.filter(p => p.type === "sceneHeading").map(p => p.id));
+  if (!await confirmFormat(app, script, "export", headings)) return;
   const pagination = currentPagination(app, script), pages = new Map<string, string>();
   for (const page of pagination.pages) {
     for (const sceneId of page.sceneIds) if (!pages.has(sceneId)) pages.set(sceneId, page.number);
   }
   // Scene lengths fill Movie Magic's page-count column; they're the same eighths the Scenes report shows.
-  const data = writeSex(sexFromScript(script, { pages, lengths: sceneEighths(script, pagination) }));
-  const path = await desktop.invoke<string | null>(CHANNELS.saveDialog, {
+  const data = writeSex(sexFromScript(script, { pages, lengths: sceneEighths(script, pagination) })), keep = holdExportedVersion(session);
+  const path = await chooseDestination(session, {
     title: "Export Movie Magic Scheduling",
     defaultPath: `${session.name}.sex`,
     filters: [{ name: "Movie Magic Scheduling", extensions: ["sex"] }],
@@ -319,6 +385,7 @@ async function exportSex(): Promise<void> {
   if (!path) return;
   await desktop.invoke(CHANNELS.writeFile, path, data);
   app.toast(`Exported ${path.split("/").pop()}`, "success");
+  await keep?.(path);
 }
 
 /** Close requests this window has started, and whether one is being handled now. */
@@ -333,7 +400,11 @@ const askOnNextClose = new WeakSet<DocumentSession>();
  */
 export async function confirmDiscard(action = "closing", answered?: () => void): Promise<boolean> {
   // A pending draft makes the document dirty, so closing asks instead of dropping it.
-  app.flushPending();
+  if (!app.flushPending() && await messageBox({
+    type: "warning", message: "Some of what you typed isn't in the script yet.",
+    detail: "The Notes panel shows why. If you continue, that text is lost.",
+    buttons: ["Go Back", "Continue"], defaultId: 0, cancelId: 0,
+  }) !== 1) { answered?.(); return false; }
   const session = app.session;
   if (!session.dirty && !askOnNextClose.has(session)) { answered?.(); return true; }
   const choice = await messageBox({
@@ -341,8 +412,8 @@ export async function confirmDiscard(action = "closing", answered?: () => void):
     message: `Save changes to "${session.name}" before ${action}?`,
     // Asked again after a late edit kept the last close open (E25): that edit may already be saved.
     detail: isRewriteWindow()
-      ? "Save keeps this scene in a separate file. To update the original script, cancel and choose Review rewrite."
-      : session.dirty ? "Your changes are lost if you don't save them." : "You typed while it was closing. That edit is saved.",
+      ? "Save keeps this scene in a separate file. Choose Cancel, then Review rewrite… to update the original script."
+      : session.dirty ? "Your changes are lost if you don't save them." : "The script changed while the window was closing. That change is already saved.",
     buttons: ["Save", "Don't Save", "Cancel"],
     defaultId: 0,
     cancelId: 2,
@@ -453,54 +524,36 @@ async function removeBackup(session: DocumentSession): Promise<void> {
 
 /**
  * Load a crash-recovery copy as an unsaved document. The copy stays on disk until the recovered document is
- * saved or discarded, so nothing is lost if the window closes or the app crashes again first.
+ * saved or discarded, so nothing is lost if the window closes or the app crashes again first. A new draft made from
+ * a Draft History version (history/versions.ts) arrives the same way.
  */
-async function recoverPath(path: string): Promise<void> {
+async function recoverPath(path: string, mode: "recover" | "draft" = "recover"): Promise<void> {
   app.flushPending();
   if (!app.session.pristine) {
-    await desktop.invoke(CHANNELS.newWindow, path, "recover");
+    await desktop.invoke(CHANNELS.newWindow, path, mode);
     return;
   }
   const file = await desktop.invoke<OpenedFile>(CHANNELS.readFile, path);
   if (!app.session.pristine) {
-    await desktop.invoke(CHANNELS.newWindow, path, "recover");
+    await desktop.invoke(CHANNELS.newWindow, path, mode);
     return;
   }
   const waitingIn = app.session;
   const session = await restoredSessionFromFile(file);
   if (app.session !== waitingIn || !takesFile(app.session, path)) {
-    await desktop.invoke(CHANNELS.newWindow, path, "recover");
+    await desktop.invoke(CHANNELS.newWindow, path, mode);
     return;
   }
   session.path = null;
   // A backup's file name is the session ID; the script's title is in the backup's header.
   const { header, doc } = decodeNative(file.data);
   doc.ydoc.destroy();
-  session.name = `${header.title || session.name} (recovered)`;
+  session.name = mode === "draft" ? header.title || "Untitled" : `${header.title || session.name} (recovered)`;
   session.recoveredFrom = path;
   session.markDirty();
   app.setSession(session);
 }
 
-function RecentModal({ close }: ModalProps) {
-  const [paths, setPaths] = useState<string[] | null>(null);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    let active = true;
-    void desktop.invoke<string[]>(CHANNELS.recentFiles).then((files) => { if (active) setPaths(files); },
-      (failure) => { if (active) setError(errorMessage(failure)); });
-    return () => { active = false; };
-  }, []);
-  return <div>
-    {error && <p role="alert">{error}</p>}
-    {paths === null ? <p className="empty-note">Loading recent scripts…</p> : paths.length === 0 ? <p className="empty-note">No recent files.</p> :
-      <div className="file-choice-list">{paths.map((path) => (
-        <button type="button" key={path} className="list-row file-choice" onClick={() => { close(); void openPath(path).catch((e) => app.toast(openFailed(path, e), "error")); }}>
-          <strong>{path.split("/").pop()}</strong><small>{path}</small>
-        </button>
-      ))}</div>}
-  </div>;
-}
 interface RecoveryPreview { name: string; savedAt: string; preview: string; error?: string; }
 function RecoverModal({ close, props }: ModalProps<{ files: string[] }>) {
   const [left, setLeft] = useState(props.files);
@@ -519,7 +572,7 @@ function RecoverModal({ close, props }: ModalProps<{ files: string[] }>) {
         doc.ydoc.destroy();
         return [path, { name: header.title || "Unnamed draft", savedAt: header.savedAt || "", preview }] as const;
       } catch (failure) {
-        return [path, { name: "Recovery copy", savedAt: "", preview: "Preview unavailable; the file is retained.", error: errorMessage(failure) }] as const;
+        return [path, { name: "Recovery copy", savedAt: "", preview: "Preview unavailable. The file is kept.", error: errorMessage(failure) }] as const;
       }
     })).then((items) => { if (active) setDetails(Object.fromEntries(items)); });
     return () => { active = false; };
@@ -539,8 +592,8 @@ function RecoverModal({ close, props }: ModalProps<{ files: string[] }>) {
     if (busy || !left.length) return;
     const choice = await messageBox({
       type: "warning", message: `Discard ${left.length} recovery ${left.length === 1 ? "copy" : "copies"}?`,
-      detail: "These unsaved drafts will be permanently deleted. Cancel keeps them for later.",
-      buttons: ["Keep copies", "Discard copies"], defaultId: 0, cancelId: 0,
+      detail: "These unsaved drafts will be permanently deleted. Keep Copies leaves them for later.",
+      buttons: ["Keep Copies", "Discard Copies"], defaultId: 0, cancelId: 0,
     });
     if (choice !== 1) return;
     setBusy(true); setError("");
@@ -551,7 +604,7 @@ function RecoverModal({ close, props }: ModalProps<{ files: string[] }>) {
     finally { setBusy(false); }
   };
   return <div>
-    <p>We found unsaved work from another session. Choose a draft to recover, or keep these copies for later.</p>
+    <p>Cold Open found unsaved drafts. Choose one to recover, or keep these copies for later.</p>
     {error && <p role="alert">{error}</p>}
     <div className="file-choice-list">{left.map((path) => {
       const info = details[path];
@@ -582,22 +635,28 @@ const feature: Feature = {
       const [file] = await desktop.invoke<OpenedFile[]>(CHANNELS.openDialog, { title: "Open", filters: OPEN_FILTERS });
       if (file) await openFile(file).catch((error) => { throw new Error(openFailed(file.name, error)); });
     } },
+    { id: "file.importEditor", label: "Import Screenplay…", menu: "File", group: "open", run: async () => {
+      const [file] = await desktop.invoke<OpenedFile[]>(CHANNELS.openDialog, { title: "Import Screenplay", filters: [EDITOR_FILTER] });
+      if (file) await openFile(file);
+    } },
     { id: "file.importPdf", label: "Import PDF…", menu: "File", group: "open", run: async () => {
       const [file] = await desktop.invoke<OpenedFile[]>(CHANNELS.openDialog, {
         title: "Import PDF", filters: [{ name: "PDF", extensions: ["pdf"] }],
       });
       if (file) await openFile(file);
     } },
-    { id: "file.recent", label: "Open Recent…", menu: "File", group: "open", run: (a) => a.openModal("file.recent") },
     { id: "file.save", label: "Save", menu: "File", group: "save", accelerator: "CmdOrCtrl+S", run: (a) => save(a) },
     { id: "file.saveAs", label: "Save As…", menu: "File", group: "save", accelerator: "CmdOrCtrl+Shift+S", run: (a) => saveAs(a) },
-    { id: "file.revert", label: "Revert to Saved", menu: "File", group: "save",
+    // Its dialog and the templates themselves are in the document-style feature.
+    { id: "template.save", label: "Save as Template…", menu: "File", group: "save", enabled: (a) => isDesktop && !a.session.opening, run: (a) => { a.flushPending(); a.openModal("template.save"); } },
+    { id: "file.revert", label: "Revert to Saved…", menu: "File", group: "save",
       enabled: (a) => !!a.session.path && a.session.dirty,
       run: async (a) => {
         const waitingIn = a.session, path = waitingIn.path!, closes = closesStarted;
         // The writer may have moved to another script while the file was read, or its baseline restored. A close
-        // that started meanwhile asked about this draft, and its answer (Save, say) is the one that stands.
-        const stale = () => a.session !== waitingIn || closing || closesStarted !== closes;
+        // that started meanwhile asked about this draft, and its answer (Save, say) is the one that stands. A Save As
+        // meanwhile gave the draft another file, and the one being read is no longer its own.
+        const stale = () => a.session !== waitingIn || waitingIn.path !== path || closing || closesStarted !== closes;
         const choice = await messageBox({ message: `Revert "${waitingIn.name}" to the saved version?`, detail: "Your unsaved changes will be lost.", buttons: ["Revert", "Cancel"], cancelId: 1 });
         if (choice !== 0 || stale()) return;
         const file = await desktop.invoke<OpenedFile>(CHANNELS.readFile, path);
@@ -626,9 +685,9 @@ const feature: Feature = {
   ],
   status: [{ id: "file.recovery", order: 5, component: RecoveryStatus }],
   modals: [
+    { id: "file.importEditor", title: "Import Screenplay", width: 660, component: EditorImport },
     { id: "file.importPdf", title: "Import PDF", width: 640, component: PdfImport },
-    { id: "file.recent", title: "Open Recent", width: 520, component: RecentModal },
-    { id: "file.recover", title: "Recover unsaved scripts", width: 520, component: RecoverModal },
+    { id: "file.recover", title: "Recover Unsaved Scripts", width: 520, component: RecoverModal },
   ],
   activate(a) {
     // Window title, edited dot and proxy icon.
@@ -709,7 +768,8 @@ const feature: Feature = {
 
     const params = new URLSearchParams(location.search);
     const initial = params.get("open");
-    const recovering = params.get("recover");
+    const drafting = params.get("draft");
+    const recovering = drafting ?? params.get("recover");
     const template = params.get("template");
     // This window was made for `initial`. App's constructor locked its empty draft until the file is in
     // (DocumentSession.setOpening); close the empty window if the open fails, and unlock otherwise.
@@ -725,9 +785,19 @@ const feature: Feature = {
           a.toast(openFailed(initial, error), "error");
         }).finally(() => placeholder!.setOpening(null))
       : Promise.resolve();
-    if (recovering) void recoverPath(recovering).catch((error) => a.toast(`Couldn't recover the script: ${errorMessage(error)}`, "error"));
+    if (recovering) void recoverPath(recovering, drafting ? "draft" : "recover").catch((error) => a.toast(`Couldn't ${drafting ? "open the draft" : "recover the script"}: ${errorMessage(error)}`, "error"));
     // A new window opened from New from Template starts on that template's layout and act structure.
     if (!initial && !recovering && isTemplateId(template)) a.setSession(DocumentSession.untitled(template));
+    const ownTemplate = !initial && !recovering ? ownTemplateName(template) : null;
+    if (ownTemplate !== null) {
+      // Locked like a window opening a file, so nothing typed meanwhile goes into a script about to be replaced.
+      const empty = a.session;
+      empty.setOpening(ownTemplate);
+      void openTemplate(ownTemplate).then((session) => {
+        if (a.session === empty) a.setSession(session);
+        else session.destroy();
+      }).catch((error) => a.toast(errorMessage(error), "error")).finally(() => empty.setOpening(null));
+    }
     // Tell the main process this window now receives open-file messages (it queues them until then).
     void desktop.invoke("shell:renderer-ready").catch(() => undefined);
 

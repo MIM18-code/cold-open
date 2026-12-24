@@ -100,13 +100,13 @@ Each client publishes one JSON object:
 
 ```json
 {
-  "user": { "name": "Maya Lopez", "color": "#b5442c", "readOnly": true, "app": "screenplay-desktop" },
+  "user": { "name": "Maya Lopez", "color": "#b5442c", "readOnly": true, "app": "screenplay-desktop", "followsMoves": true },
   "cursor": { "anchor": { "paragraphId": "…", "offset": 12 }, "head": { "paragraphId": "…", "offset": 12 } },
   "doc": { "name": "Pilot" }
 }
 ```
 
-- `user.name` is required; states without it are ignored. The desktop default is the macOS account's full name, overridden by the "collab.name" setting. `color` is `#rrggbb`. `readOnly` and `app` are optional.
+- `user.name` is required; states without it are ignored. The desktop default is the macOS account's full name, overridden by the "collab.name" setting. `color` is `#rrggbb`. `readOnly` and `app` are optional. Desktop writers send `user.followsMoves: true` when they can keep edits with a moved scene. A missing flag on another desktop writer prompts an update warning. Readers can ignore it.
 - `cursor` is the caret and selection by paragraph ID (the engine's stable IDs) and character offset into the paragraph's text, or `null`.
 - `doc.name` is published only by the host; guests use it to title their window.
 - `production` is published only by Backlot (`user.app` is `"backlot"`) while it follows the live script. It lists the scenes on Backlot's board:

@@ -43,7 +43,7 @@ export class Transcriber {
       const model = await desktop.invoke<SpeechModelStatus | null>(DICTATION.modelStatus).catch(() => null);
       if (model?.required) {
         app.togglePanel("dictation", true);
-        throw new Error("Download the offline speech engine in the Dictate panel first, or just type.");
+        throw new Error("Download the offline speech engine in the Dictate panel first, or type.");
       }
       const access = await desktop.invoke<MicStatus>(DICTATION.micAccess).catch((): MicStatus => "unknown");
       if (access === "denied" || access === "restricted") throw Object.assign(new Error("denied"), { name: "NotAllowedError" });

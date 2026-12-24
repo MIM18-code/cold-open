@@ -32,12 +32,11 @@ function Settings() {
   const s = useSession();
   const { format, path, dirty, readOnly } = useSessionState();
   const state = useSyncExternalStore(fn => { listeners.add(fn); return () => { listeners.delete(fn); }; }, () => states.get(s) ?? empty);
-  if (!isDesktop) return <p>Autosave and recovery copies are available in Cold Open on Mac. Choose File › Save to download your work.</p>;
+  if (!isDesktop) return <p>Autosave and recovery copies are available in Cold Open on Mac. Choose File &gt; Save to download your work.</p>;
   const needsCopy = format !== "screenplay" || !path;
   return <div>
-    <label><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} /> Save changes to Cold Open files every 30 seconds</label>
-    <p>Autosave starts after you save a .screenplay file. Final Draft and Fountain files always need a manual save.</p>
-    <p>Recovery copies protect against crashes even when autosave is off. They don’t update your file. Find them under File › Recover Unsaved Scripts…</p>
+    <label className="check"><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} /><span>Save changes every 30 seconds<small>For Cold Open files that have been saved once. Final Draft and Fountain files are saved when you choose Save.</small></span></label>
+    <p>After a crash, unsaved work is under File &gt; Recover Unsaved Scripts…</p>
     {state.at > 0 && !needsCopy && <p>Last autosave · {new Date(state.at).toLocaleTimeString()}</p>}
     {state.error && <p role="alert">{state.error}</p>}
     {needsCopy ? <button className="button" disabled={readOnly || state.busy} onClick={() => void app.runCommand("file.saveAs")}>

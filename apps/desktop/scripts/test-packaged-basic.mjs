@@ -1,5 +1,5 @@
 // Exercises the packaged app with fictional scripts and an attributed speech test fixture.
-// Native file pickers and the exact CJK system-font confirmation receive test responses;
+// Native file pickers and the expected formatting and font confirmations receive test responses;
 // no PDF rendering or other app functionality is mocked.
 // Run after packaging: node apps/desktop/scripts/test-packaged-basic.mjs [--full] [path/to/Cold Open.app]
 //
@@ -327,7 +327,10 @@ async function main() {
   let app;
   const open = async (profile, path, extraEnv) => { app = await launch(profile, path, extraEnv); assert.equal(await app.evaluate(({ app }) => app.getVersion()), expectedVersion, 'Packaged app version differs from package.json'); const p = await app.firstWindow(); await p.locator('.editor-pm').waitFor(); return p; };
   const close = async () => { if (app) { await app.close(); app = undefined; } };
-  const command = async (p, name) => { await p.getByRole('button', { name: /^Commands/ }).click(); await p.getByText(name, { exact: false }).first().click(); };
+  const command = async (p, name) => {
+    await p.getByRole('button', { name: /^Command Palette/ }).click();
+    await p.getByRole('option').filter({ hasText: name }).first().click();
+  };
   const saveDialog = async path => app.evaluate(({ dialog }, target) => { globalThis.__testSaveDialogCalls = 0; dialog.showSaveDialog = async () => { globalThis.__testSaveDialogCalls++; return target ? { canceled: false, filePath: target } : { canceled: true }; }; }, path);
   const openDialog = async path => app.evaluate(({ dialog }, target) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [target] }); }, path);
   const waitFile = async path => {
@@ -341,7 +344,19 @@ async function main() {
     }
     throw new Error(`Output was not complete and stable: ${basename(path)}`);
   };
-  const exportFile = async (p, label, path) => {
+  const exportFile = async (p, label, path, confirmation) => {
+    if (confirmation) await app.evaluate(({ dialog }, expected) => {
+      const original = dialog.showMessageBox;
+      globalThis.__testConfirmation = false;
+      dialog.showMessageBox = async (...args) => {
+        const options = args.at(-1);
+        if (options?.message !== expected.message || JSON.stringify(options?.buttons) !== JSON.stringify(expected.buttons))
+          throw new Error(`Unexpected native confirmation: ${JSON.stringify(options)}`);
+        globalThis.__testConfirmation = true;
+        dialog.showMessageBox = original;
+        return { response: 0, checkboxChecked: false };
+      };
+    }, confirmation);
     await saveDialog(path); await command(p, label);
     await p.waitForTimeout(500);
     const initialState = await p.locator('body').innerText();
@@ -352,9 +367,19 @@ async function main() {
       await p.screenshot({ path: output('export-failure.png') });
       throw error;
     }
+    if (confirmation) assert.equal(await app.evaluate(() => globalThis.__testConfirmation), true, confirmation.message);
   };
   try {
     let p = await open('new-profile');
+    // The walkthrough must decode and seek from the packaged app without a network connection.
+    await p.evaluate(() => window.__app.openModal('collab.setupVideo'));
+    const walkthrough = p.locator('.collab-video video');
+    await expect.poll(() => walkthrough.evaluate(v => v.currentTime)).toBeGreaterThan(0);
+    await walkthrough.evaluate(v => { v.pause(); v.currentTime = v.duration - 2; });
+    await expect.poll(() => walkthrough.evaluate(v => !v.seeking && v.readyState >= 2 && !v.error)).toBe(true);
+    await p.keyboard.press('Escape');
+    await expect(walkthrough).toHaveCount(0);
+    console.log('PASS bundled co-writing walkthrough plays and seeks');
     await p.locator('.editor-pm').click();
     await p.keyboard.insertText('INT. LANTERN ROOM - NIGHT');
     await p.keyboard.press('Enter'); await p.keyboard.insertText('A lantern flickers beside the door.');
@@ -389,7 +414,7 @@ async function main() {
     const xml = fileText(outFdx);
     for (const piece of ['李', '&amp;', '&lt;the key&gt;', 'Style="Bold"', 'Style="Italic"', 'Style="Underline"', 'TagNumber="1"', '<TagData>', '<DualDialogue>', 'RevisionID="1"', 'Number="12A"', 'THE FERRY TEST', 'CustomFixtureData']) check(xml.includes(piece), `FDX export missing ${piece}`);
     assert.equal(sha(readFileSync(fdxInput)), originalHash, 'Import/export changed original FDX');
-    await command(p, 'File ›Export Sides');
+    await command(p, 'File ›Export Editable Sides');
     await p.locator('[role=dialog] input[type=checkbox]').first().check();
     const sides = output('sides.fdx'); await saveDialog(sides); await p.getByRole('button', { name: 'Export…', exact: true }).click(); await waitFile(sides);
     const sx = fileText(sides);
@@ -408,7 +433,10 @@ async function main() {
     p = await open('fountain-profile', join(fixtures, 'edge.fountain'));
     await p.getByText('Hello & goodbye.', { exact: false }).first().waitFor();
     check((await p.locator('.editor-pm').innerHTML()).includes('editor-note'), 'Fountain note did not import');
-    const ftn = output('roundtrip.fountain'); await exportFile(p, 'File ›Export Fountain', ftn);
+    const ftn = output('roundtrip.fountain');
+    await exportFile(p, 'File ›Export Fountain', ftn, {
+      message: 'Check 2 formatting issues?', buttons: ['Export Anyway', 'Review in Script', 'Cancel'],
+    });
     for (const piece of ['.The odd forced place', '[[An editor note: take the wide shot.]]', '#12A#', 'Hello & goodbye.']) check(fileText(ftn).includes(piece), `Fountain export missing ${piece}`);
     await close();
     console.log('PASS Fountain forced heading, note, scene number and export');
@@ -425,26 +453,10 @@ async function main() {
     await close();
     p = await open('unicode-profile', fdxInput);
     await p.getByText('Right voice.', { exact: false }).first().waitFor();
-    // The real app explicitly asks before using system fonts. Supply only this exact
-    // expected response; any other native message is a test failure, never autoaccepted.
-    await app.evaluate(({ dialog }) => {
-      globalThis.__testFontConfirmCount = 0;
-      globalThis.__testOriginalMessageBox = dialog.showMessageBox;
-      dialog.showMessageBox = async (...args) => {
-        const options = args.at(-1);
-        if (options?.message !== 'Use system-font PDF rendering for this draft?' ||
-            JSON.stringify(options?.buttons) !== JSON.stringify(['Use system fonts', 'Cancel'])) {
-          throw new Error(`Unexpected native confirmation: ${JSON.stringify(options)}`);
-        }
-        globalThis.__testFontConfirmCount++;
-        return { response: 0, checkboxChecked: false };
-      };
+    const unicodePdf = output('unicode.pdf');
+    await exportFile(p, 'File ›Export PDF', unicodePdf, {
+      message: "Use your Mac's fonts for this PDF?", buttons: ['Use Mac Fonts', 'Cancel'],
     });
-    const unicodePdf = output('unicode.pdf'); await exportFile(p, 'File ›Export PDF', unicodePdf);
-    assert.equal(await app.evaluate(({ dialog }) => {
-      dialog.showMessageBox = globalThis.__testOriginalMessageBox;
-      return globalThis.__testFontConfirmCount;
-    }), 1, 'Expected exactly one system-font confirmation');
     check((await PDFDocument.load(readFileSync(unicodePdf))).getPageCount() >= 1, 'Unicode PDF did not open');
     for (const piece of ['CAFÉ', 'Zoë', '李', 'Left voice.', 'Right voice.']) check(pdfText(unicodePdf).includes(piece), `Unicode PDF missing ${piece}`);
     await close();

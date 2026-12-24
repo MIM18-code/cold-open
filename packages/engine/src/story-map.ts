@@ -11,6 +11,7 @@ import type { ScreenplayDoc } from "./doc.ts";
 import { linesPerPage } from "./layout.ts";
 import type { Pagination } from "./pagination.ts";
 import { deletionMarks, revisedRanges, type RevisionSet, type RevisionState } from "./revisions.ts";
+import type { CharacterPresence } from "./reports.ts";
 import { sceneBlocks, sceneSummaries, type SceneSummary } from "./structure.ts";
 import { newId } from "./ids.ts";
 import type { Script } from "./model.ts";
@@ -325,4 +326,32 @@ export function storyMap(
       };
     }),
   };
+}
+
+export interface PresenceExtent {
+  /** Pages of the scenes the character is in. */
+  pages: number;
+  /** The longest stretch of pages between two scenes where the character speaks; 0 when they never stop. */
+  gap: number;
+  /** The scenes on either side of that stretch. */
+  gapFrom?: string;
+  gapTo?: string;
+}
+
+/** Measure a character's scenes on the map: how many pages they cover, and the longest they go without a line. */
+export function presenceExtent(presence: CharacterPresence, map: StoryMap): PresenceExtent {
+  const scenes = new Map(map.scenes.map((scene) => [scene.sceneId, scene]));
+  let pages = 0;
+  let last: StoryMapScene | undefined;
+  let extent: Omit<PresenceExtent, "pages"> = { gap: 0 };
+  for (const { sceneId, speeches } of presence.scenes) {
+    const scene = scenes.get(sceneId);
+    if (!scene) continue;
+    pages += scene.length;
+    if (!speeches) continue;
+    const gap = last ? scene.start - (last.start + last.length) : 0;
+    if (last && gap > extent.gap) extent = { gap, gapFrom: last.sceneId, gapTo: sceneId };
+    last = scene;
+  }
+  return { pages, ...extent };
 }

@@ -190,13 +190,13 @@ test("folder scanner refuses links, hard links, FIFOs, oversize and malformed fi
     assert.equal(await readFile(outside, "utf8"), "{}");
     const original = picked + "-original";
     await rename(picked, original); await symlink(original, picked);
-    assert.throws(() => new FolderGuard(picked), /real directory/);
+    assert.throws(() => new FolderGuard(picked), /real folder/);
     await folder.scan(); assert.ok(errors.some(e => e.includes("became a link")));
     await folder.stop();
     await rm(picked); await mkdir(picked);
     await symlink(join(original, "Inklot Phone Inbox"), join(picked, "Inklot Phone Inbox"));
     folder = new PhoneFolder(picked, f.devices, f.store, () => {}, e => errors.push(e));
-    await assert.rejects(folder.start(), /real directory/);
+    await assert.rejects(folder.start(), /real folder/);
   } finally { await folder?.stop(); await rm(f.root, { recursive: true, force: true }); }
 });
 
@@ -226,7 +226,7 @@ test("a persisted folder grant refuses a redirected ancestor after restarting", 
     const outside = join(root, "other");
     await mkdir(join(outside, "picked"), { recursive: true });
     await symlink(outside, parent);
-    assert.throws(() => new FolderGuard(picked, grant), /granted phone folder changed/);
+    assert.throws(() => new FolderGuard(picked, grant), /chosen phone folder changed/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

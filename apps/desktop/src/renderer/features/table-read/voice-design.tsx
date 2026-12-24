@@ -27,7 +27,7 @@ export function VoiceDesign({ props, close }: ModalProps<DesignProps>) {
     setUrl(source); return () => URL.revokeObjectURL(source);
   }, [audition]);
   const check = () => {
-    if (app.session.id !== props.session || app.session.readOnly) throw new Error("The document changed or is read-only. Reopen voice design from the character's row.");
+    if (app.session.id !== props.session || app.session.readOnly) throw new Error("The script changed or is read-only. Choose Design a voice from the character's row again.");
     const binding = castForScript(app.session.script(), readStoredCast(app.session.doc)).state.cast.find((c) => c.id === props.character);
     if (!binding) throw new Error("This character is no longer in the script.");
     return binding;
@@ -47,9 +47,9 @@ export function VoiceDesign({ props, close }: ModalProps<DesignProps>) {
       const status = await desktop.invoke<ReaderStatus>(TABLE_READ.status);
       if (!mounted.current) return;
       const pack = status.models?.find((p) => p.id === "qwen-design");
-      if (!pack?.installed) throw new Error("Install Qwen VoiceDesign in Local features first.");
+      if (!pack?.installed) throw new Error("Install the Voice Design pack in Settings > Dictation & Voices first.");
       const warning = memoryWarning(pack, status.memoryGB);
-      if (warning && await messageBox({ type: "warning", message: "Load VoiceDesign with less memory?", detail: warning, buttons: ["Load anyway", "Cancel"], defaultId: 1, cancelId: 1 }) !== 0) return;
+      if (warning && await messageBox({ type: "warning", message: "Load Voice Design with less memory?", detail: warning, buttons: ["Load Anyway", "Cancel"], defaultId: 1, cancelId: 1 }) !== 0) return;
       if (!mounted.current) return;
       await desktop.invoke(TABLE_READ.prepare, "qwen-design", true, warning ? pack.id : undefined, true);
       if (!mounted.current) return;
@@ -65,13 +65,13 @@ export function VoiceDesign({ props, close }: ModalProps<DesignProps>) {
       const binding = check(), current = { voice: binding.voices.qwen, locked: binding.locked };
       if (original.current?.voice === current.voice && original.current?.locked === current.locked) return binding;
       if (await messageBox({ type: "warning", message: `Replace the changed voice for ${props.name}?`,
-        detail: "The voice or lock changed while you were designing. Keep this design instead?", buttons: ["Replace voice", "Cancel"], defaultId: 1, cancelId: 1 }) !== 0) return;
+        detail: "The voice or lock changed while you were designing. Keep this design instead?", buttons: ["Replace Voice", "Cancel"], defaultId: 1, cancelId: 1 }) !== 0) return;
       original.current = current;
     }
   };
   const checkedBinding = () => {
     const binding = check();
-    if (binding.voices.qwen !== original.current?.voice || binding.locked !== original.current?.locked) throw new Error("The character's voice changed again. Keep the voice again to review it.");
+    if (binding.voices.qwen !== original.current?.voice || binding.locked !== original.current?.locked) throw new Error("The character's voice changed again. Click Keep voice to review it.");
     return binding;
   };
   const keep = async () => {

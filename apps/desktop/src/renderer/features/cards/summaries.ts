@@ -122,8 +122,8 @@ class Summaries {
       if (!(await this.provider()) || job.cancelled || app.session !== session) return;
       const outcome = await this.process(job);
       if (outcome === "kept") {
-        app.toast(rewrite ? "The synopsis changed while the summary was being written, so it was kept."
-          : "This scene got a synopsis while the summary was being written, so it was kept.");
+        app.toast(rewrite ? "The synopsis changed while the summary was being written, so the existing synopsis was kept."
+          : "This scene got a synopsis while the summary was being written, so that synopsis was kept.");
       } else if (outcome === "changed") {
         app.toast("The scene changed while its summary was being written, so the summary was dropped. Summarize it again.");
       } else if (outcome === "gone") {

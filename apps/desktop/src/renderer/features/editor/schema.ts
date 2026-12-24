@@ -1,12 +1,26 @@
 // The ProseMirror document the editor draws. It is a view of the ScreenplayDoc, rebuilt paragraph by
 // paragraph from the engine, never the source of truth. Top-level nodes are paragraphs, except a dual
 // dialogue block, which is a `dual` node holding a left and a right column of paragraphs.
-import type { ElementType, Paragraph, Run } from "@screenplay/engine";
+import { paragraphOverrides, type ElementType, type Paragraph, type Run } from "@screenplay/engine";
 import { Fragment, Mark, Schema, type Node as PMNode } from "prosemirror-model";
 
 const markSpec = (tag: string, className?: string) => ({
   toDOM: () => [tag, className ? { class: className } : {}, 0] as const,
 });
+
+function paragraphStyle(paragraph: Paragraph): string {
+  const format = paragraphOverrides(paragraph);
+  if (!format) return "";
+  const css: string[] = [];
+  if (format.align) css.push(`text-align:${format.align}`);
+  if (format.left !== undefined && format.right !== undefined && !paragraph.dual) {
+    css.push(`--editor-left:${format.left}`, `--editor-width:${format.right - format.left}`);
+  }
+  if (format.firstIndent !== undefined) css.push(`--editor-first:${format.firstIndent}`);
+  if (format.spaceBefore !== undefined) css.push(`--editor-before:${format.spaceBefore}`);
+  if (format.spacing !== undefined) css.push(`--editor-spacing:${format.spacing}`);
+  return css.join(";");
+}
 
 export const schema = new Schema({
   nodes: {
@@ -26,13 +40,12 @@ export const schema = new Schema({
     paragraph: {
       content: "(text | softBreak)*",
       marks: "_",
-      attrs: { id: { default: "" }, type: { default: "action" }, sceneNumber: { default: null }, alignment: { default: null }, depth: { default: null } },
+      attrs: { id: { default: "" }, type: { default: "action" }, sceneNumber: { default: null }, style: { default: "" }, depth: { default: null } },
       toDOM: (node) => {
         const attrs: Record<string, string> = { class: `editor-p editor-t-${node.attrs.type}`, "data-id": node.attrs.id };
         if (node.attrs.sceneNumber) attrs["data-scene-number"] = node.attrs.sceneNumber;
         if (node.attrs.depth) attrs["data-depth"] = String(node.attrs.depth);
-        const align = String(node.attrs.alignment ?? "").toLowerCase();
-        if (align === "center" || align === "right") attrs.style = `text-align: ${align}`;
+        if (node.attrs.style) attrs.style = node.attrs.style;
         return ["p", attrs, 0];
       },
     },
@@ -71,7 +84,7 @@ export function paragraphNode(paragraph: Paragraph): PMNode {
   }
   return schema.nodes.paragraph!.create({
     id: paragraph.id, type: paragraph.type, sceneNumber: paragraph.sceneNumber ?? null,
-    alignment: paragraph.alignment ?? null, depth: paragraph.depth ?? null,
+    style: paragraphStyle(paragraph), depth: paragraph.depth ?? null,
   }, content);
 }
 
@@ -104,10 +117,46 @@ export function paragraphCount(node: PMNode): number {
   return node.type === schema.nodes.dual ? node.child(0).childCount + node.child(1).childCount : 1;
 }
 
+/** The positions around the top-level nodes that hold the paragraphs from `start` up to `end`. */
+export function topRange(doc: PMNode, start: number, end: number): [from: number, to: number] {
+  let from = -1, to = -1, count = 0;
+  doc.forEach((child, offset) => {
+    if (count === start && from < 0) from = offset;
+    if (count === end && to < 0) to = offset;
+    count += paragraphCount(child);
+  });
+  return [from < 0 ? doc.content.size : from, to < 0 ? doc.content.size : to];
+}
+
+/** Whether a paragraph is in the same dual-dialogue block as the one before it. */
+export const continues = (list: readonly Paragraph[], i: number): boolean =>
+  i > 0 && i < list.length && !!list[i]!.dual && list[i]!.dual?.block === list[i - 1]!.dual?.block;
+
+/**
+ * If `next` is `previous` with two neighboring blocks in the other order and nothing else different, the shorter block's
+ * place in `previous`. The engine hands out the same object for a paragraph until it changes, so this compares objects.
+ */
+export function movedBlock(previous: readonly Paragraph[], next: readonly Paragraph[]): [start: number, end: number] | null {
+  if (previous.length !== next.length) return null;
+  let start = 0, end = previous.length;
+  while (start < end && previous[start] === next[start]) start++;
+  while (end > start && previous[end - 1] === next[end - 1]) end--;
+  if (start === end) return null;
+  const first = next.indexOf(previous[start]!, start) - start;
+  if (first <= 0 || start + first >= end) return null;
+  // `first` paragraphs of the second block now come before the first block.
+  const cut = end - first;
+  for (let i = start; i < end; i++) if (next[i < cut ? i + first : i - cut + start] !== previous[i]) return null;
+  // Dual dialogue is drawn as one node, so no block may start or end inside one.
+  if ([start, cut, end].some((i) => continues(previous, i)) || [start, start + first, end].some((i) => continues(next, i))) return null;
+  return cut - start <= first ? [start, cut] : [cut, end];
+}
+
 /** Whether two engine paragraphs draw the same. */
 export function sameDisplay(a: Paragraph, b: Paragraph): boolean {
   if (a === b) return true;
   if (a.id !== b.id || a.type !== b.type || a.sceneNumber !== b.sceneNumber || a.alignment !== b.alignment || a.depth !== b.depth) return false;
+  if (a.fdx?.attrs !== b.fdx?.attrs && paragraphStyle(a) !== paragraphStyle(b)) return false;
   if (a.dual?.block !== b.dual?.block || a.dual?.side !== b.dual?.side || a.runs.length !== b.runs.length) return false;
   return a.runs.every((run, i) => {
     const other = b.runs[i]!;

@@ -62,12 +62,12 @@ test("only an iPhone that paired through Tailscale and has connected works away 
   assert.equal(step({ remembered: [{ tailscale: true, lastSeen: 0 }] }).done, false);
 });
 
-test("the iPhone step says how to bring Connect through back while a pairing code is showing", () => {
+test("the iPhone step explains how to return to the connection menu while a pairing code is showing", () => {
   const detail = (showing?: ChecklistInput["showing"]) =>
     setupChecklist({ ...complete, remembered: [], showing }).find(item => item.id === "iphone")!.detail;
-  assert.match(detail("remembered"), /choose Pair another iPhone to bring Connect through back/);
-  assert.match(detail("one-off"), /choose Stop sharing \/ revoke link to bring Connect through back/);
-  assert.doesNotMatch(detail(), /pairing code is showing/);
+  assert.match(detail("remembered"), /Choose Pair another iPhone to see the Connect through menu again/);
+  assert.match(detail("one-off"), /Choose Stop phone link to see the Connect through menu again/);
+  assert.doesNotMatch(detail(), /Pair another iPhone|Stop phone link/);
 });
 
 test("Use from anywhere stays folded until a step is finished or an away pairing code is showing", () => {

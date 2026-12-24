@@ -1,9 +1,11 @@
 // Script > Rename Character: pick a character, type the new name, see how many cues and mentions change, apply as one undoable edit.
-import { applyTextEdits, characterName, characterReport, planRename, plainText } from "@screenplay/engine";
+import { applyTextEdits, characterName, characterReport, goesBy, planRename, plainText, renameSilentCast } from "@screenplay/engine";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { app, type Feature, type ModalProps } from "../../core/app.ts";
 import { useScript, useSessionState } from "../../core/hooks.ts";
+import { renameOtherNames } from "../characters/names.ts";
+import { useOtherNames } from "../characters/use-names.ts";
 import { useCurrentPagination } from "../print/live.ts";
 import { renameStoredName } from "../table-read/cast-store.ts";
 import "./rename.css";
@@ -22,6 +24,8 @@ function RenameModal({ close, props }: ModalProps<{ name?: string } | undefined>
   const script = useScript();
   const pagination = useCurrentPagination(script);
   const characters = useMemo(() => characterReport(script, pagination), [script, pagination]);
+  // The list keeps every written name: a rename changes one of them.
+  const names = useOtherNames(script);
   const [selected, setSelected] = useState(() => characterName(props?.name ?? currentCharacter()));
   const [filter, setFilter] = useState("");
   const [name, setName] = useState("");
@@ -35,16 +39,21 @@ function RenameModal({ close, props }: ModalProps<{ name?: string } | undefined>
   const exists = !!name.trim() && name.trim().toUpperCase() !== selected && characters.some((c) => c.name === characterName(name));
   const shown = characters.filter((c) => c.name.includes(filter.trim().toUpperCase()));
   const readOnly = useSessionState().readOnly;
-  const canApply = !readOnly && !!plan && plan.edits.length > 0;
+  // Someone added to scenes by hand can be missing from the script's text.
+  const inScenes = (from: typeof script) => from.paragraphs.some((p) => p.silentCast && selected in p.silentCast);
+  const renames = !!plan && !!name.trim() && plan.upper !== selected && inScenes(script);
+  const canApply = !readOnly && !!plan && (plan.edits.length > 0 || renames);
 
   const apply = () => {
     // Plan again against the document as it is now, in case it changed while the dialog was open.
     const session = app.session;
     const fresh = planRename(session.script(), selected, name);
-    if (!fresh.edits.length) return;
+    if (!fresh.edits.length && !inScenes(session.script())) return;
     session.edit(() => {
       // The Table Read cast follows the rename, so the character keeps its voice even when it has other names.
       if (fresh.cues) renameStoredName(session.doc, session.script(), selected, fresh.upper);
+      renameOtherNames(session, selected, fresh.upper);
+      renameSilentCast(session.doc, selected, fresh.upper);
       applyTextEdits(session.doc, fresh.edits);
     });
     app.toast(`Renamed ${selected} to ${fresh.upper}: ${plural(fresh.cues, "cue")}, ${plural(fresh.mentions, "mention")}.`, "success");
@@ -73,7 +82,7 @@ function RenameModal({ close, props }: ModalProps<{ name?: string } | undefined>
         {shown.map((c, i) => (
           <div key={c.name} id={`rename-character-${i}`} role="option" aria-selected={c.name === selected} className={`list-row rename-row ${c.name === selected ? "on" : ""}`}
             onClick={() => pick(c.name)}>
-            <span>{c.name}</span>
+            <span>{c.name}{names.has(c.name) ? <small> counts as {goesBy(names, c.name)}</small> : null}</span>
             <span className="rename-count">{c.speaking ? `${c.speeches} ${c.speeches === 1 ? "speech" : "speeches"}` : "action only"}</span>
           </div>
         ))}
@@ -86,7 +95,7 @@ function RenameModal({ close, props }: ModalProps<{ name?: string } | undefined>
       </label>
       <div className="rename-preview" aria-live="polite">
         {readOnly ? "This script is read-only." : !selected ? "Choose a character." : !name.trim() ? `Type a new name for ${selected}.` : !plan?.edits.length
-          ? `Nothing to change for ${selected}.`
+          ? renames ? `${selected} will become ${plan!.upper}.` : `Nothing to change for ${selected}.`
           : `${plural(plan.cues, "cue")} and ${plural(plan.mentions, "mention")} in ${plural(plan.paragraphs, "paragraph")} will change. Names in caps become ${plan.upper}, and in normal text ${plan.proper}.`}
         {exists ? <div className="rename-warn">{name.trim().toUpperCase()} is already a character. Renaming merges the two.</div> : null}
       </div>

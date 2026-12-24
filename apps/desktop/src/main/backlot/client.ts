@@ -6,7 +6,7 @@ import { openForRead } from "../safe-fs.ts";
 import type { BacklotContract, BacklotProductionState, ImportOptions, ProductionReviewRow } from "../../shared/channels/backlot.ts";
 import { MAX_BACKLOT_PROJECT_BYTES } from "./limits.ts";
 /** What Cold Open says to a Backlot whose contract api it does not know (INTEROP.md 1). */
-export const NEWER_BACKLOT = "This Backlot is newer than Cold Open knows. Update Cold Open.";
+export const NEWER_BACKLOT = "This version of Backlot is newer than Cold Open supports. Update Cold Open.";
 const isRecord = (value: unknown): value is Record<string, any> => !!value && typeof value === "object" && !Array.isArray(value);
 const versions = (value: unknown): Record<string, number> => isRecord(value) ? Object.fromEntries(Object.entries(value).filter(([, v]) => Number.isSafeInteger(v))) : {};
 /**
@@ -188,11 +188,11 @@ export class BacklotClient {
         throw new Error("Backlot’s project changed or is refusing writes. Review it in Backlot first."); const contract = contractOf(health); const field = (path: string) => this.call(`/project?path=${encodeURIComponent(path)}`); if (contract) {
         const title = await field("/meta/title");
         if (contract.projectId !== id || !Number.isSafeInteger(health.revision) || typeof title !== "string")
-            throw new Error("This Backlot project/version is not supported by the reviewed bridge.");
+            throw new Error("Cold Open can’t connect to this version of Backlot. Update Cold Open and Backlot, then try again.");
         this.contract = contract;
         return { title, revision: health.revision, contract };
     } const p = { id: await field("/id"), formatVersion: await field("/formatVersion"), revision: await field("/revision"), title: await field("/meta/title") }; if (p.id !== id || p.formatVersion !== 14 || !Number.isSafeInteger(p.revision) || typeof p.title !== "string")
-        throw new Error("This Backlot project/version is not supported by the reviewed bridge."); this.contract = null; return { title: p.title, revision: p.revision, contract: null }; }
+        throw new Error("Cold Open can’t connect to this version of Backlot. Update Cold Open and Backlot, then try again."); this.contract = null; return { title: p.title, revision: p.revision, contract: null }; }
     /** Which scenes are scheduled or on a day with an issued call sheet, from GET /production-state. */
     async productionState(expected: { projectId: string; revision: number }): Promise<{ state: BacklotProductionState; revision: number }> { return readProductionStateV1(await this.call("/production-state"), expected); }
     async plan(path: string, options: Omit<ImportOptions, "omitSceneIds"> & { omitSceneIds?: string[] }, token?: string, productionChanges?: unknown): Promise<any> { const value = await this.call("/breakdown/import", { fdxPath: path, ...(productionChanges ? { productionChanges } : {}), mode: "merge", plan: !token, ...(token ? { planToken: token } : {}), ...options, actor: { kind: "user", name: "Cold Open reviewed handoff" } }); if (!value?.plan || typeof value.planToken !== "string" || !Number.isSafeInteger(value.revision) || !Array.isArray(value.plan.unresolved))
@@ -341,20 +341,20 @@ async function parseProjectJson(project: string): Promise<Record<string, any>> {
         throw error;
     }
     if (!isRecord(raw))
-        throw new Error("Choose a current Backlot project JSON file.");
+        throw new Error("Choose a current Backlot project.json file.");
     return raw;
 }
 /** Confirm a chosen file is a Backlot project (format 14 or newer) before telling the writer to open Backlot. */
 async function verifyBacklotProject(project: string): Promise<void> {
     const raw = await parseProjectJson(project);
     if (typeof raw.id !== "string" || !raw.id || !Number.isSafeInteger(raw.formatVersion) || raw.formatVersion < 14)
-        throw new Error("Choose a current Backlot project JSON file.");
+        throw new Error("Choose a current Backlot project.json file.");
 }
 /** The project id and format from project.json, for an api 1 Backlot only. */
 async function legacyProjectId(project: string): Promise<string> {
     const raw = await parseProjectJson(project);
     if (raw.formatVersion !== 14 || typeof raw.id !== "string" || !raw.id)
-        throw new Error("Choose a current Backlot project JSON file.");
+        throw new Error("Choose a current Backlot project.json file.");
     return raw.id;
 }
 export async function connectProject(path: string): Promise<{

@@ -22,7 +22,7 @@ export function sceneNumberConflicts(paragraphs: readonly Paragraph[]): SceneNum
 }
 export function assertUniqueSceneNumbers(script: Script): void {
   const conflicts = sceneNumberConflicts(script.paragraphs);
-  if (conflicts.length) throw new Error(`Duplicate scene numbers: ${conflicts.map((c) => c.number).join(", ")}. Review Production > Scene Number Conflicts before delivering this draft. Saving your working document remains available.`);
+  if (conflicts.length) throw new Error(`Duplicate scene numbers: ${conflicts.map((c) => c.number).join(", ")}. Review Production > Scene Number Conflicts before delivering this draft. You can still save your working script.`);
 }
 
 export interface SceneNumberChange {

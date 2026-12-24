@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { parseInvite } from "@screenplay/relay/protocol";
+import walkthrough from "../../../../../../docs/guide/videos/cowriting-tailscale.mp4?url";
 import { app, type Feature, type ModalProps } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useSessionState, useSetting } from "../../core/hooks.ts";
@@ -24,6 +25,13 @@ const STATUS_LABEL: Record<CollabState["status"], string> = {
   ended: "Ended",
   stopped: "Stopped",
 };
+
+function sessionStatus(state: CollabState): string {
+  // The host connects to its own relay before anyone else joins.
+  if (state.mode === "host" && state.status === "connected" && !state.participants.some((person) => !person.self))
+    return "Waiting for a co-writer";
+  return STATUS_LABEL[state.status];
+}
 
 async function copyText(text: string, what: string): Promise<void> {
   try {
@@ -63,7 +71,51 @@ function InviteField({ label, value, className, note }: { label: string; value: 
   );
 }
 
-function RemoteSetup({ connected }: { connected: boolean }) {
+const MACHINES = "https://console.tailscale.com/admin/machines";
+
+function SetupVideo() {
+  const player = useRef<HTMLVideoElement>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const video = player.current!;
+    video.focus();
+    // app:// serves whole files. A local blob lets the player seek without requesting byte ranges.
+    const controller = new AbortController();
+    let url: string | undefined;
+    void fetch(walkthrough, { signal: controller.signal }).then(async (response) => {
+      if (!response.ok) throw new Error(response.statusText);
+      const clip = await response.blob();
+      if (controller.signal.aborted) return;
+      url = URL.createObjectURL(clip);
+      video.src = url;
+    }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => {
+      controller.abort();
+      video.pause();
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, []);
+  return (
+    <div className="collab-video">
+      {failed ? <p role="alert">The video couldn’t play. Follow the steps below.</p> :
+        <video ref={player} controls playsInline muted autoPlay tabIndex={0}
+          aria-label="Co-writing over Tailscale, with on-screen instructions" onError={() => setFailed(true)} />}
+      <details open={failed || undefined}>
+        <summary tabIndex={0}>Written steps</summary>
+        <ol className="collab-steps">
+          <li>Both writers install Tailscale, sign in with their own accounts and turn it on.</li>
+          <li>The writer with the script chooses <strong>File &gt; Share for Co-writing</strong>, then <strong>In a different location</strong>.</li>
+          <li>If the other writer already has access to this Mac through Tailscale, skip to the Cold Open invite. Otherwise, find this Mac on <a href={MACHINES} target="_blank" rel="noreferrer">Tailscale Machines</a>. Open its three-dot menu and choose <strong>Share</strong>. On the <strong>Copy invite link</strong> tab, click <strong>Copy share link</strong>.</li>
+          <li>Send that link privately. The other writer opens it in a browser and accepts.</li>
+          <li>Back in Cold Open, send the <strong>Editing invite</strong>. The other writer pastes it into <strong>File &gt; Join Co-writing Session…</strong> and clicks <strong>Join</strong>.</li>
+          <li>Both names appear in the Co-writing panel.</li>
+        </ol>
+      </details>
+    </div>
+  );
+}
+
+function RemoteSetup({ tailscale }: { tailscale: CollabState["tailscale"] }) {
   const [checking, setChecking] = useState(false);
   async function recheck() {
     setChecking(true);
@@ -72,13 +124,22 @@ function RemoteSetup({ connected }: { connected: boolean }) {
   }
   return (
     <div className="collab-remote">
-      <h3>{connected ? "Ready to write together remotely" : "Connect Macs in different locations"}</h3>
-      <p className="collab-note">Cold Open connects your Macs directly so your script never sits on a third-party cloud server. To write from different locations, both Macs use Tailscale (a free, private connection app).</p>
-      <ol className="collab-steps">
-        <li>{connected ? "Ask your co-writer to" : "On both Macs,"} <a href="https://tailscale.com/download/mac" target="_blank" rel="noreferrer">install Tailscale</a>, sign in, and turn it on.</li>
-        <li>If your co-writer can’t see this Mac in Tailscale, open your <a href="https://login.tailscale.com/admin/machines" target="_blank" rel="noreferrer">Tailscale Machines page</a>, choose <strong>Share</strong> next to this Mac, and send them the link.</li>
-      </ol>
-      {!connected && <button className="button" disabled={checking} onClick={() => run(recheck)}>{checking ? "Checking…" : "Check connection again"}</button>}
+      <button type="button" className="button collab-watch" onClick={() => app.openModal("collab.setupVideo")}>
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path fill="currentColor" d="M2 1v10l9-5Z" /></svg>
+        Watch setup (0:48)
+      </button>
+      <p>Both writers <a href="https://tailscale.com/download/mac" target="_blank" rel="noreferrer">install Tailscale</a>, sign in with separate accounts and turn it on.</p>
+      {tailscale ? <p className="collab-note" role="status">Tailscale is on for this Mac.</p> :
+        <button className="button" disabled={checking} onClick={() => run(recheck)}>{checking ? "Checking…" : "Check Tailscale on this Mac"}</button>}
+      <h3>1. Send the Tailscale link</h3>
+      <p className="collab-note">If your co-writer already has access to this Mac through Tailscale, skip to step 2.</p>
+      <p>Open <a href={MACHINES} target="_blank" rel="noreferrer">Tailscale Machines</a>. Find this Mac{tailscale && <> by its address <strong>{tailscale.address.split(":")[0]}</strong></>}. Click the three dots next to it and choose <strong>Share</strong>.</p>
+      <p>On the <strong>Copy invite link</strong> tab, leave <strong>Reusable link</strong> off. Click <strong>Copy share link</strong> and send it privately to your co-writer.</p>
+      <p className="collab-note">Only share with someone you trust. They may be able to reach other services on this Mac.</p>
+      <p><strong>Your co-writer</strong> opens the link in a browser and accepts it to connect to this Mac.</p>
+      <h3>2. Send the Cold Open invite</h3>
+      {tailscale ? <p>Copy the <strong>Editing invite</strong> below and send it privately. Your co-writer opens it in Cold Open and clicks <strong>Join</strong>. If the link won’t open, they can paste it into <strong>File &gt; Join Co-writing Session…</strong></p> :
+        <p>Once Tailscale is on, click <strong>Check Tailscale on this Mac</strong> above to see the script invites.</p>}
     </div>
   );
 }
@@ -94,14 +155,12 @@ function HostInvites({ state }: { state: CollabState }) {
           <label><input type="radio" name="invite-location" checked={state.inviteRoute === "remote"} onChange={() => collab.chooseRoute("remote")} /> In a different location (over the internet)</label>
           <label><input type="radio" name="invite-location" disabled={!state.lan && !!state.tailscale} checked={state.inviteRoute === "lan"} onChange={() => collab.chooseRoute("lan")} /> {state.lan || state.tailscale ? "On the same Wi-Fi or local network" : "On this Mac only"}</label>
         </fieldset>}
-      {state.inviteRoute === "remote" && <RemoteSetup connected={!!state.tailscale} />}
-      {state.inviteRoute === "remote" && !state.tailscale && <p className="collab-note">Once Tailscale is on, click Check connection again to get your invite. If your team runs its own sync server, enter its address in Settings › Co-writing.</p>}
-      {state.inviteRoute && state.status !== "connected" && <p className="collab-note" role="status">{relay ? "Waiting for your team's relay. If this continues, stop sharing and check the relay address in Settings › Co-writing." : "Waiting for the session to connect."}</p>}
+      {state.inviteRoute === "remote" && <RemoteSetup tailscale={state.tailscale} />}
+      {state.inviteRoute && state.status !== "connected" && <p className="collab-note" role="status">{relay ? "Waiting for your team's relay. If this continues, stop sharing and check the relay address in Settings &gt; Co-writing." : "Waiting for the session to connect."}</p>}
       {invites && <>
-        <h3>Send a script invite</h3>
-        <p className="collab-note">Send one invite in a private message. Your co-writer opens the link and chooses <strong>Join</strong> in Cold Open. If their messaging app shows plain text, they can paste it into <strong>File › Join Co-writing Session…</strong>.</p>
+        {state.inviteRoute !== "remote" && <p className="collab-note">Send one invite privately. Your co-writer can open the link or paste it into <strong>File &gt; Join Co-writing Session…</strong></p>}
         <InviteField label="Editing invite" value={invites.invite} className="collab-invite-write" note="Anyone with this invite can change the script." />
-        <InviteField label="Read-only invite" value={invites.readOnlyInvite} className="collab-invite-read" note="Use this invite in Backlot to watch for changes. Readers can follow along as you write." />
+        <InviteField label="Read-only invite" value={invites.readOnlyInvite} className="collab-invite-read" note="For readers and Backlot. They can follow changes without editing." />
         {!relay && <p className="collab-note">Keep this Mac awake with the script open while you write together.</p>}
       </>}
     </section>
@@ -114,17 +173,16 @@ function FolderSection() {
   const eligible = collab.folder.eligible(app.session);
   if (!isDesktop) return null;
   return (
-    <section className="collab-section">
-      <h3>Folder sync</h3>
+    <section className="collab-section" aria-label="Folder sync">
       {state.folder.active ? (
-        <p className="collab-note">The local sync service is active. Changes go to <span className="collab-path">{state.folder.folder?.split("/").pop()}</span> next to the script, so iCloud Drive or Dropbox can carry them to your other Macs.</p>
+        <p className="collab-note">Syncing to <span className="collab-path">{state.folder.folder?.split("/").pop()}</span> next to the script.</p>
       ) : (
-        <p className="collab-note">{eligible ? "Keep a sync folder next to the script so iCloud Drive or Dropbox can carry changes between Macs." : path ? "Save as a .screenplay file to sync through a folder." : "Save the script first to sync through a folder."}</p>
+        <p className="collab-note">{eligible ? "Use iCloud Drive or Dropbox to sync a folder next to the script." : path ? "Save as a Cold Open file to sync through a folder." : "Save the script first to sync through a folder."}</p>
       )}
-      <p className="collab-note">This status does not confirm upload to iCloud/Dropbox or receipt on another Mac. Keep a saved local copy; check the receiving draft before relying on it.</p>
+      {(eligible || state.folder.active) && <p className="collab-note">Cold Open can’t confirm delivery. Keep a local copy and check the draft on the other Mac.</p>}
       {state.folder.error ? <><p className="collab-error" role="alert">{state.folder.error}</p><button className="button" onClick={() => run(() => collab.folder.retry(app.session))}>Retry folder sync</button></> : null}
       <button className="button collab-folder-toggle" disabled={!eligible && !state.folder.active} onClick={() => run(() => collab.folder.toggle(app.session))}>
-        {state.folder.active ? "Stop Folder Sync" : "Sync Through Folder"}
+        {state.folder.active ? "Stop folder sync" : "Sync through folder"}
       </button>
     </section>
   );
@@ -159,7 +217,6 @@ function CollabPanel() {
     <div className="collab-panel">
       {state.mode === "idle" ? (
         <section className="collab-section">
-          <p className="collab-note">Share this script with another writer, or join a script they’ve shared with you.</p>
           <div className="collab-actions">
             <button className="button primary" onClick={() => run(() => collab.share())}>Share for Co-writing</button>
             <button className="button" onClick={() => app.openModal("collab.join")}>Join…</button>
@@ -170,10 +227,13 @@ function CollabPanel() {
           <section className="collab-section">
             <div className="collab-status-line">
               <span className={`collab-dot collab-dot-${state.status}`} aria-hidden="true" />
-              <span className="collab-status-text">{state.mode === "host" && state.status === "connected" && state.participants.length === 1 ? "Waiting for a co-writer" : STATUS_LABEL[state.status]}</span>
+              <span className="collab-status-text" role="status">{sessionStatus(state)}</span>
               <span className="collab-note">{state.mode === "host" ? "Sharing" : "Joined"}{state.readOnly ? ", read-only" : ""}</span>
             </div>
             {state.readOnly ? <p className="collab-note">This invite is read-only. You can follow the script here but not change it.</p> : null}
+            {!state.readOnly && state.participants.some(p => p.olderWriter) && <p role="status">
+              {state.participants.filter(p => p.olderWriter).map(p => p.name).join(", ")} must update Cold Open before you can safely move scenes together.
+            </p>}
             <ul className="collab-people" aria-label="People in this session">
               {state.participants.map((person) => (
                 <li key={person.clientId} className="collab-person">
@@ -189,14 +249,15 @@ function CollabPanel() {
           ) : null}
           <section className="collab-section">
             {state.inviteRoute === "relay" && <p className="collab-note">Leaving disconnects this Mac. Other writers can keep working, and existing invites can still be used. Sharing again starts a new session.</p>}
-            <button className="button collab-stop" disabled={stopping} onClick={() => run(stop)}>{state.mode === "host" && state.inviteRoute !== "relay" ? "Stop Sharing" : "Leave Session"}</button>
+            {state.inviteRoute === "remote" && <p className="collab-note">Stopping here ends the script session. To remove access to this Mac, open <a href={MACHINES} target="_blank" rel="noreferrer">Tailscale Machines</a>, choose <strong>Share</strong> for this Mac, then <strong>… &gt; Revoke invite</strong> next to their name.</p>}
+            <button className="button collab-stop" disabled={stopping} onClick={() => run(stop)}>{state.mode === "host" && state.inviteRoute !== "relay" ? "Stop sharing" : "Leave session"}</button>
           </section>
         </>
       )}
-      <details><summary>Connection diagnostics</summary>
-        <p>Live connection: {STATUS_LABEL[state.status]}.</p>
-        <p>Access: {state.readOnly ? "read-only" : "editable"}. Local draft: {app.session.dirty ? "has unsaved changes" : "no unsaved changes"}. Connected means changes are syncing live, not that everyone has saved a copy to disk.</p>
-        <p>Use private invites. Local-network invites are not encrypted, so use a trusted Wi-Fi network, Tailscale, or a secure team relay. Incoming edits merge into the script; saving and cloud-folder sync are separate.</p>
+      <details><summary>Connection details</summary>
+        <p>Live connection: {sessionStatus(state)}.</p>
+        <p>Access: {state.readOnly ? "read-only" : "editable"}. Local draft: {app.session.dirty ? "has unsaved changes" : "no unsaved changes"}.</p>
+        <p>Use private invites. Local-network invites are not encrypted, so use a trusted Wi-Fi network, Tailscale, or a secure team relay. Incoming edits merge into the script. Saving and cloud-folder sync are separate.</p>
       </details>
       <FolderSection />
     </div>
@@ -210,15 +271,24 @@ function CollabStatus() {
   return (
     <button className="collab-statusbar" onClick={() => app.togglePanel("collab", true)} title="Show co-writing">
       <span className={`collab-dot collab-dot-${state.status}`} aria-hidden="true" />
-      {STATUS_LABEL[state.status]} · <span className="collab-count">{people}</span> {people === 1 ? "person" : "people"}
+      {sessionStatus(state)} · <span className="collab-count">{people}</span> {people === 1 ? "person" : "people"}
     </button>
   );
+}
+
+function isTailscaleLink(text: string): boolean {
+  if (!/^https?:\/\//i.test(text.trim())) return false;
+  try {
+    const { hostname } = new URL(text.trim());
+    return hostname === "tailscale.com" || hostname.endsWith(".tailscale.com");
+  } catch { return false; }
 }
 
 function JoinModal({ close, props }: ModalProps<{ invite?: string } | undefined>) {
   const [text, setText] = useState(props?.invite ?? "");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const tailscaleLink = isTailscaleLink(text);
   // Escape, the close button and a click outside close the dialog too; a join still connecting stops with it.
   const joining = useRef(false), gone = useRef(false);
   useEffect(() => {
@@ -226,6 +296,7 @@ function JoinModal({ close, props }: ModalProps<{ invite?: string } | undefined>
     return () => { gone.current = true; if (joining.current) void collab.stop(); };
   }, []);
   const submit = async () => {
+    if (busy || tailscaleLink) return;
     setBusy(true);
     setError("");
     joining.current = true;
@@ -250,21 +321,24 @@ function JoinModal({ close, props }: ModalProps<{ invite?: string } | undefined>
   }
   return (
     <form onSubmit={(event) => (event.preventDefault(), void submit())}>
-      {props?.invite && !preview && <p className="collab-error" role="alert">This link is incomplete or damaged. Ask the writer to copy a fresh script invite.</p>}
+      {props?.invite && !preview && !tailscaleLink && <p className="collab-error" role="alert">This link is incomplete or damaged. Ask the writer to copy a fresh script invite.</p>}
       {preview ? <>
         <p>{preview.readOnly ? "You’ve been invited to read a script." : "You’ve been invited to write together."}</p>
         <p className="collab-note">Only join an invite you expected from a writer you trust. Choosing Join connects to <strong>{preview.host}</strong> and shares your display name.</p>
       </> :
       <label className="field">
-        <span>Paste the invite from the writer who is sharing</span>
+        <span>Paste the Cold Open invite</span>
         <textarea className="collab-join-input" rows={3} value={text} autoFocus spellCheck={false}
-          placeholder="screenplay://join?host=…" onChange={(event) => setText(event.target.value)} />
+          aria-describedby="collab-invite-help" aria-invalid={tailscaleLink}
+          placeholder="screenplay://join?host=…" onChange={(event) => { setText(event.target.value); setError(""); }} />
       </label>}
-      <p className="collab-note">{!preview && <>Use the script invite that starts with <code>screenplay://</code>. </>}If the writer also sent a Tailscale invitation, accept it in your browser and connect Tailscale before joining.</p>
+      {tailscaleLink ?
+        <p id="collab-invite-help" className="collab-error" role="alert">That’s the Tailscale link. Open it in your browser and accept it with your own account. Then paste the other link here. It starts with <code>screenplay://</code>.</p> :
+        <p id="collab-invite-help" className="collab-note">If you also got a Tailscale link, open it in your browser first. Sign in with your own account, accept the invite and turn on Tailscale.</p>}
       {error ? <p className="collab-error" role="alert">{error}</p> : null}
       <div className="modal-actions">
         <button type="button" className="button" onClick={() => (busy && void collab.stop(), close())}>Cancel</button>
-        <button type="submit" className="button primary collab-join-submit" disabled={busy || !text.trim()}>{busy ? "Connecting…" : "Join"}</button>
+        <button type="submit" className="button primary collab-join-submit" disabled={busy || tailscaleLink || !text.trim()}>{busy ? "Connecting…" : "Join"}</button>
       </div>
     </form>
   );
@@ -280,10 +354,10 @@ function CollabSettings() {
         <input value={name} placeholder={collab.name} onChange={(event) => setName(event.target.value)} />
       </label>
       <label className="field">
-        <span>Self-hosted relay (optional)</span>
+        <span>Your team's relay address (optional)</span>
         <input value={relay} placeholder="wss://relay.example.com" spellCheck={false} onChange={(event) => setRelay(event.target.value)} />
       </label>
-      <p className="collab-note">Leave this blank for Wi-Fi or Tailscale. If your team runs a relay, enter its address here before sharing. Guests only need the script invite.</p>
+      <p className="collab-note">Leave this blank to write together over Wi-Fi or Tailscale.</p>
     </div>
   );
 }
@@ -291,11 +365,11 @@ function CollabSettings() {
 const feature: Feature = {
   id: "collab",
   commands: [
-    { id: "collab.share", label: "Share for Co-writing…", menu: "File", group: "collab",
+    { id: "collab.share", label: "Share for Co-writing", menu: "File", group: "collab",
       enabled: () => collab.state.mode !== "guest", run: () => collab.share() },
     { id: "collab.join", label: "Join Co-writing Session…", menu: "File", group: "collab",
       enabled: () => collab.state.mode === "idle", run: (a) => a.openModal("collab.join") },
-    { id: "collab.copyInvite", label: "Copy Co-writing Invite", enabled: () => !!collab.selectedInvites,
+    { id: "collab.copyInvite", label: "Copy Editing Invite", enabled: () => !!collab.selectedInvites,
       run: () => copyText(collab.selectedInvites!.invite, "Invite") },
     { id: "collab.copyReadOnlyInvite", label: "Copy Read-only Invite", enabled: () => !!collab.selectedInvites,
       run: () => copyText(collab.selectedInvites!.readOnlyInvite, "Read-only invite") },
@@ -309,7 +383,10 @@ const feature: Feature = {
   ],
   panels: [{ id: "collab", title: "Co-writing", side: "right", order: 80, component: CollabPanel }],
   status: [{ id: "collab", order: 40, component: CollabStatus }],
-  modals: [{ id: "collab.join", title: "Join Co-writing Session", width: 520, component: JoinModal }],
+  modals: [
+    { id: "collab.join", title: "Join Co-writing Session", width: 520, component: JoinModal },
+    { id: "collab.setupVideo", title: "Co-writing over Tailscale", width: 820, component: SetupVideo },
+  ],
   settings: [{ id: "collab", title: "Co-writing", order: 60, component: CollabSettings }],
   activate: () => collab.activate(),
 };

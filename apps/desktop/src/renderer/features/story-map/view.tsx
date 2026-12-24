@@ -1,8 +1,9 @@
 // The story map: the whole script as a horizontal page timeline. Scene blocks are as long as their scenes, in the
 // scene's color (or the revision color of its text). Structure points are named target positions the writer
-// drags along the top; a point pinned to a scene shows how many pages the scene sits from the target.
+// drags along the top; a point pinned to a scene shows how many pages the scene sits from the target. Under the
+// scenes, presence.tsx draws each character's scenes on the same timeline.
 import {
-  addStructurePoint, addStructurePointPreset, clampPosition, formatPointPage, pageDelta, parsePointPosition,
+  addStructurePoint, addStructurePointPreset, characterPresence, clampPosition, formatPointPage, pageDelta, parsePointPosition,
   pointPage, removeStructurePoint, revisionState, storyMap, structurePoints, updateStructurePoint,
   type StoryMap, type StoryMapScene, type StructurePoint,
 } from "@screenplay/engine";
@@ -11,10 +12,23 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useDocVersion, useSession, useSessionState } from "../../core/hooks.ts";
-import { EditableText, ReadOnlyNotice } from "../navigator/shared.tsx";
+import { EditableText, PlanHeader, PlanningNotice, ReadOnlyNotice } from "../navigator/shared.tsx";
 import { revealScene, useCaretScene, useStructure } from "../navigator/structure-data.ts";
-import { getLastCaret } from "./caret.ts";
+import { PRESENCE_ROW, PresenceChart } from "./presence.tsx";
 import "./story-map.css";
+
+/** The sticky column of row names, as in story-map.css: narrower in a narrow view. */
+const gutterWidth = (width: number) => (width < 640 ? 132 : 184);
+/** Heights the presence chart leaves for the ruler, the scene lane, and its own header and "Show all" row. */
+const ABOVE_ROWS = 24 + 236 + 26 + 30;
+const MIN_ROWS = 6;
+
+/** How a block shows its scene: heading across, heading down with the number across or down, or nothing. */
+export function blockLabel(width: number, number: string): "across" | "down" | "down-all" | "none" {
+  if (width >= 84) return "across";
+  if (width < 11) return "none";
+  return number.length * 6.5 + 4 <= width ? "down" : "down-all";
+}
 
 const ZOOM_LEVELS = [6, 10, 16, 24, 36, 56, 84, 120, 168];
 
@@ -83,26 +97,24 @@ const SceneTrack = memo(function SceneTrack({ map, pixelsPerPage, playScene }: {
         const band = scene.color ? revisionTint(scene) : undefined;
         const variables = tint ? ({ "--block-color": tint } as CSSProperties) : {};
         const current = playScene?.sceneId === scene.sceneId;
+        const number = scene.number ?? String(index + 1), heading = scene.heading || "Untitled scene";
+        const label = blockLabel(width, number);
+        // The accessible name repeats what the block shows word for word, so saying what is on screen works.
+        const shown = label === "down-all" ? `${number}. ${heading}` : `${number} ${heading}`;
         return (
           <button key={scene.sceneId} type="button" data-scene-id={scene.sceneId}
-            className={`story-map-block ${current ? "on" : ""} ${tint ? "" : "plain"}`}
+            className={`story-map-block ${label} ${current ? "on" : ""} ${tint ? "" : "plain"}`}
             style={{ left: `${scene.start * pixelsPerPage}px`, width: `${width}px`, ...variables,
               ...(band ? ({ "--block-band": band } as CSSProperties) : {}) }}
-            title={`${scene.number ?? index + 1}. ${scene.heading || "Untitled scene"} · ${pageText(scene.page)}`}
-            // A block with its heading showing is named by that text; a narrow one needs a label.
-            {...(width >= 72 ? {} : { "aria-label": `Scene ${scene.number ?? index + 1}, ${scene.heading || "Untitled scene"}, page ${scene.page}` })}
+            title={`${number}. ${heading} · ${pageText(scene.page)}`}
+            aria-label={`Scene ${shown}, page ${scene.page}`}
             onClick={() => revealScene(scene.headingId)}>
-            {width >= 72 ? (
-              <span className="story-map-block-label">
-                <strong>{scene.number ?? index + 1}</strong>
-                <span>{scene.heading || "Untitled scene"}</span>
-                <span className="visually-hidden">, page {scene.page}</span>
-              </span>
-            ) : width >= 16 ? <span className="story-map-block-number">{scene.number ?? index + 1}</span> : null}
+            {label === "across" || label === "down" ? <><strong>{number}</strong>{" "}</> : null}
+            {label === "none" ? null : <span className="story-map-block-heading">{label === "down-all" ? shown : heading}</span>}
           </button>
         );
       })}
-      {!map.scenes.length ? <p className="story-map-empty">No scenes yet. Scene headings become blocks on the map.</p> : null}
+      {!map.scenes.length ? <p className="story-map-empty">Write a scene heading to start the map.</p> : null}
       {playScene ? (
         <span className="story-map-playhead" style={{ left: `${playScene.start * pixelsPerPage}px` }}
           title={`Current scene: ${playScene.heading || "Untitled scene"}`} aria-hidden="true" />
@@ -133,7 +145,8 @@ function TargetField({ point, pages, pageLabels, onCommit, disabled }: {
     state.current = { session, focused: false, dirty: false, draft: shown, base: shown, pages, pageLabels, commit: onCommit };
     if (draft !== shown) setDraft(shown);
   }
-  useEffect(() => {
+  // Before the screen shows the new target: after that, the writer can be in the field again.
+  useLayoutEffect(() => {
     const s = state.current;
     s.base = shown;
     if (!s.focused) {
@@ -261,9 +274,10 @@ export function StoryMapView() {
   const map = useMemo(() => storyMap(structure.script, structure.pagination, revisions, structure.summaries),
     [structure, revisions]);
   const points = useMemo(() => structurePoints(session.doc), [session, version]);
+  const cast = useMemo(() => characterPresence(structure.script, structure.names), [structure]);
 
   const [zoomMode, setZoomMode] = useState<"fit" | number>("fit");
-  const [fitWidth, setFitWidth] = useState(0);
+  const [view, setView] = useState({ width: 0, height: 0 });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [focusId, setFocusId] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ id: string; position: number } | null>(null);
@@ -274,7 +288,8 @@ export function StoryMapView() {
   useLayoutEffect(() => {
     const element = scroll.current;
     if (!element) return;
-    const measure = () => setFitWidth(Math.max(0, element.clientWidth - 24));
+    const measure = () => setView((last) => (last.width === element.clientWidth && last.height === element.clientHeight ? last
+      : { width: element.clientWidth, height: element.clientHeight }));
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
@@ -294,28 +309,26 @@ export function StoryMapView() {
     return () => clearTimeout(timer);
   }, [focusId]);
 
+  const gutter = gutterWidth(view.width);
+  const fitWidth = Math.max(0, view.width - gutter - 16);
   const pixelsPerPage = useMemo(() => {
     if (zoomMode === "fit") return fitWidth > 0 && map.pages > 0 ? fitWidth / map.pages : 16;
     return zoomMode;
   }, [zoomMode, fitWidth, map.pages]);
   const trackWidth = Math.max(1, map.pages * pixelsPerPage);
 
-  // The editor unmounts in this view, so fall back to the scene the writer was last in.
-  const lastCaret = getLastCaret();
-  const lastParagraph = lastCaret?.session === session ? lastCaret.paragraphId : null;
-  const playScene = useMemo(() => {
-    const id = caretScene ?? (lastParagraph ? structure.sceneOfParagraph(lastParagraph) : undefined);
-    return id ? map.scenes.find((scene) => scene.sceneId === id) : undefined;
-  }, [caretScene, lastParagraph, structure, map]);
+  const playScene = useMemo(() => (caretScene ? map.scenes.find((scene) => scene.sceneId === caretScene) : undefined), [caretScene, map]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = scroll.current;
-    if (!element || !playScene) return;
+    if (!element) return;
+    // Fit shows both ends of the script, so there is nothing to scroll to.
+    if (zoomMode === "fit") { element.scrollLeft = 0; return; }
+    if (!playScene) return;
     const x = playScene.start * pixelsPerPage;
-    if (x < element.scrollLeft + 24 || x > element.scrollLeft + element.clientWidth - 48) {
-      element.scrollLeft = Math.max(0, x - element.clientWidth / 3);
-    }
-  }, [playScene, pixelsPerPage]);
+    const seen = element.clientWidth - gutter;
+    if (x < element.scrollLeft || x > element.scrollLeft + seen - 48) element.scrollLeft = Math.max(0, x - seen / 3);
+  }, [playScene, zoomMode, pixelsPerPage, gutter]);
 
   const select = useCallback((id: string) => {
     setSelectedId(id);
@@ -379,7 +392,8 @@ export function StoryMapView() {
       return { point, position, x, scene, delta, row, flip };
     });
   }, [points, preview, map, trackWidth]);
-  const laneHeight = Math.max(1, Math.max(0, ...markers.map((marker) => marker.row)) + 1) * 22 + 16;
+  const laneHeight = markers.length ? (Math.max(...markers.map((marker) => marker.row)) + 1) * 22 + 16 : 0;
+  const castRows = Math.max(MIN_ROWS, Math.floor((view.height - ABOVE_ROWS - laneHeight) / PRESENCE_ROW));
 
   const startDrag = (event: React.PointerEvent<HTMLButtonElement>, point: StructurePoint) => {
     select(point.id);
@@ -408,129 +422,125 @@ export function StoryMapView() {
   };
 
   const sceneCount = map.scenes.length;
-  const pagesWide = pixelsPerPage > 0 ? Math.max(1, Math.round(fitWidth / pixelsPerPage)) : 0;
+  const grid = (
+    <div className="story-map-grid" aria-hidden="true">
+      {ticks.map((index) => <span key={index} style={{ left: `${index * pixelsPerPage}px` }} />)}
+    </div>
+  );
 
   return (
     <div className="story-map" data-pages={map.pages}>
-      <div className="story-map-toolbar">
-        <span className="story-map-count">
-          {sceneCount} {sceneCount === 1 ? "scene" : "scenes"} · {map.pages} {map.pages === 1 ? "page" : "pages"}
-        </span>
+      <PlanHeader count={`${sceneCount} ${sceneCount === 1 ? "scene" : "scenes"} · ${map.pages} ${map.pages === 1 ? "page" : "pages"}`}>
+        <button type="button" className="button" title="Mark where a turn in the story should land" disabled={readOnly} onClick={add}>Add point</button>
+        <select className="input" aria-label="Add a preset" title="Add a set of structure points" value="" disabled={readOnly}
+          onChange={(event) => {
+            const preset = event.target.value;
+            event.currentTarget.value = "";
+            if (preset) applyPreset(preset);
+          }}>
+          <option value="">Preset…</option>
+          <option value="threeAct">Three-act</option>
+          <option value="beatSheet">Beat sheet</option>
+        </select>
         <div className="story-map-zoom" role="group" aria-label="Timeline zoom">
           <button type="button" className="icon-button" aria-label="Zoom out" title="Zoom out" onClick={zoomOut}>−</button>
           <button type="button" className={`icon-button ${zoomMode === "fit" ? "on" : ""}`} aria-pressed={zoomMode === "fit"}
             title="Fit the whole script in the window" onClick={() => setZoomMode("fit")}>Fit</button>
           <button type="button" className="icon-button" aria-label="Zoom in" title="Zoom in" onClick={zoomIn}>+</button>
-          <span className="story-map-zoom-readout">{zoomMode === "fit" ? "Whole script" : `${pagesWide} pages wide`}</span>
         </div>
-      </div>
+      </PlanHeader>
       <ReadOnlyNotice />
-      <PointsNotice />
+      <PlanningNotice />
       <div className="story-map-body">
         <div className="story-map-scroll" ref={scroll}>
-          <div className="story-map-canvas" style={{ width: `${trackWidth + 160}px` }}>
-            <div className="story-map-ruler" style={{ width: `${trackWidth}px` }} aria-hidden="true">
-              {ticks.map((index) => (
-                <span key={index} className="story-map-tick" style={{ left: `${index * pixelsPerPage}px` }}>
-                  <span>{map.pageLabels[index]}</span>
-                </span>
-              ))}
-            </div>
-            <div className="story-map-points-lane" style={{ width: `${trackWidth}px`, height: `${laneHeight}px` }} aria-label="Structure points"
-              role="group">
-              {markers.map((marker) => {
-                const { point, scene, delta, row } = marker;
-                const selected = selectedId === point.id;
-                return (
-                  <div key={point.id} className={`story-map-marker ${selected ? "on" : ""}`} style={{ left: `${marker.x}px` }} data-point-id={point.id}>
-                    <button type="button" className="story-map-marker-label" style={{ top: `${row * 22 + 4}px`, ...(marker.flip ? { left: "auto", right: 0 } : {}) }}
-                      aria-disabled={readOnly} aria-label={`${point.name}, target ${pageText(pointPage(marker.position, map.pages, map.pageLabels))}${
-                        scene ? `, scene at ${pageText(scene.page)}, ${deltaText(delta)}` : ""}. Drag or use arrow keys to move it.`}
-                      onPointerDown={(event) => startDrag(event, point)}
-                      onPointerMove={moveDrag}
-                      onPointerUp={endDrag}
-                      onPointerCancel={() => { drag.current = null; setPreview(null); }}
-                      onFocus={() => select(point.id)}
-                      onKeyDown={(event) => {
-                        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-                        event.preventDefault();
-                        event.stopPropagation();
-                        if (readOnly) return;
-                        const step = (event.shiftKey ? 5 : 1) / Math.max(1, map.pages);
-                        commitPosition(point.id, clampPosition(point.position + (event.key === "ArrowRight" ? step : -step)));
-                      }}>
-                      <span className="story-map-marker-name">{point.name}</span>
-                      {scene ? <span className="story-map-marker-delta">{shortDelta(delta)}</span> : null}
-                    </button>
-                    <span className="story-map-stem" style={{ top: `${row * 22 + 24}px` }} aria-hidden="true" />
-                    <span className="story-map-pin" aria-hidden="true" />
-                    {scene ? (
-                      <>
-                        <span className="story-map-connector" aria-hidden="true"
-                          style={{ left: `${Math.min(0, scene.start * pixelsPerPage - marker.x)}px`,
-                            width: `${Math.abs(scene.start * pixelsPerPage - marker.x)}px` }} />
-                        <span className="story-map-actual-dot" aria-hidden="true"
-                          style={{ left: `${scene.start * pixelsPerPage - marker.x}px` }} />
-                      </>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-            <div className="story-map-track" style={{ width: `${trackWidth}px` }}>
-              <div className="story-map-grid" aria-hidden="true">
-                {ticks.map((index) => <span key={index} style={{ left: `${index * pixelsPerPage}px` }} />)}
+          <div className="story-map-canvas" style={{ width: `${gutter + trackWidth + 16}px`, "--gutter": `${gutter}px`, "--track": `${trackWidth}px` } as CSSProperties}>
+            <div className="story-map-row story-map-ruler-row" aria-hidden="true">
+              <span className="story-map-gutter">Page</span>
+              <div className="story-map-ruler">
+                {ticks.map((index) => (
+                  <span key={index} className="story-map-tick" style={{ left: `${index * pixelsPerPage}px` }}>
+                    <span>{map.pageLabels[index]}</span>
+                  </span>
+                ))}
               </div>
-              <SceneTrack map={map} pixelsPerPage={pixelsPerPage} playScene={playScene} />
             </div>
+            {markers.length ? (
+              <div className="story-map-row">
+                <span className="story-map-gutter" aria-hidden="true">Structure</span>
+                <div className="story-map-points-lane" style={{ height: `${laneHeight}px` }} aria-label="Structure points"
+                  role="group">
+                  {markers.map((marker) => {
+                    const { point, scene, delta, row } = marker;
+                    const selected = selectedId === point.id;
+                    return (
+                      <div key={point.id} className={`story-map-marker ${selected ? "on" : ""}`} style={{ left: `${marker.x}px` }} data-point-id={point.id}>
+                        <button type="button" className="story-map-marker-label" style={{ top: `${row * 22 + 4}px`, ...(marker.flip ? { left: "auto", right: 0 } : {}) }}
+                          aria-disabled={readOnly} aria-label={`${point.name}${scene ? ` ${shortDelta(delta)}` : ""}, target ${pageText(pointPage(marker.position, map.pages, map.pageLabels))}${
+                            scene ? `, scene at ${pageText(scene.page)}, ${deltaText(delta)}` : ""}. Drag or use arrow keys to move it.`}
+                          onPointerDown={(event) => startDrag(event, point)}
+                          onPointerMove={moveDrag}
+                          onPointerUp={endDrag}
+                          onPointerCancel={() => { drag.current = null; setPreview(null); }}
+                          onFocus={() => select(point.id)}
+                          onKeyDown={(event) => {
+                            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                            event.preventDefault();
+                            event.stopPropagation();
+                            if (readOnly) return;
+                            const step = (event.shiftKey ? 5 : 1) / Math.max(1, map.pages);
+                            commitPosition(point.id, clampPosition(point.position + (event.key === "ArrowRight" ? step : -step)));
+                          }}>
+                          <span className="story-map-marker-name">{point.name}</span>
+                          {scene ? <>{" "}<span className="story-map-marker-delta">{shortDelta(delta)}</span></> : null}
+                        </button>
+                        <span className="story-map-stem" style={{ top: `${row * 22 + 24}px` }} aria-hidden="true" />
+                        <span className="story-map-pin" aria-hidden="true" />
+                        {scene ? (
+                          <>
+                            <span className="story-map-connector" aria-hidden="true"
+                              style={{ left: `${Math.min(0, scene.start * pixelsPerPage - marker.x)}px`,
+                                width: `${Math.abs(scene.start * pixelsPerPage - marker.x)}px` }} />
+                            <span className="story-map-actual-dot" aria-hidden="true"
+                              style={{ left: `${scene.start * pixelsPerPage - marker.x}px` }} />
+                          </>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+            <div className="story-map-row story-map-scenes">
+              <span className="story-map-gutter" aria-hidden="true">Scenes</span>
+              <div className="story-map-track">
+                {grid}
+                <SceneTrack map={map} pixelsPerPage={pixelsPerPage} playScene={playScene} />
+              </div>
+            </div>
+            <PresenceChart key={session.id} cast={cast} map={map} pixelsPerPage={pixelsPerPage} playScene={playScene} limit={castRows} grid={grid} />
           </div>
         </div>
-        <aside className="story-map-points" aria-label="Structure points">
-          <header className="story-map-points-head">
-            <h2>Structure points</h2>
-            <span>{points.length || ""}</span>
-          </header>
-          <div className="story-map-points-list">
-            {points.map((point) => (
-              <div key={point.id} ref={(element) => {
-                if (element) rows.current.set(point.id, element);
-                else rows.current.delete(point.id);
-              }}>
-                <PointRow point={point} map={map} selected={selectedId === point.id} readOnly={readOnly} focus={focusId === point.id}
-                  onSelect={() => select(point.id)} onRemoved={() => setFocusId(null)} />
-              </div>
-            ))}
-            {!points.length ? (
-              <p className="story-map-points-empty">No structure points. Add one where a beat should land, or start from a preset.</p>
-            ) : null}
-          </div>
-          <footer className="story-map-points-foot">
-            <button type="button" className="button" disabled={readOnly} onClick={add}>Add point</button>
-            <select aria-label="Add a preset" value="" disabled={readOnly}
-              onChange={(event) => {
-                const preset = event.target.value;
-                event.currentTarget.value = "";
-                if (preset) applyPreset(preset);
-              }}>
-              <option value="">Preset…</option>
-              <option value="threeAct">Three-act</option>
-              <option value="beatSheet">Beat sheet</option>
-            </select>
-          </footer>
-        </aside>
+        {points.length ? (
+          <aside className="story-map-points" aria-label="Structure points">
+            <header className="story-map-points-head">
+              <h2>Structure points</h2>
+              <span>{points.length}</span>
+            </header>
+            <div className="story-map-points-list">
+              {points.map((point) => (
+                <div key={point.id} ref={(element) => {
+                  if (element) rows.current.set(point.id, element);
+                  else rows.current.delete(point.id);
+                }}>
+                  <PointRow point={point} map={map} selected={selectedId === point.id} readOnly={readOnly} focus={focusId === point.id}
+                    onSelect={() => select(point.id)} onRemoved={() => setFocusId(null)} />
+                </div>
+              ))}
+            </div>
+          </aside>
+        ) : null}
       </div>
     </div>
-  );
-}
-
-function PointsNotice() {
-  const { format } = useSessionState();
-  if (format === "screenplay") return null;
-  return (
-    <p className="structure-notice">
-      {format === "fdx" ? "Final Draft files" : "Fountain files"} don't keep structure points. Use Save As to keep
-      them in a .screenplay file.
-    </p>
   );
 }
 

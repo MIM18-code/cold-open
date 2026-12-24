@@ -5,7 +5,7 @@ import type { Position, RemoteCursor, Selection } from "../../core/editor-bridge
 import type { BacklotProductionState } from "../../../shared/channels/backlot.ts";
 
 export interface PresenceState {
-  user: { name: string; color: string; readOnly?: boolean; app?: string };
+  user: { name: string; color: string; readOnly?: boolean; app?: string; followsMoves?: boolean };
   /** Caret and selection by paragraph ID and offset, or null when the editor is not focused on the script. */
   cursor: { anchor: Position; head: Position } | null;
   /** The host's document name, so guests can title their window. */
@@ -19,6 +19,7 @@ export interface Participant {
   self: boolean;
   readOnly: boolean;
   host: boolean;
+  olderWriter?: boolean;
 }
 
 const COLORS = ["#b5442c", "#2f6fdf", "#2f7d4f", "#8a4fb5", "#b07a12", "#1f8a8a", "#c2477e", "#5b6b2f"];
@@ -50,6 +51,7 @@ export function participantsFrom(states: Map<number, unknown>, self: number): Pa
       self: clientId === self,
       readOnly: !!presence.user.readOnly,
       host: !!presence.doc,
+      ...(clientId !== self && presence.user.app === "screenplay-desktop" && !presence.user.readOnly && presence.user.followsMoves !== true ? { olderWriter: true } : {}),
     });
   }
   return list.sort((a, b) => Number(b.self) - Number(a.self) || a.name.localeCompare(b.name) || a.clientId - b.clientId);

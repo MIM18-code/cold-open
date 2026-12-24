@@ -66,13 +66,13 @@ export function helperPathProblem(path: string): string | null {
     if (!statSync(real).isFile()) return `The speech helper at ${path} is not a file.`;
     accessSync(real, constants.X_OK);
   } catch {
-    return `The speech helper at ${path} is not executable. Run "chmod +x" on it, or build it again.`;
+    return "The speech helper can't run. Choose Find automatically in Settings > Dictation & Voices, or reinstall Cold Open.";
   }
   return null;
 }
 
 export const UNSIGNED_HELPER = "The chosen speech helper is not signed by the maker of this copy of Cold Open, so it was not run. " +
-  "Clear the choice in Settings to use the built-in helper.";
+  "Choose Find automatically in Settings > Dictation & Voices to use the built-in helper.";
 export const UNSIGNED_CHOICE = "That program is not signed by the maker of this copy of Cold Open, so it can't be the speech helper.";
 
 /**
@@ -96,7 +96,7 @@ export async function chosenHelperProblem(path: string): Promise<string | null> 
     if (!statSync(real).isFile()) throw new Error("not a file");
     accessSync(real, constants.X_OK);
   } catch {
-    return `${path} is not a program the app can run.`;
+    return `${path} is not a program Cold Open can run.`;
   }
   return (await trustedProgram(path, OWN_SIGNER)) ? null : UNSIGNED_CHOICE;
 }

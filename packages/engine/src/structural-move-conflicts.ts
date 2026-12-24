@@ -1,21 +1,24 @@
 import * as Y from "yjs";
 import type { ScreenplayDoc } from "./doc.ts";
 import { plainText } from "./model.ts";
-import { MOVE_KNOWLEDGE_PREFIX, isMoveKnowledge, type MoveKnowledge, type MoveSpan } from "./move-knowledge.ts";
+import {
+  deleteSetOf, follow, isIn, lead, movedBy, newMoves, pair, recordedMoves, recordMove,
+  type DeleteSet, type MoveKnowledge, type MoveSpan, type Pair, type Unwanted,
+} from "./move-knowledge.ts";
 
 type Delta = { insert: string; attributes?: Record<string, unknown> };
-type Span = { client: number; clock: number; length: number };
-type Range = { start: number; length: number; paragraphId: string; boundary?: Span };
+type Range = { start: number; length: number; paragraphId: string; delta: Delta[] };
 export interface StructuralMoveConflict {
   id: string;
   paragraphId: string;
   sceneId: string;
   heading: string;
   text: string;
-  currentParagraphId: string;
-  spans: Span[];
-  boundary?: Span;
+  spans: MoveSpan[];
   delta: Delta[];
+  /** The character of the moved copy that the text goes after, if that is still there, and the text as it was before the move. */
+  place?: MoveSpan;
+  typed: Delta[];
 }
 
 function attributesKey(attributes: Record<string, unknown> = {}): string {
@@ -28,8 +31,11 @@ function append(delta: Delta[], text: string, attributes: Record<string, unknown
   else delta.push({ insert: text, ...(Object.keys(attributes).length ? { attributes: structuredClone(attributes) } : {}) });
 }
 
+/** What the text says and looks like. Two line breaks with one ID get another one, so that doesn't count. */
 function signature(delta: Delta[]): string {
-  return JSON.stringify(delta.map(op => [op.insert, attributesKey(op.attributes)]));
+  const plain: Delta[] = [];
+  for (const { insert, attributes: { id, sceneId, ...rest } = {} } of delta) append(plain, insert, rest);
+  return JSON.stringify(plain.map(op => [op.insert, attributesKey(op.attributes)]));
 }
 
 function format(attributes: Record<string, unknown>, content: Y.ContentFormat): void {
@@ -37,279 +43,184 @@ function format(attributes: Record<string, unknown>, content: Y.ContentFormat): 
   else attributes[content.key] = content.value;
 }
 
-function changedItems(doc: ScreenplayDoc, transaction: Y.Transaction): Y.Item[] {
-  const items = new Set<Y.Item>();
-  for (const [client, clock] of transaction.afterState) {
-    const from = transaction.beforeState.get(client) ?? 0;
-    if (from >= clock) continue;
-    const structs = doc.ydoc.store.clients.get(client)!;
-    for (let i = Y.findIndexSS(structs, from); i < structs.length && structs[i]!.id.clock < clock; i++) {
-      const item = structs[i]!;
-      if (item instanceof Y.Item && item.parent === doc.body) items.add(item);
-    }
+/** Where the text after a character is, or after where it was. */
+export const indexAfter = (doc: ScreenplayDoc, [client, clock]: MoveSpan) =>
+  Y.createAbsolutePositionFromRelativePosition(Y.createRelativePositionFromJSON({ item: { client, clock }, assoc: -1 }), doc.ydoc)!.index;
+
+/** Text that a move or its Undo took from one place to another, and which text around it was meant to stay where it was. */
+export interface Carried { chars: DeleteSet; copy: DeleteSet; stays: (id: Y.ID, paragraphId: unknown) => boolean; typing?: boolean }
+/** Text that isn't after the character it was typed after, which is `place` if that is still there, and how it looked there. */
+type Stray = Pick<StructuralMoveConflict, "paragraphId" | "place" | "text" | "spans" | "delta" | "typed">;
+
+/** Formatting and paragraph attributes can sit between the typing and the character it follows. */
+function typedAfter(doc: ScreenplayDoc, { origin }: Y.Item, [client, clock]: MoveSpan): boolean {
+  while (origin) {
+    if (origin.client === client && origin.clock === clock) return true;
+    const item = Y.getItem(doc.ydoc.store, origin);
+    if (!(item instanceof Y.Item && item.content instanceof Y.ContentFormat)) break;
+    origin = item.origin;
   }
-  for (const [client, ranges] of transaction.deleteSet.clients) {
-    const structs = doc.ydoc.store.clients.get(client);
-    if (!structs) continue;
-    for (const range of ranges) for (let i = Y.findIndexSS(structs, range.clock); i < structs.length && structs[i]!.id.clock < range.clock + range.len; i++) {
-      const item = structs[i]!;
-      if (item instanceof Y.Item && item.parent === doc.body) items.add(item);
-    }
-  }
-  return [...items];
+  return false;
 }
 
-function spanIndex(spans: MoveSpan[]): Map<number, MoveSpan[]> {
-  const index = new Map<number, MoveSpan[]>();
-  for (const span of spans) {
-    const list = index.get(span[0]) ?? [];
-    list.push(span); index.set(span[0], list);
+/**
+ * Text belongs to the character that was directly before it in this writer's script until now. It goes along if that is
+ * one that moved, or if a moved scene has come between the two, unless the text was meant to stay. `returned` has the
+ * place of each text that Undo brought back somewhere else, by the ID of its first character.
+ */
+export function straysOf(doc: ScreenplayDoc, transaction: Y.Transaction, carried: readonly Carried[], returned: ReadonlyMap<string, MoveSpan> = new Map(), known = new Map<number, number>()): Stray[] {
+  const copies = recordedMoves(doc).flatMap(({ typing, copy }) => typing || !copy ? [] : deleteSetOf(copy)), taken = Y.mergeDeleteSets([transaction.deleteSet]);
+  const strays: Stray[] = [], attributes: Record<string, unknown> = {}, earlier: Record<string, unknown> = {};
+  let before: { char: MoveSpan; paragraphId: string; movedBy: readonly Carried[] } | undefined;
+  let between: Carried | undefined, loose: Carried | undefined, stray: Stray | undefined;
+  for (let item = doc.body._start; item; item = item.right) {
+    const { id, content, deleted, length } = item, last: MoveSpan = [id.client, id.clock + length - 1, 1];
+    const isOld = id.clock < (transaction.beforeState.get(id.client) ?? 0), wasThere = isOld && (!deleted || Y.isDeleted(taken, id));
+    if (content instanceof Y.ContentFormat) {
+      if (!deleted) format(attributes, content);
+      if (wasThere) format(earlier, content);
+    }
+    if (deleted && !wasThere || !(content instanceof Y.ContentString)) continue;
+    const collect = (place: MoveSpan | undefined, looks: Record<string, unknown>) => {
+      if (!stray) strays.push(stray = { place, paragraphId: before?.paragraphId ?? "", text: "", spans: [], delta: [], typed: [] });
+      append(stray.delta, content.str, attributes);
+      append(stray.typed, content.str, looks);
+      stray.text += content.str;
+      stray.spans.push([id.client, id.clock, length]);
+    };
+    const place = returned.get(String([id.client, id.clock]));
+    if (place) {
+      if (String(stray?.place) !== String(place)) stray = undefined;
+      collect(place, attributes);
+      continue;
+    }
+    // Typing that was out of place can have landed before this text by chance.
+    const cause = deleted || transaction.local && !isOld ? undefined : [...before?.movedBy ?? [], ...between ? [between] : []].find(({ stays, typing }) =>
+      !stays(id, content.str.includes("\n") && attributes.id) && (!typing || !!stray || typedAfter(doc, item!, before!.char)));
+    // A scene that moved there isn't typing. Two writers' scenes could follow each other forever.
+    const wasMoved = !!cause && copies.some(copy => Y.isDeleted(copy, id) && !isIn(copy, before!.char));
+    if (cause && (transaction.local || !wasMoved)) {
+      // Whether a co-writer had seen the move that is undone now, and typed here on purpose, only they know.
+      const mine = id.client === doc.ydoc.clientID || id.clock + length <= (doc.previousWrites.get(id.client) ?? 0);
+      if (!mine && (!transaction.local || cause === between && !wasMoved)) {
+        known.set(id.client, Math.min(id.clock, known.get(id.client) ?? 0));
+        stray = undefined;
+        continue;
+      }
+      // Unless its start was typed after that very character: on an empty line Yjs can put it behind the line break of the scene below.
+      if (!stray) loose = cause === between && !typedAfter(doc, item, before!.char) ? cause : undefined;
+      collect(follow(doc, [before!.char]).find(({ live }) => live)?.to, earlier);
+      continue;
+    }
+    stray = undefined;
+    // Text in the middle of what Undo restored was in it before.
+    if (loose && !wasThere && Y.isDeleted(loose.copy, id)) strays.pop();
+    loose = undefined;
+    if (wasThere) {
+      const isNewLine = content.str.includes("\n") && !earlier.soft;
+      before = { char: last, paragraphId: isNewLine ? String(earlier.id) : before?.paragraphId ?? "",
+        movedBy: deleted ? carried.filter(({ chars }) => isIn(chars, last)) : [] };
+      between = undefined;
+    } else if (before) between ??= carried.find(({ copy }) => Y.isDeleted(copy, id));
   }
-  for (const list of index.values()) list.sort((a, b) => a[1] - b[1]);
-  return index;
-}
-
-function inSpans(index: Map<number, MoveSpan[]>, client: number, clock: number): boolean {
-  const spans = index.get(client) ?? [];
-  let low = 0, high = spans.length;
-  while (low < high) { const mid = (low + high) >>> 1; if (spans[mid]![1] <= clock) low = mid + 1; else high = mid; }
-  const span = spans[low - 1];
-  return !!span && clock < span[1] + span[2];
+  return strays;
 }
 
 /** During observers, evaluate newly received records against the current body, including collected source items. */
 export function strandedByMove(doc: ScreenplayDoc, transaction: Y.Transaction): StructuralMoveConflict[] {
-  const changed = transaction.changed as Map<unknown, Set<string | null>>;
-  if (transaction.local) return [];
-  const metaKeys = changed.get(doc.meta);
-  if (![...(metaKeys ?? [])].some(key => key?.startsWith(MOVE_KNOWLEDGE_PREFIX))) return [];
-  type Operation = { record: MoveKnowledge; mover: number; vector: Map<number, number>; spans: Map<number, MoveSpan[]>; chars: Map<number, MoveSpan[]> };
-  const operations: Operation[] = [];
-  // An overwritten write may arrive only as a tombstone, so clocks alone do not prove receipt.
-  const changes = new Y.YMapEvent(doc.meta, transaction, metaKeys!).keys;
-  for (const key of metaKeys ?? []) {
-    if (!key?.startsWith(MOVE_KNOWLEDGE_PREFIX)) continue;
-    const records = doc.meta.get(key);
-    if (!Array.isArray(records) || !records.length) continue;
-    const item = doc.meta._map.get(key), mover = Number(key.slice(MOVE_KNOWLEDGE_PREFIX.length));
-    // Undo/Redo restores an old array under a new item identity and is deliberately not diagnosed.
-    if (!item || item.id.client !== mover || item.id.clock !== records.at(-1)?.at) continue;
-    const previous = changes.get(key)?.oldValue;
-    const received = new Set(Array.isArray(previous) ? previous.filter(isMoveKnowledge).map((record) => record.at) : []);
-    for (const record of records) {
-      if (!isMoveKnowledge(record)) continue;
-      if (received.has(record.at)) continue;
-      // moveRanges writes the record in the move's own transaction. A record whose deletions arrived earlier
-      // cannot tell concurrent typing from typing done since, so it is skipped (a miss, never a false notice).
-      // Every recorded deletion must be new here; a scope partly deleted earlier could cover typing done since.
-      if (!record.spans.every(([client, clock, length]: [number, number, number]) =>
-        Y.isDeleted(transaction.deleteSet, Y.createID(client, clock)) && Y.isDeleted(transaction.deleteSet, Y.createID(client, clock + length - 1)))) continue;
-      try {
-        operations.push({ record, mover, vector: Y.decodeStateVector(Uint8Array.from(atob(record.sv), char => char.charCodeAt(0))),
-          spans: spanIndex(record.spans), chars: spanIndex(record.chars) });
-      } catch { continue; }
-    }
-  }
-  if (!operations.length) return [];
-  const boundaries = new Map<number, number[]>();
-  const boundary = (client: number, clock: number) => {
-    const list = boundaries.get(client) ?? [];
-    list.push(clock); boundaries.set(client, list);
-  };
-  for (const { record, mover, vector } of operations) {
-    for (const [client, clock] of vector) boundary(client, clock);
-    boundary(mover, record.at);
-    for (const [client, clock, length] of [...record.spans, ...record.chars]) { boundary(client, clock); boundary(client, clock + length); }
-  }
-  for (const [client, values] of boundaries) boundaries.set(client, [...new Set(values)].sort((a, b) => a - b));
-  type Source = { id: string; sceneId: string; headingId: string };
-  type Token = { item: Y.Item; clock: number; length: number; start: number; paragraphId: string;
-    text?: string; attributes?: Record<string, unknown>; source?: Source };
-  const tokens: Token[] = [], attributes: Record<string, unknown> = {};
-  let at = 0, paragraphId = "";
-  for (let item = doc.body._start; item; item = item.right) {
-    if (!item.deleted && item.content instanceof Y.ContentFormat) format(attributes, item.content);
-    const from = item.id.clock, end = from + item.length, list = boundaries.get(item.id.client) ?? [];
-    let low = 0, high = list.length;
-    while (low < high) { const mid = (low + high) >>> 1; if (list[mid]! <= from) low = mid + 1; else high = mid; }
-    const cuts = [from, end];
-    for (let i = low; i < list.length && list[i]! < end; i++) cuts.push(list[i]!);
-    const text = !item.deleted && item.content instanceof Y.ContentString ? item.content.str : undefined;
-    if (text !== undefined) for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) cuts.push(from + i, from + i + 1);
-    const sorted = [...new Set(cuts)].sort((a, b) => a - b);
-    for (let i = 0; i + 1 < sorted.length; i++) {
-      const clock = sorted[i]!, length = sorted[i + 1]! - clock, part = text?.slice(clock - from, clock - from + length);
-      tokens.push({ item, clock, length, start: at, paragraphId, ...(part !== undefined ? { text: part, attributes: { ...attributes } } : {}) });
-      if (part !== undefined) {
-        at += length;
-        if (part === "\n" && attributes.soft !== true && typeof attributes.id === "string") paragraphId = attributes.id;
-      }
-    }
-  }
-  for (const { record, mover, vector, spans, chars } of operations) {
-    const total = record.chars.reduce((sum, [, , length]) => sum + length, 0);
-    const labels: { offset: number; source: Source }[] = [];
-    let copied = 0, original = 0, sceneId = "", headingId = "";
-    for (const token of tokens) {
-      if (inSpans(chars, token.item.id.client, token.clock)) original += token.length;
-      if (token.text === undefined || token.item.id.client !== mover || token.clock < (vector.get(mover) ?? 0) || token.clock + token.length > record.at) continue;
-      const attrs = token.attributes!;
-      if (token.text === "\n" && attrs.soft !== true && typeof attrs.id === "string") {
-        if (!labels.length || attrs.type === "sceneHeading" || attrs.type === "section") {
-          sceneId = typeof attrs.sceneId === "string" ? attrs.sceneId : attrs.id; headingId = attrs.id;
-        }
-        labels.push({ offset: copied, source: { id: attrs.id, sceneId, headingId } });
-      }
-      copied += token.length;
-    }
-    // Without an intact copy, GC may have erased the source paragraph identities. Prefer a miss.
-    if (!total || original !== total || copied !== total || labels[0]?.offset !== 0) continue;
-    type Entry = { token: Token; source: Source; scoped: boolean; char: boolean };
-    let region: Entry[] = [], ordinal = 0, label = 0;
-    const covered = (token: Token) => token.clock < (vector.get(token.item.id.client) ?? 0);
-    const flush = () => {
-      if (!region.some(entry => entry.scoped && entry.char)) { region = []; return; }
-      const first = region.findIndex(entry => entry.scoped);
-      let last = region.length - 1;
-      while (!region[last]!.scoped) last--;
-      const members = new Map<number, [number, number][]>();
-      const include = ({ token, source }: Entry) => {
-        const list = members.get(token.item.id.client) ?? [];
-        list.push([token.clock, token.clock + token.length]); members.set(token.item.id.client, list);
-        if (token.text !== undefined && token.item.id.client === doc.ydoc.clientID && !covered(token)) token.source ??= source;
-      };
-      for (let i = first; i <= last; i++) include(region[i]!);
-      for (let i = last + 1; i < region.length; i++) {
-        const entry = region[i]!, origin = entry.token.item.origin;
-        if (origin && members.get(origin.client)?.some(([from, to]) => origin.clock >= from && origin.clock < to)) include(entry);
-        else if (!entry.token.item.deleted) break;
-      }
-      region = [];
-    };
-    for (const token of tokens) {
-      const char = inSpans(chars, token.item.id.client, token.clock), scoped = token.item.deleted && inSpans(spans, token.item.id.client, token.clock);
-      if (char) {
-        ordinal += token.length;
-        while (label + 1 < labels.length && labels[label + 1]!.offset < ordinal) label++;
-      }
-      const unscopedDeletion = token.item.deleted && !scoped;
-      if (unscopedDeletion || token.text !== undefined && covered(token)) flush();
-      else region.push({ token, source: labels[label]!.source, scoped, char });
-    }
-    flush();
-  }
-  const conflicts: StructuralMoveConflict[] = [];
-  for (let i = 0; i < tokens.length;) {
-    const first = tokens[i]!;
-    if (!first.source || first.text === undefined) { i++; continue; }
-    const run: Token[] = [first]; i++;
-    while (i < tokens.length) {
-      const next = tokens[i]!;
-      if (next.text === undefined) {
-        if (next.item.deleted && operations.some(operation => inSpans(operation.chars, next.item.id.client, next.clock))) break;
-        i++; continue;
-      }
-      if (next.source?.id !== first.source.id || next.start !== run.at(-1)!.start + run.at(-1)!.length) break;
-      run.push(next); i++;
-    }
-    const delta: Delta[] = [];
-    for (const token of run) append(delta, token.text!, token.attributes!);
-    conflicts.push({ id: `${first.item.id.client}-${first.clock}`, paragraphId: first.source.id,
-      sceneId: first.source.sceneId, heading: doc.has(first.source.headingId) ? plainText(doc.paragraph(first.source.headingId).runs) : "",
-      text: run.map(token => token.text).join(""), currentParagraphId: first.paragraphId || doc.paragraphs()[0]?.id || "",
-      spans: run.map(token => ({ client: token.item.id.client, clock: token.clock, length: token.length })), delta });
-  }
-  const ranges = locateRanges(doc, conflicts);
-  return conflicts.filter(conflict => {
-    const range = ranges.get(conflict);
-    if (!range || range.paragraphId === conflict.paragraphId) return false;
-    conflict.boundary = range.boundary;
-    return true;
+  const carried = (transaction.local ? [] : newMoves(doc, transaction)).filter(move => !move.restored).map(({ known, chars, copy = [], typing }): Carried => ({
+    stays: ({ client, clock }) => clock < (known.get(client) ?? 0), chars: deleteSetOf(chars), copy: deleteSetOf(typing ? [] : copy), typing,
+  }));
+  const conflicts = straysOf(doc, transaction, carried).map((stray): StructuralMoveConflict => {
+    const paragraphId = stray.place ? doc.positionAt(indexAfter(doc, stray.place))?.paragraphId ?? "" : stray.paragraphId;
+    const lines = doc.has(paragraphId) ? doc.paragraphs().slice(0, doc.indexOf(paragraphId) + 1) : [];
+    const heading = lines.findLast(({ type }) => type === "sceneHeading" || type === "section");
+    const id = stray.spans[0]!.slice(0, 2).join("-"), sceneId = heading?.sceneId ?? heading?.id ?? "";
+    return { ...stray, id, paragraphId, sceneId, heading: plainText(heading?.runs ?? []) };
   });
+  const ranges = locateRanges(doc, transaction, conflicts);
+  return conflicts.filter(conflict => ranges.has(conflict) && (conflict.place || ranges.get(conflict)!.paragraphId !== conflict.paragraphId));
 }
 
-function locateRanges(doc: ScreenplayDoc, conflicts: readonly StructuralMoveConflict[]): Map<StructuralMoveConflict, Range> {
-  type Ref = { span: Span; conflict: StructuralMoveConflict };
-  type Match = { start: number; matched: number; paragraphId: string; boundary?: Span; delta: Delta[]; valid: boolean };
-  const refs = new Map<number, Ref[]>(), matches = new Map<StructuralMoveConflict, Match>();
-  for (const conflict of conflicts) {
-    matches.set(conflict, { start: -1, matched: 0, paragraphId: "", delta: [], valid: true });
-    for (const span of conflict.spans) {
-      const list = refs.get(span.client) ?? [];
-      list.push({ span, conflict }); refs.set(span.client, list);
-    }
-  }
-  for (const list of refs.values()) list.sort((a, b) => a.span.clock - b.span.clock);
-  const attributes: Record<string, unknown> = {};
-  let at = 0, paragraphId = "", boundary: Span | undefined;
-  for (let item = conflicts.length ? doc.body._start : null; item; item = item.right) {
-    if (item.deleted) continue;
-    if (item.content instanceof Y.ContentFormat) { format(attributes, item.content); continue; }
-    if (!(item.content instanceof Y.ContentString)) continue;
-    const list = refs.get(item.id.client) ?? [];
-    let clock = item.id.clock;
-    for (const text of item.content.str.match(/\n|[^\n]+/g) ?? []) {
-      let low = 0, high = list.length;
-      while (low < high) { const mid = (low + high) >>> 1; if (list[mid]!.span.clock + list[mid]!.span.length <= clock) low = mid + 1; else high = mid; }
-      for (let i = low; i < list.length && list[i]!.span.clock < clock + text.length; i++) {
-        const { span, conflict } = list[i]!, match = matches.get(conflict)!;
-        const from = Math.max(clock, span.clock), to = Math.min(clock + text.length, span.clock + span.length), start = at + from - clock;
-        if (match.start < 0) { match.start = start; match.paragraphId = paragraphId; match.boundary = boundary; }
-        if (start !== match.start + match.matched) match.valid = false;
-        match.matched += to - from;
-        append(match.delta, text.slice(from - clock, to - clock), attributes);
-      }
-      if (text === "\n" && attributes.soft !== true && typeof attributes.id === "string") {
-        paragraphId = attributes.id;
-        boundary = { client: item.id.client, clock, length: 1 };
-      }
-      at += text.length; clock += text.length;
-    }
-  }
-  const ranges = new Map<StructuralMoveConflict, Range>();
-  for (const [conflict, match] of matches) if (match.valid && match.start >= 0 && match.matched === conflict.text.length && signature(match.delta) === signature(conflict.delta)) {
-    ranges.set(conflict, { start: match.start, length: match.matched, paragraphId: match.paragraphId, boundary: match.boundary });
+/** Where these characters are in the text, in order. Deleted ones are left out. */
+export function rangesOf(doc: ScreenplayDoc, spans: readonly MoveSpan[]): { start: number; end: number }[] {
+  const wanted = deleteSetOf(spans), ranges: { start: number; end: number }[] = [];
+  // Yjs splits the text where the spans begin and end.
+  doc.ydoc.transact(transaction => Y.iterateDeletedStructs(transaction, wanted, () => {}));
+  for (let item = doc.body._start, start = 0; item; item = item.right) if (!item.deleted && item.countable) {
+    const end = start + item.length, last = ranges.at(-1);
+    if (Y.isDeleted(wanted, item.id)) last?.end === start ? last.end = end : ranges.push({ start, end });
+    start = end;
   }
   return ranges;
 }
 
-function touchesNotices(doc: ScreenplayDoc, conflicts: readonly StructuralMoveConflict[], transaction: Y.Transaction): boolean {
-  const spans = conflicts.flatMap(conflict => [...conflict.spans, ...(conflict.boundary ? [conflict.boundary] : [])]);
-  const ids = new Set(conflicts.flatMap(conflict => [conflict.paragraphId, conflict.currentParagraphId, conflict.sceneId]));
-  const contains = (id: Y.ID | null) => id !== null && spans.some(span => span.client === id.client && id.clock >= span.clock && id.clock < span.clock + span.length);
-  if (spans.some(span => transaction.deleteSet.clients.get(span.client)?.some(range => range.clock < span.clock + span.length && range.clock + range.len > span.clock))) return true;
-  return changedItems(doc, transaction).some(item => {
-    if (item.content instanceof Y.ContentFormat && item.content.key === "id" && typeof item.content.value === "string" && ids.has(item.content.value)) return true;
-    if (contains(item.origin) || contains(item.rightOrigin)) return true;
-    let left = item.left, right = item.right;
-    while (left && (left.deleted || !left.countable)) left = left.left;
-    while (right && (right.deleted || !right.countable)) right = right.right;
-    if (!!left && contains(Y.createID(left.id.client, left.id.clock + left.length - 1)) || !!right && contains(right.id)) return true;
-    if (item.content instanceof Y.ContentFormat) {
-      for (let next = item.right; next; next = next.right) {
-        if (next.deleted) continue;
-        if (next.content instanceof Y.ContentFormat && next.content.key === item.content.key) break;
-        if (next.countable && spans.some(span => span.client === next.id.client && span.clock < next.id.clock + next.length && span.clock + span.length > next.id.clock)) return true;
-      }
-    }
-    return false;
-  });
+export function deleteCharacters(doc: ScreenplayDoc, spans: readonly MoveSpan[]): void {
+  for (const { start, end } of rangesOf(doc, spans).reverse()) doc.body.delete(start, end - start);
 }
 
-export function refreshStrandedMoves(doc: ScreenplayDoc, conflicts: StructuralMoveConflict[], transaction: Y.Transaction): StructuralMoveConflict[] {
-  if (!conflicts.length || !touchesNotices(doc, conflicts, transaction)) return conflicts;
-  const ranges = locateRanges(doc, conflicts);
-  return conflicts.filter(conflict => {
-    const range = ranges.get(conflict);
-    if (!range || range.paragraphId === conflict.paragraphId) return false;
-    conflict.currentParagraphId = range.paragraphId || conflict.currentParagraphId;
-    conflict.boundary = range.boundary;
-    return true;
+/** Take these texts, listed in the order of the script, out and put each after its `place`. */
+export function putInPlace(doc: ScreenplayDoc, transaction: Y.Transaction, strays: readonly Stray[]): void {
+  const { chars, copy } = movedBy(doc, () => {
+    deleteCharacters(doc, strays.flatMap(({ spans }) => spans));
+    let last: MoveSpan | undefined, at = 0;
+    for (const { place, text, typed } of strays) {
+      if (String(place) !== String(last)) at = indexAfter(doc, last = place!);
+      doc.body.applyDelta([{ retain: at }, ...structuredClone(typed)]);
+      at += text.length;
+    }
   });
+  for (const [from, to] of pair(chars, copy)) lead(transaction, from, to);
+}
+
+/**
+ * Put text that a move left behind after the character it was typed after. Only the writer who typed it does this. If
+ * someone moved that text along with another scene at the same moment, or text that this writer deleted, that copy goes.
+ * Returns what went where.
+ */
+export function placeTyping(doc: ScreenplayDoc, conflicts: readonly StructuralMoveConflict[], unwanted: readonly Unwanted[] = []): MoveKnowledge[] {
+  const kept = unwanted.length ? recordMove(doc, () => deleteCharacters(doc, unwanted.map(([copy]) => copy)), true,
+    () => unwanted.flatMap(([copy, kept]): Pair[] => kept ? [[copy, kept]] : [])) : undefined;
+  const ranges = doc.ydoc.transact(transaction => locateRanges(doc, transaction, conflicts));
+  const placed = [...ranges.keys()].filter(({ place }) => place && follow(doc, [place])[0]!.live);
+  const put = placed.length ? recordMove(doc, transaction => putInPlace(doc, transaction, placed), true) : undefined;
+  return [kept, put].filter(move => !!move);
+}
+
+/** Where the text of each notice is, in the order of the script, if it is still together and as it was left. */
+function locateRanges(doc: ScreenplayDoc, transaction: Y.Transaction, conflicts: readonly StructuralMoveConflict[]): Map<StructuralMoveConflict, Range> {
+  const texts = conflicts.map(conflict => ({ conflict, own: deleteSetOf(conflict.spans) })), ranges = new Map<StructuralMoveConflict, Range>();
+  const attributes: Record<string, unknown> = {};
+  let at = 0, paragraphId = "";
+  // Yjs splits the text where the spans begin and end.
+  for (const { own } of texts) Y.iterateDeletedStructs(transaction, own, () => {});
+  for (let item = texts.length ? doc.body._start : null; item; item = item.right) if (!item.deleted) {
+    const { id, content, length } = item;
+    if (content instanceof Y.ContentFormat) format(attributes, content);
+    if (!(content instanceof Y.ContentString)) continue;
+    for (const { conflict, own } of texts) if (Y.isDeleted(own, id)) {
+      const range = ranges.get(conflict) ?? { start: at, length: 0, paragraphId, delta: [] };
+      if (at !== range.start + range.length) continue;
+      append(range.delta, content.str, attributes);
+      range.length += length;
+      ranges.set(conflict, range);
+    }
+    if (content.str.includes("\n") && !attributes.soft) paragraphId = String(attributes.id);
+    at += length;
+  }
+  for (const [conflict, { length, delta }] of ranges)
+    if (length !== conflict.text.length || signature(delta) !== signature(conflict.delta)) ranges.delete(conflict);
+  return ranges;
+}
+
+/** The notices whose text is still as it was left, and not back in its line. */
+export function refreshStrandedMoves(doc: ScreenplayDoc, conflicts: StructuralMoveConflict[], transaction: Y.Transaction): StructuralMoveConflict[] {
+  const ranges = locateRanges(doc, transaction, conflicts);
+  return conflicts.filter(conflict => ranges.has(conflict) && ranges.get(conflict)!.paragraphId !== conflict.paragraphId);
 }
 
 export function strandedMoveRange(doc: ScreenplayDoc, conflict: StructuralMoveConflict): { start: number; length: number } | undefined {
-  const range = locateRanges(doc, [conflict]).get(conflict);
+  const range = doc.ydoc.transact(transaction => locateRanges(doc, transaction, [conflict])).get(conflict);
   if (range && range.paragraphId !== conflict.paragraphId) return { start: range.start, length: range.length };
 }
 

@@ -12,6 +12,13 @@ const field = (production: Record<string, unknown> = {}, user: Record<string, un
 });
 const states = (...list: unknown[]) => new Map(list.map((state, i) => [i + 1, state]));
 
+test("only older desktop writers need to update before moving scenes together", () => {
+  const older = { name: "Jo", app: "screenplay-desktop" };
+  const people = participantsFrom(states({ user: older }, { user: older }, { user: { ...older, readOnly: true } },
+    { user: { ...older, followsMoves: true } }, field()), 1);
+  assert.deepEqual(people.filter(p => p.olderWriter).map(p => p.clientId), [2]);
+});
+
 test("Backlot's production field is read from its presence and turned into review flags", () => {
   const live = backlotProductionFrom(states(field()), "p1");
   assert.deepEqual(live, { projectId: "p1", revision: 418, at: "2026-12-03T17:04:11Z", complete: true, scenes: [["board-12", "h1", 3], ["board-40", null, 1]] });
@@ -126,7 +133,7 @@ function panel(options: { live?: unknown[]; reply?: unknown; readOnly?: boolean 
 }
 const all = (root: unknown): Element[] => Array.isArray(root) ? root.flatMap(all) : root && typeof root === "object" && "props" in root ? [root as Element, ...all((root as Element).props.children)] : [];
 const text = (root: unknown): string => Array.isArray(root) ? root.map(text).join("") : typeof root === "string" || typeof root === "number" ? String(root) : root && typeof root === "object" && "props" in root ? text((root as Element).props.children) : "";
-const handoffButton = (root: unknown) => all(root).find(e => e.type === "button" && text(e.props.children) === "Review in Backlot…")!;
+const handoffButton = (root: unknown) => all(root).find(e => e.type === "button" && text(e.props.children) === "Review Draft in Backlot…")!;
 const live = (extra: Record<string, unknown> = {}) => ({ projectId: "p1", revision: 418, at: "2026-12-03T17:04:11Z", complete: true, scenes: [["board-12", "h1", 3]], ...extra });
 const service = { source: "service", state: { projectId: "p1", scenes: [{ sceneId: "board-12", headingId: "h1", scheduled: true, issuedCallSheet: false }] }, revision: 418 };
 
@@ -191,10 +198,10 @@ test("flags for another project do not hide a partial live list for the handed-o
   const view = await panel({ live: [live({ complete: false, total: 1214 })], reply: other }).settle();
   assert.match(text(view), /Live from Backlot/);
   assert.match(text(view), /Backlot sent part of the list/);
-  assert.doesNotMatch(text(view), /differs from the last handoff/);
+  assert.doesNotMatch(text(view), /isn't the one this draft was last sent to/);
   assert.match(text(view), /Needs Backlot review · issued call sheet/);
   const alone = await panel({ reply: other }).settle();
-  assert.match(text(alone), /differs from the last handoff/);
+  assert.match(text(alone), /isn't the one this draft was last sent to/);
   assert.doesNotMatch(text(alone), /Needs Backlot review/);
 });
 

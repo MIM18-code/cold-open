@@ -49,7 +49,7 @@ export function runSay(args: string[], input: string, signal: AbortSignal): Prom
   return new Promise((resolve, reject) => {
     const child = spawn("/usr/bin/say", args, { stdio: ["pipe", "pipe", "pipe"] }); let out = "";
     const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error("The system voice timed out.")); }, 90_000);
-    const abort = () => { child.kill("SIGKILL"); reject(new Error("Speech job cancelled.")); };
+    const abort = () => { child.kill("SIGKILL"); reject(new Error("Speech cancelled.")); };
     signal.addEventListener("abort", abort, { once: true });
     child.stdout.on("data", (b) => { out += String(b); if (out.length > 200_000) { child.kill(); reject(new Error("Unexpected voice response.")); } });
     child.stderr.on("data", () => {});
@@ -200,7 +200,7 @@ export class ReaderRuntime {
     return total;
   }
   async clearCache(): Promise<void> {
-    if (this.jobs.size) throw new Error("Stop playback before clearing cached audio.");
+    if (this.jobs.size) throw new Error("Stop Table Read before clearing saved speech.");
     await this.directory();
     for (const name of await readdir(this.root)) if (/^[a-f0-9]{64}\.wav$/.test(name)) await rm(join(this.root, name), { force: true });
   }
@@ -251,7 +251,7 @@ export class ReaderRuntime {
       await rm(join(directory, "tokenizer.json"), { force: true });
     }
     const response = await this.worker.request({ op: "prepare", engine, directory }, signal, 12 * 60_000);
-    if (!Array.isArray(response.voices) || response.voices.some((v: unknown) => typeof v !== "string" || (v as string).length > 120)) throw new Error("The engine returned an invalid voice catalogue.");
+    if (!Array.isArray(response.voices) || response.voices.some((v: unknown) => typeof v !== "string" || (v as string).length > 120)) throw new Error("The engine returned an invalid voice list.");
     this.voices[engine] = engine === "qwen" ? (await this.references.list()).map((r) => ({
       id: r.id, label: r.label, language: "en", tags: r.tags, checksum: referenceChecksum(r)
     })) : response.voices.map((id: string) => {
@@ -272,7 +272,7 @@ export class ReaderRuntime {
       this.checkRequirements(pack.id, acknowledgedPack === pack.id);
       try { await this.models.verifiedDirectory(pack.id); }
       catch {
-        if (installedOnly) throw new Error("This voice pack is missing or failed verification. Install it again in Local features.");
+        if (installedOnly) throw new Error("This voice pack is missing or damaged. Download it again in Settings > Dictation & Voices.");
         await this.models.install(pack.id, true, signal, progress);
       }
       await this.load(engine, signal);
@@ -337,7 +337,7 @@ export class ReaderRuntime {
       if (request.priority === "prefetch" && this.prefetchPaused) throw new Error("Prefetch paused while writing or dictating.");
       if (request.engine === "qwen-design") throw new Error("Design a reference once before playback. Use the Base engine to read lines.");
       if (!this.ready.has(request.engine)) throw new Error("Load the selected voice engine first.");
-      if (!this.voices[request.engine]?.some((v) => v.id === request.voice)) throw new Error("That voice is not in this engine's catalogue.");
+      if (!this.voices[request.engine]?.some((v) => v.id === request.voice)) throw new Error("That voice is not in this engine's voice list.");
       if (request.direction?.trim()) throw new Error("This voice engine does not support per-line acting directions.");
       const text = normalizedSpeech(request.text);
       const settings = request.generationSettings;

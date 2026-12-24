@@ -1,12 +1,11 @@
-import { plainText, ScreenplayDoc, scriptFromPdf, type InspectedPdf } from "@screenplay/engine";
+import { ScreenplayDoc, scriptFromPdf, type InspectedPdf } from "@screenplay/engine";
 import { useEffect, useMemo, useState } from "react";
 import type { OpenedFile } from "../../../shared/api.ts";
 import { app, type ModalProps } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { DocumentSession } from "../../core/session.ts";
-import { ELEMENT_LABELS } from "../editor/rules.ts";
+import { ScriptPreview } from "./script-preview.tsx";
 import { baseName } from "./formats.ts";
-import "./pdf-import.css";
 
 export function PdfImport({ props: { file, session }, close }: ModalProps<{ file: OpenedFile; session: DocumentSession }>) {
   const [status, setStatus] = useState("Opening PDF…");
@@ -47,13 +46,10 @@ export function PdfImport({ props: { file, session }, close }: ModalProps<{ file
     {pdf && script && <>
       <p>Check the formatting below. The editable copy will open as a new script. Your PDF stays untouched.</p>
       {pdf.rows.length > 1 && <label><input type="checkbox" checked={title} onChange={e => setTitle(e.target.checked)} /> First page is a title page</label>}
-      {!!pdf.furniture.size && <label><input type="checkbox" checked={headers} onChange={e => setHeaders(e.target.checked)} /> Remove page numbers and repeated headers or footers ({pdf.furniture.size} lines)</label>}
-      {!!pdf.emptyPages.length && <p role="alert">No script text on PDF pages {pdf.emptyPages.join(", ")}. Scans need OCR before import.</p>}
-      <div className="pdf-import-preview" role="region" aria-label="Screenplay preview" tabIndex={0}>
-        {script.titlePage.map(field => <div key={field.key}><span>{field.key}</span><b>{field.values.join("\n")}</b></div>)}
-        {script.paragraphs.slice(0, 150).map(p => <div key={p.id}><span>{ELEMENT_LABELS[p.type]} {p.sceneNumber}</span><div>{plainText(p.runs)}</div></div>)}
-      </div>
-      <p role="status">{pdf.rows.length} PDF {pdf.rows.length === 1 ? "page" : "pages"} · {script.paragraphs.length} elements
+      {!!pdf.furniture.size && <label><input type="checkbox" checked={headers} onChange={e => setHeaders(e.target.checked)} /> Remove page numbers and repeated headers or footers ({pdf.furniture.size} {pdf.furniture.size === 1 ? "line" : "lines"})</label>}
+      {!!pdf.emptyPages.length && <p role="alert">No script text on PDF {pdf.emptyPages.length === 1 ? "page" : "pages"} {pdf.emptyPages.join(", ")}. Scans need OCR before import.</p>}
+      <ScriptPreview script={script} />
+      <p role="status">{pdf.rows.length} PDF {pdf.rows.length === 1 ? "page" : "pages"} · {script.paragraphs.length} {script.paragraphs.length === 1 ? "element" : "elements"}
         {script.paragraphs.length > 150 && " · Showing the first 150"}
         {!script.paragraphs.length && " · No script text to import. Check the options above."}</p>
     </>}

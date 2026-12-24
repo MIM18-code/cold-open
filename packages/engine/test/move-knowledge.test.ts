@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as Y from "yjs";
 import { ScreenplayDoc, moveScenes, strandedByMove, writeFdx, writeFountain, type StructuralMoveConflict } from "../src/index.ts";
-import { type MoveKnowledge } from "../src/move-knowledge.ts";
+import { linkMoves, newMoves, recordedMoves, type MoveKnowledge } from "../src/move-knowledge.ts";
 
 const script = () => ({ titlePage: [], paragraphs: ["a", "b", "c"].flatMap(id => [
   { id, sceneId: id, type: "sceneHeading" as const, runs: [{ text: `INT. ${id} - DAY` }] },
@@ -47,6 +47,33 @@ test("each client retains eight records in one key, and no-op moves do not write
     a.applyUpdate(b.encodeState(), "net");
     assert.deepEqual(keys(a).sort(), [`move.${a.ydoc.clientID}`, `move.${b.ydoc.clientID}`].sort());
   } finally { a.ydoc.destroy(); b.ydoc.destroy(); }
+});
+
+test("records are read again only when one has changed", () => {
+  const a = ScreenplayDoc.fromScript(script()), b = ScreenplayDoc.fromUpdate(a.encodeState());
+  try {
+    moveScenes(a, ["b"], null);
+    const [read] = recordedMoves(a);
+    a.insertText("at", 0, "X");
+    assert.equal(recordedMoves(a)[0], read);
+    b.applyUpdate(a.encodeState(), "net"); moveScenes(b, ["c"], "a"); a.applyUpdate(b.encodeState(), "net");
+    assert.equal(recordedMoves(a).length, 2);
+    a.load(script());
+    assert.equal(recordedMoves(a).length, 0);
+  } finally { a.ydoc.destroy(); b.ydoc.destroy(); }
+});
+
+test("a damaged record is dropped", () => {
+  const a = ScreenplayDoc.fromScript(script()), { clientID } = a.ydoc;
+  const good = { sv: btoa("\0"), at: 5, spans: [], chars: [[clientID, 0, 2]], copy: [[clientID, 2, 2]] };
+  const bad = [
+    { chars: [[clientID, 0, 1e9]], copy: [[clientID, 0, 1e9]] }, { chars: [[7, 0, 2]] }, { copy: [[7, 0, 2]] }, { copy: [[clientID, 2, 1]] }, { sv: "%" }, { sv: btoa("\xff\xff") },
+    { chars: [[clientID, 0, 2], [clientID, 1, 2]], copy: [[clientID, 4, 4]] },
+  ];
+  try {
+    a.meta.set("move.7", [good, ...bad.map(part => ({ ...good, ...part }))]);
+    assert.deepEqual(recordedMoves(a).map(({ chars, mover }) => [chars, mover]), [[good.chars, 7]]);
+  } finally { a.ydoc.destroy(); }
 });
 
 test("nested moves retain independent knowledge of preceding edits", () => {
@@ -151,7 +178,7 @@ test("a record contains only body items deleted by that move, excluding earlier 
   } finally { doc.ydoc.destroy(); }
 });
 
-for (const count of [8, 9]) test(`the first move remains detectable only while retained (${count} moves)`, () => {
+for (const count of [8, 9, 40]) test(`the first offline move remains detectable after ${count} moves`, () => {
   const a = ScreenplayDoc.fromScript(script()), b = ScreenplayDoc.fromUpdate(a.encodeState());
   const notices: StructuralMoveConflict[] = [];
   b.body.observe((_event, transaction) => notices.push(...strandedByMove(b, transaction)));
@@ -160,18 +187,22 @@ for (const count of [8, 9]) test(`the first move remains detectable only while r
     for (let i = 1; i < count; i++) moveScenes(a, ["c"], i % 2 ? "a" : null);
     b.applyUpdate(a.encodeState(), "net");
     assert.equal(records(a).length, 8);
-    assert.deepEqual(notices.map(notice => notice.text), count === 8 ? ["X"] : []);
+    assert.deepEqual(notices.map(notice => notice.text), ["X"]);
+    assert.equal(recordedMoves(b, true).length, count);
+    b.load(script());
+    assert.deepEqual(recordedMoves(b, true), []);
   } finally { a.ydoc.destroy(); b.ydoc.destroy(); }
 });
 
-test("if the moved copy loses original characters before receipt, detection conservatively skips the record", () => {
+test("the place in a copy that lost characters is still exact, unless the character before the typing is one of them", () => {
   const a = ScreenplayDoc.fromScript(script()), b = ScreenplayDoc.fromUpdate(a.encodeState());
   const notices: StructuralMoveConflict[] = [];
+  b.ydoc.on("beforeObserverCalls", transaction => { linkMoves(b, transaction, newMoves(b, transaction)); });
   b.body.observe((_event, transaction) => notices.push(...strandedByMove(b, transaction)));
   try {
     moveScenes(a, ["b"], null); a.deleteText("bt", 0, 1);
-    b.insertText("bt", 2, "X"); b.applyUpdate(a.encodeState(), "net");
-    assert.deepEqual(notices, []);
+    b.insertText("bt", 3, "Y"); b.insertText("bt", 1, "X"); b.applyUpdate(a.encodeState(), "net");
+    assert.deepEqual(notices.map(({ text, sceneId, place }) => [text, sceneId, !!place]), [["X", "b", false], ["Y", "b", true]]);
     assert.ok(b.body.toString().includes("X"));
   } finally { a.ydoc.destroy(); b.ydoc.destroy(); }
 });

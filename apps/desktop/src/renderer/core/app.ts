@@ -32,6 +32,8 @@ export interface PanelDef {
   title: string;
   side: "left" | "right";
   order?: number;
+  /** Ids of panels this one replaced. Saved workspaces and other callers still open it by them. */
+  aliases?: readonly string[];
   component: ComponentType;
 }
 
@@ -41,6 +43,11 @@ export interface ViewDef {
   title: string;
   order?: number;
   component: ComponentType;
+  /**
+   * Older view ids that open this view, for saved workspaces, shortcuts and callers that still name them. `open`
+   * runs first and picks the matching mode. Each id keeps its `view.<id>` command, out of the menus.
+   */
+  aliases?: Record<string, { label: string; open(app: App): void }>;
 }
 
 export interface ModalProps<P = any> {
@@ -50,7 +57,7 @@ export interface ModalProps<P = any> {
 
 export interface ModalDef {
   id: string;
-  title: string;
+  title: string | ((props: unknown) => string);
   /** Pixel width; "wide" is most of the window. */
   width?: number | "wide";
   component: ComponentType<ModalProps>;
@@ -94,13 +101,15 @@ export interface Toast {
   id: number;
   message: string;
   kind: "info" | "error" | "success";
+  /** When it went up. */
+  at: number;
 }
 
 export interface UiState {
   view: string;
   leftPanel: string | null;
   rightPanel: string | null;
-  modal: { id: string; props: unknown } | null;
+  modal: { id: string; key: number; props: unknown } | null;
   paletteOpen: boolean;
   focusMode?: boolean;
   toasts: Toast[];
@@ -160,16 +169,19 @@ export class App {
   /**
    * Write edits that are still held outside the document (a section title being typed, a synopsis waiting for
    * its pause) into it now. Save, Export, closing the window and swapping the document call this first, so
-   * what they read is what the writer sees.
+   * what they read is what the writer sees. False when some of it couldn't be written.
    */
-  flushPending(): void {
+  flushPending(): boolean {
+    let written = true;
     for (const flush of [...this.flushers]) {
       try {
         flush();
       } catch (error) {
+        written = false;
         console.error("Writing a pending edit failed", error);
       }
     }
+    return written;
   }
 
   /** Register a flush for flushPending. Returns a function that removes it. */
@@ -184,6 +196,9 @@ export class App {
     this.flushPending();
     const previous = this.session;
     this.session = session;
+    // The editor first. Taking a new document drops everything drawn on the page, so a listener that draws page breaks,
+    // marks or highlights has to find the new one there; drawn on the old one, they would be lost.
+    this.editor?.bind?.(session);
     for (const listener of this.sessionListeners) listener(session, previous);
     previous.destroy();
     this.emit();
@@ -218,25 +233,35 @@ export class App {
     this.refreshMenu();
   }
 
-  setView(view: string): void {
-    this.ui = { ...this.ui, view };
+  /** The view an id opens: its own, or the one that answers to it as an older id. */
+  viewFor(id: string): ViewDef | undefined {
+    return this.views.find((view) => view.id === id) ?? this.views.find((view) => view.aliases && Object.hasOwn(view.aliases, id));
+  }
+
+  setView(id: string): void {
+    const target = this.viewFor(id);
+    if (target && target.id !== id) target.aliases![id]!.open(this);
+    this.ui = { ...this.ui, view: target?.id ?? id };
     this.emit();
     this.refreshMenu();
   }
 
   /** Show a side panel, or hide it when it is already showing (toggle). */
   togglePanel(id: string, show?: boolean): void {
-    const panel = this.panels.find((p) => p.id === id);
+    const panel = this.panels.find((p) => p.id === id || p.aliases?.includes(id));
     if (!panel) return;
     const key = panel.side === "left" ? "leftPanel" : "rightPanel";
-    const visible = this.ui[key] === id;
-    this.ui = { ...this.ui, [key]: (show ?? !visible) ? id : null };
+    const visible = this.ui[key] === panel.id;
+    this.ui = { ...this.ui, [key]: (show ?? !visible) ? panel.id : null };
     this.emit();
     this.refreshMenu();
   }
 
   openModal(id: string, props?: unknown): void {
-    this.ui = { ...this.ui, modal: { id, props } };
+    // A message from before would sit over the dialog's buttons. Errors stay in Recent Errors; one raised just now is about this.
+    for (const toast of this.ui.toasts) if (Date.now() - toast.at > 1000) this.dismissToast(toast.id);
+    // A new instance needs a new React key. Its props may contain a whole script or a large binary file.
+    this.ui = { ...this.ui, modal: { id, props, key: this.revision } };
     this.emit();
     this.refreshMenu();
   }
@@ -255,7 +280,7 @@ export class App {
   }
 
   toast(message: string, kind: Toast["kind"] = "info"): void {
-    const toast = { id: ++this.toastId, message, kind };
+    const toast = { id: ++this.toastId, message, kind, at: Date.now() };
     if (kind === "error") {
       const previous = this.activity.find(e => e.message === message);
       this.activity = [{ id: previous?.id ?? toast.id, message, at: Date.now(), count: (previous?.count ?? 0) + 1 }, ...this.activity.filter(e => e !== previous)].slice(0, 50);
