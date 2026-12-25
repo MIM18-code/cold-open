@@ -80,11 +80,20 @@ export interface Relay {
   createRoom(key?: string): RoomKeys;
   /** Disconnect everyone in a room and forget its document. */
   closeRoom(room: string, code?: number): void;
+  /** Admit a socket that is already open and did not come in on this relay's own port, such as one inside this process. */
+  accept(socket: WebSocket, room: string, key: string): void;
   stats(): { rooms: number; connections: number };
   close(): Promise<void>;
 }
 
 type Access = "write" | "read";
+
+/**
+ * The TCP connection under a socket. `writeQueueSize` is how much of a write still waits for the peer to make room. Node
+ * reads it for its own idle timeout but has no public name for it: `bytesWritten` counts a whole script once it is queued.
+ */
+type Handle = { writeQueueSize?: number; _parent?: Handle };
+type Stream = Duplex & { bytesRead?: number; _handle?: Handle | null };
 
 interface Connection {
   socket: WebSocket;
@@ -95,6 +104,11 @@ interface Connection {
    */
   clients: Set<number>;
   alive: boolean;
+  /** Missing for a socket handed to accept(). */
+  stream: Stream | undefined;
+  /** The stream's bytesRead and writeQueueSize at the last ping. */
+  read: number;
+  queued: number;
 }
 
 function hashId(prefix: string, key: string): string {
@@ -133,6 +147,8 @@ class Room {
    * deletes scattered characters splits text into many items and grows the document several times its own length.
    */
   since = 0;
+  /** Whether the update being applied can let in another writer's earlier edit, which was waiting for it. */
+  held = false;
 
   constructor(name: string, readKey: string, pinned: boolean) {
     this.name = name;
@@ -145,7 +161,7 @@ class Room {
       encoding.writeVarUint(encoder, MESSAGE_SYNC);
       syncProtocol.writeUpdate(encoder, update);
       const message = encoding.toUint8Array(encoder);
-      for (const connection of this.connections.values()) if (connection !== origin) send(connection.socket, message);
+      for (const connection of this.connections.values()) if (connection !== origin || this.held) send(connection.socket, message);
     });
     this.awareness.on("update", ({ added, updated, removed }: AwarenessChange, origin: unknown) => {
       const changed = [...added, ...updated, ...removed];
@@ -242,10 +258,19 @@ function awarenessClients(update: Uint8Array): number[] {
   return ids;
 }
 
-/** Whether a client ID belongs to a connection other than this one. */
-function ownedElsewhere(room: Room, id: number, connection: Connection): boolean {
-  for (const other of room.connections.values()) if (other !== connection && other.clients.has(id)) return true;
+/** Whether a client ID belongs to a writer's connection. */
+function isWriters(room: Room, id: number): boolean {
+  for (const { access, clients } of room.connections.values()) if (access === "write" && clients.has(id)) return true;
   return false;
+}
+
+/** Whether bytes have come in since the last call, or the peer has taken some of a write that was waiting for it. */
+function moved(connection: Connection): boolean {
+  const { stream, read, queued } = connection;
+  connection.read = stream?.bytesRead ?? 0;
+  // Under TLS the TCP connection is one further down.
+  connection.queued = (stream?._handle?._parent ?? stream?._handle)?.writeQueueSize ?? 0;
+  return connection.read !== read || (queued > 0 && connection.queued !== queued);
 }
 
 /** Sockets the HTTP server holds beyond maxConnections, for peers still joining or being refused. */
@@ -306,9 +331,9 @@ export async function createRelay(options: RelayOptions = {}): Promise<Relay> {
     socket.send(encoding.toUint8Array(encoder), () => socket.close(code, reason));
   };
 
-  const join = (room: Room, socket: WebSocket, access: Access) => {
+  const join = (room: Room, socket: WebSocket, access: Access, stream?: Stream) => {
     clearTimeout(room.expiry);
-    const connection: Connection = { socket, access, clients: new Set(), alive: true };
+    const connection: Connection = { socket, access, clients: new Set(), alive: true, stream, read: 0, queued: 0 };
     room.connections.set(socket, connection);
     socket.on("pong", () => (connection.alive = true));
     socket.on("message", (data) => handleMessage(room, connection, toBytes(data)));
@@ -386,6 +411,8 @@ export async function createRelay(options: RelayOptions = {}): Promise<Relay> {
         return;
       }
       applying = true;
+      // After a restart a writer's edit can come before the script it was made in.
+      room.held = !!(room.doc.store.pendingStructs || room.doc.store.pendingDs);
       Y.applyUpdate(room.doc, update, connection);
     } catch (error) {
       // Yjs may have kept none of it or part of it before failing, so measure the document rather than guess. The
@@ -429,10 +456,10 @@ export async function createRelay(options: RelayOptions = {}): Promise<Relay> {
           connection.socket.close(CLOSE_BAD_MESSAGE, "presence over the relay's limit");
           return;
         }
-        // A reader speaks only for its own clients, so it cannot rewrite or remove a writer's presence. A writer may
-        // take over its own ID from a connection that has not yet timed out (a laptop waking up and reconnecting).
+        // A reader cannot rewrite or remove a writer's presence. Otherwise a client may take over its own ID from a
+        // connection that has not yet timed out (a laptop waking up and reconnecting).
         const ids = awarenessClients(update);
-        if (connection.access === "read" && ids.some((id) => ownedElsewhere(room, id, connection))) return;
+        if (connection.access === "read" && ids.some((id) => isWriters(room, id))) return;
         const unknown = ids.filter((id) => !room.awareness.meta.has(id));
         awarenessProtocol.applyAwarenessUpdate(room.awareness, update, connection);
         // Clearing a client the relay never saw changes nothing anyone can see, but Awareness would keep its clock
@@ -471,13 +498,13 @@ export async function createRelay(options: RelayOptions = {}): Promise<Relay> {
         // The room and key arrive inside the tunnel, so neither is ever in a URL on the network.
         const keys = /^sealed\/[A-Za-z0-9_-]{22}$/.test(name) ? options.readerSealed(name.slice(7)) : undefined;
         if (!keys) return deny(socket, CLOSE_DENIED, "unknown pairing");
-        return acceptSealed(socket, keys, (sealed, room, roomKey) => admit(sealed, room, roomKey, true));
+        return acceptSealed(socket, keys, (sealed, room, roomKey) => admit(sealed, room, roomKey, true, stream));
       }
-      admit(socket, name, key, readersOnly);
+      admit(socket, name, key, readersOnly, stream);
     });
   };
 
-  const admit = (socket: WebSocket, name: string, key: string, readersOnly: boolean) => {
+  const admit = (socket: WebSocket, name: string, key: string, readersOnly: boolean, stream?: Stream) => {
     if (!ID_PATTERN.test(name) || !ID_PATTERN.test(key)) return deny(socket, CLOSE_DENIED, "invalid room or key");
     let room = rooms.get(name);
     if (!room) {
@@ -485,7 +512,7 @@ export async function createRelay(options: RelayOptions = {}): Promise<Relay> {
         readersOnly && options.readerWaitForRoom ? CLOSE_NOT_OPEN : CLOSE_NO_ROOM, "no such room");
       // Only the read-write key the name was derived from opens a room. Anything else (a read-only key after a
       // restart or expiry) must not become the room's key, or a reader would gain write access and lock writers out.
-      if (!sameKey(roomFor(key), name)) return deny(socket, CLOSE_NOT_OPEN, "the room is not open yet");
+      if (!sameKey(roomFor(key), name)) return deny(socket, CLOSE_NOT_OPEN, "the session is not open yet");
       if (roomsFull() || connectionsFull()) return deny(socket, CLOSE_FULL, "the relay is full");
       room = new Room(name, readKeyFor(key), false);
       rooms.set(name, room);
@@ -494,18 +521,19 @@ export async function createRelay(options: RelayOptions = {}): Promise<Relay> {
     const access = room.accessFor(key);
     if (!access || (readersOnly && access !== "read")) return deny(socket, CLOSE_DENIED, "wrong key");
     if (connectionsFull()) return deny(socket, CLOSE_FULL, "the relay is full");
-    join(room, socket, access);
+    join(room, socket, access, stream);
   };
   server.on("upgrade", onUpgrade);
   const readerUpgrade = (request: IncomingMessage, stream: Duplex, head: Buffer) =>
     onUpgrade(request, stream, head, true);
   options.readerServer?.on("upgrade", readerUpgrade);
 
-  // Drop connections that stopped answering pings (a laptop lid closed mid-session).
+  // Drop connections that stopped answering pings (a laptop lid closed mid-session). On a slow link a script on its way,
+  // up or down, keeps the ping or its answer waiting behind it, so one that is still moving counts as an answer.
   const pinger = setInterval(() => {
     for (const room of rooms.values()) {
       for (const connection of room.connections.values()) {
-        if (!connection.alive) {
+        if (!moved(connection) && !connection.alive) {
           connection.socket.terminate();
           continue;
         }
@@ -539,6 +567,10 @@ export async function createRelay(options: RelayOptions = {}): Promise<Relay> {
     closeRoom(name, code = CLOSE_NO_ROOM) {
       const room = rooms.get(name);
       if (room) removeRoom(room, code);
+    },
+    accept(socket, room, key) {
+      socket.on("error", dropOnError(socket));
+      admit(socket, room, key, false);
     },
     stats() {
       return { rooms: rooms.size, connections: connectionCount() };

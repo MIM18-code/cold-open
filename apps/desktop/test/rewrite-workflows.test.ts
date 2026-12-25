@@ -3,10 +3,12 @@ import test from "node:test";
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as Y from "yjs";
 import { ScreenplayDoc, plainText, type Paragraph } from "@screenplay/engine";
 import { HistoryStore } from "../src/main/history/store.ts";
 import { encodeNative, decodeNative } from "../src/renderer/core/fileformat.ts";
-import { anchorAt, resolveAnchor, createRecord, putRecord, records, RECORD_PREFIX, type ProjectRecord } from "../src/renderer/features/rewrite/records.ts";
+import { DocumentSession } from "../src/renderer/core/session.ts";
+import { anchorAt, resolveAnchor, createRecord, deleteRecord, followUndo, putRecord, records, RECORD_PREFIX, type ProjectRecord } from "../src/renderer/features/rewrite/records.ts";
 import { scopedMatches } from "../src/renderer/features/editor/search-scope.ts";
 import { findMatches, suggestions } from "../src/renderer/features/editor/rules.ts";
 import { canonicalBinding, validateBindings, resolveCommands } from "../src/renderer/core/shortcuts.ts";
@@ -102,6 +104,63 @@ test("notes and inactive alternatives remain out of normal screenplay text and u
   assert.equal((doc.meta.get(RECORD_PREFIX+a.id) as ProjectRecord).text,"Open up.");doc.ydoc.destroy();
 });
 
+/** Two writers with the same script and one beat, in both orders of Yjs, which decide whose record is kept. */
+function twoWriters(check:(a:DocumentSession,b:DocumentSession,sync:()=>unknown[])=>void,watch=[followUndo,followUndo]){
+  for(const clients of [[1,2],[2,1]]) {
+    const start=makeDoc();putRecord(start,createRecord("beat","Opening","Nell waits."));
+    const [a,b]=clients.map((client,i)=>{
+      const session=new DocumentSession(ScreenplayDoc.fromUpdate(start.encodeState()));
+      session.doc.ydoc.clientID=client;watch[i]?.(session);return session;
+    }) as [DocumentSession,DocumentSession];
+    check(a,b,()=>{
+      // The second round carries what each app puts back.
+      for(let round=0;round<2;round++){
+        const [mine,theirs]=[a,b].map(({doc})=>doc.encodeState());
+        Y.applyUpdate(a.doc.ydoc,theirs!,"co-writer");Y.applyUpdate(b.doc.ydoc,mine!,"co-writer");
+      }
+      assert.deepEqual(records(a.doc),records(b.doc));
+      const [beat]=records(a.doc);return [beat!.title,beat!.text,!!beat!.resolved];
+    });
+    for(const session of [a,b]){session.destroy();session.doc.ydoc.destroy();}start.ydoc.destroy();
+  }
+}
+const change=(session:DocumentSession,patch:Partial<ProjectRecord>)=>{
+  const [record]=records(session.doc);
+  session.undo.stopCapturing();session.edit(()=>putRecord(session.doc,{...record!,...patch},record!.revision));
+};
+test("two writers who change different parts of one record at once keep both changes",()=>twoWriters((a,b,sync)=>{
+  change(a,{title:"Storm"});change(a,{resolved:true});change(b,{text:"Nell sits."});change(b,{text:"Nell sleeps."});
+  assert.deepEqual(sync(),["Storm","Nell sleeps.",true]);
+  a.undo.undo();b.undo.undo();
+  assert.equal(sync()[0],"Storm");
+  change(a,{text:"Nell runs."});sync();change(b,{title:"Flood"});
+  assert.deepEqual(sync().slice(0,2),["Flood","Nell runs."]);
+  a.edit(()=>deleteRecord(a.doc,records(a.doc)[0]!.id));
+  assert.deepEqual([...a.doc.meta.keys()].filter(key=>key.startsWith("workbench.")),[]);
+}));
+test("a deleted note stays deleted while the co-writer's app merges two changes to it, but a newer change of theirs is not taken out",()=>{
+  for(const again of [false,true]) twoWriters((a,b)=>{
+    change(a,{title:"Storm"});change(b,{text:"Nell sleeps."});
+    const [mine,theirs]=[a,b].map(({doc})=>doc.encodeState());
+    Y.applyUpdate(b.doc.ydoc,mine!,"co-writer");
+    b.edit(()=>deleteRecord(b.doc,records(b.doc)[0]!.id));
+    Y.applyUpdate(a.doc.ydoc,theirs!,"co-writer");
+    if(again)change(a,{title:"Flood"});
+    for(let round=0;round<2;round++)for(const [from,to] of [[a,b],[b,a]] as const)Y.applyUpdate(to.doc.ydoc,from.doc.encodeState(),"co-writer");
+    // A deletion and a newer change at the same moment: Yjs keeps that of the higher client ID.
+    const isKept=again&&a.doc.ydoc.clientID===2;
+    for(const {doc} of [a,b])assert.deepEqual(records(doc).map(({title,text})=>[title,text]),isKept?[["Flood","Nell sleeps."]]:[]);
+  });
+});
+test("a writer with beta 43 gets what its record had replaced, and its next change to that counts",()=>twoWriters((a,b,sync)=>{
+  const old=(patch:Partial<ProjectRecord>)=>{
+    const [key,record]=[...a.doc.meta.entries()].find(([key])=>key.startsWith(RECORD_PREFIX)) as [string,ProjectRecord];
+    a.edit(()=>a.doc.meta.set(key,{...record,...patch,revision:crypto.randomUUID()}));
+  };
+  old({title:"Storm"});change(b,{text:"Nell sleeps."});
+  assert.equal(sync()[1],"Nell sleeps.");
+  old({text:"Nell runs."});assert.equal(sync()[1],"Nell runs.");
+},[()=>()=>{},followUndo]));
 test("character and action search scopes cannot modify another speaker's matching words",()=>{
   const matches=findMatches(scene,"door",{matchCase:false,wholeWord:true});assert.equal(matches.length,3);
   assert.deepEqual(scopedMatches(scene,matches,"character",{character:"MARA"}).map((m)=>m.paragraphId),["line"]);

@@ -328,7 +328,7 @@ test("Replace and Replace All leave the formatting on the matched words that sta
   const { app } = await import("../src/renderer/core/app.ts");
   const { find } = await import("../src/renderer/features/editor/find.ts");
   const { editor, session } = app;
-  const line = (last: string): Run[] => [{ text: "The " }, { text: "red", bold: true }, { text: ` ${last} opens.` }];
+  const line = (last: string, start = ""): Run[] => [{ text: `${start}The ` }, { text: "red", bold: true }, { text: ` ${last} opens.` }];
   try {
     for (const all of [true, false]) {
       const doc = ScreenplayDoc.fromScript({ titlePage: [], paragraphs: ["a", "b"].map((id) => ({ id, type: "action", runs: line("door") })) });
@@ -336,9 +336,11 @@ test("Replace and Replace All leave the formatting on the matched words that sta
       find.update({ query: "red door", replacement: "red gate" });
       find.show(true);
       find.next();
+      // The search hasn't followed this yet.
+      app.session.edit(() => doc.insertText("a", 0, "Now: "));
       if (all) find.replaceAll();
       else find.replace();
-      assert.deepEqual(doc.paragraphs().map((p) => p.runs), [line("gate"), line(all ? "gate" : "door")]);
+      assert.deepEqual(doc.paragraphs().map((p) => p.runs), [line("gate", "Now: "), line(all ? "gate" : "door")]);
       find.close();
     }
   } finally {

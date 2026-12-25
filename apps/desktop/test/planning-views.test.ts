@@ -46,13 +46,13 @@ test("Fountain keeps sections and synopses, and a .screenplay file keeps everyth
 test("joined names and what a scene says about someone without a line are named when the format drops them", () => {
   const cast = [p("s1", "sceneHeading", "INT. ROOM - DAY"), p("a1", "action", "DANA REYES (30s) waits. Bob naps."), p("c1", "character", "DANA"), p("d1", "dialogue", "Hm.")];
   const said = (silentCast: Record<string, boolean>) => cast.map((paragraph) => paragraph.id === "s1" ? { ...paragraph, silentCast } : paragraph);
-  // Final Draft has its own list of characters without a line; Fountain has none.
+  // FDX holds who is there without a line and who is not there; Fountain holds neither.
   assert.deepEqual(loss(said({ BOB: true })), []);
   assert.deepEqual(loss(said({ BOB: true }), "fountain"), ["silent appearances"]);
-  assert.deepEqual(loss(said({ BOB: false })), ["names marked as not in a scene"]);
+  assert.deepEqual(loss(said({ BOB: false })), []);
   assert.deepEqual(loss(said({ BOB: false }), "fountain"), ["names marked as not in a scene"]);
   const joined = (doc: ScreenplayDoc) => void joinNames(new DocumentSession(doc), "DANA REYES", "DANA");
-  assert.deepEqual(loss(cast, "fdx", joined), ["joined names"]);
+  assert.deepEqual(loss(cast, "fdx", joined), []);
   assert.deepEqual(loss(cast, "fountain", joined), ["joined names"]);
   assert.deepEqual(loss(said({ BOB: false }), "screenplay", joined), []);
 });
@@ -92,12 +92,12 @@ test("a new beat and its place are one Undo, and removing it takes both away", (
 test("editing a beat changes only the field typed in, and never brings back a removed one", () => {
   const doc = ScreenplayDoc.fromScript({ titlePage: [], paragraphs: scene });
   const id = createBeat(doc, { x: 24, y: 24 });
-  editBeat(doc, id, { title: "Opening image" });
-  editBeat(doc, id, { text: "An empty road." });
+  editBeat(doc, id, () => ({ title: "Opening image" }));
+  editBeat(doc, id, () => ({ text: "An empty road." }));
   const [beat] = records(doc, "beat");
   assert.deepEqual([beat!.title, beat!.text], ["Opening image", "An empty road."]);
   removeBeat(doc, id);
-  assert.throws(() => editBeat(doc, id, { title: "Back" }), /removed/);
+  assert.throws(() => editBeat(doc, id, () => ({ title: "Back" })), /removed/);
   assert.equal(records(doc, "beat").length, 0);
 });
 

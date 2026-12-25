@@ -10,6 +10,7 @@
 // - Revision deletion marks sit inside their paragraph, so they follow its text: the app's own, and Final Draft's
 //   DeletedText marks, which import moves there. Export counts them all back out into DeletedText.
 // - An OmittedScene the app made keeps the omitted paragraphs whole; export writes them as Final Draft's.
+import { asCastNames } from "./cast-names.ts";
 import { isUsableId, newId } from "./ids.ts";
 import { readInline } from "./inline.ts";
 import {
@@ -44,6 +45,9 @@ export const DELETION_NODE = "DeletedTextLocation";
  * hold (synopses, sections, notes). writeFdx turns them into Final Draft's OmittedScene paragraphs.
  */
 export const OMITTED_NATIVE_ATTR = "x-paragraphs";
+
+/** Private attribute on the root: the script's castNames as JSON. */
+export const CAST_NAMES_ATTR = "ColdOpenNames";
 
 const elementsOf = (node: XmlNode, name?: string) =>
   node.children.filter((child): child is XmlNode => typeof child !== "string" && (!name || child.name === name));
@@ -387,6 +391,10 @@ export interface FdxReadOptions {
   warnings?: string[];
 }
 
+function readCastNames(root: XmlNode): Record<string, string> | undefined {
+  try { return asCastNames(JSON.parse(attr(root, CAST_NAMES_ATTR) ?? "null")); } catch { return undefined; }
+}
+
 export function parseFdx(source: string, options: FdxReadOptions = {}): Script {
   const root = parseXml(source, options);
   if (root.name !== "FinalDraft") throw new XmlError("Not a Final Draft document: the root element is not FinalDraft.");
@@ -415,11 +423,13 @@ export function parseFdx(source: string, options: FdxReadOptions = {}): Script {
     if (dual) paragraphs.push(...reader.dualBlock(node, dual));
     else paragraphs.push(reader.paragraph(node));
   }
+  const castNames = readCastNames(root);
   const script: Script = {
     titlePage: [],
     paragraphs: summariesToSynopses(paragraphs),
+    ...(castNames ? { castNames } : {}),
     fdx: {
-      rootAttrs: root.attrs,
+      rootAttrs: root.attrs.filter(([name]) => name !== CAST_NAMES_ATTR),
       contentAttrs: content.attrs,
       before: elements(root.children.slice(0, index)),
       after: elements(root.children.slice(index + 1)),
@@ -457,6 +467,8 @@ interface WriteContext {
   breaks: ReadonlySet<string>;
   /** Final Draft element names whose ElementSettings set AllCaps. */
   caps?: ReadonlySet<string>;
+  /** The script's other names, which omitted scenes need too. */
+  castNames?: Script["castNames"];
 }
 
 /** Element types that the document's ElementSettings print in capitals. */
@@ -741,11 +753,13 @@ function writeFdxCopy(script: Script, options: FdxWriteOptions): string {
     ...(script.fdx?.before ?? []), ...(script.fdx?.after ?? []),
     ...script.paragraphs.flatMap((p) => [...(p.fdx?.before ?? []), ...(p.fdx?.after ?? [])]),
   ]);
-  const paragraphs = withSummaries(writeSilentCast(script.paragraphs));
+  const castNames = asCastNames(script.castNames);
+  const paragraphs = withSummaries(writeSilentCast(script.paragraphs, castNames));
   const context: WriteContext = {
     options, positions: fdxPositions(paragraphs), deletions: [],
     breaks: templatePageBreaks(paragraphs, script.template),
     caps: capsElements([...(script.fdx?.before ?? []), ...(script.fdx?.after ?? [])]),
+    castNames,
   };
   const content = contentNodes(paragraphs, context);
 
@@ -754,7 +768,10 @@ function writeFdxCopy(script: Script, options: FdxWriteOptions): string {
   const before = finishExtras(extras?.before ?? [], context, starts);
   const after = finishExtras(extras?.after ?? [], context, starts);
   addDeletions(before, after, context.deletions);
-  const rootAttrs = extras?.rootAttrs ?? [["DocumentType", "Script"], ["Template", "No"], ["Version", "5"]];
+  const rootAttrs: [string, string][] = [
+    ...(extras?.rootAttrs ?? [["DocumentType", "Script"], ["Template", "No"], ["Version", "5"]] satisfies [string, string][]).filter(([name]) => name !== CAST_NAMES_ATTR),
+    ...(castNames ? [[CAST_NAMES_ATTR, JSON.stringify(castNames)] satisfies [string, string]] : []),
+  ];
   // Final Draft's own title page wins; otherwise the fields are laid out the standard way.
   const hasTitlePage = [...before, ...after].some((node) => node.name === "TitlePage");
   const titlePage = hasTitlePage ? undefined : fdxTitlePageNode(script.titlePage);
@@ -782,8 +799,8 @@ function writeFdxCopy(script: Script, options: FdxWriteOptions): string {
  * Paragraphs as Final Draft writes them in Content, for XML that holds script text (an OmittedScene): a synopsis
  * after a heading in its Summary, dual dialogue in its block.
  */
-export function fdxParagraphNodes(paragraphs: readonly Paragraph[], options: FdxWriteOptions = {}): XmlNode[] {
-  return contentNodes(withSummaries(writeSilentCast(paragraphs)), { options, positions: new Map(), deletions: [], breaks: new Set() });
+export function fdxParagraphNodes(paragraphs: readonly Paragraph[], options: FdxWriteOptions = {}, castNames?: Script["castNames"]): XmlNode[] {
+  return contentNodes(withSummaries(writeSilentCast(paragraphs, castNames)), { options, positions: new Map(), deletions: [], breaks: new Set(), castNames });
 }
 
 /** An OmittedScene the app made, as Final Draft writes it: its paragraphs as Paragraph elements. */
@@ -798,15 +815,16 @@ function omittedSceneNode(node: XmlNode, context: WriteContext): XmlNode {
   }
   return {
     name: "OmittedScene", attrs: node.attrs.filter(([name]) => name !== OMITTED_NATIVE_ATTR),
-    children: fdxParagraphNodes(paragraphs, context.options),
+    children: fdxParagraphNodes(paragraphs, context.options, context.castNames),
   };
 }
 
-/** Paragraphs read from Final Draft Paragraph elements (an OmittedScene's), as parseFdx reads them. */
+/** Paragraphs read from Final Draft Paragraph elements (an OmittedScene's), as parseFdx reads them. The elements stay as they are. */
 export function paragraphsFromFdxNodes(nodes: readonly XmlNode[]): Paragraph[] {
   const reader = new Reader();
   const out: Paragraph[] = [];
-  for (const node of nodes) {
+  // Reading takes data out of an element, and these still belong to the heading they were read from.
+  for (const node of structuredClone(nodes)) {
     const dual = elementsOf(node, "DualDialogue")[0];
     if (dual) out.push(...reader.dualBlock(node, dual));
     else out.push(reader.paragraph(node));

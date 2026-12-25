@@ -1,7 +1,7 @@
 // One record per proposed edit. The draft always contains the new wording. Only the review record holds
 // deleted text, including formatting and any paragraph breaks needed to put it back.
 import {
-  asParagraph, asRun, cutRuns, follow, indexAfter, isOmitted, joinSpans, newId, OMITTED, pair, partOf, plainText, recordedMoves, ScreenplayDoc, type BodyFragment, type MoveKnowledge, type Paragraph, type Unwanted,
+  asParagraph, asRun, cutRuns, follow, indexAfter, isOmitted, joinSpans, newId, OMITTED, pair, partOf, plainText, recordedMoves, recordRestored, ScreenplayDoc, type BodyFragment, type MoveKnowledge, type Paragraph, type Unwanted,
 } from "@screenplay/engine";
 import * as Y from "yjs";
 
@@ -358,8 +358,10 @@ export function edits(doc: ScreenplayDoc, writer?: { sessionId: string; author: 
     const [client, from, length] = source;
     untold ??= [...recordedMoves(doc).flatMap(({ chars, copy }) => copy ? [] : chars), ...traces(doc).flatMap(([, { from, to, why }]) => why === HOME ? pair(from, to) : [])
       .flatMap(([old, now]) => follow(doc, [now]).flatMap(({ from, live }) => live ? [partOf(old, now, from)] : []))];
-    return joinSpans([...untold, ...follow(doc, [source]).flatMap(({ from, live }) => live ? [from] : [])]).reduce((sum, [c, at, n]) =>
-      c === client ? sum + Math.max(0, Math.min(from + length, at + n) - Math.max(from, at)) : sum, 0) / length;
+    // Only what bears on this text: after many moves the whole list, once for each deletion, would slow every key.
+    const near = untold.filter(([c, at, n]) => c === client && at < from + length && from < at + n);
+    return joinSpans([...near, ...follow(doc, [source]).flatMap(({ from, live }) => live ? [from] : [])]).reduce((sum, [, at, n]) =>
+      sum + Math.min(from + length, at + n) - Math.max(from, at), 0) / length;
   };
   for (const [key, value] of doc.meta) {
     if (!key.startsWith(CHANGE)) continue;
@@ -779,9 +781,12 @@ function resolveSharedDeletions(doc: ScreenplayDoc, chosen: Change[], current: M
   return updates;
 }
 
-/** Put the original text of these edits back. What was changed inside a deletion can only follow once that is back. */
-function restore(doc: ScreenplayDoc, chosen: readonly Change[]): void {
-  const left = new Map(chosen.map(c => [c.id, c.removed]));
+/**
+ * Put the original text of these edits back. What was changed inside a deletion can only follow once that is back.
+ * Returns which characters came back as which.
+ */
+function restore(doc: ScreenplayDoc, chosen: readonly Change[]): ReturnType<typeof pair> {
+  const left = new Map(chosen.map(c => [c.id, c.removed])), restored: ReturnType<typeof pair> = [];
   if (chosen.some(c => !c.range && !c.inside)) throw new Error(CHANGED);
   while (left.size) {
     const list = edits(doc), spot = spots(doc), ready = list.filter((c): c is Located => !!c.range && left.has(c.id));
@@ -815,7 +820,10 @@ function restore(doc: ScreenplayDoc, chosen: readonly Change[]): void {
         }
         swapAlternative(doc, take);
       } else doc.replaceFragment(item.range.from, item.range.to, removed);
-      if (fragmentText(removed)) trace(doc, item.sources ?? [], item.range.from, HOME);
+      if (fragmentText(removed)) {
+        trace(doc, item.sources ?? [], item.range.from, HOME);
+        restored.push(...pair(item.sources ?? [], textAt(doc, item.range.from, fragmentText(removed).length)));
+      }
       forget(doc, item.id);
     }
     tie(doc, placed);
@@ -828,6 +836,7 @@ function restore(doc: ScreenplayDoc, chosen: readonly Change[]): void {
       retie(doc, edit, { ...ends, rank });
     }
   }
+  return restored;
 }
 
 function review(doc: ScreenplayDoc, selected: readonly Change[], decision: "accept" | "reject"): void {
@@ -854,10 +863,12 @@ function review(doc: ScreenplayDoc, selected: readonly Change[], decision: "acce
   const back = decision === "reject" ? chosen.filter(c => !c.kept && (c.added || c.removed.runs.length || c.removed.paragraphs.length)) : [];
   // Moves newest first, each on the script as that move left it: with the deleted scenes, and before added headings go.
   const isNew = (c: Change) => !c.removed.runs.length && !c.removed.paragraphs.length && !back.some(b => b.inside === c.id);
-  restore(doc, back.filter(c => !isNew(c)));
+  const restored = restore(doc, back.filter(c => !isNew(c)));
   const added = back.filter(isNew).map(c => c.id);
   for (const [id, edit] of updates) if (!edit && !added.includes(id)) forget(doc, id);
   for (const { id } of pending.reverse()) if (selected.some(c => c.id === id)) decideMove(doc, id, decision);
+  // Not what a move has taken elsewhere since: Undo of this decision would leave the changes tied to it there.
+  recordRestored(doc, restored.flatMap(([from, to]) => follow(doc, [to]).flatMap(part => part.live ? pair([partOf(from, to, part.from)], [part.to]) : [])));
   // A move splits an addition it takes a part of.
   if (added.length) restore(doc, edits(doc).flatMap(c =>
     added.some(id => c.id === id || !earlier.has(c.id) && c.id.startsWith(id + ".")) ? { ...c, removed: { runs: [], paragraphs: [] } } : []));

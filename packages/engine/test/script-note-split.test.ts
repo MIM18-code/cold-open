@@ -1,12 +1,16 @@
 // ScriptNote anchors live in a root Y.Map, one entry per note. These tests run two copies of a script that change
-// notes at the same time and sync, and check what an older build (which reads only the single legacy value) sees.
+// notes at the same time and sync, and check what an older build (which reads only the single legacy value) sees. The
+// notes themselves are in the single value "fdx", which beta 43 reads and which must hold the notes of both.
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as Y from "yjs";
 import { ScreenplayDoc } from "../src/doc.ts";
 import { parseFdx, writeFdx } from "../src/fdx.ts";
 import { plainText } from "../src/model.ts";
-import { changeScriptNote, planParagraphSplit, SCRIPT_NOTE_ANCHORS, scriptNotes } from "../src/script-notes.ts";
+import { captureScriptNotes, changeScriptNote, planParagraphSplit, SCRIPT_NOTE_ANCHORS, scriptNotes } from "../src/script-notes.ts";
+import { ScriptUndoManager } from "../src/script-undo.ts";
+import { readStyle } from "../src/styles.ts";
+import { applyDocumentStyle } from "../src/templates.ts";
 
 const TEXT = "Mara pours coffee. The kettle screams. Rain falls.";
 const KETTLE = { from: 23, to: 29 }, RAIN = { from: 39, to: 43 };
@@ -357,4 +361,128 @@ test("a paragraph a co-writer inserts inside a two-paragraph note never widens i
     for (const replica of [a, b]) assert.equal(weather(replica).state, "orphan", `clients ${one}, ${two}`);
     for (const d of [doc, a, b]) d.ydoc.destroy();
   });
+});
+
+const pin = (doc: ScreenplayDoc, text: string, paragraphId = "a2") =>
+  changeScriptNote(doc, null, { text, author: "M", color: "" }, { from: { paragraphId, offset: 0 }, to: { paragraphId, offset: 3 } });
+const edit = (doc: ScreenplayDoc, text: string, next: string | null) =>
+  changeScriptNote(doc, scriptNotes(doc).find((n) => n.text === text)!.key, next === null ? null : { text: next, author: "M", color: "" });
+/** The notes, each on its words, the same for both writers, in the value beta 43 reads and in the FDX. */
+const holds = (a: ScreenplayDoc, b: ScreenplayDoc, notes: string[]) => {
+  for (const doc of [a, b]) {
+    assert.deepEqual(scriptNotes(doc).map((n) => `${n.text} ${n.state}`).sort(), notes.map((text) => `${text} anchored`).sort());
+    for (const xml of [JSON.stringify(doc.meta.get("fdx")), writeFdx(doc.toScript())]) assert.deepEqual(notes.filter((text) => !xml.includes(text)), []);
+  }
+  assert.equal(writeFdx(a.toScript()), writeFdx(b.toScript()));
+};
+const together = (change: (a: ScreenplayDoc, b: ScreenplayDoc) => void, notes: string[], check?: (doc: ScreenplayDoc) => void) => bothOrders((one, two) => {
+  const doc = make(), a = copy(doc, one), b = copy(doc, two);
+  change(a, b);
+  // The repairs cross as well.
+  sync(a, b);
+  sync(a, b);
+  holds(a, b, notes);
+  check?.(a);
+  for (const d of [doc, a, b]) d.ydoc.destroy();
+});
+
+test("two writers who add, edit or remove notes at once keep both changes", () => {
+  together((a, b) => { pin(a, "From A"); pin(b, "From B"); }, ["Which kettle?", "Heavy rain?", "From A", "From B"]);
+  together((a, b) => { for (const n of [1, 2, 3]) { pin(a, `A${n}`); pin(b, `B${n}`); } }, ["Which kettle?", "Heavy rain?", "A1", "A2", "A3", "B1", "B2", "B3"]);
+  together((a, b) => { edit(a, "Heavy rain?", "Light rain?"); pin(b, "From B"); }, ["Which kettle?", "Light rain?", "From B"]);
+  together((a, b) => { edit(a, "Heavy rain?", null); pin(b, "From B"); }, ["Which kettle?", "From B"]);
+  together((a, b) => { edit(a, "Heavy rain?", null); edit(b, "Which kettle?", "Whose kettle?"); }, ["Whose kettle?"]);
+  // The same note: neither writer's words are dropped.
+  together((a, b) => { edit(a, "Heavy rain?", "Light rain?"); edit(b, "Heavy rain?", "No rain?"); }, ["Which kettle?", "Light rain?", "No rain?"]);
+  // The page layout is in the same value.
+  together((a, b) => { pin(a, "From A"); applyDocumentStyle(b, readStyle(b.toScript())); }, ["Which kettle?", "Heavy rain?", "From A"]);
+});
+
+test("a note whose text is gone survives both writers changing other notes, also when beta 43 dropped its entry", () => {
+  for (const beta43 of [false, true]) bothOrders((one, two) => {
+    const doc = make();
+    pin(doc, "Fog?");
+    doc.deleteParagraph("a2");
+    const a = copy(doc, one), b = copy(doc, two), fog = scriptNotes(a).find((n) => n.text === "Fog?")!.key;
+    a.ydoc.transact(() => { edit(a, "Heavy rain?", "Light rain?"); if (beta43) a.scriptNoteAnchors.delete(fog); });
+    pin(b, "From B", "a1");
+    sync(a, b);
+    sync(a, b);
+    for (const d of [a, b]) assert.deepEqual(scriptNotes(d).map((n) => [n.text, n.state]).sort(), [["Fog?", "orphan"], ["From B", "anchored"], ["Light rain?", "anchored"], ["Which kettle?", "anchored"]]);
+    assert.ok(writeFdx(a.toScript()).includes("Fog?"));
+    for (const d of [doc, a, b]) d.ydoc.destroy();
+  });
+});
+
+test("Undo takes back a writer's own note change after a co-writer has changed another note", () => {
+  const undoing = (change: (a: ScreenplayDoc) => void, notes: string[], undone: string[]) => bothOrders((one, two) => {
+    const doc = make(), a = copy(doc, one), b = copy(doc, two), undo = new ScriptUndoManager(a, { trackedOrigins: new Set(["local"]) });
+    a.ydoc.transact(() => change(a), "local");
+    sync(a, b);
+    pin(b, "From B");
+    sync(a, b);
+    undo.undo();
+    sync(a, b);
+    holds(a, b, [...undone, "From B"]);
+    undo.redo();
+    sync(a, b);
+    holds(a, b, [...notes, "From B"]);
+    for (const d of [doc, a, b]) d.ydoc.destroy();
+  });
+  undoing((a) => pin(a, "From A"), ["Which kettle?", "Heavy rain?", "From A"], ["Which kettle?", "Heavy rain?"]);
+  undoing((a) => edit(a, "Heavy rain?", "Light rain?"), ["Which kettle?", "Light rain?"], ["Which kettle?", "Heavy rain?"]);
+  undoing((a) => edit(a, "Heavy rain?", null), ["Which kettle?"], ["Which kettle?", "Heavy rain?"]);
+});
+
+test("Undo of a note that a co-writer's split has given a new place since leaves only what was there before", () => {
+  for (const change of [(a: ScreenplayDoc) => pin(a, "From A", "a1"), (a: ScreenplayDoc) => edit(a, "Heavy rain?", "Light rain?")]) bothOrders((one, two) => {
+    const doc = make(), a = copy(doc, one), b = copy(doc, two), undo = new ScriptUndoManager(a, { trackedOrigins: new Set(["local"]) });
+    a.ydoc.transact(() => change(a), "local");
+    sync(a, b);
+    split(b, 0);
+    sync(a, b);
+    undo.undo();
+    sync(a, b);
+    sync(a, b);
+    holds(a, b, ["Which kettle?", "Heavy rain?"]);
+    for (const d of [doc, a, b]) d.ydoc.destroy();
+  });
+});
+
+test("Undo of an edit in which a note only got its first place leaves the note", () => {
+  const made = make(), extras = structuredClone(made.toScript().fdx!), group = extras.after.find((node) => node.name === "ScriptNotes")!, [note] = group.children as { attrs: [string, string][] }[];
+  // Beyond the end of the script, as in a file that another app has shortened.
+  note!.attrs.find(([name]) => name === "Range")!.splice(1, 1, "100,103");
+  const doc = ScreenplayDoc.fromScript({ ...made.toScript(), fdx: extras }), undo = new ScriptUndoManager(doc, { trackedOrigins: new Set(["local"]) });
+  const states = () => scriptNotes(doc).map((n) => `${n.text} ${n.state}`), before = states();
+  assert.deepEqual(before, ["Which kettle? unmapped", "Heavy rain? anchored"]);
+  doc.ydoc.transact(() => {
+    doc.insertParagraph(3, { type: "action", runs: [{ text: "The kettle goes on and on until someone lifts it off." }] });
+    captureScriptNotes(doc, true);
+  }, "local");
+  assert.deepEqual(states(), ["Which kettle? anchored", "Heavy rain? anchored"]);
+  undo.undo();
+  assert.deepEqual(states(), before);
+  for (const d of [made, doc]) d.ydoc.destroy();
+});
+
+test("Undo of a split doesn't bring back a note that a co-writer has removed since", () => {
+  const doc = make(), a = copy(doc, 1), b = copy(doc, 2), undo = new ScriptUndoManager(a, { trackedOrigins: new Set(["local"]) });
+  split(a, 38, "local");
+  sync(a, b);
+  edit(b, "Heavy rain?", null);
+  sync(a, b);
+  undo.undo();
+  sync(a, b);
+  holds(a, b, ["Which kettle?"]);
+  for (const d of [doc, a, b]) d.ydoc.destroy();
+});
+
+test("opening a script whose notes and entries agree writes nothing", () => {
+  const doc = make();
+  split(doc, 38);
+  edit(doc, "Which kettle?", null);
+  const state = doc.encodeState(), opened = ScreenplayDoc.fromUpdate(state);
+  assert.deepEqual(opened.encodeState(), state);
+  for (const d of [doc, opened]) d.ydoc.destroy();
 });

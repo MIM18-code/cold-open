@@ -30,9 +30,8 @@ before(async () => {
     "hooks.ts": "export const useApp = () => false; export const useSession = () => globalThis.fixture.session; export const useSessionState = () => globalThis.fixture.state; export const useScript = () => globalThis.fixture.script;",
     "platform.ts": "export const desktop = { invoke: (...args) => globalThis.fixture.invoke(...args) };",
     "errors.ts": "export const errorMessage = (e) => typeof e?.message === 'string' ? e.message : String(e);",
-    "live.ts": "export const useCurrentPagination = () => undefined; export const currentPagination = (_app, script) => globalThis.fixture.paginate(script);",
     "structure-data.ts": "export const revealScene = () => {};",
-    "baseline.ts": "export const sessionBaseline = () => globalThis.fixture.baseline; export const subscribeBaseline = () => () => {}; export const acceptProductionBaseline = (...args) => globalThis.fixture.acceptProductionBaseline(...args);",
+    "baseline.ts": "export const backlotPagination = (_session, script) => globalThis.fixture.paginate?.(script); export const sessionBaseline = () => globalThis.fixture.baseline; export const subscribeBaseline = () => () => {}; export const acceptProductionBaseline = (...args) => globalThis.fixture.acceptProductionBaseline(...args);",
     "settle.ts": "export const resolveSceneNumbersForDelivery = (...args) => globalThis.fixture.resolveSceneNumbersForDelivery?.(...args) ?? false;",
     "index.tsx": "export const collab = globalThis.fixture.collab;",
   };
@@ -41,7 +40,7 @@ before(async () => {
       entryPoints: [fileURLToPath(new URL(rel, import.meta.url))],
       bundle: true, write: false, format: "cjs", platform: "node", jsx: "automatic", packages: "external", loader: { ".css": "empty" },
       plugins: [{ name: "backlot-ui-mocks", setup(plugin) {
-        plugin.onResolve({ filter: /^react(?:\/jsx-runtime)?$|\/core\/(hooks|app|platform|errors)\.ts$|\/print\/live\.ts$|\/navigator\/structure-data\.ts$|^\.\/baseline\.ts$|\/revisions\/settle\.ts$|\/collab\/index\.tsx$/ }, (args) => ({
+        plugin.onResolve({ filter: /^react(?:\/jsx-runtime)?$|\/core\/(hooks|app|platform|errors)\.ts$|\/navigator\/structure-data\.ts$|^\.\/baseline\.ts$|\/revisions\/settle\.ts$|\/collab\/index\.tsx$/ }, (args) => ({
           path: args.path.startsWith("react") ? args.path : args.path.split("/").at(-1)!, namespace: "mock",
         }));
         plugin.onLoad({ filter: /.*/, namespace: "mock" }, (args) => ({ contents: commonMocks[args.path]! }));
@@ -91,7 +90,7 @@ test("ProductionPanel explains Backlot when unlinked and offers Choose Backlot p
   const invoked: string[] = [];
   let reply: unknown = { source: "none", reason: "not-chosen", message: "Choose a Backlot project to check schedule impacts." };
   const fixture = {
-    session: { id: "script", path: null, fileHash: null }, state: { readOnly: false }, app: { openModal() {} },
+    session: { id: "script", path: null, fileHash: null, doc: new engine.ScreenplayDoc() }, state: { readOnly: false }, app: { openModal() {} },
     script: { titlePage: [], paragraphs: [{ id: "h1", sceneId: "s1", type: "sceneHeading", runs: [{ text: "EXT. PIER - NIGHT" }] }] },
     baseline: null,
     collab: { subscribe: () => () => {}, state: { mode: "idle", backlotProduction: [] } },

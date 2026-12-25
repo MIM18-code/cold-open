@@ -134,7 +134,7 @@ export async function executeTool(call: AiToolCall, context: ToolContext): Promi
       if (find === replace) return error("Find and replace are identical.");
       // The same matcher Apply uses: visible paragraph text, without Fountain markup or private notes, so a proposal
       // that passes here is one the writer can apply.
-      const proposal: Suggestion = { scene: scenes[index]!.number || String(index + 1), find, replace, why: args.why as string };
+      const proposal: Suggestion = { scene: scenes[index]!.number || String(index + 1), sceneIds: [scenes[index]!.sceneId], find, replace, why: args.why as string };
       const visibleMatch = !replace.trim() ? locate(script, proposal) : undefined;
       const target = !visibleMatch || "error" in visibleMatch ? undefined : script.paragraphs.find((paragraph) => paragraph.id === visibleMatch.paragraphId);
       const cutting = visibleMatch && (!target || plainMarks(plainText(target.runs)).trim() === plainMarks(find).trim());

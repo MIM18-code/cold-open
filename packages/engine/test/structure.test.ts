@@ -309,6 +309,19 @@ test("scene summaries carry heading parts, characters, length, words and synopsi
   assert.equal(new Set(summaries.map((s) => s.sceneId)).size, 5);
 });
 
+test("scene summaries leave inline notes out of the heading and the character names", () => {
+  const [scene] = sceneSummaries({ titlePage: [], paragraphs: [
+    { id: "s", type: "sceneHeading", runs: [{ text: "INT. ATTIC - DAY" }, { text: " move this?", note: true }] },
+    { id: "c1", type: "character", runs: [{ text: "MAYA" }, { text: " check name", note: true }] },
+    { id: "d1", type: "dialogue", runs: [{ text: "Hello." }] },
+    { id: "c2", type: "character", runs: [{ text: "MAYA" }] },
+    { id: "d2", type: "dialogue", runs: [{ text: "Again." }] },
+  ] });
+  assert.equal(scene!.heading, "INT. ATTIC - DAY");
+  assert.equal(scene!.timeOfDay, "DAY");
+  assert.deepEqual(scene!.characters, ["MAYA"]);
+});
+
 test("scene color reads Final Draft's SceneProperties and writes it back through FDX", () => {
   const fdx = readFileSync(new URL("./fixtures/synthetic.fdx", import.meta.url), "utf8");
   const doc = ScreenplayDoc.fromScript(parseFdx(fdx));
@@ -658,11 +671,27 @@ test("undoing the move whose copy lost keeps the text typed into the copy that w
   }
 });
 
+test("a co-writer's new line above a restored heading leaves the heading its IDs, whichever client ID is higher", () => {
+  for (const clients of [[10, 20], [20, 10]]) {
+    const { peers: [p, q] } = undoPeers(clients, ABCD);
+    const before = p!.doc.toScript().paragraphs, b = sceneId(p!.doc, "INT. B - DAY"), bravo = before[3]!.id;
+    q!.edit(() => moveScene(q!.doc, sceneId(q!.doc, "INT. C - DAY"), b));
+    q!.undo.undo();
+    p!.edit(() => p!.doc.insertText(p!.doc.splitParagraph(bravo, 6), 0, "Rain."));
+    q!.doc.applyUpdate(p!.doc.encodeState(), "remote");
+    const after = q!.doc.toScript().paragraphs;
+    assert.equal(plainText(after[4]!.runs), "Rain.");
+    assert.deepEqual(after.toSpliced(4, 1), before);
+  }
+});
+
+// In seeds 71 and 527 every copy of a line was renamed, each by a Mac that had met only some of the others.
 test("random concurrent moves on two and three replicas converge with no repeated or lost paragraph", () => {
-  for (let seed = 1; seed <= 120; seed++) {
+  for (const seed of [...Array.from({ length: 120 }, (_, i) => i + 1), 527]) {
     const r = rng(seed);
     const count = 2 + (seed % 2);
     const { docs, pull, syncAll } = replicas(count, { titlePage: [], paragraphs: randomScript(r) });
+    docs.forEach(({ ydoc }, i) => { ydoc.clientID = 100 * (i + 1); });
     const original = idCounts(docs[0]!);
     for (let step = 0; step < 8; step++) {
       const doc = docs[Math.floor(r() * count)]!;

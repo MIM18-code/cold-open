@@ -492,6 +492,8 @@ table.data th { color: var(--ink-3); font-weight: 500; position: sticky; top: 0;
 }
 :root[data-theme="dark"] { --warn: #e9be76; --error: #ff9488; --ok: #87d4a7; --error-bg: #a52720; --success-bg: #216841; }
 :root[data-theme="light"] { --ink-3: #61666c; }
+/* After every theme block above: they have the same specificity, so the last one wins. */
+:root[data-high-contrast="true"] { --ink-3: var(--ink); --line-strong: var(--ink-2); --line: var(--ink-2); }
 
 /* Accessibility and everyday-writing controls. */
 .file-choice-list { display: grid; gap: 4px; }

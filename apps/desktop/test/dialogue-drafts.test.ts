@@ -4,7 +4,7 @@ import * as Y from "yjs";
 import { newRevisionSet, plainText, ScreenplayDoc, updateRevisionState, type Run } from "@screenplay/engine";
 import { DocumentSession } from "../src/renderer/core/session.ts";
 import { exchangeLosses } from "../src/renderer/features/file/preflight.ts";
-import { applyDialogueDrafts, dialogueDraft, dialogueDraftRecords, saveDialogueDraft } from "../src/renderer/features/dialogue-desk/drafts.ts";
+import { applyDialogueDrafts, dialogueDraft, dialogueDraftRecords, discardDialogueDraft, saveDialogueDraft } from "../src/renderer/features/dialogue-desk/drafts.ts";
 import { createRecord, putRecord, records } from "../src/renderer/features/rewrite/records.ts";
 import { trackSession } from "../src/renderer/features/revisions/tracking.ts";
 import { changes, decide, fragmentText, setTracking, watchChanges } from "../src/renderer/features/track-changes/model.ts";
@@ -233,6 +233,16 @@ test("applying a draft changes only the changed words, and one Undo takes it bac
   assert.equal(dialogueDraft(session, "d")?.text, "She never said check this no");
   session.undo.redo();
   assert.equal(plainText(read()), "She never said check this no");
+});
+
+test("a renamed draft leaves nothing in the script's metadata once it is applied or discarded", () => {
+  for (const finish of [(session: DocumentSession) => applyDialogueDrafts(session, [{ paragraphId: "d" }]), (session: DocumentSession) => discardDialogueDraft(session, "d")]) {
+    const { session } = speech([{ text: "I never said" }]);
+    saveDialogueDraft(session, "d", "I never said", "She never said");
+    session.edit(() => { const [record] = records(session.doc, "alternative"); putRecord(session.doc, { ...record!, title: "Colder" }, record!.revision); });
+    finish(session);
+    assert.deepEqual([...session.doc.meta.keys()].filter((key) => key.startsWith("workbench.")), []);
+  }
 });
 
 test("in Revision Mode only the changed words of a draft are marked", () => {

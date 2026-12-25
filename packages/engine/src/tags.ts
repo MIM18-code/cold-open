@@ -195,13 +195,14 @@ export function projectTags(doc: ScreenplayDoc, source: Script): Script {
         return tags;
     };
     const numbers = new Map(definitions.map(d => [d.id, d.number]));
+    const byId = new Map([...definitions].reverse().map(d => [d.id, d]));
+    let n = 1;
     for (const record of records) {
-        const found = definitions.find(d => d.id === record.id);
+        const found = byId.get(record.id);
         if (found) {
             numbers.set(record.id, found.number);
             continue;
         }
-        let n = 1;
         while (used.has(String(n)))
             n++;
         const number = String(n);

@@ -1,4 +1,4 @@
-import { characterEvidence, DEFAULT_READ_OPTIONS, EvidenceCache, NARRATOR, readRoles, scenesOf, type AliasSuggestion, type CastBinding, type CharacterRegistry, type ReadOptions, type Script } from "@screenplay/engine";
+import { characterEvidence, DEFAULT_READ_OPTIONS, NARRATOR, readRoles, scenesOf, type AliasSuggestion, type CastBinding, type CharacterRegistry, type ReadOptions, type Script } from "@screenplay/engine";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { CHANNELS, type OpenedFile } from "../../../shared/api.ts";
 import { AI_CHANNELS, AI_SETTINGS, type AiStatus, type ProviderId } from "../../../shared/channels/ai.ts";
@@ -17,7 +17,7 @@ import { castable, castForScript, castGenders, CastingProposalError, currentCast
 import { ignoreAlias, mergeStoredCharacters, observeCast, readStoredCast, storedCharacter, storedCharacters, writeCast, writeCastState, type StoredCast } from "./cast-store.ts";
 import { ReaderExtras, scopedRead, PRONUNCIATION_KEY } from "./extras.tsx";
 import { ReaderPersistence } from "./persistence.tsx";
-import { getPlaybackVoices, getReader, registerSessionReset, setPlaybackConfig } from "./runtime.ts";
+import { getReader, registerSessionReset, setPlaybackConfig } from "./runtime.ts";
 import { compareTake, estimatedDuration, modeOptions, readRevision, resumeIndex, type ListeningMode, type ReadLocation } from "./workflow.ts";
 import { records, resolveAnchor } from "../rewrite/records.ts";
 import { memoryWarning, playbackPack, VOICES_CHANGED } from "./voice-setup.ts";
@@ -27,9 +27,7 @@ let castingRun: AiRun | undefined;
 // Each casting run takes a number; cancelling or switching scripts moves it on, so a stale run cannot apply.
 let castingOp = 0, castingBusy = false;
 const stopCasting = () => { castingOp++; castingBusy = false; castingRun?.cancel(); castingRun = undefined; };
-/** Evidence packets survive a rerender; one instance is enough and its fingerprints bound what is rebuilt. */
-const evidenceCache = new EvidenceCache();
-registerSessionReset(() => { stopCasting(); evidenceCache.clear(); });
+registerSessionReset(stopCasting);
 
 function usePlayer() { const p = getReader(); useSyncExternalStore(p.subscribe, p.snapshot); return p; }
 function useStoredCast(session: ReturnType<typeof useSession>): StoredCast {
@@ -152,7 +150,8 @@ export function ReaderPanel() {
     }
     const original = session;
     const identities = registry.characters.filter((identity) => open.some((binding) => binding.id === identity.id));
-    const context: ProposalContext = { accent, cast: open, inventory: automaticPool(), packets: evidenceCache.build(original.script(), identities).packets };
+    const source = original.script(), packets = identities.map((identity) => characterEvidence(source, identity));
+    const context: ProposalContext = { accent, cast: open, inventory: automaticPool(), packets };
     const ask = async (request: ModelRequest) => {
       if (op !== castingOp) throw new AiClientError("cancelled", "Cancelled.");
       const run = runAi({ ...sendTo(provider, endpoint), tier: "fast", json: true, maxTokens: 3000, system: request.system, messages: request.messages }, undefined, { quiet: true });
@@ -211,7 +210,7 @@ export function ReaderPanel() {
     const voice = next[binding.id];
     if (voice) writeCharacter(binding, { voices: { [engine]: voice } });
   };
-  const audition = (name: string, text: string, voice = getPlaybackVoices()[name] ?? "") => {
+  const audition = (name: string, text: string, voice: string) => {
     if (!voice) return;
     setPlaybackConfig(
       engine,
@@ -341,7 +340,7 @@ export function ReaderPanel() {
     {casting && <button className="button" onClick={() => { stopCasting(); setCasting(false); }}>Cancel casting</button>}
     {castNote || aiSetup ? <p className="reader-note" role="status">{castNote}{aiSetup && <button className="button" onClick={openAiSetup}>Set up AI…</button>}</p> : null}
     <AliasList suggestions={registry.suggestions} names={names} ignored={stored.ignoredAliases} disabled={!writable || preparing || casting} onMerge={mergeAlias} onDifferent={differentAlias}/>
-    <div className="reader-cast-row"><strong>Narrator</strong><select aria-label="Narrator voice" value={cast.narrator[engine] ?? ""} disabled={controlsDisabled} onChange={(e) => chooseNarrator(e.target.value)}><option value="">Choose voice</option>{selected?.voices.map((v) => <option key={v.id} value={v.id}>{v.label} · {accentName(v.language)}</option>)}</select><button className="icon-button" aria-label="Audition narrator" disabled={!canAudition} onClick={() => audition(NARRATOR, "Interior. A quiet kitchen. Someone has left the back door open.")}>▶</button></div>
+    <div className="reader-cast-row"><strong>Narrator</strong><select aria-label="Narrator voice" value={cast.narrator[engine] ?? ""} disabled={controlsDisabled} onChange={(e) => chooseNarrator(e.target.value)}><option value="">Choose voice</option>{selected?.voices.map((v) => <option key={v.id} value={v.id}>{v.label} · {accentName(v.language)}</option>)}</select><button className="icon-button" aria-label="Audition narrator" disabled={!canAudition || !cast.narrator[engine]} onClick={() => audition(NARRATOR, "Interior. A quiet kitchen. Someone has left the back door open.", cast.narrator[engine] ?? "")}>▶</button></div>
     {cast.cast.length > 6 && <input type="search" aria-label="Filter cast" placeholder="Find a character" value={query} onChange={(e) => setQuery(e.target.value)}/>}
     <div className="reader-cast-list">{visibleCast.map((c) => <CastRow key={c.id} binding={c} engine={engine} accent={accent} voices={selected?.voices ?? []} narratorVoice={cast.narrator[engine] ?? ""}
       subjects={subjects} current={currentVoicesByCharacter} shared={(counts.get(c.voices[engine] ?? "") ?? 0) > 1} disabled={controlsDisabled} canAudition={canAudition}

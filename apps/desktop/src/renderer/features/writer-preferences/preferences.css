@@ -36,7 +36,6 @@
 :root[data-density="comfortable"] .shell-workspace { grid-template-rows: var(--titlebar-height) auto minmax(0, 1fr) var(--statusbar-height); }
 :root[data-ui-size="large"] .titlebar, :root[data-ui-size="large"] .writingbar, :root[data-ui-size="large"] .sidepanel, :root[data-ui-size="large"] .modal, :root[data-ui-size="large"] .workspace-settings { font-size: 16px; }
 :root[data-ui-size="large"] .titlebar-name, :root[data-ui-size="large"] .navigator-heading, :root[data-ui-size="large"] .button, :root[data-ui-size="large"] .field > span, :root[data-ui-size="large"] .panel-tab { font-size: 15px; }
-:root[data-high-contrast="true"] { --ink-3: var(--ink); --line-strong: var(--ink-2); --line: var(--ink-2); }
 :root[data-high-contrast="true"] :focus-visible { outline-width: 3px; outline-offset: 2px; }
 :root[data-paper="white"] .editor-sheet { --paper: #fff; --ink: #151515; --ink-2: #393939; --ink-3: #505050; }
 :root[data-paper="sepia"] .editor-sheet { --paper: #f5edda; --ink: #272016; --ink-2: #514632; --ink-3: #62543c; }

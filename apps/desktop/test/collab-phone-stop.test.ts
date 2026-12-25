@@ -53,6 +53,7 @@ const mockModules: Record<string, string> = {
       name = "Tester";
       folder = { eligible: () => false };
       get state() { return globalThis.fixture.state; }
+      get undelivered() { return !!globalThis.fixture.undelivered; }
       subscribe() { return () => {}; }
       async stop() { globalThis.fixture.stops++; }
     }
@@ -94,7 +95,7 @@ function load(state: Record<string, unknown>, response: number) {
   const invoked: string[] = [];
   const fixture = {
     state: { mode: "idle", status: "idle", participants: [], invite: null, readOnlyInvite: null, inviteRoute: null, readOnly: false, folder: { active: false }, ...state },
-    response, stops: 0,
+    response, stops: 0, undelivered: false,
     boxes: [] as { message: string; detail?: string }[],
     desktop: { invoke: async (channel: string) => (invoked.push(channel), undefined), on: () => () => {} },
     app: { session: { dirty: false }, toast() {}, subscribe: () => () => {}, onSession: () => () => {}, setting: (_k: string, fallback: unknown) => fallback },
@@ -166,6 +167,20 @@ test("Leave Session from the menu asks before leaving", async () => {
   const left = load({ mode: "guest", status: "connected", participants: [{ ...SELF, host: false }, { ...OTHER, host: true }] }, 1);
   await left.command(left.api.collab, "collab.leave").run({});
   assert.equal(left.fixture.stops, 1);
+});
+
+test("Leaving while reconnecting asks if something written here has not reached the others", async () => {
+  // Nobody else is listed while the connection is down.
+  const cutOff = { mode: "guest", status: "reconnecting", participants: [{ ...SELF, host: false }] };
+  const nothing = load(cutOff, 0);
+  await nothing.command(nothing.api.collab, "collab.leave").run({});
+  assert.deepEqual([nothing.fixture.boxes.length, nothing.fixture.stops], [0, 1]);
+
+  const kept = load(cutOff, 0);
+  kept.fixture.undelivered = true;
+  await kept.command(kept.api.collab, "collab.leave").run({});
+  assert.match(kept.fixture.boxes[0]?.detail ?? "", /haven’t reached the other writers/);
+  assert.equal(kept.fixture.stops, 0);
 });
 
 test("Stop One-Off Phone Link from the menu asks before stopping", async () => {

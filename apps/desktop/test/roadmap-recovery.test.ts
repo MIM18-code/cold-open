@@ -30,7 +30,7 @@ test("duplicate is one Undo, gives fresh identities and copies native notes with
     });
     const before = s.script();
     s.undo.clear();
-    const id = applySceneOperation(s, s.version, { kind: "duplicate", sceneId: "s1", copyNotes: true });
+    const id = applySceneOperation(s, { kind: "duplicate", sceneId: "s1", copyNotes: true });
     assert.notEqual(id, "s1");
     assert.equal(scenesOf(s.doc.paragraphs()).length, 3);
     assert.equal(new Set(s.doc.paragraphs().map(p => p.id)).size, s.doc.paragraphs().length);
@@ -50,7 +50,7 @@ test("split and merge keep original words, paragraph marks and one-step Undo", (
     for (const kind of ["split", "merge"] as const) {
         const s = make(), before = s.script();
         s.undo.clear();
-        applySceneOperation(s, s.version, kind === "split" ? { kind, sceneId: "s1", at: { paragraphId: "a1", offset: 6 }, heading: "INT. HALL - DAY" } : { kind, sceneId: "s2" });
+        applySceneOperation(s, kind === "split" ? { kind, sceneId: "s1", at: { paragraphId: "a1", offset: 6 }, heading: "INT. HALL - DAY" } : { kind, sceneId: "s2" });
         const text = s.doc.paragraphs().map(p => plainText(p.runs)).join("|");
         assert(text.includes("The car stops here."));
         assert(text.includes("EXT. ROAD - NIGHT"));
@@ -68,17 +68,17 @@ test("split and merge keep original words, paragraph marks and one-step Undo", (
         dispose(s);
     }
 });
-test("numbered production scenes and stale scene previews cannot be restructured", () => { const s = make(), version = s.version; s.edit(() => s.doc.insertText("a1", 0, "Now ")); assert.throws(() => applySceneOperation(s, version, { kind: "merge", sceneId: "s2" }), /draft changed/); s.edit(() => s.doc.setField("s1", "sceneNumber", "1")); const before = s.script(); assert.throws(() => applySceneOperation(s, s.version, { kind: "duplicate", sceneId: "s1", copyNotes: false }), /Script > Remove Scene Numbers/); assert.deepEqual(s.script(), before); dispose(s); });
+test("numbered production scenes cannot be restructured", () => { const s = make(); s.edit(() => s.doc.setField("s1", "sceneNumber", "1")); const before = s.script(); assert.throws(() => applySceneOperation(s, { kind: "duplicate", sceneId: "s1", copyNotes: false }), /Script > Remove Scene Numbers/); assert.deepEqual(s.script(), before); dispose(s); });
 test("split accepts INT./EXT., EXT./INT., I/E and EST. headings and separates caret vs heading errors", () => {
     for (const heading of ["INT./EXT. CAR - DAY", "EXT./INT. DOORWAY - NIGHT", "I/E CAB - DAY", "EST. HOUSE - DAWN"]) {
         const s = make();
-        applySceneOperation(s, s.version, { kind: "split", sceneId: "s1", at: { paragraphId: "a1", offset: 6 }, heading });
+        applySceneOperation(s, { kind: "split", sceneId: "s1", at: { paragraphId: "a1", offset: 6 }, heading });
         assert.equal(scenesOf(s.doc.paragraphs()).length, 3);
         dispose(s);
     }
     const s = make();
-    assert.throws(() => applySceneOperation(s, s.version, { kind: "split", sceneId: "s1", at: { paragraphId: "s1", offset: 0 }, heading: "INT. HALL - DAY" }), /inside the scene body/);
-    assert.throws(() => applySceneOperation(s, s.version, { kind: "split", sceneId: "s1", at: { paragraphId: "a1", offset: 6 }, heading: "SOMEWHERE ELSE" }), /Start the new heading with/);
+    assert.throws(() => applySceneOperation(s, { kind: "split", sceneId: "s1", at: { paragraphId: "s1", offset: 0 }, heading: "INT. HALL - DAY" }), /inside the scene body/);
+    assert.throws(() => applySceneOperation(s, { kind: "split", sceneId: "s1", at: { paragraphId: "a1", offset: 6 }, heading: "SOMEWHERE ELSE" }), /Start the new heading with/);
     dispose(s);
 });
 test("location history follows edits, supports forward and skips deleted targets", () => {

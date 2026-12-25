@@ -114,9 +114,11 @@ export class DocumentSession {
   private observeMoves = (transaction: Y.Transaction): void => {
     // Text that is about to go to its place can be in the right line, but after another letter.
     if (this.moveConflicts.length && (this.readOnly || !this.movesArrived)) this.moveConflicts = refreshStrandedMoves(this.doc, this.moveConflicts, transaction);
-    if (transaction.local || !newMoves(this.doc, transaction).length) return;
+    if (transaction.local) return;
+    const conflicts = strandedByMove(this.doc, transaction);
+    if (!conflicts.length && !newMoves(this.doc, transaction).length) return;
     this.movesArrived = true;
-    this.moveConflicts = [...this.moveConflicts, ...strandedByMove(this.doc, transaction)];
+    this.moveConflicts = [...this.moveConflicts, ...conflicts];
   };
 
   /** What this writer typed and its tracked changes go along with what co-writers just moved. */
@@ -128,6 +130,7 @@ export class DocumentSession {
     try {
       this.doc.ydoc.transact(() => {
         this.undo.followMarks();
+        this.undo.bringBack();
         const unwanted = this.undo.unwanted.splice(0), withdrawn = withdrawCopies(this, unwanted);
         const typing = placeTyping(this.doc, this.moveConflicts, unwanted);
         for (const follow of this.moveFollowers) follow(typing, unwanted, withdrawn);

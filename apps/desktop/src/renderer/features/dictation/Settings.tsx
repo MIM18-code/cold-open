@@ -224,7 +224,7 @@ function ParakeetModelSetting() {
               {speechModel.diskBytes > 0 ? "Resume download" : "Download offline speech engine"}
             </button>
           ) : null}
-          {speechModel.diskBytes > 0 && !speechModel.bundled ? (
+          {speechModel.diskBytes > 0 ? (
             <button type="button" className="button" onClick={() => void remove()}>Remove</button>
           ) : null}
         </div>

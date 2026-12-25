@@ -2,30 +2,32 @@ import { useMemo, useState } from "react";
 import { app, type Feature, type ModalProps } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import type { DocumentSession } from "../../core/session.ts";
-import type { Selection } from "../../core/editor-bridge.ts";
 import { desktop, isDesktop } from "../../core/platform.ts";
 import { inOtherTextField } from "../../core/keyboard.ts";
 import { ScriptExcerpt } from "../../shell/ScriptExcerpt.tsx";
-import { applyPaste, pageFurniture, preparePaste, screenplayPaste, type PasteMode } from "./model.ts";
+import { holdSelection, selectionNow } from "../editor/positions.ts";
+import { applyPaste, pageFurniture, preparePaste, screenplayPaste, textIn, type PasteMode } from "./model.ts";
 interface Captured {
   session: DocumentSession;
-  version: number;
-  selection: Selection;
+  replaced: string;
+  inId: string;
   text: string;
   mode: PasteMode;
 }
 async function open(mode: PasteMode, preview: boolean): Promise<void> {
   app.flushPending();
-  const session = app.session,
-    version = session.version,
-    selection = app.editor?.getSelection();
-  if (!selection || session.readOnly) throw new Error("Place the cursor in an editable screenplay first.");
+  const session = app.session, before = app.editor?.getSelection();
+  if (!before || session.readOnly) throw new Error("Place the cursor in an editable screenplay first.");
+  const replaced = textIn(session.doc, before), inId = before.anchor.paragraphId, held = holdSelection(session.doc, before);
   const text = isDesktop ? await desktop.invoke<string>("clipboard:read-text") : await navigator.clipboard.readText();
-  if (app.session !== session || session.version !== version)
-    throw new Error("The document changed while reading the clipboard. Paste again.");
-  if (preview) app.openModal("paste.review", { session, version, selection, text, mode });
+  // A co-writer's edits take the selection along; the writer moving it or going to another field, or anyone
+  // changing its words, stops the paste.
+  const selection = app.editor?.getSelection(), at = held && selectionNow(session.doc.ydoc, held);
+  if (app.session !== session || !selection || !at || inOtherTextField() || !session.doc.has(inId) || textIn(session.doc, selection) !== replaced
+    || session.doc.bodyIndex(selection.anchor) !== at.anchor || session.doc.bodyIndex(selection.head) !== at.head) throw new Error("The document changed while reading the clipboard. Paste again.");
+  if (preview) app.openModal("paste.review", { session, replaced, inId, text, mode });
   else {
-    applyPaste(session, version, selection, text, mode);
+    applyPaste(session, replaced, inId, selection, text, mode);
     app.editor?.focus();
   }
 }
@@ -40,8 +42,10 @@ function PasteReview({ props, close }: ModalProps<Captured>) {
   const paragraphs = useMemo(() => (mode === "screenplay" ? screenplayPaste(result) : []), [mode, result]);
   const apply = () => {
     try {
-      if (app.session !== props.session) throw new Error("The open script changed. Nothing was pasted.");
-      const ids = applyPaste(props.session, props.version, props.selection, result, mode);
+      // The editor's own selection follows what a co-writer types.
+      const selection = app.editor?.getSelection();
+      if (app.session !== props.session || !selection) throw new Error("The open script changed. Nothing was pasted.");
+      const ids = applyPaste(props.session, props.replaced, props.inId, selection, result, mode);
       close();
       app.editor?.focus();
       if (ids.at(-1)) app.editor?.revealParagraph(ids.at(-1)!, { select: false });

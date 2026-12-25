@@ -15,10 +15,6 @@ export function currentPlayback(): ReadPlayer | undefined {
   return playback;
 }
 
-export function getPlaybackVoices(): Record<string, string> {
-  return currentVoices;
-}
-
 export function setPlaybackConfig(engine: ReadEngine, voices: Record<string, string>, pronunciations: unknown): void {
   currentEngine = engine;
   currentVoices = voices;

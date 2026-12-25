@@ -70,7 +70,7 @@ function SuggestionCard({ suggestion }: { suggestion: Suggestion }) {
 
 function Message({ message }: { message: ChatMessage }) {
   if (message.role === "user") return <div className="assistant-message assistant-user">{message.text}</div>;
-  const pieces = message.toolAnswer ? [{ type: "text" as const, text: message.text }] : splitAnswer(message.text);
+  const pieces = message.toolAnswer ? [{ type: "text" as const, text: message.text }] : splitAnswer(message.text, message.scenes);
   const steps = message.steps?.map((line, index) => <div key={index}>{line}</div>);
   return (
     <div className="assistant-message assistant-reply">

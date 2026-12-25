@@ -245,7 +245,7 @@ const feature: Feature = {
     // Only refresh the native menu when Close Reference Script's enabled state changes, not on every scene scroll.
     const canClose = () => { const s = referenceStore.get(); return !!s.reference || !!s.loading; };
     let enabled = canClose();
-    return referenceStore.subscribe(() => {
+    referenceStore.subscribe(() => {
       const next = canClose();
       if (next !== enabled) { enabled = next; a.refreshMenu(); }
     });

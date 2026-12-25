@@ -66,6 +66,10 @@ const STEPS: Record<string, (Edit | Edit[])[]> = {
     [doc => doc.deleteRange(end(doc, "a1"), end(doc, "h2")), doc => doc.mergeWithPrevious("a2")], doc => moveScene(doc, "h1", null),
   ],
   "typing on both sides of a move": [doc => doc.insertText("a2", 4, " slowly"), doc => moveScene(doc, "h2", null), doc => doc.insertText("a2", 11, " drips and"), doc => moveScene(doc, "h2", "h1")],
+  "a scene that moves and then loses a line, all in one step": [[doc => moveScene(doc, "h2", null), doc => doc.deleteRange({ paragraphId: "a2", offset: 4 }, { paragraphId: "c2", offset: 2 })]],
+  "a scene that moves and then looks different, all in one step": [
+    [doc => moveScene(doc, "h2", null), doc => { doc.setType("a2", "dialogue"); doc.setField("a2", "alignment", "center"); doc.format("d2", 0, 4, { bold: true }); }],
+  ],
   "more moves than are recorded": [
     doc => doc.deleteText("a2", 4, 6), ...Array.from({ length: 12 }, (_, i): Edit => doc => { moveScene(doc, "h2", i % 2 ? "h1" : null); }),
   ],
@@ -123,5 +127,27 @@ test("an error in one step leaves the others", () => {
     undo.undo();
     undo.undo();
     assert.match(plainText(doc.paragraph("a2").runs), /^(Three )?Milk drips\.$/);
+  }
+});
+
+test("Undo of a value that two writers set at the same moment brings back the one before, unless the co-writer deleted it since", () => {
+  for (const ids of [[1, 2], [2, 1]]) for (const isDeleted of [false, true]) {
+    const first = ScreenplayDoc.fromScript({ titlePage: [], paragraphs: SCRIPT }), docs = [first, ScreenplayDoc.fromUpdate(first.encodeState())];
+    const undos = docs.map((doc, i) => { doc.ydoc.clientID = ids[i]!; return new ScriptUndoManager(doc, options()); });
+    const sync = () => { for (const from of docs) for (const to of docs) to.applyUpdate(from.encodeState()); };
+    const values = () => { sync(); return docs.map(({ meta }) => meta.get("note")); };
+    const set = (value: string, ...by: number[]) => { for (const i of by) docs[i]!.ydoc.transact(() => docs[i]!.meta.set("note", value + i), EDIT); };
+    set("old", 0); sync();
+    set("new", 0, 1);
+    const value = values()[0], winner = value === "new0" ? 0 : 1, undo = undos[winner]!;
+    if (isDeleted) { docs[1 - winner]!.meta.delete("note"); sync(); }
+    for (let i = 0; i < 3; i++) {
+      undo.undo();
+      assert.deepEqual(values(), isDeleted ? [undefined, undefined] : ["old0", "old0"]);
+      if (isDeleted) break;
+      undo.redo();
+      assert.deepEqual(values(), [value, value]);
+    }
+    undos.forEach(each => each.destroy());
   }
 });

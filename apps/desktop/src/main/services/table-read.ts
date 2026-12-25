@@ -49,7 +49,6 @@ export function register(ctx: ServiceContext): void {
   ctx.handle(TABLE_READ.status, (event) => get(event.sender).status());
   ctx.handle(TABLE_READ.catalogue, (event) => get(event.sender).voiceCatalogue());
   ctx.handle(TABLE_READ.models, () => models.states());
-  ctx.handle(TABLE_READ.activity, (event, hint: unknown) => get(event.sender).activity(hint));
   ctx.handle(TABLE_READ.design, (event, input: unknown) => {
     const action = (input as { action?: unknown } | null)?.action;
     const runtime = get(event.sender);

@@ -22,14 +22,15 @@ const NO_NAMES: OtherNames = new Map();
 const cache = new WeakMap<object, Structure>();
 
 /**
- * Derived once per script object (or per pagination of it, when one is given), so the navigator and a view
- * showing at the same time share the work. Without a pagination, pages follow the default layout. `names` must be the
- * same map while the names stay the same (characters/names.ts sees to that).
+ * Derived once per script object (or per pagination, when one is given), so the navigator and a view showing at the same
+ * time share the work. The pages can be those of an earlier script, or come before the view has its new one. Without a
+ * pagination, pages follow the default layout. `names` must be the same map while the names stay the same
+ * (characters/names.ts sees to that).
  */
 export function structureOf(script: Script, pagination?: Pagination, names = NO_NAMES): Structure {
   const key = pagination ?? script;
   let structure = cache.get(key);
-  if (!structure || structure.names !== names) {
+  if (!structure || structure.script !== script || structure.names !== names) {
     const pages = pagination ?? paginate(script);
     const summaries = sceneSummaries(script, { pagination: pages, names });
     let owner: Map<string, string> | undefined;

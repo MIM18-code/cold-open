@@ -167,6 +167,11 @@ export function parseBundle(data: Uint8Array | string): TableReadBundle {
   return { format: BUNDLE_FORMAT, version: BUNDLE_VERSION, project: parseSidecar(raw.project), references, rendered };
 }
 
+/** The bytes of audio that parseBundle has already checked. */
+export function audioBytes(audio: BundleAudio): Uint8Array {
+  return Uint8Array.from(atob(audio.audio), (char) => char.charCodeAt(0));
+}
+
 export function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
   const chunk = 0x8000;

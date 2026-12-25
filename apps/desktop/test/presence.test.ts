@@ -86,9 +86,8 @@ before(async () => {
     "app.ts": "export const app = globalThis.fixture.app;",
     "hooks.ts": "export const useApp = () => false; export const useSession = () => globalThis.fixture.session; export const useSessionState = () => globalThis.fixture.state; export const useScript = () => globalThis.fixture.script;",
     "platform.ts": "export const desktop = { invoke: (...args) => globalThis.fixture.invoke(...args) };",
-    "live.ts": "export const useCurrentPagination = () => undefined;",
     "structure-data.ts": "export const revealScene = () => {};",
-    "baseline.ts": "export const sessionBaseline = () => globalThis.fixture.baseline; export const subscribeBaseline = () => () => {};",
+    "baseline.ts": "export const backlotPagination = () => undefined; export const sessionBaseline = () => globalThis.fixture.baseline; export const subscribeBaseline = () => () => {};",
     "index.tsx": "export const collab = globalThis.fixture.collab;",
   };
   const result = await build({
@@ -106,9 +105,10 @@ before(async () => {
 
 function panel(options: { live?: unknown[]; reply?: unknown; readOnly?: boolean }) {
   const invoked: string[] = [], timers: (() => void)[] = [];
+  const script: engine.Script = { titlePage: [], paragraphs: [{ id: "h1", sceneId: "s1", type: "sceneHeading", runs: [{ text: "EXT. PIER - NIGHT" }] }] };
   const fixture = {
-    session: {}, state: { readOnly: !!options.readOnly }, app: { openModal() {} },
-    script: { titlePage: [], paragraphs: [{ id: "h1", sceneId: "s1", type: "sceneHeading", runs: [{ text: "EXT. PIER - NIGHT" }] }] },
+    session: { doc: engine.ScreenplayDoc.fromScript(script) }, state: { readOnly: !!options.readOnly }, app: { openModal() {} },
+    script,
     baseline: { version: 1, scenes: [], sentAt: "2026-11-01T10:00:00Z", projectId: "p1" },
     collab: { subscribe: () => () => {}, state: { mode: "guest", backlotProduction: options.live ?? [] } },
     invoke: async (channel: string) => { invoked.push(channel); return channel === "backlot:linked" ? null : options.reply; },

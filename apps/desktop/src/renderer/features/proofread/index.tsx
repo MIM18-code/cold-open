@@ -8,7 +8,7 @@ import { AI_SETTINGS } from "../../../shared/channels/ai.ts";
 import { app, type Feature } from "../../core/app.ts";
 import { useSetting } from "../../core/hooks.ts";
 import { assertOpened } from "../../core/save-sheet.ts";
-import { Boundary } from "../assistant/Boundary.tsx";
+import { ErrorBoundary } from "../../shell/ErrorBoundary.tsx";
 import { ProofreadPanel } from "./Panel.tsx";
 import { proofreader } from "./format-check.ts";
 import "./proofread.css";
@@ -16,10 +16,10 @@ import "./proofread.css";
 const getStore = () => proofreader(app);
 
 function Panel() {
-  return <Boundary label="Proofread"><ProofreadPanel store={getStore()} /></Boundary>;
+  return <ProofreadPanel store={getStore()} />;
 }
 
-function StatusButton() {
+function Status() {
   const current = getStore();
   useSyncExternalStore(current.subscribe, current.getVersion);
   const count = current.findings.length;
@@ -28,10 +28,6 @@ function StatusButton() {
       {count ? `${count} to proofread` : "Proofread"}
     </button>
   );
-}
-
-function Status() {
-  return <Boundary label="Proofread"><StatusButton /></Boundary>;
 }
 
 function ProofreadToggle({ kind }: { kind: (typeof FINDING_KINDS)[number] }) {
@@ -55,7 +51,7 @@ export function ProofreadSettings() {
 }
 
 function Settings() {
-  return <Boundary label="Proofreading settings"><ProofreadSettings /></Boundary>;
+  return <ErrorBoundary name="Proofreading settings"><ProofreadSettings /></ErrorBoundary>;
 }
 
 const feature: Feature = {

@@ -1,7 +1,7 @@
 // Folder sync: the log format, and two documents syncing through folders with a fake cloud that delivers files
 // late, in pieces, and more than once.
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +12,7 @@ import * as Y from "yjs";
 
 import { HEADER_BYTES, crc32, encodeHeader, encodeRecords, parseLog } from "../src/main/sync/folder-log.ts";
 import { FolderSync, syncFolderFor } from "../src/main/sync/folder-sync.ts";
-import { openForRead } from "../src/main/safe-fs.ts";
+import { appendRegular, openForRead } from "../src/main/safe-fs.ts";
 
 const temp = mkdtempSync(join(tmpdir(), "screenplay-sync-test-"));
 after(() => rmSync(temp, { recursive: true, force: true }));
@@ -377,9 +377,10 @@ test("stopping while the start is still under way leaves no watcher or timer beh
 // Hostile or damaged logs. Anyone who can write the sync folder can put a record with a valid checksum in it, or a
 // file of any size, so one bad record or file must cost only itself.
 
-/** The update for typing `text` at the start of an otherwise empty script, from a device of its own. */
-function typed(text: string): Uint8Array {
+/** The whole script after typing `text` at the start of `script` (an empty one if not given), from a device of its own. */
+function typed(text: string, script?: Uint8Array): Uint8Array {
   const doc = new Y.Doc();
+  if (script) Y.applyUpdate(doc, script);
   doc.getText("body").insert(0, text);
   return Y.encodeStateAsUpdate(doc);
 }
@@ -439,29 +440,29 @@ test("starting with a bad record in another device's log still returns the good 
   const updates = await a.sync.start();
   assert.equal(updates.length, 1);
   assert.ok(updates.every(isUpdate));
-  // A second window opening the same script reads every log from the start.
-  assert.ok((await a.sync.snapshot()).every(isUpdate));
   await a.sync.stop();
 });
 
 test("a bad record in this device's own log does not stop sync from starting, and the log is rewritten clean", async () => {
   const folder = freshDir();
   const own = join(folder, "device-aaaa.ylog");
-  writeFileSync(own, logFile(typed("MINE "), NOT_AN_UPDATE));
+  const opened = typed("OPENED ");
+  writeFileSync(own, logFile(typed("MINE ", opened), NOT_AN_UPDATE));
   const a = watcher(folder);
-  const updates = await a.sync.start(typed("OPENED "));
+  const updates = await a.sync.start(typed("MORE ", opened));
   // What the log had that the opened script lacks comes back, as before.
   const doc = new Y.Doc();
+  Y.applyUpdate(doc, opened);
   for (const update of updates) Y.applyUpdate(doc, update);
   assert.ok(doc.getText("body").toString().includes("MINE "));
   const records = parseLog(new Uint8Array(readFileSync(own))).records;
   assert.ok(records.length > 0 && records.every(isUpdate));
   const rebuilt = new Y.Doc();
   for (const record of records) Y.applyUpdate(rebuilt, record);
-  assert.ok(rebuilt.getText("body").toString().includes("MINE ") && rebuilt.getText("body").toString().includes("OPENED "));
+  for (const word of ["MINE ", "OPENED ", "MORE "]) assert.ok(rebuilt.getText("body").toString().includes(word), word);
   await a.sync.scan();
   assert.equal(a.errors.length, 1);
-  assert.match(a.errors[0]!, /own log.*not a script change/);
+  assert.match(a.errors[0]!, /own sync file.*not a script change/);
   await a.sync.stop();
 });
 
@@ -471,10 +472,12 @@ test("a record in this device's own log that decodes but cannot be applied does 
   // Decodes as an update, and names a parent that does not exist.
   const unappliable = new Uint8Array([1, 1, 7, 0, 132, 7, 10, 1, 120, 0]);
   assert.ok(isUpdate(unappliable));
-  writeFileSync(own, logFile(typed("MINE "), unappliable));
+  const opened = typed("OPENED ");
+  writeFileSync(own, logFile(typed("MINE ", opened), unappliable));
   const a = watcher(folder);
-  const updates = await a.sync.start(typed("OPENED "));
+  const updates = await a.sync.start(opened);
   const doc = new Y.Doc();
+  Y.applyUpdate(doc, opened);
   for (const update of updates) {
     try {
       Y.applyUpdate(doc, update);
@@ -554,7 +557,7 @@ test("a log that cannot be read does not lose the records of the logs read befor
   await a.sync.scan();
   assert.ok(a.text().includes("GOOD "));
   assert.equal(a.errors.length, 1);
-  assert.match(a.errors[0]!, /could not read the log device-zzzz\.ylog/);
+  assert.match(a.errors[0]!, /could not read the sync file device-zzzz\.ylog/);
   await a.sync.stop();
 });
 
@@ -728,4 +731,173 @@ test("an append that lands but whose compaction fails still resolves, so the cal
   for (const record of parseLog(new Uint8Array(readFileSync(join(folder, "device-aaaa.ylog")))).records) Y.applyUpdate(rebuilt, record);
   assert.match(rebuilt.getText("body").toString(), /Second\./);
   await sync.stop();
+});
+
+const textIn = (...updates: Uint8Array[]) => {
+  const doc = new Y.Doc();
+  for (const update of updates) Y.applyUpdate(doc, update);
+  return doc.getText("body").toString();
+};
+const recordsOf = (path: string) => parseLog(new Uint8Array(readFileSync(path))).records;
+
+test("the folder of a different script is refused and left as it was", async () => {
+  const folder = freshDir();
+  const first = typed("The first script.");
+  for (const name of ["device-aaaa.ylog", "device-bbbb.ylog"]) {
+    const log = join(folder, name);
+    writeFileSync(log, logFile(first));
+    const before = readFileSync(log);
+    const a = watcher(folder);
+    await assert.rejects(a.sync.start(typed("Another script.")), /belongs to a different script/);
+    assert.deepEqual(readdirSync(folder), [name]);
+    assert.deepEqual(readFileSync(log), before);
+    await a.sync.stop();
+    rmSync(log);
+  }
+  // A log whose first record has not arrived says nothing about whose it is.
+  writeFileSync(join(folder, "device-bbbb.ylog"), logFile(first).subarray(0, 40));
+  const early = watcher(folder);
+  assert.deepEqual(await early.sync.start(typed("Another script.")), []);
+  await early.sync.stop();
+});
+
+test("a Mac still on a different script does not mix it in, and the writer is told once", async () => {
+  const folder = freshDir();
+  const script = typed("Ours.");
+  const a = watcher(folder);
+  await a.sync.start(script);
+  const stranger = join(folder, "device-bbbb.ylog");
+  const theirs = typed("Theirs.");
+  const log = logFile(theirs);
+  writeFileSync(stranger, log.subarray(0, HEADER_BYTES));
+  await a.sync.scan();
+  writeFileSync(stranger, log);
+  await a.sync.scan();
+  writeFileSync(stranger, Buffer.concat([log, encodeRecords([typed("More of theirs. ", theirs)])]));
+  writeFileSync(join(folder, "device-cccc.ylog"), logFile(typed("Also ", script)));
+  await a.sync.scan();
+  assert.equal(textIn(script, ...a.delivered), "Also Ours.");
+  assert.equal(a.errors.length, 1);
+  assert.match(a.errors[0]!, /device-bbbb\.ylog.*different script/);
+  await a.sync.stop();
+});
+
+test("this device's own log is left alone when it can't be read at start", { skip: process.getuid?.() === 0 }, async () => {
+  const folder = freshDir();
+  const own = join(folder, "device-aaaa.ylog");
+  const saved = typed("Saved.");
+  writeFileSync(own, logFile(typed("Logged, never saved. ", saved)));
+  const before = readFileSync(own);
+  chmodSync(own, 0o000);
+  await assert.rejects(watcher(folder).sync.start(saved), /could not read this Mac's own sync file, device-aaaa\.ylog/);
+  chmodSync(own, 0o600);
+  await assert.rejects(watcher(folder, { maxLogBytes: 40 }).sync.start(saved), /device-aaaa\.ylog.*larger than/);
+  assert.deepEqual(readFileSync(own), before);
+  const a = watcher(folder);
+  assert.equal(textIn(saved, ...await a.sync.start(saved)), "Logged, never saved. Saved.");
+  await a.sync.stop();
+});
+
+test("two Macs with the same device ID get each other's changes, and one takes a new ID", async () => {
+  const script = typed("Script.");
+  // A cloud client writes the other Mac's log over this one's. Both have written as many bytes.
+  const folders = [freshDir(), freshDir()];
+  const ids: string[] = [];
+  const macs = folders.map((folder) => {
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, script, REMOTE);
+    const sync = new FolderSync({ folder, deviceId: "device-same", watch: false, rescanMs: 60_000, onDeviceId: (id) => ids.push(id),
+      onUpdates: (updates) => updates.forEach((update) => Y.applyUpdate(doc, update, REMOTE)) });
+    return { doc, sync, async type(text: string) {
+      const before = Y.encodeStateVector(doc);
+      doc.getText("body").insert(0, text);
+      await sync.append([Y.encodeStateAsUpdate(doc, before)]);
+    } };
+  });
+  const [a, b] = macs as [typeof macs[0], typeof macs[0]];
+  a.doc.clientID = 1001; b.doc.clientID = 1002;
+  const [logA, logB] = folders.map((folder) => join(folder, "device-same.ylog")) as [string, string];
+  await a.sync.start(script);
+  copyFileSync(logA, logB);
+  await b.sync.start(script);
+  await a.type("One. ");
+  await b.type("Two. ");
+  assert.equal(readFileSync(logA).length, readFileSync(logB).length);
+  copyFileSync(logB, logA);
+  utimesSync(logA, 1, 1);
+  await a.sync.scan();
+  assert.equal(ids.length, 1);
+  await a.type("Three. ");
+  await a.sync.scan();
+  assert.match(a.doc.getText("body").toString(), /Two\./);
+  assert.deepEqual(recordsOf(logA), recordsOf(logB), "the other Mac's log is not written to again");
+  copyFileSync(a.sync.ownLog, join(folders[1]!, `${ids[0]}.ylog`));
+  await b.sync.scan();
+  assert.equal(b.doc.getText("body").toString(), a.doc.getText("body").toString());
+  assert.match(b.doc.getText("body").toString(), /One\./);
+
+  // Both on one folder: an append on top of this Mac's own shows too.
+  await appendRegular(a.sync.ownLog, encodeRecords([typed("Four. ", Y.encodeStateAsUpdate(b.doc))]));
+  await a.type("Five. ");
+  await a.sync.scan();
+  assert.equal(ids.length, 2);
+  for (const word of ["One", "Two", "Three", "Four", "Five"]) assert.match(a.doc.getText("body").toString(), new RegExp(word));
+  await a.sync.stop();
+  await b.sync.stop();
+});
+
+test("a log touched without a change keeps its device ID", async () => {
+  const folder = freshDir();
+  const ids: string[] = [];
+  const a = new FolderSync({ folder, deviceId: "device-aaaa", watch: false, rescanMs: 60_000, onUpdates: () => undefined, onDeviceId: (id) => ids.push(id) });
+  await a.start(typed("Script."));
+  await a.append([typed("More. ")]);
+  utimesSync(a.ownLog, 1, 1);
+  await a.scan();
+  await a.append([typed("And more. ")]);
+  assert.deepEqual([ids, readdirSync(folder)], [[], ["device-aaaa.ylog"]]);
+  await a.stop();
+});
+
+test("compaction drops deleted wording, as a saved file does", async () => {
+  const folder = freshDir();
+  const doc = new Y.Doc();
+  const a = device(folder, "device-aaaa", doc, { compactBytes: 20_000 });
+  await a.sync.start(Y.encodeStateAsUpdate(doc));
+  // Track Changes writes a change's record again on every key.
+  for (let key = 0; key < 200; key++) doc.getMap("changes").set("change", { text: "x".repeat(500), key });
+  await a.sync.append([]);
+  const size = readFileSync(join(folder, "device-aaaa.ylog")).length;
+  assert.ok(size < 21_000, `the log is ${size} bytes`);
+  await a.sync.stop();
+});
+
+test("a log replaced by an honest rename while it is read is read again, without a warning", async (t) => {
+  const folder = freshDir();
+  const a = watcher(folder);
+  const script = typed("Ours.");
+  await a.sync.start(script);
+  const log = join(folder, "device-bbbb.ylog");
+  const stillHere = (FolderSync.prototype as any).stillHere;
+  let first = "";
+  t.mock.method(FolderSync.prototype as any, "stillHere", async function (this: FolderSync, ...args: unknown[]) {
+    const how = first;
+    first = "";
+    if (how === "renamed over") (writeFileSync(`${log}.tmp`, readFileSync(log)), renameSync(`${log}.tmp`, log));
+    if (how === "missing for a moment") rmSync(log);
+    return stillHere.apply(this, args);
+  });
+  for (const how of ["renamed over", "missing for a moment"]) {
+    const bytes = logFile(script, typed(`${how} `, script));
+    writeFileSync(log, bytes);
+    first = how;
+    await a.sync.scan();
+    if (how === "missing for a moment") {
+      writeFileSync(log, bytes);
+      await a.sync.scan();
+    }
+    assert.match(textIn(script, ...a.delivered), new RegExp(how));
+  }
+  assert.deepEqual(a.errors, []);
+  await a.sync.stop();
 });

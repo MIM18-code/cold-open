@@ -11,6 +11,8 @@ import type { ReadPlayer } from "../src/renderer/features/table-read/player.ts";
 import { DocumentSession } from "../src/renderer/core/session.ts";
 import { ignoreAlias, readStoredCast, writeCast } from "../src/renderer/features/table-read/cast-store.ts";
 import { buildSidecar, matchSidecar } from "../src/renderer/features/table-read/sidecar.ts";
+import { CHANNELS } from "../src/shared/api.ts";
+import { TABLE_READ } from "../src/shared/channels/table-read.ts";
 
 type Component = (props: object) => Element | null;
 interface Element {
@@ -27,12 +29,13 @@ interface Element {
   };
 }
 interface TestApi {
-  reader: { panels: [{ component: Component }] };
+  reader: { panels: [{ component: Component }]; activate(app: object): void };
   ReaderPanel: Component;
   RestoreReview: Component;
   VoiceDesign: Component;
   VoicePacks: Component;
   AliasList: Component;
+  DocumentSession: typeof DocumentSession;
   getReader(): ReadPlayer;
 }
 
@@ -75,6 +78,7 @@ before(async () => {
         export { VoiceDesign } from "./src/renderer/features/table-read/voice-design.tsx";
         export { VoicePacks } from "./src/renderer/features/local-features/voice-packs.tsx";
         export { AliasList } from "./src/renderer/features/table-read/cast-panel.tsx";
+        export { DocumentSession } from "./src/renderer/core/session.ts";
       `,
       resolveDir: fileURLToPath(new URL("..", import.meta.url)),
     },
@@ -153,7 +157,7 @@ function fixture(script = SCRIPT) {
   runInNewContext(javascript, {
     module, exports: module.exports, fixture, hooks, console, crypto, structuredClone,
     window: { addEventListener() {}, removeEventListener() {}, dispatchEvent() {} },
-    URL, Blob, Event,
+    URL, Blob, Event, navigator: { language: "en-US" },
     setTimeout, clearTimeout, AbortController, AudioContext, Uint8Array, TextEncoder, TextDecoder,
     localStorage: { getItem: (key: string) => storage.get(key) ?? null,
       setItem: (key: string, value: string) => storage.set(key, value) },
@@ -233,6 +237,67 @@ test("locking an automatic voice persists the resolved voices for every shown en
   const stored = readStoredCast(f.session.doc).characters.find((c) => c.id === "m1")!;
   assert.deepEqual(stored.voices, { qwen: "qwen-maya", system: "system-maya" });
   assert.equal(stored.locked, true);
+});
+
+test("an open script's cast follows the cues, and stops when another script takes its place", () => {
+  const cues = (...list: [string, string][]): Script => ({ titlePage: [], paragraphs: list.flatMap(([id, name]) => [paragraph(id, "character", name), paragraph(`${id}d`, "dialogue", `Line ${id}.`)]) });
+  const f = fixture(), [first, next] = [1, 2].map(() => new f.api.DocumentSession(ScreenplayDoc.fromScript(cues(["b1", "BOB"], ["b2", "BOB"])))) as [DocumentSession, DocumentSession];
+  const listed = (session: DocumentSession) => readStoredCast(session.doc).characters.map((c) => c.cueIds);
+  for (const session of [first, next]) {
+    writeCast(session, { characters: [{ id: "b1", name: "BOB", aliases: [], cueIds: ["b1"], locked: false, voices: { system: "bob" } }] });
+    session.undo.clear();
+  }
+  const opened: (() => void)[] = [], app = { session: first, onSession: (listener: () => void) => opened.push(listener) };
+  f.api.reader.activate(app);
+  const retype = (session: DocumentSession, name: string) => session.edit(() => session.doc.replaceText("b1", 0, session.doc.paragraph("b1").runs[0]!.text.length, name));
+  retype(first, "JO");
+  assert.deepEqual(listed(first), [["b2"]]);
+  first.undo.undo();
+  app.session = next;
+  for (const listener of opened) listener();
+  for (const session of [first, next]) retype(session, "JO");
+  assert.deepEqual([listed(first), listed(next)], [[["b1"]], [["b2"]]]);
+});
+
+test("Reload Disk Version brings back the table read beside the script", async () => {
+  const mocks: Record<string, string> = {
+    "app.ts": "export const app = {};",
+    "hooks.ts": "export const useApp = null, useSession = null, useSessionState = null, useScript = null, useSetting = null;",
+    "platform.ts": "export const { desktop, messageBox } = globalThis.fixture, isDesktop = true;",
+  };
+  const built = await build({
+    stdin: { contents: `export { save } from "./src/renderer/features/file/index.tsx";`, resolveDir: fileURLToPath(new URL("..", import.meta.url)) },
+    bundle: true, write: false, format: "cjs", platform: "node", jsx: "automatic", packages: "external", loader: { ".css": "empty" },
+    plugins: [{ name: "platform", setup(plugin) {
+      plugin.onResolve({ filter: /\/(hooks|app|platform)\.ts$|\?(worker|url)$/ }, (args) => ({ path: args.path.split("/").at(-1)!, namespace: "mock" }));
+      plugin.onLoad({ filter: /.*/, namespace: "mock" }, (args) => ({ contents: mocks[args.path] ?? "export default class {}" }));
+    } }],
+  });
+  const session = new DocumentSession(ScreenplayDoc.fromScript(SCRIPT), { path: "/tmp/reload.fdx", format: "fdx", name: "reload" });
+  writeCast(session, { characters: [{ id: "m1", name: "MAYA", aliases: [], cueIds: ["m1"], locked: true, voices: { system: "maya" } }] });
+  const sidecar = JSON.stringify(buildSidecar(session, { projectId: crypto.randomUUID() }));
+  const changed: Script = { titlePage: [], paragraphs: [...SCRIPT.paragraphs, { id: "x", type: "action", runs: [{ text: "Written elsewhere." }] }] };
+  const fixture = {
+    // "Reload Disk Version", both times it is asked.
+    messageBox: async () => 1,
+    desktop: { on() {}, async invoke(channel: string) {
+      if (channel === CHANNELS.writeFile) throw new Error("FILE_CHANGED: reload.fdx");
+      if (channel === CHANNELS.readFile) return { path: "/tmp/reload.fdx", name: "reload.fdx", data: new TextEncoder().encode(engine.writeFdx(changed)), fileHash: "disk" };
+      return channel === TABLE_READ.readSidecar ? sidecar : null;
+    } },
+  };
+  const target = { session, flushPending() {}, toast() {}, setSession(next: DocumentSession) { target.session = next; } };
+  const module = { exports: {} as { save(app: object): Promise<boolean> } };
+  const modules: Record<string, unknown> = { "@screenplay/engine": engine, yjs, "lib0/diff": diff };
+  runInNewContext(built.outputFiles[0]!.text, {
+    module, exports: module.exports, fixture, console, crypto, structuredClone, setTimeout, clearTimeout, performance, Uint8Array, TextEncoder, TextDecoder, URL,
+    localStorage: { getItem: (key: string) => key === "tableRead.sidecar.mode:/tmp/reload.fdx" ? "sidecar" : null, setItem() {} },
+    require: (name: string) => modules[name] ?? {},
+  });
+  assert.equal(await module.exports.save(target), true);
+  assert.equal(target.session.script().paragraphs.at(-1)!.runs[0]!.text, "Written elsewhere.");
+  assert.deepEqual(readStoredCast(target.session.doc).characters.map((c) => [c.name, c.voices.system]), [["MAYA", "maya"]]);
+  assert.equal(target.session.dirty, false);
 });
 
 test("Different dismisses a suggested alias using the stored pair", () => {

@@ -55,9 +55,12 @@ function folderSync(folder: string, errors: string[] = []) {
   return sync;
 }
 
-/** A log file holding `text` as one Yjs update, the way another Mac would write it. */
-function logOf(text: string): Uint8Array {
-  return new Uint8Array([...encodeHeader(), ...encodeRecords([Y.encodeStateAsUpdate(textDoc(text))])]);
+/** A log file holding `text` (typed before what `script` holds) as one Yjs update, the way another Mac would write it. */
+function logOf(text: string, script = new Y.Doc()): Uint8Array {
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(script));
+  doc.getText("body").insert(0, text);
+  return new Uint8Array([...encodeHeader(), ...encodeRecords([Y.encodeStateAsUpdate(doc)])]);
 }
 
 function textOf(updates: Uint8Array[], base = new Y.Doc()): string {
@@ -94,7 +97,7 @@ test("this Mac's log swapped for a link to a file outside is replaced, never wri
   assert.equal(parseLog(new Uint8Array(readFileSync(sync.ownLog))).records.length, 1);
   assert.ok(readFileSync(sync.ownLog).includes("curl evil.example"));
   await waitFor(() => errors.length > 0, "the warning");
-  assert.match(errors[0]!, /own log .* is a link or not a regular file/);
+  assert.match(errors[0]!, /own sync file .* is a link or not a regular file/);
 });
 
 test("this Mac's log swapped for a hard link to a file outside is replaced, never written through", async () => {
@@ -141,17 +144,15 @@ test("a co-writer's link to another script's log is never read, and the writer i
   symlinkSync(`../../Private/Secret.screenplay-sync/${DEVICE}.ylog`, join(folder, "cowriter.ylog"));
   linkSync(join(syncFolderFor(secretPath), `${DEVICE}.ylog`), join(folder, "cowriter2.ylog"));
   // A real co-writer log is still read.
-  writeFileSync(join(folder, "honest.ylog"), logOf("FROM THE CO-WRITER\n"));
+  const draftDoc = textDoc("SHARED\n");
+  writeFileSync(join(folder, "honest.ylog"), logOf("FROM THE CO-WRITER\n", draftDoc));
 
   const errors: string[] = [];
   const sync = folderSync(folder, errors);
-  const draftDoc = textDoc("SHARED\n");
   const incoming = await sync.start(Y.encodeStateAsUpdate(draftDoc));
   const text = textOf(incoming, draftDoc);
   assert.doesNotMatch(text, /SECRET/);
   assert.match(text, /FROM THE CO-WRITER/);
-  // A second window's snapshot skips them too.
-  assert.doesNotMatch(textOf(await sync.snapshot()), /SECRET/);
 
   await waitFor(() => errors.length >= 2, "the warnings");
   assert.equal(errors.filter((message) => message.includes("cowriter.ylog")).length, 1);
@@ -171,7 +172,6 @@ test("a FIFO named like a log does not hang folder sync", async () => {
   const sync = folderSync(folder, errors);
   const updates = await sync.start(Y.encodeStateAsUpdate(textDoc("SHARED\n")));
   assert.equal(textOf(updates, textDoc("SHARED\n")), "SHARED\n");
-  assert.equal((await sync.snapshot()).length, 1);
   await waitFor(() => errors.length >= 2, "the warnings");
 });
 
@@ -235,7 +235,6 @@ test("a sync folder swapped for a link while syncing stops sync: nothing there i
   doc.getText("body").insert(0, "More. ");
   await assert.rejects(sync.append([Y.encodeStateAsUpdate(doc, before)]), /was replaced by a link/);
   assert.deepEqual(readdirSync(elsewhere), ["other.ylog"]);
-  assert.deepEqual(await sync.snapshot().catch(() => []), []);
 });
 
 test("a link planted at the old temporary name is never written through", async () => {
@@ -318,19 +317,24 @@ test("a folder swapped for a link between listing and reading never brings anoth
   const secret = folderSync(syncFolderFor(secretPath));
   await secret.start(Y.encodeStateAsUpdate(textDoc("SECRET PAGES\n")));
   await secret.stop();
+  renameSync(secret.ownLog, join(syncFolderFor(secretPath), "other.ylog"));
 
   const folder = syncFolderFor(draft);
-  const sync = folderSync(folder);
-  await sync.start(Y.encodeStateAsUpdate(textDoc("SHARED\n")));
+  const received: Uint8Array[] = [];
+  const sync = new FolderSync({ folder, deviceId: DEVICE, rescanMs: 60_000, watch: false, onUpdates: (updates) => received.push(...updates) });
+  syncs.push(sync);
+  // Started without a script, so that nothing but the check on the folder keeps the private one out.
+  await sync.start();
+  writeFileSync(join(folder, "other.ylog"), logOf("SHARED\n"));
   // The race Node cannot close with openat: the co-writer swaps the folder right after it was checked and listed,
-  // so the logs are opened through a link to the private script's folder (whose log has this Mac's name).
-  const listed = (sync as any).logNames.bind(sync);
-  (sync as any).logNames = async (includeOwn: boolean) => {
-    const names = await listed(includeOwn);
+  // so the logs are opened through a link to the private script's folder.
+  const listed = (sync as any).otherLogs.bind(sync);
+  (sync as any).otherLogs = async () => {
+    const names = await listed();
     renameSync(folder, `${folder}-moved`);
     symlinkSync(syncFolderFor(secretPath), folder);
     return names;
   };
-  const read = await sync.snapshot().catch(() => [] as Uint8Array[]);
-  assert.doesNotMatch(textOf(read), /SECRET/);
+  await sync.scan();
+  assert.deepEqual(received, []);
 });

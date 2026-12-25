@@ -803,6 +803,19 @@ test("rejecting many moves at once doesn't freeze a long script", () => {
   assert.deepEqual(text(s), long);
 });
 
+test("reading the pending changes doesn't go through the text of every move again for each of them", (t) => {
+  const long = Array.from({ length: 40 }, (_, i) => scene(i, `ROOM ${i}`, ["They count.", "They leave."])).flat();
+  const s = writer("Jo", ScreenplayDoc.fromScript({ titlePage: [], paragraphs: long }));
+  for (let i = 0; i < 40; i++) edit(s, doc => doc.replaceText("a" + i, 5, 10, "wait"));
+  for (let i = 0; i < 30; i += 3) edit(s, doc => { moveScene(doc, "s" + i, "s" + (i + 2)); });
+  const { toSorted } = Array.prototype;
+  let sorted = 0;
+  Array.prototype.toSorted = function(compare) { sorted += this.length; return toSorted.call(this, compare); };
+  t.after(() => { Array.prototype.toSorted = toSorted; });
+  changes(s.doc);
+  assert.ok(sorted < 400, `sorted ${sorted} pieces of text for 40 changes`);
+});
+
 test("the last scene is cut, and the one before it after the file was opened again", () => {
   const s = writer();
   cut(s, "h5", "a5");

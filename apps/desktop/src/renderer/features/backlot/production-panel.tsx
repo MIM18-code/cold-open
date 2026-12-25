@@ -1,16 +1,15 @@
-import { backlotChanges, changedSceneLines, productionSnapshot, type ProductionChange } from "@screenplay/engine";
+import { backlotChanges, castChanges, changedSceneLines, productionSnapshot, withCastNames, type ProductionChange } from "@screenplay/engine";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { sessionBaseline, subscribeBaseline } from "./baseline.ts";
+import { backlotPagination, sessionBaseline, subscribeBaseline } from "./baseline.ts";
 import { app } from "../../core/app.ts";
 import { useApp, useScript, useSession, useSessionState } from "../../core/hooks.ts";
 import { desktop } from "../../core/platform.ts";
-import { useCurrentPagination } from "../print/live.ts";
 import { revealScene } from "../navigator/structure-data.ts";
 import { reviewForChange, type BacklotProductionState, type ProductionStateResult } from "../../../shared/channels/backlot.ts";
 import { backlotScript } from "./link.ts";
 import { collab } from "../collab/index.tsx";
 import { liveProductionState } from "../collab/presence.ts";
-import { PRODUCTION_SOURCE_LABELS, asOf, partialListNote, productionSourceLabel } from "./plan-text.ts";
+import { PRODUCTION_SOURCE_LABELS, asOf, castLines, partialListNote, productionSourceLabel } from "./plan-text.ts";
 import "./production.css";
 
 function details(change: ProductionChange, excerpt?: string): string[] {
@@ -24,10 +23,7 @@ function details(change: ProductionChange, excerpt?: string): string[] {
   if (change.numberChanged) lines.push(`Scene number: ${before?.number || "Unnumbered"} → ${after?.number || "Unnumbered"}`);
   if (change.textChanged) lines.push(excerpt ? `Scene text changed · ${excerpt}` : "Scene text changed");
   if (kinds.includes("characters")) {
-    const added = after!.characters.filter(c => !before!.characters.includes(c));
-    const removed = before!.characters.filter(c => !after!.characters.includes(c));
-    if (added.length) lines.push(`Characters added: ${added.join(", ")}`);
-    if (removed.length) lines.push(`Characters removed: ${removed.join(", ")}`);
+    lines.push(...castLines(castChanges(before!, after!)));
   }
   if (kinds.includes("tags")) {
     const changed = (a: NonNullable<typeof before>, b: NonNullable<typeof before>) => a.tags.filter(t => !b.tags.some(u => t.id === u.id && t.category === u.category && t.label === u.label)).map(t => `${t.category}: ${t.label}`);
@@ -64,7 +60,7 @@ function sameProductionResult(a: ProductionStateResult | null | undefined, b: Pr
 export function ProductionPanel() {
   const { path, readOnly } = useSessionState();
   const reviewing = useApp(a => a.ui.modal?.id === "backlot.handoff");
-  const session = useSession(), script = useScript(), pagination = useCurrentPagination(script);
+  const session = useSession(), script = useScript(), pagination = useMemo(() => backlotPagination(session, script), [session, script]);
   const [state, setState] = useState<{ session: typeof session; result: ProductionStateResult | null; link?: LocalLink | null; last?: { state: BacklotProductionState; label: string; at: Date } } | null>(null);
   const production = state?.session === session ? state : null;
   const link = production?.result ?? production?.link;
@@ -81,7 +77,7 @@ export function ProductionPanel() {
     const timer = setTimeout(() => setSettled({ session, script, pagination }), SNAPSHOT_DEBOUNCE_MS);
     return () => clearTimeout(timer);
   }, [session, script, pagination, settled]);
-  const current = useMemo(() => productionSnapshot(activeSource.script, activeSource.pagination), [activeSource.script, activeSource.pagination]);
+  const current = useMemo(() => productionSnapshot(withCastNames(activeSource.script, session.doc), activeSource.pagination), [session, activeSource.script, activeSource.pagination]);
   const changes = useMemo(() => backlotChanges(baseline, current), [baseline, current]);
   const excerpts = useMemo(() => changedSceneLines(activeSource.script, baseline, current), [activeSource.script, baseline, current]);
   // Backlot's field in the live session counts only for the project this script was last sent to.

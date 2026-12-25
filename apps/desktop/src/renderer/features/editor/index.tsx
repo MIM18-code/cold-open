@@ -187,15 +187,7 @@ const feature: Feature = {
         return;
       }
       if (a.session.readOnly) return;
-      const session = a.session, version = session.version, selection = current.getSelection();
-      const samePoint = (x?: { paragraphId: string; offset: number }, y?: { paragraphId: string; offset: number }) =>
-        !!x && !!y && x.paragraphId === y.paragraphId && x.offset === y.offset;
-      void desktop.invoke<string>("clipboard:read-text").then((text) => {
-        const now = current.getSelection();
-        const unchanged = !selection || (samePoint(now?.anchor, selection.anchor) && samePoint(now?.head, selection.head));
-        if (!text || a.editor !== current || !current.hasFocus?.() || a.session !== session || session.readOnly || session.version !== version || !unchanged) return;
-        current.pasteLiteral!(text);
-      }, (error) => { a.toast(errorMessage(error), "error"); });
+      current.pasteLiteral(desktop.invoke<string>("clipboard:read-text")).catch((error) => a.toast(errorMessage(error), "error"));
     });
     // A read-only follower leaves repairing repeated paragraph IDs to its writers.
     let offState = () => {};

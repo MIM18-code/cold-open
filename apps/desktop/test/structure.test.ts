@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { ScreenplayDoc, moveScenes, moveSection, parseFountain, plainText } from "@screenplay/engine";
+import { ScreenplayDoc, moveScenes, moveSection, paginate, parseFountain, plainText } from "@screenplay/engine";
 
 import { dropAnchor, dropWouldMove, flattenOutline, structureOf, type Edge, type ItemRef } from "../src/renderer/features/navigator/structure-model.ts";
 
@@ -59,6 +59,12 @@ test("structureOf gathers summaries, the outline and each paragraph's scene", ()
 test("the structure is computed once per script object", () => {
   const script = make().toScript();
   assert.equal(structureOf(script), structureOf(script));
+});
+
+test("a new script with the pages of the one before it gets a structure of its own", () => {
+  const doc = make(), pages = paginate(doc.toScript()), heading = () => structureOf(doc.toScript(), pages).summaries[1]!.heading, before = heading();
+  doc.insertText(doc.scenes()[1]!.headingId, 0, "I");
+  assert.equal(heading(), `I${before}`);
 });
 
 test("flattenOutline lists sections and scenes in reading order with levels", () => {

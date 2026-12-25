@@ -79,8 +79,6 @@ export class ReaderRuntime {
   private readonly memoryBytes: number;
   private readonly beforeLoad?: () => void;
   private idleTimer?: ReturnType<typeof setTimeout>;
-  private activityUntil = 0;
-  private dictating = false;
   private readonly memoryApproved = new Set<string>();
   private pendingDesign?: PendingDesign;
   private savedDesign?: PendingDesign;
@@ -135,12 +133,6 @@ export class ReaderRuntime {
   }
   isBusy(): boolean { return this.jobs.size > 0; }
   memoryPressure(): void { this.cancel(); this.releaseModel(); }
-  activity(input: unknown): void {
-    const hint = input as { typing?: boolean; dictating?: boolean } | null;
-    if (!hint || typeof hint !== "object" || typeof hint.typing !== "boolean" || typeof hint.dictating !== "boolean") throw new Error("Invalid writer activity hint.");
-    this.activityUntil = hint.typing ? Date.now() + 1500 : 0; this.dictating = hint.dictating;
-  }
-  get prefetchPaused(): boolean { return this.dictating || Date.now() < this.activityUntil; }
   dispose(): Promise<void> { this.cancel(); this.releaseModel(); return this.discardDesign().finally(() => this.releaseModel()); }
   private packId(engine: ReadEngine): string { return engine === "qwen" ? this.qwenPack ?? performancePack(this.memoryBytes) : engine; }
   private systemScannedAt = 0;
@@ -205,8 +197,6 @@ export class ReaderRuntime {
     for (const name of await readdir(this.root)) if (/^[a-f0-9]{64}\.wav$/.test(name)) await rm(join(this.root, name), { force: true });
   }
   async status(): Promise<ReaderStatus> {
-    // Read the writer-activity pause before the slower checks below, so the answer describes the moment of asking.
-    const prefetchPaused = this.prefetchPaused;
     if (this.activeEngine && !this.worker?.isRunning()) this.activeEngine = null;
     const modelAvailable = this.platform === "darwin" && process.arch === "arm64" && Number(release().split(".")[0]) >= 24 && !!this.worker;
     const models = await this.models.states();
@@ -225,7 +215,7 @@ export class ReaderRuntime {
           : pack?.unresolved ?? `${Math.round((pack?.sizeBytes ?? 0) / 1e6)} MB download · needs ${pack?.memoryGB ?? 0} GB memory and macOS ${pack?.minimumMacOS ?? 15}+ · ${pack?.license ?? ""} license`,
         voices: voiceCatalogue({ [id]: this.voices[id] ?? [] }) };
     });
-    return { cacheBytes: await this.cacheInfo(), memoryGB: this.memoryBytes / 1024 ** 3, engines, models, activeEngine: this.activeEngine, prefetchPaused };
+    return { cacheBytes: await this.cacheInfo(), memoryGB: this.memoryBytes / 1024 ** 3, engines, models, activeEngine: this.activeEngine };
   }
   checkRequirements(id: string, allowLowMemory = false): void {
     const pack = this.models.pack(id);
@@ -332,18 +322,11 @@ export class ReaderRuntime {
     });
   }
   synthesize(request: SynthesisRequest): Promise<SynthesisResult> {
-    if (request.priority === "prefetch" && this.prefetchPaused) return Promise.reject(new Error("Prefetch paused while writing or dictating."));
     return this.enqueue(request.id, async (signal) => {
-      if (request.priority === "prefetch" && this.prefetchPaused) throw new Error("Prefetch paused while writing or dictating.");
       if (request.engine === "qwen-design") throw new Error("Design a reference once before playback. Use the Base engine to read lines.");
       if (!this.ready.has(request.engine)) throw new Error("Load the selected voice engine first.");
       if (!this.voices[request.engine]?.some((v) => v.id === request.voice)) throw new Error("That voice is not in this engine's voice list.");
-      if (request.direction?.trim()) throw new Error("This voice engine does not support per-line acting directions.");
       const text = normalizedSpeech(request.text);
-      const settings = request.generationSettings;
-      if (request.engine === "system" && settings && Object.keys(settings).length) throw new Error("Apple voices do not support these generation settings.");
-      if (request.engine === "kokoro" && (settings?.temperature !== undefined || settings?.seed !== undefined) ||
-        request.engine !== "kokoro" && settings?.speed !== undefined) throw new Error("Unsupported generation setting for this engine.");
       const reference = request.engine === "qwen" ? await this.references.get(request.voice) : undefined;
       const identity = request.engine === "system" ? {
         engineVersion: `macOS-${release()}-lufs20`, modelChecksum: `system-${release()}`, quantization: "native", voiceChecksum: request.voice
@@ -366,7 +349,7 @@ export class ReaderRuntime {
         await this.load(request.engine, signal);
         const result = await this.worker!.request({
           op: "synthesize", engine: request.engine, text, voice: request.voice,
-          referencePath: reference?.audioPath, referenceText: reference?.reference.transcript, ...settings
+          referencePath: reference?.audioPath, referenceText: reference?.reference.transcript
         }, signal, 120_000)
           .catch((error) => { this.activeEngine = null; this.worker?.stop(); throw error; });
         if (typeof result.audio !== "string" || result.audio.length > 24 * 1024 * 1024) throw new Error("Invalid generated audio.");

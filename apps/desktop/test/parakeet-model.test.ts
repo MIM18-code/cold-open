@@ -94,7 +94,6 @@ test("ParakeetModelManager downloads, resumes partial files, verifies checksums,
     const after = await manager.status(true);
     assert.equal(after.installed, true);
     assert.equal(after.required, false);
-    assert.equal(after.bundled, false);
     assert.ok(after.diskBytes >= manifest.totalBytes);
 
     await manager.remove();

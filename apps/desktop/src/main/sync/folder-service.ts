@@ -12,7 +12,7 @@ import * as Y from "yjs";
 import { DEVICE_ID_SETTING, FOLDER_SYNC_SETTING, SYNC, type FolderStartResult } from "../../shared/channels/sync.ts";
 import type { ServiceContext } from "../context.ts";
 import { UnsafeFileError } from "../safe-fs.ts";
-import { FolderSync, hasSyncFolder, isUpdate, syncFolderFor } from "./folder-sync.ts";
+import { FolderSync, applyAll, hasSyncFolder, isUpdate, lacking, otherScript, syncFolderFor } from "./folder-sync.ts";
 
 const FLUSH_DELAY = 250;
 const RETRY_DELAY = 5000;
@@ -27,6 +27,8 @@ interface Entry {
   started: Promise<Uint8Array[]>;
   /** Subscription ID → the window that holds it and the path string that window knows it by. */
   subscribers: Map<string, { contents: WebContents; path: string }>;
+  /** Everything the windows and the logs have given so far, for the next window that joins. */
+  doc: Y.Doc;
   pending: Uint8Array[];
   /**
    * The records of an append that failed, kept as they were so the retry sends the same ones: FolderSync skips any
@@ -117,6 +119,15 @@ export function registerFolderSync(ctx: ServiceContext): void {
     }
     for (const entry of entries.values()) if (entry.subscribers.has(subscription)) return entry;
     return undefined;
+  };
+
+  /** Take a change from a window: into the next batch, and to the document's other windows. */
+  const take = (entry: Entry, from: WebContents, update: Uint8Array): void => {
+    applyAll(entry.doc, [update]);
+    entry.pending.push(update);
+    // FolderSync reports append failures through onError; flush reports skipped changes directly.
+    entry.timer ??= setTimeout(() => void flush(entry).catch(() => undefined), FLUSH_DELAY);
+    sendSubscribers(entry, SYNC.folderUpdates, from, [update]);
   };
 
   /** Write the batched changes, and wait for writes already queued (a timer's flush still under way). */
@@ -254,20 +265,32 @@ export function registerFolderSync(ctx: ServiceContext): void {
       entry.subscribers.set(subscription, { contents, path });
       try {
         await entry.started;
-        return { folder: entry.sync.folder, deviceId: entry.sync.deviceId, subscription, updates: await entry.sync.snapshot() };
+        await entry.sync.checkFolder();
+        if (!entry.subscribers.has(subscription)) throw new Error("The window closed.");
+        if (!entry.sync.isOurs([state])) throw otherScript(entry.sync.folder);
+        // What the window typed before it joined is in no log yet, and all it types later builds on it.
+        const missing = lacking(Y.encodeStateAsUpdate(entry.doc), state);
+        if (missing) take(entry, contents, missing);
+        return { folder: entry.sync.folder, deviceId: entry.sync.deviceId, subscription, updates: [Y.encodeStateAsUpdate(entry.doc)] };
       } catch (error) {
         // The window never gets this subscription, so it can never stop it: drop it here.
         void unsubscribe(entry.path, (id) => id === subscription);
         throw error;
       }
     }
+    const doc = new Y.Doc();
     const sync: FolderSync = new FolderSync({
       folder: syncFolderFor(key),
       deviceId: deviceId(),
-      onUpdates: (updates) => created && sendAll(created, SYNC.folderUpdates, updates),
+      onDeviceId: (id) => ctx.settings.set(DEVICE_ID_SETTING, id),
+      onUpdates: (updates) => {
+        applyAll(doc, updates);
+        sendAll(created, SYNC.folderUpdates, updates);
+      },
       onError: (error) => created && sendAll(created, SYNC.folderError, error instanceof Error ? error.message : String(error)),
     });
-    const created: Entry = { path: key, folderId: syncFolderId(key), sync, started: sync.start(state), subscribers: new Map([[subscription, { contents, path }]]), pending: [], retry: [], timer: undefined, flushing: Promise.resolve() };
+    const started = sync.start(state).then((updates) => (applyAll(doc, [state, ...updates]), updates));
+    const created: Entry = { path: key, folderId: syncFolderId(key), sync, started, doc, subscribers: new Map([[subscription, { contents, path }]]), pending: [], retry: [], timer: undefined, flushing: Promise.resolve() };
     entries.set(key, created);
     try {
       const updates = await created.started;
@@ -283,10 +306,7 @@ export function registerFolderSync(ctx: ServiceContext): void {
   ctx.handle(SYNC.folderAppend, (event, path: string, subscription: string, update: Uint8Array) => {
     const entry = findEntry(path, subscription);
     if (!entry || entry.subscribers.get(subscription)?.contents !== event.sender || !(update instanceof Uint8Array)) return;
-    entry.pending.push(update);
-    // FolderSync reports append failures through onError; flush reports skipped changes directly.
-    entry.timer ??= setTimeout(() => void flush(entry).catch(() => undefined), FLUSH_DELAY);
-    sendSubscribers(entry, SYNC.folderUpdates, event.sender, [update]);
+    take(entry, event.sender, update);
   });
 
   ctx.handle(SYNC.folderStop, (event, path: string, subscription: string) => {

@@ -235,7 +235,7 @@ function PointRow({ point, map, selected, readOnly, focus, onSelect, onRemoved }
       onPointerDown={onSelect} onFocusCapture={onSelect}>
       <div className="story-map-point-head">
         <EditableText className="story-map-point-name" value={point.name} label={`Name of ${point.name}`} placeholder="Point name"
-          autoFocus={focus} onCommit={(name) => change({ name })} />
+          autoFocus={focus} onCommit={(rename) => change({ name: rename(structurePoints(app.session.doc).find(({ id }) => id === point.id)?.name ?? "") })} />
         <button className="icon-button story-map-remove" type="button" aria-label={`Remove ${point.name}`} title="Remove this point"
           disabled={readOnly} onClick={() => {
             if (edit(() => removeStructurePoint(app.session.doc, point.id))) onRemoved();

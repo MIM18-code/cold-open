@@ -2,7 +2,7 @@
 // "Save changes?" prompt must leave folder sync running, a real quit must wait for every write, and a stale startup
 // must not end a newer one.
 import assert from "node:assert/strict";
-import { lstatSync, mkdirSync, realpathSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, lstatSync, mkdirSync, realpathSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -11,7 +11,7 @@ import * as Y from "yjs";
 
 import { SYNC } from "../src/shared/channels/sync.ts";
 import type { Handler, ServiceContext } from "../src/main/context.ts";
-import { parseLog } from "../src/main/sync/folder-log.ts";
+import { encodeRecords, parseLog } from "../src/main/sync/folder-log.ts";
 import { registerFolderSync } from "../src/main/sync/folder-service.ts";
 import { FolderSync } from "../src/main/sync/folder-sync.ts";
 
@@ -440,4 +440,58 @@ test("a case-only rename while folder sync is open still shares one FolderSync i
 
   await w1.call(SYNC.folderStop, upperPath, r1.subscription);
   await w2.call(SYNC.folderStop, lowerPath, r2.subscription);
+});
+
+test("a second window gets what the first has just typed, and the other Macs get what the second had", async () => {
+  const { ctx, makeSender, quit } = fakeContext();
+  registerFolderSync(ctx);
+  const path = join(temp, "TwoWindows.screenplay");
+  const script = typing("Start.");
+  const one = makeSender(1);
+  const two = makeSender(2);
+  const first = await one.call(SYNC.folderStart, path, script.state) as { subscription: string };
+  // Still in the batch: no log holds it.
+  await one.call(SYNC.folderAppend, path, first.subscription, script.type(6, " One."));
+  // The second window opened the file and typed before folder sync was on there.
+  const other = typing("");
+  Y.applyUpdate(other.doc, script.state);
+  other.type(0, "Two. ");
+  const starting = two.call(SYNC.folderStart, path, Y.encodeStateAsUpdate(other.doc)) as Promise<{ subscription: string; updates: Uint8Array[] }>;
+  await one.call(SYNC.folderAppend, path, first.subscription, script.type(11, " Three."));
+  const second = await starting;
+  const sent = (window: typeof one) => window.received.filter((m) => m.channel === SYNC.folderUpdates).flatMap((m) => m.payload as Uint8Array[]);
+  for (const update of [...second.updates, ...sent(two)]) Y.applyUpdate(other.doc, update);
+  for (const update of sent(one)) Y.applyUpdate(script.doc, update);
+  assert.equal(other.doc.getText("body").toString(), "Two. Start. One. Three.");
+  assert.equal(script.doc.getText("body").toString(), "Two. Start. One. Three.");
+  await quit();
+  assert.equal(readLog(ctx, path), "Two. Start. One. Three.");
+  // Joining with nothing new writes nothing.
+  const log = () => readFileSync(join(path.replace(/\.screenplay$/, ".screenplay-sync"), `${ctx.settings.get("sync.deviceId")}.ylog`)).length;
+  const size = log();
+  await makeSender(3).call(SYNC.folderStart, path, Y.encodeStateAsUpdate(other.doc));
+  await quit();
+  assert.equal(log(), size);
+
+  // A different script saved at the same path does not join.
+  await assert.rejects(makeSender(4).call(SYNC.folderStart, path, typing("Another script.").state) as Promise<unknown>, /belongs to a different script/);
+  await quit();
+  assert.equal(readLog(ctx, path), "Two. Start. One. Three.");
+});
+
+test("a new device ID taken by one script's sync is kept in the settings", async () => {
+  const { ctx, call, quit } = fakeContext();
+  registerFolderSync(ctx);
+  const path = join(temp, "Cloned.screenplay");
+  const script = typing("Start.");
+  const { subscription } = await call(SYNC.folderStart, path, script.state) as { subscription: string };
+  const before = ctx.settings.get<string>("sync.deviceId")!;
+  // Another Mac with the same settings writes to the log.
+  const other = typing("Theirs. ");
+  appendFileSync(join(path.replace(/\.screenplay$/, ".screenplay-sync"), `${before}.ylog`), encodeRecords([Y.encodeStateAsUpdate(other.doc)]));
+  await call(SYNC.folderAppend, path, subscription, script.type(6, " Mine."));
+  await quit();
+  assert.notEqual(ctx.settings.get("sync.deviceId"), before);
+  assert.equal(readLog(ctx, path), "Start. Mine.");
+  await call(SYNC.folderStop, path, subscription);
 });

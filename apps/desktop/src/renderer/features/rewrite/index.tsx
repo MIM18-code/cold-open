@@ -89,8 +89,8 @@ const feature: Feature = {
   ],
   activate(a) {
     let stop = followUndo(a.session);
-    const offs = [a.onFlush(() => flushDraft(a.session)), a.onSession((session) => { stop(); stop = followUndo(session); })];
-    return () => { stop(); for (const off of offs) off(); };
+    a.onFlush(() => flushDraft(a.session));
+    a.onSession((session) => { stop(); stop = followUndo(session); });
   },
 };
 export default feature;

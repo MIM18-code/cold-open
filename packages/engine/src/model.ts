@@ -105,6 +105,11 @@ export interface Script {
   titlePage: TitleField[];
   paragraphs: Paragraph[];
   fdx?: FdxDocumentExtras;
+  /**
+   * Other names the writer gave characters: other name to main name, as the reports spell them. Only in a script read
+   * from FDX or on its way there. A document keeps them in its stored cast; see otherNames().
+   */
+  castNames?: Record<string, string>;
   /** The document template whose page rules and scene numbering this script follows. */
   template?: TemplateId;
 }

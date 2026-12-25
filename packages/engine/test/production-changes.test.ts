@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { BACKLOT_BASELINE, ScreenplayDoc, applyTag, omitScene, productionSnapshot, backlotChanges, changedSceneLines, backlotBaseline, isProductionSnapshot, isPhoneProduction, productionChanges, type Script, type BacklotBaseline } from "../src/index.ts";
+import { BACKLOT_BASELINE, ScreenplayDoc, castChanges, applyTag, omitScene, productionSnapshot, backlotChanges, changedSceneLines, backlotBaseline, isProductionSnapshot, isPhoneProduction, productionChanges, type Script, type BacklotBaseline } from "../src/index.ts";
 
 const script = (): Script => ({ titlePage: [], paragraphs: [
   { id: "h1", sceneId: "s1", type: "sceneHeading", runs: [{ text: "INT. ROOM - DAY" }] },
@@ -89,6 +89,52 @@ test("stable scene identities detect reordering, heading, cast and eighths chang
   assert.deepEqual(changed.after!.characters, ["BOB"]);
   assert.equal(changed.eighthsDelta, 3);
   assert.equal(changed.position, 2);
+});
+
+test("people without a line, or marked not in the scene, count as cast changes", () => {
+  const said = (silentCast: Record<string, boolean>, s = script()): Script => { s.paragraphs[0]!.silentCast = silentCast; return s; };
+  const change = (from: BacklotBaseline, to: Script) => {
+    const scenes = backlotChanges(from, productionSnapshot(to)).scenes;
+    assert.deepEqual(scenes.map((s) => [s.sceneId, s.kinds, s.textChanged]), scenes.map(() => ["s1", ["characters"], undefined]));
+    return scenes[0] && castChanges(scenes[0].before!, scenes[0].after!).map(({ name, from, to }) => `${name} ${from} ${to}`);
+  };
+  const b = baseline();
+  assert.deepEqual([b.scenes[0]!.characters, b.scenes[0]!.silent, b.scenes[0]!.absent], [["ADA"], [], []]);
+  assert.deepEqual(change(b, said({ JO: true })), ["JO null silent"]);
+  assert.deepEqual(change(b, said({ JO: false })), ["JO null absent"]);
+  assert.deepEqual(change(baseline(said({ JO: true })), said({ JO: false })), ["JO silent absent"]);
+  assert.deepEqual(change(baseline(said({ JO: true })), said({})), ["JO silent null"]);
+  // A cue in the scene says it already, whatever was said before.
+  assert.equal(change(b, said({ ADA: true })), undefined);
+  assert.equal(change(b, said({ ADA: false })), undefined);
+
+  // Handoffs up to beta 43 said nothing about them, so nobody can tell whether this is new.
+  const old = structuredClone(b);
+  for (const scene of old.scenes) { delete scene.silent; delete scene.absent; }
+  assert.equal(backlotBaseline(old), old);
+  assert.equal(change(old, said({ JO: true, BOB: false })), undefined);
+  const recast = said({ JO: true });
+  recast.paragraphs[2]!.runs = [{ text: "BOB" }];
+  assert.deepEqual(castChanges(old.scenes[0]!, productionSnapshot(recast).scenes[0]!).map((c) => c.name), ["ADA", "BOB"]);
+  for (const bad of ["JO", [1], new Array(2)]) {
+    assert.equal(isProductionSnapshot({ ...b, scenes: [{ ...b.scenes[0], silent: bad }] }), false);
+    assert.equal(isProductionSnapshot({ ...b, scenes: [{ ...b.scenes[0], absent: bad }] }), false);
+  }
+});
+
+test("joining two names moves nobody, and separating them does", () => {
+  const s = script(), castNames = { ADA: "ADELAIDE", "A WOMAN": "ADELAIDE" };
+  s.paragraphs[0]!.silentCast = { "A WOMAN": true };
+  s.paragraphs[4]!.silentCast = { "A WOMAN": true };
+  const before = baseline(s), after = productionSnapshot({ ...s, castNames });
+  assert.deepEqual(after.scenes.map((scene) => [scene.characters, scene.silent]), [[["ADELAIDE"], []], [[], ["ADELAIDE"]]]);
+  assert.equal(isProductionSnapshot(after), true);
+  assert.deepEqual(backlotChanges(before, after).scenes, []);
+  const apart = backlotChanges({ ...before, ...after }, productionSnapshot(s)).scenes;
+  assert.deepEqual(apart.map((scene) => scene.kinds), [["characters"], ["characters"]]);
+  assert.equal(isProductionSnapshot({ ...after, castNames: "ADA" }), false);
+  // A snapshot from elsewhere can hold anything there.
+  assert.doesNotThrow(() => backlotChanges(before, { ...after, castNames: JSON.parse('{"__proto__":"X","A":7,"B":"B"}') }));
 });
 
 test("tags resolve definitions, ignore run splitting, and report removal and omission", () => {

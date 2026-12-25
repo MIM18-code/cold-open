@@ -26,7 +26,7 @@ import {
   type Pasted, type RichClipboardData,
 } from "./clipboard.ts";
 import { indexDecorations } from "./decoration-index.ts";
-import { charactersAt, relativeAt, selectionNow } from "./positions.ts";
+import { charactersAt, holdSelection, relativeAt, selectionNow, type Held } from "./positions.ts";
 import { deleteInDocument, replaceInDocument } from "./replace.ts";
 import {
   EMPTY_ENTER, enterContext, nextElement, parentheticalInput, suggestions, tabAction, typedText, unwrapParenthetical, type Suggestions,
@@ -43,6 +43,7 @@ const CURSOR_SOURCE = "editor:cursors";
 const GHOST_SOURCE = "editor:ghost";
 const CARET_KEY = "editor-caret";
 const PLACEHOLDER = "INT. LOCATION - DAY";
+const PASTE_AGAIN = "The cursor moved before the text could be pasted. Paste again.";
 const DIALOGUE_FAMILY: ReadonlySet<ElementType> = new Set(["character", "parenthetical", "dialogue", "lyrics"]);
 /** What an empty read-only script shows: a line that is not in the document. */
 const EMPTY_LINE: Paragraph = { id: "", type: "sceneHeading", runs: [] };
@@ -147,15 +148,18 @@ export class EditorController implements EditorBridge {
   private changing = false;
   private syncs = 0;
   private deferred = false;
-  private caretBefore: Selection | null = null;
+  private remoteCursors: RemoteCursor[] = [];
+  /** The selection from before the current change. */
+  private held: Held | null = null;
   /** The document as last drawn, kept while a composition is open and the document has moved on since. */
   private drawnState: Y.Snapshot | null = null;
-  private relative: { anchor: Y.RelativePosition; head: Y.RelativePosition } | null = null;
   private storedMarks: Marks | null = null;
   private readonly selectionListeners = new Set<(selection: Selection | null) => void>();
   private readonly plainTextPasteListeners = new Set<(text: string) => boolean>();
   private readonly smartListeners = new Set<() => void>();
   private unbind: (() => void) | null = null;
+  /** A key or the mouse button went down in the script since it got focus. Before that, the browser can have its caret anywhere. */
+  private hasInput = false;
   /** The mouse button went down in the script and is still down: a selection may be being dragged out. */
   private mouseSelecting = false;
   private readonly mouseUp = () => {
@@ -187,6 +191,7 @@ export class EditorController implements EditorBridge {
           return false;
         },
         blur: () => {
+          this.hasInput = false;
           this.closeSmart();
           // Controls that float beside the selection go away with focus (selectionRectAt).
           this.emitSelection();
@@ -196,7 +201,12 @@ export class EditorController implements EditorBridge {
           this.emitSelection();
           return false;
         },
+        keydown: () => {
+          this.hasInput = true;
+          return false;
+        },
         mousedown: (_view, event) => {
+          this.hasInput = true;
           if ((event as MouseEvent).button === 0) this.mouseSelecting = true;
           return false;
         },
@@ -233,11 +243,8 @@ export class EditorController implements EditorBridge {
       if (!session.readOnly && !doc.paragraphs().length) this.sync();
     });
     const before = () => this.beforeTransactions();
-    const added = (event: { stackItem: { meta: Map<unknown, unknown> } }) => event.stackItem.meta.set(CARET_KEY, this.caretBefore);
-    const popped = (event: { stackItem: { meta: Map<unknown, unknown> } }) => {
-      const caret = event.stackItem.meta.get(CARET_KEY) as Selection | null | undefined;
-      if (caret) this.setSelection(caret.anchor, caret.head);
-    };
+    const added = (event: { stackItem: { meta: Map<unknown, unknown> } }) => event.stackItem.meta.set(CARET_KEY, this.held);
+    const popped = (event: { stackItem: { meta: Map<unknown, unknown> } }) => this.restore(event.stackItem.meta.get(CARET_KEY) as Held | null | undefined);
     // Letters a co-writer deletes during a composition are kept whole until it commits. Yjs empties a collected
     // letter, and a later split of it no longer counts as text, which would shift the drawn offsets (positions.ts).
     const gcFilter = doc.ydoc.gcFilter;
@@ -274,20 +281,28 @@ export class EditorController implements EditorBridge {
   // Engine to view.
 
   private beforeTransactions(): void {
+    this.takeCaret();
     // The first co-writer's change during a composition: remember the document as drawn, so the composition's
     // offsets, which count in the drawing, can be found again in the changed text when it commits.
     if (this.composed() && !this.changing && !this.deferred && !this.drawnState) this.drawnState = Y.snapshot(this.session.doc.ydoc);
     // What was typed in a selection follows a move right after the rest of it: the ends are still the same.
-    if (this.session.isFollowingMoves && this.relative) return;
-    this.caretBefore = this.getSelection();
-    this.relative = null;
-    if (this.changing || !this.caretBefore) return;
-    const doc = this.session.doc;
-    // Tied to the character before the caret, so a caret at the end of a paragraph stays there when a co-writer
-    // presses Return at the same spot (tied to the next character, it would jump into their new paragraph).
-    const relative = (at: Position) => doc.has(at.paragraphId) ? Y.createRelativePositionFromTypeIndex(doc.body, doc.bodyIndex(at), -1) : null;
-    const anchor = relative(this.caretBefore.anchor), head = relative(this.caretBefore.head);
-    if (anchor && head) this.relative = { anchor, head };
+    if (this.session.isFollowingMoves && this.held) return;
+    // A caret in composed text, or in an old drawing, doesn't count in today's text (see holdDrawn).
+    if (this.drawnState || this.view.state.doc !== this.drawnDoc) return;
+    this.held = this.hold();
+  }
+
+  /**
+   * The browser moves its caret with the key or click, and ProseMirror hears of it in a later event. Redrawing in
+   * between would put the caret back, so it is read first.
+   */
+  private takeCaret(): void {
+    if (!this.hasInput || this.changing || this.composed()) return;
+    const { view } = this, { anchorNode, anchorOffset, focusNode, focusOffset } = view.dom.ownerDocument.getSelection()!;
+    if (!view.dom.contains(anchorNode) || !view.dom.contains(focusNode)) return;
+    const at = (node: Node, offset: number) => view.state.doc.resolve(view.posAtDOM(node, offset, 1));
+    const selection = TextSelection.between(at(anchorNode!, anchorOffset), at(focusNode!, focusOffset));
+    if (!selection.eq(view.state.selection)) view.dispatch(view.state.tr.setSelection(selection));
   }
 
   /**
@@ -308,6 +323,7 @@ export class EditorController implements EditorBridge {
       this.deferred = true;
       return;
     }
+    const { deferred } = this;
     this.deferred = false;
     this.drawnState = null;
     const doc = this.session.doc;
@@ -337,13 +353,17 @@ export class EditorController implements EditorBridge {
     this.drawnLead = doc.lead();
     // A caret this editor's own edit chose; otherwise the caret follows the text it was in (co-writing,
     // undo, another feature's replaceText).
-    const target: TargetSelection | null = this.pending ?? this.followingSelection() ?? previous;
+    const target: TargetSelection | null = this.pending ?? (this.held && selectionNow(doc.ydoc, this.held)) ?? previous;
     if (target) this.applySelection(tr, target);
     if (this.pending) tr.scrollIntoView();
     tr.setMeta(SYNC, true);
     this.syncs++;
     this.view.dispatch(tr);
     this.drawnDoc = this.view.state.doc;
+    // The co-writers' carets that arrived during a composition count in the text that is drawn only now.
+    if (deferred) this.setRemoteCursors(this.remoteCursors);
+    // Still there after the change: a redraw of the lines around it can have taken it out.
+    if (this.ghost) this.setGhostText(this.ghost);
     if (top !== undefined) (this.view.dom.closest(".editor-scroll") ?? this.view.dom).scrollTop += caretTop() - top;
   }
 
@@ -351,12 +371,6 @@ export class EditorController implements EditorBridge {
   private showsCaret(): boolean {
     const area = (this.view.dom.closest(".editor-scroll") ?? this.view.dom).getBoundingClientRect(), caret = this.view.coordsAtPos(this.view.state.selection.head);
     return this.hasFocus() && caret.bottom > area.top && caret.top < area.bottom;
-  }
-
-  private followingSelection(): TargetSelection | null {
-    if (!this.relative) return null;
-    const [anchor, head] = selectionNow(this.session.doc.ydoc, [this.relative.anchor, this.relative.head]);
-    return anchor && head ? { anchor: anchor.index, head: head.index } : null;
   }
 
   /**
@@ -422,7 +436,8 @@ export class EditorController implements EditorBridge {
       this.storedMarks = null;
       this.closeSmart();
     }
-    if (tr.docChanged || !state.selection.eq(this.view.state.selection)) this.emitSelection();
+    // A redraw that leaves the caret and its line as they were is no news of the caret.
+    if (!sameSelection(state, this.view.state)) this.emitSelection();
   }
 
   /** Replay a change ProseMirror made to its own document onto the engine. */
@@ -456,7 +471,9 @@ export class EditorController implements EditorBridge {
     const ydoc = this.session.doc.ydoc;
     const lead = this.drawnLead;
     const drawnOffset = (offset: number) => (offset <= index ? offset : Math.max(index + count, offset - inserts.length + count));
-    const anchors = state ? [index, drawnOffset(selection.anchor), drawnOffset(selection.head)].map((offset) => relativeAt(this.session.doc.body, state, bodyOffset(offset, lead))) : null;
+    // Undo puts the caret where the composition began.
+    this.held = this.holdDrawn(drawnOffset(selection.anchor), drawnOffset(selection.head));
+    const anchors = state ? [this.drawnAt(index), this.held.anchor, this.held.head] : null;
     const replaced = state && count ? bodyRanges(index, index + count, lead).flatMap(([from, to]) => charactersAt(this.session.doc.body, state, from, to)) : [];
     const absolute = (position: Y.RelativePosition) => Y.createAbsolutePositionFromRelativePosition(position, ydoc)?.index ?? 0;
     const syncs = this.syncs;
@@ -482,6 +499,16 @@ export class EditorController implements EditorBridge {
     });
     // Nothing changed in the engine: redraw the paragraphs the browser edited.
     if (this.syncs === syncs) this.view.updateState(this.view.state);
+  }
+
+  /** A body offset that counts in the drawing (see bodyOffset), tied to the character that was drawn before it. */
+  private drawnAt(offset: number): Y.RelativePosition {
+    const { body } = this.session.doc, at = bodyOffset(offset, this.drawnLead);
+    return this.drawnState ? relativeAt(body, this.drawnState, at) : Y.createRelativePositionFromTypeIndex(body, at, -1);
+  }
+
+  private holdDrawn(anchor: number, head: number): Held {
+    return { anchor: this.drawnAt(anchor), head: this.drawnAt(head), length: head - anchor };
   }
 
   /** Insert drawn tokens at a position; returns the position just after them. */
@@ -543,10 +570,12 @@ export class EditorController implements EditorBridge {
     // Nothing reached the engine (the same text, or a commit it refused): take the view as drawn, so the redraw
     // below is not deferred again.
     if (this.view.state.doc !== this.drawnDoc) this.drawnDoc = this.view.state.doc;
-    if (this.deferred) {
-      this.deferred = false;
-      this.sync();
+    if (this.drawnState) {
+      const { doc, selection } = this.view.state;
+      this.held = this.holdDrawn(bodyIndexOf(doc, selection.anchor), bodyIndexOf(doc, selection.head));
     }
+    if (this.deferred) this.sync();
+    this.drawnState = null;
   }
 
   /** Run engine edits as one undoable change; the result says where the caret goes. */
@@ -669,7 +698,7 @@ export class EditorController implements EditorBridge {
 
   private keyDown(event: KeyboardEvent): boolean {
     if (event.isComposing || event.keyCode === 229 || this.view.composing) return false;
-    if (this.view.state.doc !== this.drawnDoc) this.commit(this.view.state);
+    this.afterComposition();
     if (this.ghost && this.ghostKey(event)) return true;
     if (this.smart && this.smartKey(event)) return true;
     if (event.key === "Escape" && app.ui.focusMode) { app.setFocusMode(false); return true; }
@@ -872,7 +901,7 @@ export class EditorController implements EditorBridge {
     const data = event.clipboardData;
     if (!data) return false;
     event.preventDefault();
-    if (this.session.readOnly) return true;
+    if (this.session.readOnly || !this.canPaste()) return true;
     const json = data.getData(CLIPBOARD_TYPE) || undefined;
     const rtf = data.getData("text/rtf") || undefined;
     const html = data.getData("text/html") || undefined;
@@ -881,17 +910,7 @@ export class EditorController implements EditorBridge {
     // public.rtf on NSPasteboard. Read native clipboard flavors via main-process Electron on multi-line
     // (or plain-text-empty) trusted pastes so single-word pastes stay synchronous and never race typing.
     if (isDesktop && !json && !rtf && event.isTrusted && (!text || text.includes("\n") || text.includes("\r"))) {
-      const session = this.session;
-      const version = session.version;
-      const selection = this.getSelection();
-      const samePoint = (a: Position | undefined, b: Position | undefined) =>
-        !!a && !!b && a.paragraphId === b.paragraphId && a.offset === b.offset;
-      const selectionUnchanged = () => {
-        const now = this.getSelection();
-        return !selection || (samePoint(now?.anchor, selection.anchor) && samePoint(now?.head, selection.head));
-      };
-      void desktop.invoke<RichClipboard>("clipboard:read-rich").then((native) => {
-        if (this.view.isDestroyed || this.session !== session || session.readOnly || session.version !== version || !selectionUnchanged()) return;
+      void this.pasteWhenRead(desktop.invoke<RichClipboard>("clipboard:read-rich").catch(() => null), (native) => {
         let finalRtf = rtf;
         let finalHtml = html;
         let finalText = text;
@@ -905,9 +924,6 @@ export class EditorController implements EditorBridge {
           }
         }
         this.pasteData(json, finalText, finalRtf || finalHtml ? { rtf: finalRtf, html: finalHtml } : undefined);
-      }, () => {
-        if (this.view.isDestroyed || this.session !== session || session.readOnly || session.version !== version || !selectionUnchanged()) return;
-        this.pasteData(json, text, html ? { html } : undefined);
       });
       return true;
     }
@@ -915,16 +931,41 @@ export class EditorController implements EditorBridge {
     return true;
   }
 
-  pasteLiteral(text: string): void {
-    if (this.session.readOnly) return;
-    const range = this.range();
-    if (!range) return;
-    const normalized = text.replace(/\r\n?/g, "\n");
-    this.change((doc) => {
-      if (!range.collapsed) doc.deleteRange(range.from, range.to);
-      return this.insertRuns(doc, range.from, [{ text: normalized }]);
+  /** A paste comes after the text that an input method has just confirmed. While that is still open, it has no place to go. */
+  private canPaste(): boolean {
+    this.afterComposition();
+    if (this.view.composing) app.toast(PASTE_AGAIN, "info");
+    return !this.view.composing;
+  }
+
+  async pasteLiteral(reading: string | Promise<string>): Promise<void> {
+    if (this.canPaste()) await this.pasteWhenRead(reading, (text) => {
+      const range = this.range();
+      if (!text || !range) return;
+      const normalized = text.replace(/\r\n?/g, "\n");
+      this.change((doc) => {
+        if (!range.collapsed) doc.deleteRange(range.from, range.to);
+        return this.insertRuns(doc, range.from, [{ text: normalized }]);
+      });
+      this.closeSmart();
     });
-    this.closeSmart();
+  }
+
+  /**
+   * Co-writers' edits take the selection along while the clipboard is read. If the writer types, moves it
+   * or goes to another field, the paste has lost its place. It also mustn't replace what a co-writer wrote inside the selection.
+   */
+  private async pasteWhenRead<T>(reading: T | Promise<T>, paste: (read: T) => void): Promise<void> {
+    const { session } = this, held = this.hold(), focused = this.hasFocus();
+    const where = (held: Held | null) => {
+      const at = held && selectionNow(session.doc.ydoc, held);
+      return at && { ...at, text: session.doc.body.toString().slice(Math.min(at.anchor, at.head), Math.max(at.anchor, at.head)) };
+    };
+    const text = where(held)?.text, read = await reading;
+    if (this.view.isDestroyed || this.session !== session || session.readOnly) return;
+    const then = where(held);
+    if ((!focused || this.hasFocus()) && then?.text === text && JSON.stringify(then) === JSON.stringify(where(this.hold()))) paste(read);
+    else app.toast(PASTE_AGAIN, "info");
   }
 
   /** Paste clipboard contents at the selection: runs into the paragraph, or whole paragraphs. */
@@ -1080,6 +1121,7 @@ export class EditorController implements EditorBridge {
 
   setGhostText(ghost: GhostText | null): void {
     if (!ghost && !this.ghost) return;
+    this.takeCaret();
     this.ghost = ghost;
     const pos = ghost ? this.pmPosition(this.view.state.doc, ghost) : null;
     this.replaceDecorations(GHOST_SOURCE, ghost && pos !== null ? [Decoration.widget(pos, () => ghostWidget(ghost), {
@@ -1158,6 +1200,7 @@ export class EditorController implements EditorBridge {
   }
 
   private replaceDecorations(source: string, decorations: Decoration[]): void {
+    this.takeCaret();
     const old = this.decorations.find(undefined, undefined, (spec) => spec.source === source);
     this.decorations = this.decorations.remove(old).add(this.view.state.doc, decorations);
     this.view.updateState(this.view.state);
@@ -1192,6 +1235,7 @@ export class EditorController implements EditorBridge {
   }
 
   setRemoteCursors(cursors: RemoteCursor[]): void {
+    this.remoteCursors = cursors;
     const doc = this.view.state.doc;
     const decorations: Decoration[] = [];
     for (const cursor of cursors) {
@@ -1343,6 +1387,17 @@ export class EditorController implements EditorBridge {
     this.select({ anchor, head });
   }
 
+  /** The selection, to restore() after any edits. */
+  hold(): Held | null {
+    const selection = this.getSelection();
+    return selection && holdSelection(this.session.doc, selection);
+  }
+
+  restore(held: Held | null | undefined): void {
+    const at = held && selectionNow(this.session.doc.ydoc, held);
+    if (at) this.select(at);
+  }
+
   revealParagraph(paragraphId: string, options: { select?: boolean; offset?: number; ifNeeded?: boolean } = {}): void {
     if (options.select) this.setSelection({ paragraphId, offset: options.offset ?? 0 });
     const start = this.positionMap(this.view.state.doc).get(paragraphId);
@@ -1372,6 +1427,7 @@ export class EditorController implements EditorBridge {
   }
 
   setElementType(type: ElementType, sceneNumber?: string): void {
+    this.afterComposition();
     const range = this.range();
     if (!range) return;
     const selection = this.getSelection()!;
@@ -1509,6 +1565,14 @@ export class EditorController implements EditorBridge {
     const selection = this.getSelection();
     for (const listener of this.selectionListeners) listener(selection);
   }
+}
+
+/** Whether the same part of the same lines is selected, wherever in the script they are. A slice of an empty line has nothing in it. */
+function sameSelection(a: EditorState, b: EditorState): boolean {
+  const part = ({ doc, selection: { $from, $to, anchor, head } }: EditorState) =>
+    ({ anchor: anchor - $from.start(), head: head - $from.start(), line: $from.parent, lines: doc.slice($from.start(), $to.end(), true) });
+  const x = part(a), y = part(b);
+  return x.anchor === y.anchor && x.head === y.head && x.line.sameMarkup(y.line) && x.lines.eq(y.lines);
 }
 
 /** Every character in the pieces has the mark. */

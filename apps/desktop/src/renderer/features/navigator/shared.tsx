@@ -1,6 +1,6 @@
 // Small editing widgets the three structure views share: text that writes to the script when you leave it,
 // a synopsis box that grows with its text, and the scene color picker.
-import { SCENE_COLORS } from "@screenplay/engine";
+import { plainText, SCENE_COLORS, ScreenplayDoc } from "@screenplay/engine";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { app } from "../../core/app.ts";
@@ -10,28 +10,51 @@ import { listed, planningLoss } from "./planning-loss.ts";
 
 import "./structure.css";
 
+/** Called with the text in the script now, gives it back with the writer's own change made in it. */
+type Change = (now: string) => string;
+
+/** The text there now with what the writer changed, `from` one text `to` another, as if both writers had typed at once. */
+function withChange(now: string, from: string, to: string): string {
+  const [before, after] = [from.trim(), now.trim()];
+  // Without the text there is nothing to change: the field's own comes back.
+  if (after === before || !after || after === to.trim()) return to;
+  const theirs = ScreenplayDoc.fromScript({ titlePage: [], paragraphs: [{ id: "text", type: "general", runs: [{ text: before }] }] });
+  const mine = ScreenplayDoc.fromUpdate(theirs.encodeState());
+  // Everyone who makes this change gets the same text.
+  [theirs.ydoc.clientID, mine.ydoc.clientID] = [1, 2];
+  theirs.rewriteText("text", after);
+  mine.rewriteText("text", to);
+  theirs.applyUpdate(mine.encodeState());
+  return plainText(theirs.paragraph("text").runs);
+}
+
 /**
  * A draft of a value that lives in the script. Edits stay local while the field has focus and are written when
  * focus leaves (and after a pause, if `pause` is set), so typing never fights the live refresh of the views.
  * Save, Export, Close and opening another document write a pending draft first (app.flushPending).
- * `base` is the text the document is known to hold: the value last shown, or what this field last wrote. The
- * value prop trails a write by the views' refresh delay, so it cannot be the baseline on its own.
+ * `base` is the text that the writer's change starts from: the one the field took, or last wrote. A co-writer can have
+ * changed it since, so only that change is written. `now` is the text the document is known to hold: the value last
+ * shown, or what this field last wrote. The value prop trails a write by the views' refresh delay.
  */
-function useDraft(value: string, commit: (text: string) => void, pause = 0) {
+function useDraft(value: string, commit: (change: Change) => void, pause = 0) {
   const session = useSession();
   const [draft, setDraft] = useState(value);
-  const state = useRef({ focused: false, dirty: false, cancelled: false, draft: value, base: value, commit, session });
+  const state = useRef({ focused: false, dirty: false, cancelled: false, draft: value, base: value, now: value, commit, session });
   state.current.commit = commit;
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
+  const show = (text: string) => {
+    state.current.draft = state.current.base = text;
+    setDraft(text);
+  };
   const flush = () => {
     clearTimeout(timer.current);
-    const s = state.current;
+    const s = state.current, { base, draft } = s;
     // The field belongs to the document it was drawn for. A draft left over from another document is dropped.
     if (app.session !== s.session) s.dirty = false;
-    if (s.dirty && !s.cancelled && s.draft !== s.base) {
-      s.base = s.draft;
-      s.commit(s.draft);
+    if (s.dirty && !s.cancelled && draft !== base) {
+      s.base = draft;
+      s.commit((now) => s.now = withChange(now, base, draft));
     }
     s.dirty = false;
   };
@@ -39,16 +62,13 @@ function useDraft(value: string, commit: (text: string) => void, pause = 0) {
   // what that document holds.
   if (state.current.session !== session) {
     clearTimeout(timer.current);
-    Object.assign(state.current, { session, dirty: false, cancelled: false, draft: value, base: value });
+    Object.assign(state.current, { session, dirty: false, cancelled: false, draft: value, base: value, now: value });
     if (draft !== value) setDraft(value);
   }
   // Before the screen shows the new value: after that, the writer can be in the field again.
   useLayoutEffect(() => {
-    state.current.base = value;
-    if (!state.current.focused) {
-      state.current.draft = value;
-      setDraft(value);
-    }
+    state.current.now = value;
+    if (!state.current.focused) show(value);
   }, [value]);
   useEffect(() => {
     const off = app.onFlush(flush);
@@ -75,13 +95,9 @@ function useDraft(value: string, commit: (text: string) => void, pause = 0) {
     },
     onBlur() {
       state.current.focused = false;
-      const wrote = state.current.dirty && !state.current.cancelled && state.current.draft !== state.current.base;
       flush();
-      if (!wrote) {
-        // Nothing written: show what the document holds, which may have changed while the field had focus.
-        state.current.draft = state.current.base;
-        setDraft(state.current.base);
-      }
+      // What the document holds may have changed while the field had focus.
+      show(state.current.now);
     },
     cancel() {
       state.current.cancelled = true;
@@ -92,7 +108,7 @@ function useDraft(value: string, commit: (text: string) => void, pause = 0) {
 
 export function EditableText({ value, onCommit, label, placeholder, className, autoFocus }: {
   value: string;
-  onCommit(text: string): void;
+  onCommit(change: Change): void;
   label: string;
   placeholder?: string;
   className?: string;
@@ -125,7 +141,7 @@ export function EditableText({ value, onCommit, label, placeholder, className, a
  */
 export function SynopsisField({ value, onCommit, label, className, placeholder = "Synopsis", rest, maxLength }: {
   value: string;
-  onCommit(text: string): void;
+  onCommit(change: Change): void;
   label: string;
   className?: string;
   placeholder?: string;

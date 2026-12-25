@@ -70,6 +70,9 @@ function readableUpdate(decoder: decoding.Decoder): boolean {
 /** An unreadable frame within this long of a sync means the sync did not really succeed, in milliseconds. */
 const UNREADABLE_GRACE = 30_000;
 
+/** How often to ask a connected relay whether it is still there, in milliseconds. */
+const WATCH_INTERVAL = 30_000;
+
 /** A frame from the relay that this client cannot decode, as opposed to an error thrown by an app's listener. */
 class UnreadableFrame extends Error {}
 
@@ -82,15 +85,21 @@ function decode<T>(read: () => T): T {
   }
 }
 
-/** Decode an awareness update without applying it, so an error from applying it can only come from a listener. */
-function checkAwarenessUpdate(update: Uint8Array): void {
+/**
+ * Decode an awareness update without applying it, so an error from applying it can only come from a listener. Returns
+ * the clock it has for one client, or -1.
+ */
+function checkAwarenessUpdate(update: Uint8Array, client: number): number {
   const decoder = decoding.createDecoder(update);
   const count = decoding.readVarUint(decoder);
+  let found = -1;
   for (let i = 0; i < count; i++) {
-    decoding.readVarUint(decoder);
-    decoding.readVarUint(decoder);
+    const id = decoding.readVarUint(decoder);
+    const clock = decoding.readVarUint(decoder);
+    if (id === client) found = clock;
     JSON.parse(decoding.readVarString(decoder));
   }
+  return found;
 }
 
 /** An app listener threw. Report it and carry on: rethrowing would end a Node host, and closing would only repeat it. */
@@ -107,6 +116,11 @@ export class RelayClient {
   synced = false;
   /** Why the relay refused or ended the session, when it said. */
   reason = "";
+  /**
+   * The relay we came back to had lost script it once had: it restarted, or the room sat empty and expired. What others
+   * wrote while we were away may be missing. Set before the status is "connected".
+   */
+  forgotten = false;
   private readonly url: string;
   private readonly Socket: typeof WebSocket;
   private readonly maxBackoff: number;
@@ -123,8 +137,15 @@ export class RelayClient {
   private syncedAt = 0;
   private attemptsBeforeSync = 0;
   private destroyed = false;
-  /** The relay sent a permission-denied message; the close that follows must not reconnect. */
+  /** The relay sent a permission-denied message; the close code that follows says whether to reconnect. */
   private refused = false;
+  /** Nothing has arrived since we last asked the relay whether it is there. */
+  private silent = false;
+  /** The clock of our own presence that will show, when the relay sends it back, that it has all we wrote; else 0. */
+  private proof = 0;
+  private proofTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The state vector of what the relay had when it last had all we wrote. */
+  private held: Map<number, number> | undefined;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private openTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly statusListeners = new Set<(status: ConnectionStatus) => void>();
@@ -160,6 +181,14 @@ export class RelayClient {
     return () => this.syncListeners.delete(listener);
   }
 
+  /**
+   * Something written here has not reached the relay, as far as we know, so the others don't have it. Still true after
+   * the session has ended or we have left without it. Never true for a read-only client.
+   */
+  get undelivered(): boolean {
+    return this.proof > 0;
+  }
+
   /** Resolves once the relay's state has arrived, or rejects if the relay refuses us. */
   whenSynced(): Promise<void> {
     if (this.synced) return Promise.resolve();
@@ -181,6 +210,7 @@ export class RelayClient {
     this.destroyed = true;
     clearTimeout(this.retryTimer);
     clearTimeout(this.openTimer);
+    clearTimeout(this.proofTimer);
     // Sends our removal while the socket is still open, so other cursors vanish at once.
     awarenessProtocol.removeAwarenessStates(this.awareness, [this.doc.clientID], "local");
     this.doc.off("update", this.onDocUpdate);
@@ -204,6 +234,7 @@ export class RelayClient {
     socket.binaryType = "arraybuffer";
     this.socket = socket;
     this.synced = false;
+    this.refused = false;
     this.openTimer = setTimeout(() => socket.close(), this.connectTimeout);
     let heard = false;
     socket.onopen = () => {
@@ -217,10 +248,10 @@ export class RelayClient {
       encoding.writeVarUint(encoder, MESSAGE_SYNC);
       syncProtocol.writeSyncStep1(encoder, this.doc);
       this.send(encoding.toUint8Array(encoder));
-      if (this.awareness.getLocalState() !== null) this.sendAwareness([this.doc.clientID]);
     };
     socket.onmessage = (event) => {
       if (this.destroyed || this.socket !== socket) return;
+      this.silent = false;
       if (!heard) {
         heard = true;
         clearTimeout(this.openTimer);
@@ -246,7 +277,10 @@ export class RelayClient {
         else reportListenerError(error);
       }
     };
-    socket.onerror = () => undefined;
+    // Node 22's own WebSocket reports a connection it could not make with an error and no close.
+    socket.onerror = () => {
+      if (!heard && this.socket === socket) this.onClose(1006, "");
+    };
     socket.onclose = (event) => {
       if (!this.destroyed && this.socket === socket) this.onClose(event.code, event.reason);
     };
@@ -256,10 +290,15 @@ export class RelayClient {
   private onClose(code: number, reason: string): void {
     clearTimeout(this.openTimer);
     this.socket = null;
+    // A relay that says it is stopping (1001) has sent us everything it had, so nothing is missed when it forgets it.
+    if (this.synced && code === 1001) this.held = undefined;
+    else if (this.synced && !this.proof) {
+      this.held = Y.decodeStateVector(Y.encodeStateVector(this.doc));
+      // Whatever a read-only client changes in its copy never went out.
+      if (this.readOnly) this.held.delete(this.doc.clientID);
+    }
     this.synced = false;
-    // Everyone else's presence is stale once we lose the relay.
-    const others = [...this.awareness.getStates().keys()].filter((id) => id !== this.doc.clientID);
-    if (others.length) awarenessProtocol.removeAwarenessStates(this.awareness, others, this);
+    this.forgetOthers();
     if (this.destroyed) return;
     if (code === CLOSE_NO_ROOM) {
       this.reason = reason || "The session has ended.";
@@ -268,11 +307,9 @@ export class RelayClient {
     }
     if (code === CLOSE_NOT_OPEN) {
       // A reader of a self-hosted room that no writer has opened since the relay started: wait for one.
-      this.refused = false;
       this.reason = reason || "Waiting for a writer to open the session.";
     } else if (code === CLOSE_FULL) {
       // Space opens when another room or writer leaves.
-      this.refused = false;
       this.reason = reason || "the relay is full";
     } else if (code === CLOSE_TOO_LARGE || code === 1009) {
       // Reconnecting would resend the same oversized script. 1009 is the WebSocket code for a message past the
@@ -280,7 +317,8 @@ export class RelayClient {
       this.reason = reason || "the script is too large for this relay";
       this.setStatus("denied");
       return;
-    } else if (this.refused || code === CLOSE_DENIED || code === CLOSE_BAD_MESSAGE) {
+    } else if ((this.refused && code !== 1006) || code === CLOSE_DENIED || code === CLOSE_BAD_MESSAGE) {
+      // After 1006 the close code was lost on the way, and only it says whether the refusal is for good: ask again.
       // The relay's refusal message, when it sent one for this connection, says why. A reason left by an earlier
       // close must not stand in for this one.
       this.reason = (this.refused ? this.reason : "") || reason || "The relay refused the key.";
@@ -321,9 +359,17 @@ export class RelayClient {
       if (this.overLimit(data.length)) return;
       // Our reply to the relay's step 1 carries our state; a read-only client keeps it to itself.
       if (encoding.length(encoder) > 1 && !this.readOnly) this.send(encoding.toUint8Array(encoder));
-      if (step === syncProtocol.messageYjsSyncStep2 && !this.synced) {
+      if (step === syncProtocol.messageYjsSyncStep1) {
+        this.forgotten = this.lacksHeld(payload);
+        if (!this.readOnly) this.prove();
+        // Announced as something new, which sends it (onAwarenessUpdate). Everyone passes over a presence they have heard
+        // before, so after a dropped connection they would not see this writer again until its caret moves.
+        this.renewPresence();
+      }
+      if (step === syncProtocol.messageYjsSyncStep2 && !this.synced && this.socket) {
         // Only a synced connection counts as a success; one the relay closes straight after opening keeps backing off.
         clearTimeout(this.openTimer);
+        this.watch(this.socket);
         this.attemptsBeforeSync = this.attempts;
         this.attempts = 0;
         this.syncedAt = Date.now();
@@ -338,11 +384,15 @@ export class RelayClient {
         }
       }
     } else if (type === MESSAGE_AWARENESS) {
-      const update = decode(() => {
+      const [update, clock] = decode(() => {
         const update = decoding.readVarUint8Array(decoder);
-        checkAwarenessUpdate(update);
-        return update;
+        return [update, checkAwarenessUpdate(update, this.awareness.clientID)];
       });
+      if (clock >= this.proof) this.proof = 0;
+      // Everyone drops a presence that is 30 seconds old. Awareness renews ours every 15 from a timer, but a covered
+      // window's timers run about once a minute. Messages still arrive there: another writer's renewal, or the relay
+      // dropping us.
+      if (Date.now() - this.presence.lastUpdated > 10_000) this.renewPresence();
       // Applying runs the app's awareness listeners; an error from one reaches onmessage as a listener error.
       awarenessProtocol.applyAwarenessUpdate(this.awareness, update, this);
     } else if (type === MESSAGE_AUTH) {
@@ -353,6 +403,51 @@ export class RelayClient {
     } else if (type === MESSAGE_QUERY_AWARENESS) {
       this.sendAwareness([...this.awareness.getStates().keys()]);
     }
+  }
+
+  /** Whether the relay's sync step 1, read from just after its message type, lacks something the relay once had. */
+  private lacksHeld(payload: decoding.Decoder): boolean {
+    if (!this.held) return false;
+    decoding.readVarUint(payload);
+    const has = Y.decodeStateVector(decoding.readVarUint8Array(payload));
+    return [...this.held].some(([client, clock]) => (has.get(client) ?? 0) < clock);
+  }
+
+  /**
+   * Notice a connection that goes silent without closing: the other Mac sleeps, or a VPN drops. The relay always answers
+   * this question, so it is gone if nothing at all has arrived when the timer next runs. A time limit would not do: a
+   * covered window's timers run about once a minute. Behind an upload that is still leaving, the question has to wait.
+   */
+  private watch(socket: WebSocket): void {
+    const unsent = socket.bufferedAmount;
+    this.silent = true;
+    this.send(Uint8Array.of(MESSAGE_QUERY_AWARENESS));
+    this.openTimer = setTimeout(() => {
+      if (!this.silent || socket.bufferedAmount < unsent) return this.watch(socket);
+      // Its own close event could take as long as the operating system keeps the connection.
+      this.onClose(1006, "");
+      socket.close();
+    }, WATCH_INTERVAL);
+  }
+
+  /**
+   * Find out when the relay has everything sent so far. It takes messages in order and sends our own presence back, so a
+   * presence sent after an edit returns only once the edit is there. Typing moves the caret, which sends one anyway.
+   */
+  private prove(): void {
+    this.proof = this.presence.clock + 1;
+    this.proofTimer ??= setTimeout(() => {
+      this.proofTimer = undefined;
+      if (this.presence.clock < this.proof) this.renewPresence();
+    }, 1000);
+  }
+
+  private get presence(): awarenessProtocol.MetaClientState {
+    return this.awareness.meta.get(this.awareness.clientID)!;
+  }
+
+  private renewPresence(): void {
+    this.awareness.setLocalState(this.awareness.getLocalState());
   }
 
   /**
@@ -398,9 +493,8 @@ export class RelayClient {
       socket.onclose = null;
       socket.close();
     }
-    const others = [...this.awareness.getStates().keys()].filter((id) => id !== this.doc.clientID);
     try {
-      if (others.length) awarenessProtocol.removeAwarenessStates(this.awareness, others, this);
+      this.forgetOthers();
     } catch (error) {
       // An app's awareness listener threw; the refusal still has to be published.
       reportListenerError(error);
@@ -408,12 +502,25 @@ export class RelayClient {
     this.setStatus("denied");
   }
 
-  private readonly onDocUpdate = (update: Uint8Array, origin: unknown) => {
+  /**
+   * Everyone else's presence is stale once we lose the relay. Awareness keeps the clock of a presence it removes, and
+   * would pass over the same one when the relay sends it again, so the clocks go too.
+   */
+  private forgetOthers(): void {
+    const { meta } = this.awareness, isOther = (id: number) => id !== this.doc.clientID;
+    const others = [...this.awareness.getStates().keys()].filter(isOther), known = [...meta.keys()].filter(isOther);
+    for (const id of known) meta.delete(id);
+    if (others.length) awarenessProtocol.removeAwarenessStates(this.awareness, others, this);
+  }
+
+  private readonly onDocUpdate = (update: Uint8Array, origin: unknown, _doc: Y.Doc, { beforeState }: Y.Transaction) => {
     if (origin === this || this.readOnly) return;
+    if (this.synced && !this.proof) this.held = beforeState;
     const encoder = encoding.createEncoder();
     encoding.writeVarUint(encoder, MESSAGE_SYNC);
     syncProtocol.writeUpdate(encoder, update);
     this.send(encoding.toUint8Array(encoder));
+    this.prove();
   };
 
   // Only our own presence goes out; the relay already has everyone else's.

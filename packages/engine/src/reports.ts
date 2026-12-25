@@ -17,7 +17,7 @@ export function countWords(text: string): number {
 }
 
 /** A paragraph's text without inline [[notes]], which never print. */
-function visibleText(paragraph: Paragraph): string {
+export function visibleText(paragraph: Paragraph): string {
   return paragraph.runs.filter((run) => !run.note).map((run) => run.text).join("");
 }
 
@@ -91,6 +91,13 @@ export function silentIn(heading: Paragraph | undefined, speaking: readonly stri
   return [...new Set(found)].filter((name) => !speaking.includes(name)).sort();
 }
 
+/** Characters said not to be in a scene its action names them in, given its heading and who speaks there. */
+export function absentIn(heading: Paragraph | undefined, speaking: readonly string[], names: OtherNames = NO_OTHER_NAMES): string[] {
+  const there = new Set([...speaking, ...silentIn(heading, speaking, names)]);
+  const found = Object.entries(heading?.silentCast ?? {}).flatMap(([name, said]) => said ? [] : [goesBy(names, name)]);
+  return [...new Set(found)].filter((name) => !there.has(name)).sort();
+}
+
 export interface CharacterRow {
   /** Normalized name: no extensions, upper case. */
   name: string;
@@ -153,19 +160,96 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+// Kept apart from the name in findMentions: a pattern with these letter classes in it is slow to compile for each name.
+const WORD_BEFORE = /[\p{L}\p{N}_-]$/iu, WORD_AFTER = /^[\p{L}\p{N}_-]/iu;
+
 /** Whole-word, case-aware mentions of a name in text. */
 export function findMentions(text: string, name: string): Mention[] {
   if (!name.trim() || !text.toLowerCase().includes(name.toLowerCase())) return [];
-  const pattern = new RegExp(`(?<![\\p{L}\\p{N}_-])${escapeRegExp(name).replace(/\s+/g, "\\s+")}(?![\\p{L}\\p{N}_-])`, "giu");
+  const pattern = new RegExp(escapeRegExp(name).replace(/\s+/g, "\\s+"), "giu");
   const found: Mention[] = [];
-  for (const match of text.matchAll(pattern)) {
-    const word = match[0];
+  for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
+    const word = match[0], end = match.index + word.length;
+    // Two code units either side hold the whole character there.
+    if (WORD_BEFORE.test(text.slice(Math.max(0, match.index - 2), match.index)) || WORD_AFTER.test(text.slice(end, end + 2))) {
+      // On by a whole character: from the middle of one the search would step back to its start and never end.
+      pattern.lastIndex = match.index + (text.codePointAt(match.index)! > 0xffff ? 2 : 1);
+      continue;
+    }
     const caps = word === word.toUpperCase() && word !== word.toLowerCase();
     const first = word[0]!;
-    if (caps) found.push({ from: match.index, to: match.index + word.length, style: "caps" });
-    else if (first !== first.toLowerCase()) found.push({ from: match.index, to: match.index + word.length, style: "proper" });
+    if (caps) found.push({ from: match.index, to: end, style: "caps" });
+    else if (first !== first.toLowerCase()) found.push({ from: match.index, to: end, style: "proper" });
   }
   return found;
+}
+
+/** Lower case inside a sentence, and still part of a name: "the Man" is The Man. */
+const ARTICLES = /(?<![\p{L}\p{N}_-])(?:a|an|the)(?![\p{L}\p{N}_-])/giu;
+/** MAYA & DEREK: two people on one cue. */
+const TOGETHER = /[&+/,]|\band\b/i;
+
+/** "Will Sam be there?" and "May Sam come in?" ask about Sam. "Will Reyes, is that you?" and "Will Reyes is here?" name Will. */
+const ASKING = /(?:^|[.!?…:;"“”'‘’(—–\u0001-]\s*)(?:will|may)$/i, ASKED = /^\s+(?!(?:is|was|has|had|does|did)\b)[^\s,.!?…][^.!?…]*\?/i;
+
+/**
+ * Longer names with this one in them that have cues of their own and are someone else: COP #2 when COP is renamed.
+ * DANA'S MOTHER is someone else too, but her name is about DANA and follows it.
+ */
+export function longerNames(paragraphs: readonly Paragraph[], name: string, names: OtherNames = NO_OTHER_NAMES): string[] {
+  const cues = new Set(paragraphs.flatMap((p) => p.type === "character" ? [cueCharacter(p)] : []));
+  return [...cues].filter((cue) => cue !== name && goesBy(names, cue) !== goesBy(names, name) && !TOGETHER.test(cue)
+    && findMentions(cue, name).some(({ to }) => !/^['’]S\b/i.test(cue.slice(to))));
+}
+
+/**
+ * What renaming `from` to `to` changes in a text. Words of the new name that stand beside the old one already go with it:
+ * when DANA becomes Rose Reyes, a Dana Reyes is Rose Reyes, not Rose Reyes Reyes, and The Man becomes The Stranger. A
+ * mention stays where the whole new name is there already, around it or next to it: a Dana Reyes when DANA becomes Dana
+ * Reyes, or just Reyes. One inside a name in `others` stays too, because it is about someone else.
+ */
+export function renamedMentions(text: string, from: string, to: string, others: readonly string[] = []): Mention[] {
+  const holds = (names: readonly Mention[], mention: Mention) => names.some((name) => name.from <= mention.from && name.to >= mention.to);
+  let found = findMentions(text, from);
+  if (found.length && others.length) {
+    const theirs = others.flatMap((name) => findMentions(text, name));
+    found = found.filter((mention) => !holds(theirs, mention));
+  }
+  if (!found.length) return found;
+  const words = to.toUpperCase().split(" "), old = from.toUpperCase().split(" ");
+  // The words the new name brings in front and behind: only THE and OLD when MAN becomes The Old Man.
+  const at = words.findIndex((_, i) => old.every((word, k) => words[i + k] === word));
+  const runs = (side: string[]) => side.flatMap((_, i) => [side.slice(0, i + 1).join(" "), side.slice(i).join(" ")]);
+  // IN THE is no part of a name on its own, so THE MAN IN THE DOORWAY keeps it when he becomes the Man in Hat.
+  const named = (run: string) => run.split(" ").some((word) => !NAME_FILLER.has(word));
+  const front = runs(at < 0 ? words.slice(0, -1) : words.slice(0, at)).filter((run) => named(run) || /^(?:A|AN|THE)$/.test(run));
+  const back = runs(at < 0 ? words.slice(1) : words.slice(at + old.length)).filter(named);
+  // Where such words end, or start, in this text, with their other end.
+  const ends = new Map<number, number>(), starts = new Map<number, number>();
+  for (const run of front) for (const { from: start, to: end } of findMentions(text, run)) ends.set(end, Math.min(start, ends.get(end) ?? start));
+  for (const run of back) for (const { from: start, to: end } of findMentions(text, run)) starts.set(start, Math.max(end, starts.get(start) ?? end));
+  for (const { 0: word, index } of text.matchAll(ARTICLES)) if (front.includes(word.toUpperCase()) && !ends.has(index + word.length)) ends.set(index + word.length, index);
+  const whole = findMentions(text, to), wholeEnds = new Set(whole.map((name) => name.to)), wholeStarts = new Set(whole.map((name) => name.from));
+  const changed: Mention[] = [];
+  for (const mention of found) {
+    let left = mention.from, right = mention.to;
+    while (/\s/.test(text[left - 1] ?? "")) left--;
+    while (/\s/.test(text[right] ?? "")) right++;
+    const isLeft = left < mention.from && !(ASKING.test(text.slice(0, left)) && ASKED.test(text.slice(mention.to))), isRight = right > mention.to;
+    if (holds(whole, mention) || isLeft && wholeEnds.has(left) || isRight && wholeStarts.has(right)) continue;
+    const start = (isLeft ? ends.get(left) : undefined) ?? mention.from;
+    // A word between two mentions goes with the first.
+    changed.push({ ...mention, from: start < (changed.at(-1)?.to ?? 0) ? mention.from : start, to: isRight ? starts.get(right) ?? mention.to : mention.to });
+  }
+  return changed;
+}
+
+/**
+ * The word a name starts with, bounded as findMentions bounds it, or "" when it is not plain letters and digits. A text
+ * can only mention the name if one of its own words is this one, so most names need no search.
+ */
+function firstWord(name: string): string {
+  return /^[\w-]+(?![\p{L}\p{N}_-])/u.exec(name)?.[0].toLowerCase() ?? "";
 }
 
 /** Titles stripped when checking whether an introduced full name in action matches a speaking cue. */
@@ -272,18 +356,26 @@ function castSightings(script: Script, otherNames: OtherNames, also: readonly st
   const others = new Map<string, string[]>();
   for (const [other, name] of otherNames) if (named.has(name)) others.set(name, [...others.get(name) ?? [], other]);
   const absent = headings.map(({ silentCast }) => silentCast && new Set(Object.entries(silentCast).flatMap(([name, there]) => there ? [] : [goesBy(otherNames, name)])));
+  const byWord = new Map<string, Set<string>>();
+  for (const name of named.keys()) for (const spelling of [name, ...others.get(name) ?? []]) {
+    const word = firstWord(spelling);
+    byWord.set(word, (byWord.get(word) ?? new Set()).add(name));
+  }
   for (const paragraph of paragraphs) {
     if (!MENTION_TYPES.has(paragraph.type)) continue;
     const text = visibleText(paragraph);
     const lower = text.toLowerCase();
+    // The long s and the Kelvin sign are the two letters that match a plain one (s, k) without being it.
+    const possible = /[\u017F\u212A]/.test(text) ? named.keys()
+      : new Set(["", ...lower.match(/[\p{L}\p{N}_-]+/gu) ?? []].flatMap((word) => [...byWord.get(word) ?? []]));
     const says = (name: string) => lower.includes(name.toLowerCase()) && findMentions(text, name).length > 0;
     const scene = sceneOfParagraph.get(paragraph.id) ?? -1;
-    for (const [name, sightings] of named) {
+    for (const name of possible) {
       // An introduced character exists from the line that introduces them.
       if (position.get(paragraph.id)! < (introduced.get(name) ?? 0)) continue;
       if (!says(name) && !others.get(name)?.some(says)) continue;
       if (absent[scene]?.has(name)) continue;
-      sightings.push({ scene, paragraphId: paragraph.id });
+      named.get(name)!.push({ scene, paragraphId: paragraph.id });
     }
   }
   const confirmed = new Map<string, Sighting[]>();
@@ -592,19 +684,22 @@ function titleCase(text: string): string {
 }
 
 /** Types whose text can mention a character. Scene headings and transitions are left alone. */
-const RENAME_TYPES: ReadonlySet<ElementType> = new Set(["action", "dialogue", "parenthetical", "general", "shot", "lyrics", "castList"]);
+export const RENAME_TYPES: ReadonlySet<ElementType> = new Set(["action", "dialogue", "parenthetical", "general", "shot", "lyrics", "castList"]);
 
 /**
  * What renaming a character would change: every cue (extensions like (V.O.) stay), and whole-word mentions in
- * action and dialogue, ROBERT as caps and Robert as normal text. Lower case words are left alone.
+ * action and dialogue, ROBERT as caps and Robert as normal text. Lower case words, names that are the new one already,
+ * and longer names of someone else who speaks (see longerNames) are left alone. `names` says who is the same person, and
+ * `apart` which names the writer has said are someone else.
  */
-export function planRename(script: Script, from: string, to: string): RenamePlan {
+export function planRename(script: Script, from: string, to: string, names: OtherNames = NO_OTHER_NAMES, apart: readonly string[] = []): RenamePlan {
   const oldKey = characterName(from);
   const name = to.trim().replace(/\s+/g, " ");
   const upper = name.toUpperCase();
   const proper = name === upper || name === name.toLowerCase() ? titleCase(name) : name;
   const plan: RenamePlan = { edits: [], cues: 0, mentions: 0, paragraphs: 0, upper, proper };
   if (!oldKey || !name || upper === oldKey) return plan;
+  const others = [...longerNames(script.paragraphs, oldKey, names), ...apart];
   for (const paragraph of script.paragraphs) {
     // Inline notes are blanked out at the same length, so names in them stay as written and offsets still fit.
     const text = paragraph.runs.map((run) => (run.note ? "\u0001".repeat(run.text.length) : run.text)).join("");
@@ -617,7 +712,7 @@ export function planRename(script: Script, from: string, to: string): RenamePlan
         edits.push({ paragraphId: paragraph.id, from: start, to: end, text: upper, kind: "cue" });
       }
     } else if (RENAME_TYPES.has(paragraph.type)) {
-      for (const mention of findMentions(text, oldKey)) {
+      for (const mention of renamedMentions(text, oldKey, name, others)) {
         edits.push({ paragraphId: paragraph.id, from: mention.from, to: mention.to, text: mention.style === "caps" ? upper : proper, kind: "mention" });
       }
     }

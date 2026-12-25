@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { HELPER_RELATIVE, readConfig, resolveHelperPath } from "../src/main/dictation/config.ts";
 import { explainError } from "../src/main/dictation/errors.ts";
 import { DictationPipeline, modelContext, plainDiagnostic } from "../src/main/dictation/pipeline.ts";
-import { autoApplyHold, autoApplySafe, EMPTY_CONTEXT, withCheckNotes, type ProgressStage, type TakeContext } from "../src/shared/channels/dictation.ts";
+import { autoApplyHold, autoApplySafe, EMPTY_CONTEXT, type ProgressStage, type TakeContext } from "../src/shared/channels/dictation.ts";
 import { prepareMessage } from "../src/renderer/features/dictation/store.ts";
 import { encodeWav } from "../src/renderer/features/dictation/wav.ts";
 
@@ -192,6 +192,8 @@ test("a scene with a heading and several lines of dialogue is safe to apply with
   assert.equal(autoApplySafe(lost), false);
 });
 
+const codes = (take: { diagnostics: { code: string }[] }) => take.diagnostics.map((d) => d.code);
+
 test("a heading dictated without a time of day infers one cleanly, while other model notes stay for the writer", async () => {
   const spoken = "Interior, Maya's bedroom. Tommy and Maya come in. Tommy says, Wow that was kind of cool.";
   const scene: Proposal = {
@@ -211,8 +213,7 @@ test("a heading dictated without a time of day infers one cleanly, while other m
   assert.equal(take.elements[0]!.uncertainty, "");
   assert.deepEqual(take.warnings, []);
   assert.deepEqual(take.diagnostics, []);
-  assert.equal(withCheckNotes(take).marked, 0);
-  // A non-time remark on the heading still stays, and of two model remarks on one point the fuller one wins.
+  // A non-time remark on the heading still stays.
   const locationScene: Proposal = {
     ...scene,
     elements: scene.elements.map((e) => e.type === "scene_heading" ? { ...e, uncertainty: "Location not specified." } : e),
@@ -222,20 +223,12 @@ test("a heading dictated without a time of day infers one cleanly, while other m
     .processText({ takeId: 112, text: spoken, context: EMPTY_CONTEXT, extractCommands: false }, config);
   assert.deepEqual(withLocationNote.autoApplyErrors, []);
   assert.deepEqual(withLocationNote.diagnostics.map((d) => d.code).sort(), ["model_warning", "uncertain"]);
-  assert.deepEqual(withCheckNotes(withLocationNote).elements.slice(0, 2).map((e) => [e.type, e.text]),
-    [["sceneHeading", "INT. MAYA'S BEDROOM - DAY"], ["note", "CHECK: Location not specified."]]);
-  const notes = (warning: string) => withCheckNotes({
-    ...withLocationNote,
-    diagnostics: withLocationNote.diagnostics.map((d) => d.code === "model_warning" ? { ...d, message: warning } : d),
-  }).elements[1]!.text;
-  assert.equal(notes("The bedroom heading does not specify a location."), "CHECK: The bedroom heading does not specify a location.");
-  assert.equal(notes("Setting unclear."), "CHECK: Location not specified. Setting unclear.");
-  // A doubt on the cue is a note too: the scene is formatted and the writer is told to check the speaker.
+  // A doubt on the cue does not hold the take either.
   const doubted: Proposal = { ...scene, warnings: [], elements: scene.elements.map((e) => ({ ...e, uncertainty: e.type === "character" ? "The speaker may be Maya." : "" })) };
   const guessed = await new DictationPipeline({ speech: () => fakeSpeech(spoken), formatter: () => fakeFormatter(doubted) })
     .processText({ takeId: 13, text: spoken, context: EMPTY_CONTEXT, extractCommands: false }, config);
   assert.equal(autoApplyHold(guessed), null);
-  assert.deepEqual(withCheckNotes(guessed).elements.map((e) => e.type), ["sceneHeading", "action", "note", "character", "dialogue"]);
+  assert.deepEqual(codes(guessed), ["uncertain"]);
   // A cue that contradicts the spoken name is the checks' finding, not the model's doubt. It holds the take.
   const swapped: Proposal = { ...scene, warnings: [], elements: scene.elements.map((e) => ({ ...e, uncertainty: "", text: e.type === "character" ? "MAYA" : e.text })) };
   const held = await new DictationPipeline({ speech: () => fakeSpeech(spoken), formatter: () => fakeFormatter(swapped) })
@@ -243,7 +236,7 @@ test("a heading dictated without a time of day infers one cleanly, while other m
   assert.match(autoApplyHold(held) ?? "", /does not match the spoken attribution/);
 });
 
-test("a line with no speaker, or a speaker the model took from the scene, formats automatically and is marked", async () => {
+test("a line with no speaker, or a speaker the model took from the scene, formats automatically and is reported", async () => {
   const run = (takeId: number, text: string, scene: Proposal) => new DictationPipeline({ speech: () => fakeSpeech(text), formatter: () => fakeFormatter(scene) })
     .processText({ takeId, text, context: EMPTY_CONTEXT, extractCommands: false }, config);
   // Nobody was named: the formatter is told to write UNKNOWN. The word never spoken is not "added words" here.
@@ -256,35 +249,24 @@ test("a line with no speaker, or a speaker the model took from the scene, format
   const take = await run(20, spoken, nobody);
   assert.deepEqual(take.autoApplyErrors, []);
   assert.equal(autoApplyHold(take), null);
-  const marked = withCheckNotes(take);
-  assert.equal(marked.marked, 1);
-  assert.deepEqual(marked.elements.map((e) => [e.type, e.text]), [["action", "MAYA walks in."],
-    ["note", "CHECK: This line has no speaker. Put the character's name in the cue."], ["character", "UNKNOWN"], ["dialogue", "Get out of my house."]]);
-  // Two lines with no speaker get a mark each, though the message is the same.
+  assert.deepEqual(codes(take), ["unknown_speaker"]);
+  // Two lines with no speaker are reported once each, though the message is the same.
   const twice = await run(25, `${spoken} June says, why? Says, because.`, { ...nobody, elements: [...nobody.elements,
     { type: "character", text: "JUNE", source_quote: "June says,", uncertainty: "" },
     { type: "dialogue", text: "Why?", source_quote: "why?", uncertainty: "" },
     { type: "character", text: "UNKNOWN", source_quote: "Says,", uncertainty: "" },
     { type: "dialogue", text: "Because.", source_quote: "because.", uncertainty: "" }] });
   assert.equal(autoApplyHold(twice), null);
-  assert.equal(withCheckNotes(twice).marked, 2);
-  assert.deepEqual(withCheckNotes(twice).elements.map((e) => e.type),
-    ["action", "note", "character", "dialogue", "character", "dialogue", "note", "character", "dialogue"]);
-  // Two speakerless lines back to back stay separate (UNKNOWN is not one known speaker) and each gets its own CHECK note.
+  assert.deepEqual(codes(twice), ["unknown_speaker", "unknown_speaker"]);
+  // Two speakerless lines back to back stay separate (UNKNOWN is not one known speaker) and each is reported.
   const backToBack = await run(26, `${spoken} Says, right now.`, { ...nobody, elements: [...nobody.elements,
     { type: "character", text: "UNKNOWN", source_quote: "Says,", uncertainty: "" },
     { type: "dialogue", text: "Right now.", source_quote: "right now.", uncertainty: "" }] });
   assert.deepEqual(backToBack.autoApplyErrors, []);
   assert.equal(autoApplyHold(backToBack), null);
-  assert.equal(withCheckNotes(backToBack).marked, 2);
-  assert.deepEqual(withCheckNotes(backToBack).elements.map((e) => [e.type, e.text]), [
-    ["action", "MAYA walks in."],
-    ["note", "CHECK: This line has no speaker. Put the character's name in the cue."],
-    ["character", "UNKNOWN"], ["dialogue", "Get out of my house."],
-    ["note", "CHECK: This line has no speaker. Put the character's name in the cue."],
-    ["character", "UNKNOWN"], ["dialogue", "Right now."],
-  ]);
-  // A cue with no speaker name ("", "   ", "?", "(V.O.)") becomes UNKNOWN with a CHECK note through the real parser too.
+  assert.deepEqual(codes(backToBack), ["unknown_speaker", "unknown_speaker"]);
+  assert.deepEqual(backToBack.elements.map((e) => e.type), ["action", "character", "dialogue", "character", "dialogue"]);
+  // A cue with no speaker name ("", "   ", "?", "(V.O.)") becomes UNKNOWN through the real parser too.
   for (const [id, rawCue, expected] of [[21, "", "UNKNOWN"], [27, "   ", "UNKNOWN"], [28, "?", "UNKNOWN"], [29, "(V.O.)", "UNKNOWN (V.O.)"]] as const) {
     const rawJson = JSON.stringify({ ...nobody, elements: nobody.elements.map((e) => e.type === "character" ? { ...e, text: rawCue } : e) });
     const blank = await new DictationPipeline({
@@ -294,7 +276,7 @@ test("a line with no speaker, or a speaker the model took from the scene, format
     assert.deepEqual(blank.autoApplyErrors, []);
     assert.equal(autoApplyHold(blank), null);
     assert.equal(blank.elements[1]!.text, expected);
-    assert.equal(withCheckNotes(blank).marked, 1);
+    assert.deepEqual(codes(blank), ["unknown_speaker"]);
   }
   // A synthesized UNKNOWN cue cannot mask a dropped "unknown" word in the script text.
   const masked = await run(37, "The answer is unknown. Says, go.", { elements: [
@@ -310,37 +292,20 @@ test("a line with no speaker, or a speaker the model took from the scene, format
     { type: "character", text: "UNKNOWN", source_quote: "Says,", uncertainty: "No dialogue followed." },
   ], omissions: [], warnings: [] });
   assert.notEqual(autoApplyHold(dangling), null);
-  // A routine model remark about removing dictation filler needs no CHECK note; a remark with another concern stays.
-  const withFiller = await run(35, spoken, { ...nobody, warnings: ["Removed the writer's dictation filler: Um, Uh."] });
-  assert.equal(withCheckNotes(withFiller).marked, 1);
-  assert.doesNotMatch(withCheckNotes(withFiller).elements.map((e) => e.text).join("\n"), /filler/i);
-  for (const [id, warning] of [
-    [36, "Unclear whether 'um' is dictation filler or dialogue."],
-    [39, "Removed the writer's dictation filler: um, but check whether the next line is Maya's."],
-    [40, `Removed filler: ${Array(40).fill("hmm").join(", ")}, but check the speaker.`],
-  ] as const) {
-    const started = performance.now();
-    const withConcern = await run(id, spoken, { ...nobody, warnings: [warning] });
-    const checked = withCheckNotes(withConcern);
-    assert.ok(performance.now() - started < 200, "filler check stays linear on long repeated lists");
-    assert.equal(checked.marked, 2);
-    assert.match(checked.elements[0]!.text, /um|hmm/);
-  }
-  // "She says": the model names the woman in the scene. The name was never spoken in this take, so the line is marked.
+  // "She says": the model names the woman in the scene. The name was never spoken in this take, so the line is reported.
   const she = await run(22, "She says, No.", { elements: [
     { type: "character", text: "MAYA", source_quote: "She says,", uncertainty: "" },
     { type: "dialogue", text: "No.", source_quote: "No.", uncertainty: "" },
   ], omissions: [], warnings: [] });
   assert.deepEqual(she.autoApplyErrors, []);
   assert.equal(autoApplyHold(she), null);
-  assert.deepEqual(withCheckNotes(she).elements.map((e) => [e.type, e.text]),
-    [["note", "CHECK: You didn't name the speaker here. Check that MAYA is right."], ["character", "MAYA"], ["dialogue", "No."]]);
-  // A name that was spoken needs no mark, and words added to the line itself still hold the take.
+  assert.deepEqual(codes(she), ["guessed_speaker"]);
+  // A name that was spoken needs no report, and words added to the line itself still hold the take.
   const named = await run(23, "Maya says, No.", { elements: [
     { type: "character", text: "MAYA", source_quote: "Maya says,", uncertainty: "" },
     { type: "dialogue", text: "No.", source_quote: "No.", uncertainty: "" },
   ], omissions: [], warnings: [] });
-  assert.equal(withCheckNotes(named).marked, 0);
+  assert.deepEqual(codes(named), []);
   const padded = await run(24, "She says, No.", { elements: [
     { type: "character", text: "MAYA", source_quote: "She says,", uncertainty: "" },
     { type: "dialogue", text: "No way.", source_quote: "No.", uncertainty: "" },
@@ -578,7 +543,7 @@ test("Passage 1 with bare 'Says,' dialogue quotes and mid-sentence action filler
     ["character", "UNKNOWN"],
     ["dialogue", "Right now."],
   ]);
-  assert.equal(withCheckNotes(take).marked, 2);
+  assert.deepEqual(codes(take).filter((code) => code === "unknown_speaker").length, 2);
 
   // Mid-sentence filler ("Maya, uh, sits on the bed.") also passes when removed, while dropping a real word still holds.
   const midFillerText = "Um, interior, Maya's bedroom. Maya, uh, sits on the bed. Says, get out of my house. Says, right now.";

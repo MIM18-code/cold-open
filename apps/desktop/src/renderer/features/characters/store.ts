@@ -2,6 +2,7 @@
 // looking at the script, not part of it: nothing here is saved, synced or printed.
 import { app } from "../../core/app.ts";
 import type { EditorBridge } from "../../core/editor-bridge.ts";
+import { whenStill } from "../../core/when-still.ts";
 import { revealScene } from "../navigator/structure-data.ts";
 import { followName, freeHue, highlightMarks, speechIndex, stepSpeech, type SpeechIndex } from "./model.ts";
 import { otherNames } from "./names.ts";
@@ -30,7 +31,7 @@ class CharactersStore {
   private last: string | null = null;
   private drawn = false;
   private lineCount = 0;
-  private timer: ReturnType<typeof setTimeout> | undefined;
+  private readonly refreshSoon = whenStill(() => this.refresh(), DELAY);
   private frame = 0;
 
   subscribe = (listener: () => void) => {
@@ -82,7 +83,7 @@ class CharactersStore {
 
   /** Follow renames, then draw. The editor skips the redraw when the marks are the ones it already shows. */
   private refresh(): void {
-    clearTimeout(this.timer);
+    this.refreshSoon.cancel();
     cancelAnimationFrame(this.frame);
     const { selected, hues } = this.state;
     if (hues.size || selected !== null) {
@@ -106,13 +107,12 @@ class CharactersStore {
 
   private readonly changed = () => {
     if (!this.state.hues.size && this.state.selected === null) return;
-    clearTimeout(this.timer);
     cancelAnimationFrame(this.frame);
     // Tints follow typing inside a line by themselves. A new or removed line is tinted in the next frame; anything
     // else (a retyped cue, another element) waits for a pause.
     const count = app.session.doc.paragraphs().length;
     if (count !== this.lineCount) this.frame = requestAnimationFrame(() => this.refresh());
-    else this.timer = setTimeout(() => this.refresh(), DELAY);
+    else this.refreshSoon();
     this.lineCount = count;
   };
 
@@ -134,7 +134,7 @@ class CharactersStore {
       this.draw();
     });
     return () => {
-      clearTimeout(this.timer);
+      this.refreshSoon.cancel();
       cancelAnimationFrame(this.frame);
       offChange(); offSession(); offApp();
     };

@@ -11,19 +11,22 @@ const FEW = 20;
 
 /**
  * Give a set that is about to be drawn a map from each node's position to the set inside it. forChild answers exactly as
- * before. A set this does not recognize, a short one, or one with an inline decoration across several nodes (a
- * co-writer's long selection), which has to be cut up for each node, is left as it is.
+ * before, from only the decorations that can concern the node: its own, and inline ones across several nodes (a
+ * co-writer's long selection). A set this does not recognize, or a short one, is left as it is.
  */
 export function indexDecorations(set: DecorationSet): DecorationSet {
   const { local, children } = set as unknown as Inside;
   if (Object.hasOwn(set, "forChild") || !Object.isExtensible(set)) return set;
   if (!Array.isArray(local) || !Array.isArray(children) || local.length + children.length / 3 < FEW) return set;
-  if ((local as (Decoration & { inline?: boolean })[]).some(({ inline }) => inline !== false)) return set;
+  const across = (local as (Decoration & { inline?: boolean })[]).filter(({ inline }) => inline !== false);
   const inside = new Map<number, DecorationSet>();
   for (let i = 0; i < children.length; i += 3) {
     if (typeof children[i] !== "number" || !(children[i + 2] instanceof DecorationSet)) return set;
     inside.set(children[i], children[i + 2]);
   }
-  const forChild = (offset: number, node: PMNode) => (!node.isLeaf && inside.get(offset)) || DecorationSet.empty;
+  const forChild = (offset: number, node: PMNode) => {
+    const own = inside.get(offset), part: Inside = { local: across, children: own ? [offset, 0, own] : [] };
+    return DecorationSet.prototype.forChild.call(part as DecorationSet, offset, node);
+  };
   return Object.defineProperty(set, "forChild", { value: forChild });
 }

@@ -207,7 +207,7 @@ test("joined speakers share one export and one dialogue transcript, in every sce
   await expect(page.getByLabel("Character", { exact: true }).locator("option", { hasText: "VOICE" })).toHaveCount(0);
 });
 
-test("the answers are saved: all of them in a .screenplay file, silent appearances in a Final Draft file", async () => {
+test("the answers are saved in a .screenplay file and in a Final Draft file", async () => {
   await page.getByRole("button", { name: "Same person" }).click();
   await caret("a2");
   await menu("DANA", "Add to scene 2");
@@ -220,8 +220,6 @@ test("the answers are saved: all of them in a .screenplay file, silent appearanc
     return path;
   };
   const native = await save("Names.screenplay", "file.saveAs");
-  // The export asks first, since the file cannot keep the joined names.
-  await electronApp.evaluate(() => { (globalThis as any).e2eMessageBox = () => { delete (globalThis as any).e2eMessageBox; return 0; }; });
   const fdx = await save("Names.fdx", "file.exportFdx");
   expect(readFileSync(fdx, "utf8")).toMatch(/<CharacterArcBeat Name="DANA">/);
 
@@ -235,7 +233,7 @@ test("the answers are saved: all of them in a .screenplay file, silent appearanc
     return listed;
   };
   expect(await reopen(native)).not.toContain("DANA REYES");
-  expect(await reopen(fdx)).toContain("DANA REYES");
+  expect(await reopen(fdx)).not.toContain("DANA REYES");
 });
 
 test("a read-only script shows the answers but takes none", async () => {

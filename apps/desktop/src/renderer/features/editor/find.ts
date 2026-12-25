@@ -7,6 +7,7 @@ import { scopedMatches, type SearchScope, type SearchContext } from "./search-sc
 import { formatAccelerator } from "../../../shared/accelerator.ts";
 import { app } from "../../core/app.ts";
 import { desktop } from "../../core/platform.ts";
+import { whenStill } from "../../core/when-still.ts";
 import { findMatches, typedText, type Match } from "./rules.ts";
 
 const SOURCE = "find";
@@ -42,7 +43,7 @@ class Find {
   private scopeSelection: { start: Y.RelativePosition; end: Y.RelativePosition; fromId: string; toId: string } | null = null;
   private readonly listeners = new Set<Listener>();
   private offChange: (() => void) | null = null;
-  private timer: ReturnType<typeof setTimeout> | undefined;
+  private readonly refreshLater = whenStill(() => this.refresh(), REFRESH_DELAY);
 
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener);
@@ -86,8 +87,7 @@ class Find {
   }
 
   close(): void {
-    clearTimeout(this.timer);
-    this.timer = undefined;
+    this.refreshLater.cancel();
     this.set({ open: false, matches: [], current: -1 });
     this.offChange?.();
     this.offChange = null;
@@ -104,10 +104,7 @@ class Find {
   private follow(): void {
     this.offChange?.();
     let session = app.session;
-    const watch = () => session.onChange(() => {
-      clearTimeout(this.timer);
-      this.timer = setTimeout(() => this.refresh(), REFRESH_DELAY);
-    });
+    const watch = () => session.onChange(this.refreshLater);
     let off = watch();
     const offSession = app.onSession((next) => {
       off();
@@ -120,8 +117,7 @@ class Find {
   }
 
   refresh(): void {
-    clearTimeout(this.timer);
-    this.timer = undefined;
+    this.refreshLater.cancel();
     if (!this.state.open) return;
     const doc = app.session.doc, paragraphs = doc.paragraphs();
     const context = { ...this.context, character: this.state.character };
@@ -150,7 +146,7 @@ class Find {
 
   /** Matches up to date with the script, when an edit is still waiting to be searched. */
   private settle(): void {
-    if (this.timer !== undefined) this.refresh();
+    if (this.refreshLater.cancel()) this.refresh();
   }
 
   /** Select the next (or previous) match after the caret. */

@@ -82,7 +82,7 @@ const feature: Feature = desktop.platform !== "darwin" ? { id: "updates" } : {
   settings: [{ id: "updates", title: "Updates", order: 61, component: UpdateSettings }],
   activate() {
     void refresh();
-    return desktop.on(UPDATES.changed, (update) => setState({ ...state, update: update as UpdateNotice | null }));
+    desktop.on(UPDATES.changed, (update) => setState({ ...state, update: update as UpdateNotice | null }));
   },
 };
 export default feature;

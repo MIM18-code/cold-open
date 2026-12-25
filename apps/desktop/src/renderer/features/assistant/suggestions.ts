@@ -8,8 +8,15 @@ export interface Suggestion {
   replace: string;
   why?: string;
   scene?: string;
+  /** The scenes that had that name when the model read the script. */
+  sceneIds?: string[];
   cut?: "speech" | "paragraph";
 }
+
+/** What the model calls each scene: its number, or its place in the script. That place is another scene's once one is added above. */
+export const sceneNames = (script: Script) => scenesOf(script.paragraphs).map((scene, index) => ({ name: String(scene.number || index + 1), id: scene.sceneId }));
+export type SceneNames = ReturnType<typeof sceneNames>;
+const idsOf = (names: SceneNames, scene: string) => names.flatMap(({ name, id }) => name === scene ? id : []);
 
 export type Piece = { type: "text"; text: string } | { type: "suggestion"; suggestion: Suggestion };
 
@@ -30,13 +37,14 @@ function parseSuggestion(json: string): Suggestion | null {
   }
 }
 
-/** Split an answer into prose and suggestion blocks. A block that does not parse stays as text. */
-export function splitAnswer(answer: string): Piece[] {
+/** Split an answer into prose and suggestion blocks. A block that does not parse stays as text. `scenes` is from the script that was sent. */
+export function splitAnswer(answer: string, scenes?: SceneNames): Piece[] {
   const pieces: Piece[] = [];
   let last = 0;
   for (const match of answer.matchAll(BLOCK)) {
     const suggestion = parseSuggestion(match[1]!);
     if (!suggestion) continue;
+    if (scenes && suggestion.scene) suggestion.sceneIds = idsOf(scenes, suggestion.scene);
     const before = answer.slice(last, match.index!).trim();
     if (before) pieces.push({ type: "text", text: before });
     pieces.push({ type: "suggestion", suggestion });
@@ -78,12 +86,7 @@ export function locate(script: Script, suggestion: Suggestion): Located {
 
 function locatePassage(script: Script, suggestion: Suggestion, cutting: boolean): Located {
   if (!suggestion.find.trim()) return { error: "Find text is empty." };
-  const scenes = scenesOf(script.paragraphs);
-  const sceneOf = new Map<string, string>();
-  scenes.forEach((scene, index) => {
-    const label = String(scene.number || index + 1);
-    for (const id of scene.paragraphIds) sceneOf.set(id, label);
-  });
+  const sceneOf = new Map(scenesOf(script.paragraphs).flatMap(({ sceneId, paragraphIds }) => paragraphIds.map((id) => [id, sceneId])));
   const hits: { paragraphId: string; from: number; to: number; scene: string | undefined }[] = [];
   for (const paragraph of script.paragraphs) {
     // Notes, synopses and sections are the writer's own and never printed: never an edit target.
@@ -97,7 +100,8 @@ function locatePassage(script: Script, suggestion: Suggestion, cutting: boolean)
   }
   if (!hits.length) return { error: "That text is not in the script, so it can't be applied." };
   // A scene the suggestion names is binding: the same words elsewhere are a different line, never a fallback.
-  const pool = suggestion.scene ? hits.filter((hit) => hit.scene === suggestion.scene) : hits;
+  const named = suggestion.sceneIds ?? (suggestion.scene && idsOf(sceneNames(script), suggestion.scene));
+  const pool = named ? hits.filter((hit) => named.includes(hit.scene!)) : hits;
   if (!pool.length) return { error: `That text is no longer in scene ${suggestion.scene}, so it can't be applied.` };
   if (cutting && pool.some((hit) => {
     const paragraph = script.paragraphs.find((p) => p.id === hit.paragraphId)!;
@@ -116,7 +120,7 @@ const hasScriptNote = (paragraph: Script["paragraphs"][number]): boolean => hold
 
 export type LocatedCut = { paragraphIds: string[]; cut: "speech" | "paragraph" } | { error: string };
 
-/** Re-derive the cut from the live text and speech structure; proposals never retain paragraph IDs. */
+/** Re-derive the cut from the live text and speech structure; of the script's IDs a proposal keeps only its scene's. */
 export function locateCut(script: Script, suggestion: Suggestion): LocatedCut {
   const found = locatePassage(script, suggestion, true);
   if ("error" in found) return found;

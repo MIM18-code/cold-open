@@ -20,7 +20,7 @@ export function StructuralMoveStatus() {
   const { conflicts, copies } = useMoveConflicts();
   if (!conflicts.length && !copies.length) return null;
   return <button className="recovery-health recovery-health-error" onClick={() => app.openModal("revisions.moveConflicts")}>
-    {copies.length ? "Two copies of a scene · Compare" : "Your typing was left behind by a co-writer's move · Review"}
+    {copies.length ? "Two copies of a scene · Compare" : "Your typing was left behind by a co-writer's change · Review"}
   </button>;
 }
 
@@ -77,7 +77,7 @@ export function StructuralMoveConflicts({ close }: ModalProps) {
         </div>
       </fieldset>;
     })}
-    {conflicts.length > 0 && <p>A co-writer's move left your typing behind. Cut and paste it into the moved scene or section.</p>}
+    {conflicts.length > 0 && <p>A co-writer moved or omitted the part you were editing, and what you typed was left behind. Cut and paste it where it belongs.</p>}
     {conflicts.map(conflict => {
       const scene = structuralMoveScene(session.doc, conflict), heading = conflict.heading || "Untitled scene or section";
       return <fieldset key={conflict.id}><legend>{heading}</legend>

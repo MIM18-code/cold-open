@@ -1,22 +1,61 @@
 // Put a stored version in place of the open script. Kept apart from the panel so tests can load it without React.
-import { captureScriptNotes, reanchorLoadedPageLocks, scenesOf, type ScreenplayDoc } from "@screenplay/engine";
+import {
+  captureScriptNotes, increasing, MOVE_KNOWLEDGE_PREFIX, moveParagraphs, PROJECT_TAG_PREFIX, reanchorLoadedPageLocks, scenesOf, type Paragraph, type ScreenplayDoc,
+} from "@screenplay/engine";
 
 import { HISTORY_ID_KEY, type DocumentSession } from "../../core/session.ts";
 import { reanchorRecords } from "../rewrite/records.ts";
 import { reanchorChanges } from "../track-changes/model.ts";
 
 /**
- * Restore a whole version as one undoable edit. Loading its text gives every character a new ID, so whatever its
+ * Give the script these paragraphs. Those that it has already stay, and only what differs in them changes, so what a
+ * co-writer types meanwhile stays in its line. Those in another order are moved, which typing follows too.
+ */
+function matchParagraphs(doc: ScreenplayDoc, wanted: readonly Paragraph[]): void {
+  doc.absorbLead();
+  const shared = wanted.flatMap((p, index) => doc.has(p.id) ? { id: p.id, index } : []), places = new Map(shared.map(({ id }, i) => [id, i]));
+  const now = doc.paragraphs().flatMap((p) => places.get(p.id) ?? []), stay = new Set(increasing(now).map((i) => now[i]));
+  for (let i = shared.length - 1; i >= 0; i--) {
+    if (stay.has(i)) continue;
+    const last = shared[i]!.id, before = shared[i + 1]?.id ?? null;
+    while (i && !stay.has(i - 1) && doc.indexOf(shared[i - 1]!.id) === doc.indexOf(shared[i]!.id) - 1) i--;
+    moveParagraphs(doc, shared[i]!.id, last, before);
+  }
+  const gaps = Array.from({ length: shared.length + 1 }, (_, i) => {
+    const above = shared[i - 1], below = shared[i];
+    return { from: above ? doc.range(above.id).end : 0, to: below ? doc.range(below.id).start - 1 : doc.body.length, paragraphs: wanted.slice(above ? above.index + 1 : 0, below?.index) };
+  });
+  // From the end backwards, so the places before stay valid.
+  for (const { from, to, paragraphs } of gaps.reverse()) if (from < to || paragraphs.length) doc.replaceFragment(from, to, { runs: [], paragraphs });
+  for (const { id, index } of shared) doc.matchParagraph(id, wanted[index]!);
+}
+
+/** Keep the draft, then change it. What someone writes while it is being kept has to be kept too, so then it is kept again. */
+export async function keepThen(session: DocumentSession, keep: () => Promise<unknown>, change: () => void): Promise<void> {
+  for (let tries = 0; tries < 5; tries++) {
+    const saving = keep(), { version } = session;
+    await saving;
+    if (session.version === version) return change();
+  }
+  throw new Error("Nothing was restored because co-writers kept typing while the app tried to save the current draft. Wait for them to pause, then try again.");
+}
+
+/**
+ * Restore a whole version as one undoable edit. Text that comes back has new character IDs, so whatever the version's
  * metadata ties to a place in the text is looked up in the version and tied to the same place in the script.
- * (load() does that itself for script notes.)
  */
 export function restoreDraft(session: DocumentSession, version: ScreenplayDoc): void {
   const { doc } = session, source = version.toScript();
+  // The records of moves are about the text of the open script. The version's tags are in its FDX data.
+  const stays = (key: string) => key === HISTORY_ID_KEY || key.startsWith(MOVE_KNOWLEDGE_PREFIX);
   session.replaceDraft(() => {
-    const metadata = version.meta.toJSON();
-    for (const key of [...doc.meta.keys()]) if (key !== HISTORY_ID_KEY) doc.meta.delete(key);
-    for (const [key, value] of Object.entries(metadata)) if (key !== HISTORY_ID_KEY) doc.meta.set(key, structuredClone(value));
-    doc.load(source);
+    for (const key of [...doc.meta.keys()]) if (!stays(key)) doc.meta.delete(key);
+    doc.sceneCopies.clear();
+    // Before the version's tracked changes are there, which would follow the moves.
+    matchParagraphs(doc, source.paragraphs);
+    for (const [key, value] of Object.entries({ ...version.meta.toJSON(), ...(source.fdx && { fdx: source.fdx }) }))
+      if (!stays(key) && !key.startsWith(PROJECT_TAG_PREFIX)) doc.meta.set(key, structuredClone(value));
+    captureScriptNotes(doc);
     reanchorChanges(version, doc);
     reanchorRecords(version, doc);
     reanchorLoadedPageLocks(version, doc);

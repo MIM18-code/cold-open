@@ -2,10 +2,11 @@ import { applyTag, removeTag, plainText, TAG_CATEGORIES, tagDefinitions } from "
 import { useState } from "react";
 import { app, type Feature, type ModalProps } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
+import { textIn } from "../smart-paste/model.ts";
 function TagDialog({ close }: ModalProps) {
   const [session] = useState(app.session),
-    [version] = useState(app.session.version),
-    [selection] = useState(() => app.editor?.getSelection());
+    [selection] = useState(() => app.editor?.getSelection()),
+    [text] = useState(() => selection && textIn(session.doc, selection));
   const [category, setCategory] = useState("Props"),
     [label, setLabel] = useState(() => {
       if (!selection || selection.anchor.paragraphId !== selection.head.paragraphId) return "";
@@ -22,7 +23,9 @@ function TagDialog({ close }: ModalProps) {
     ];
   const change = (remove = false) => {
     try {
-      if (!selection || app.session !== session || session.version !== version || session.readOnly)
+      // The editor's own selection follows what a co-writer types.
+      const selection = app.editor?.getSelection();
+      if (!selection || app.session !== session || textIn(session.doc, selection) !== text || session.readOnly)
         throw new Error("The selection or draft changed. Select the text and open Tag Selected Text again.");
       session.undo.stopCapturing();
       session.edit(() =>

@@ -1,4 +1,4 @@
-import { parseScreenplayText, plainText, type Paragraph } from "@screenplay/engine";
+import { parseScreenplayText, plainText, type Paragraph, type ScreenplayDoc } from "@screenplay/engine";
 import type { Selection } from "../../core/editor-bridge.ts";
 import type { DocumentSession } from "../../core/session.ts";
 export type PasteMode = "plain" | "screenplay";
@@ -48,15 +48,20 @@ export function preparePaste(text: string, removed: ReadonlySet<number>, unwrap:
 export function screenplayPaste(text: string): Paragraph[] {
     return parseScreenplayText(normalizeClipboard(text)).map((p) => ({ id: "", type: p.type, runs: p.runs, ...(p.dual ? { dual: p.dual } : {}), ...(p.alignment ? { alignment: p.alignment } : {}), ...(p.startsNewPage ? { startsNewPage: p.startsNewPage } : {}), ...(p.depth ? { depth: p.depth } : {}) }));
 }
-export function applyPaste(session: DocumentSession, revision: number, selection: Selection, text: string, mode: PasteMode): string[] {
-    if (session.version !== revision)
-        throw new Error("The draft changed while this preview was open. Close it and paste again at the new location.");
+export function textIn(doc: ScreenplayDoc, { anchor, head }: Selection): string {
+    const a = doc.bodyIndex(anchor), b = doc.bodyIndex(head);
+    return doc.body.toString().slice(Math.min(a, b), Math.max(a, b));
+}
+/** `replaced` is the text the writer selected, or "" with the caret in the paragraph `inId`. */
+export function applyPaste(session: DocumentSession, replaced: string, inId: string, selection: Selection, text: string, mode: PasteMode): string[] {
     if (session.readOnly)
         throw new Error("This script is read-only.");
     const doc = session.doc;
     const points = [selection.anchor, selection.head].sort((a, b) => doc.indexOf(a.paragraphId) - doc.indexOf(b.paragraphId) || a.offset - b.offset);
-    if (points.some((p) => !doc.has(p.paragraphId) || p.offset < 0 || p.offset > plainText(doc.paragraph(p.paragraphId).runs).length))
+    if (!doc.has(inId) || points.some((p) => !doc.has(p.paragraphId) || p.offset < 0 || p.offset > plainText(doc.paragraph(p.paragraphId).runs).length))
         throw new Error("That spot in the script is gone. Close this dialog and paste again.");
+    if (textIn(doc, selection) !== replaced)
+        throw new Error("The text you selected changed while this preview was open. Close it and paste again.");
     const [from, to] = points, value = normalizeClipboard(text), paragraphs = mode === "screenplay" ? screenplayPaste(value) : [];
     if (!value || mode === "screenplay" && !paragraphs.length)
         throw new Error("There is no text to paste.");

@@ -1,11 +1,17 @@
 // The relay and client over real sockets on 127.0.0.1.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { createHash } from "node:crypto";
-import { connect as tcpConnect } from "node:net";
+import { createServer } from "node:http";
+import { createServer as createSecureServer } from "node:https";
+import { connect as tcpConnect, type AddressInfo, type Socket } from "node:net";
+import { connect as tlsConnect } from "node:tls";
 
 import * as encoding from "lib0/encoding";
 import { Awareness } from "y-protocols/awareness";
@@ -496,5 +502,72 @@ test("a reader that sends presence without reading the echoes is dropped", async
     await waitFor(() => relay.stats().connections === 0, "the unread peer is dropped");
   } finally {
     socket.destroy();
+  }
+});
+
+/** A key and a certificate for this test only. */
+function certificate(): { key: Buffer; cert: Buffer } {
+  const folder = mkdtempSync(join(tmpdir(), "relay-tls-")), key = join(folder, "key.pem"), cert = join(folder, "cert.pem");
+  try {
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost", "-keyout", key, "-out", cert], { stdio: "ignore" });
+    return { key: readFileSync(key), cert: readFileSync(cert) };
+  } finally { rmSync(folder, { recursive: true }); }
+}
+
+for (const way of ["down", "down over TLS", "up"]) test(`a script on its slow way ${way} outlasts the ping checks, until it stops moving`, async t => {
+  // The ping checks run only when this test says so.
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const secure = way.endsWith("TLS"), server = secure ? createSecureServer(certificate()) : createServer();
+  let stream: Socket | undefined;
+  server.on(secure ? "secureConnection" : "connection", (socket: Socket) => (stream = socket));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { relay, url } = await startRelay({ readerServer: server });
+  const { room, key, readKey } = relay.createRoom();
+  const writer = connect(url, room, key);
+  writer.doc.getText("body").insert(0, "x".repeat(16_000_000));
+  await waitFor(() => !writer.undelivered, "the script to reach the relay", 20_000);
+  writer.destroy();
+  // A reader that never answers a ping, because the ping or the answer is behind the script.
+  const { port } = server.address() as AddressInfo;
+  const reader: Socket = secure ? tlsConnect({ port, host: "127.0.0.1", rejectUnauthorized: false }) : tcpConnect(port, "127.0.0.1");
+  reader.write(`GET /${room}?key=${readKey} HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\n` +
+    "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n");
+  reader.on("error", () => undefined);
+  try {
+    await new Promise<void>((resolve) => reader.once("data", () => resolve()));
+    await waitFor(() => relay.stats().connections === 1, "the writer to leave");
+    type Handle = { writeQueueSize: number; _parent?: Handle };
+    const waiting = () => { const { _handle } = stream as unknown as { _handle: Handle | null }; return (_handle?._parent ?? _handle)?.writeQueueSize ?? 0; };
+    let more: () => Promise<void>;
+    if (way !== "up") {
+      reader.pause();
+      reader.write(Buffer.from([0x82, 0x84, 0, 0, 0, 0, 0, 0, 1, 0]));
+      await waitFor(() => waiting() > 0, "the script to fill the connection");
+      more = async () => {
+        const left = waiting(), read = () => { if (waiting() < left) reader.pause(); };
+        reader.on("data", read).resume();
+        await waitFor(() => waiting() < left, "the reader to take some");
+        reader.off("data", read).pause();
+      };
+    } else {
+      // The head of a 10 MB message.
+      reader.write(Buffer.from([0x82, 0xff, 0, 0, 0, 0, 0, 0x98, 0x96, 0x80, 0, 0, 0, 0]));
+      more = async () => {
+        const had = stream!.bytesRead;
+        reader.write(Buffer.alloc(1000));
+        await waitFor(() => stream!.bytesRead > had, "the relay to take some");
+      };
+    }
+    for (let i = 0; i < 3; i++) {
+      await more();
+      t.mock.timers.tick(30_000);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(relay.stats().connections, 1, `still there after ${i + 1} checks`);
+    }
+    t.mock.timers.tick(60_000);
+    await waitFor(() => relay.stats().connections === 0, "the reader that stopped to be dropped");
+  } finally {
+    reader.destroy();
+    server.close();
   }
 });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  buildCharacterRegistry, characterEvidence, EvidenceCache, NARRATOR,
+  buildCharacterRegistry, characterEvidence, NARRATOR,
   type CharacterIdentity, type Script,
 } from "../src/index.ts";
 import { readRoles, reconcileCast } from "../src/read-plan.ts";
@@ -57,13 +57,13 @@ test("confirmed aliases group cues into one character without losing the old nam
   assert(registry.suggestions.every((s) => s.name !== "OLD NORA" && s.name !== "NORA"));
 });
 
-test("a rename keeps the durable ID, voice and lock and records the old name", () => {
+test("a rename keeps the durable ID, voice and lock and lets the old name go", () => {
   const stored = [identity("n1", "MAYA", [], ["n1"])];
   const renamed = { ...script, paragraphs: script.paragraphs.map((row) => row.id === "n1" ? { ...row, runs: [{ text: "MARIA (V.O.)" }] } : row) };
   const registry = buildCharacterRegistry(renamed, stored);
   const maria = registry.characters.find((c) => c.id === "n1")!;
   assert.equal(maria.displayName, "MARIA");
-  assert.deepEqual(maria.aliases, ["MAYA"]);
+  assert.deepEqual(maria.aliases, []);
   const roles = readRoles(renamed, registry.characters).filter((r) => r.id === "n1");
   const before = [{ id: "n1", name: "MAYA", aliases: [], cueIds: ["n1"], voices: { system: "Samantha" }, locked: true }];
   const after = reconcileCast(roles, before);
@@ -95,16 +95,34 @@ test("a cue retyped to an unsaved character joins that character whether its own
   assert.deepEqual(rows(earlier), [["b1", "BOB", [], ["b1", "a1"]], ["a1", "ALICE", [], ["a2"]]]);
 });
 
-test("Rename Character keeps the ID, alias and voice, including a cue added after the cast was saved", () => {
+test("Rename Character keeps the ID and voice, including a cue added after the cast was saved", () => {
   const stored = [identity("a1", "ALICE", [], ["a1", "a2"]), identity("b1", "BOB", [], ["b1"])];
   const next = cast(["a1", "ROBIN"], ["b1", "BOB"], ["a2", "ROBIN"]);
   const registry = buildCharacterRegistry(next, stored);
-  assert.deepEqual(rows(registry), [["a1", "ROBIN", ["ALICE"], ["a1", "a2"]], ["b1", "BOB", [], ["b1"]]]);
+  assert.deepEqual(rows(registry), [["a1", "ROBIN", [], ["a1", "a2"]], ["b1", "BOB", [], ["b1"]]]);
   const after = reconcileCast(readRoles(next, registry.characters), [binding("a1", "ALICE", ["a1", "a2"], "Alice voice"), binding("b1", "BOB", ["b1"], "Bob voice")]);
   assert.deepEqual(after.map((c) => [c.id, c.name, c.voices.system]), [["a1", "ROBIN", "Alice voice"], ["b1", "BOB", "Bob voice"]]);
   // ALICE's second cue was written after the cast was saved, so only a1 is stored.
   const added = buildCharacterRegistry(cast(["a1", "ROBIN"], ["a2", "ROBIN"]), [identity("a1", "ALICE", [], ["a1"])]);
-  assert.deepEqual(rows(added), [["a1", "ROBIN", ["ALICE"], ["a1", "a2"]]]);
+  assert.deepEqual(rows(added), [["a1", "ROBIN", [], ["a1", "a2"]]]);
+});
+
+test("a name typed over on every cue is free again: whoever has it next is someone else, with their own voice", () => {
+  const stored = [identity("a1", "ALICE", [], ["a1"]), identity("b1", "BOB", [], ["b1"])];
+  assert.deepEqual(rows(buildCharacterRegistry(cast(["a1", "ROBIN"], ["b1", "BOB"], ["a2", "ALICE"]), stored)),
+    [["a1", "ROBIN", [], ["a1"]], ["b1", "BOB", [], ["b1"]], ["a2", "ALICE", [], ["a2"]]]);
+  // BOB took ALICE's old name, whichever of the two is saved first.
+  for (const order of [stored, [...stored].reverse()]) {
+    assert.deepEqual(rows(buildCharacterRegistry(cast(["a1", "ROBIN"], ["b1", "ALICE"]), order)), [["a1", "ROBIN", [], ["a1"]], ["b1", "ALICE", [], ["b1"]]]);
+  }
+});
+
+test("a name typed over belongs to whoever is saved under it now, lines added later included", () => {
+  // Both rows are saved as COP: one was typed over as MARLA, the other is the new COP with a voice of their own.
+  const stored = [identity("c1", "COP", [], ["c1"]), identity("n1", "COP", [], ["n1"])];
+  for (const order of [stored, [...stored].reverse()]) {
+    assert.deepEqual(rows(buildCharacterRegistry(cast(["c1", "MARLA"], ["n1", "COP"], ["n2", "COP"]), order)), [["c1", "MARLA", [], ["c1"]], ["n1", "COP", [], ["n1", "n2"]]]);
+  }
 });
 
 test("retyping every cue to a saved character's name moves the lines without renaming anyone", () => {
@@ -130,37 +148,37 @@ test("Rename Character renames the character that holds a moved cue, not the sta
   // ALICE's only cue moved to BOB and only BOB's row was saved since. Then BOB was renamed ROBERT.
   const stored = [identity("a1", "ALICE", [], ["a1"]), identity("b1", "BOB", [], ["a1", "b1"])];
   const registry = buildCharacterRegistry(cast(["a1", "ROBERT"], ["b1", "ROBERT"]), stored);
-  assert.deepEqual(rows(registry), [["b1", "ROBERT", ["BOB"], ["a1", "b1"]]]);
+  assert.deepEqual(rows(registry), [["b1", "ROBERT", [], ["a1", "b1"]]]);
 });
 
 test("a stale row whose other cue moved to a third character does not take a rename either", () => {
   // a1 moved to BOB (only BOB's row saved since), a2 moved to CAROL, then BOB was renamed ROBERT.
   const stored = [identity("a1", "ALICE", [], ["a1", "a2"]), identity("b1", "BOB", [], ["a1", "b1"]), identity("c1", "CAROL", [], ["c1"])];
   const registry = buildCharacterRegistry(cast(["a1", "ROBERT"], ["a2", "CAROL"], ["b1", "ROBERT"], ["c1", "CAROL"]), stored);
-  assert.deepEqual(rows(registry), [["b1", "ROBERT", ["BOB"], ["a1", "b1"]], ["c1", "CAROL", [], ["a2", "c1"]]]);
+  assert.deepEqual(rows(registry), [["b1", "ROBERT", [], ["a1", "b1"]], ["c1", "CAROL", [], ["a2", "c1"]]]);
   // With nothing competing, a rename read from a shared cue still holds: ALICE keeps a2 and BOB's only cue is on her stale row.
   const lone = buildCharacterRegistry(cast(["a1", "ROBERT"], ["a2", "ALICE"]), [identity("a1", "ALICE", [], ["a1", "a2"]), identity("a1~2", "BOB", [], ["a1"])]);
-  assert.deepEqual(rows(lone), [["a1~2", "ROBERT", ["BOB"], ["a1"]], ["a1", "ALICE", [], ["a2"]]]);
+  assert.deepEqual(rows(lone), [["a1~2", "ROBERT", [], ["a1"]], ["a1", "ALICE", [], ["a2"]]]);
 });
 
 test("a renamed character takes the name most of its cues carry, shared or not", () => {
   // a1 and a2 moved to BOB (only BOB's row saved since). Then b1 was retyped CAROL and BOB was renamed ROBERT.
   const stored = [identity("a1", "ALICE", [], ["a1", "a2", "a3"]), identity("b1", "BOB", [], ["b1", "a1", "a2"])];
   const registry = buildCharacterRegistry(cast(["b1", "CAROL"], ["a1", "ROBERT"], ["a2", "ROBERT"], ["a3", "ALICE"]), stored);
-  assert.deepEqual(rows(registry), [["b1~2", "CAROL", [], ["b1"]], ["b1", "ROBERT", ["BOB"], ["a1", "a2"]], ["a1", "ALICE", [], ["a3"]]]);
+  assert.deepEqual(rows(registry), [["b1~2", "CAROL", [], ["b1"]], ["b1", "ROBERT", [], ["a1", "a2"]], ["a1", "ALICE", [], ["a3"]]]);
   // One cue each: the name on the cue only BOB lists wins the tie, wherever it comes in the script.
   const tie = buildCharacterRegistry(cast(["a1", "ROBERT"], ["b1", "CAROL"], ["a3", "ALICE"]), [identity("a1", "ALICE", [], ["a1", "a3"]), identity("b1", "BOB", [], ["b1", "a1"])]);
-  assert.deepEqual(rows(tie), [["a1~2", "ROBERT", [], ["a1"]], ["b1", "CAROL", ["BOB"], ["b1"]], ["a1", "ALICE", [], ["a3"]]]);
+  assert.deepEqual(rows(tie), [["a1~2", "ROBERT", [], ["a1"]], ["b1", "CAROL", [], ["b1"]], ["a1", "ALICE", [], ["a3"]]]);
   // A stale row that loses a name to its real owner still follows its own cue to a new name.
   const fallback = buildCharacterRegistry(cast(["a1", "ROBERT"], ["a2", "ROBERT"], ["b1", "ROBERT"], ["a3", "ZED"]), [identity("a1", "ALICE", [], ["a1", "a2", "a3"]), identity("b1", "BOB", [], ["b1", "a1", "a2"])]);
-  assert.deepEqual(rows(fallback), [["b1", "ROBERT", ["BOB"], ["a1", "a2", "b1"]], ["a1", "ZED", ["ALICE"], ["a3"]]]);
+  assert.deepEqual(rows(fallback), [["b1", "ROBERT", [], ["a1", "a2", "b1"]], ["a1", "ZED", [], ["a3"]]]);
 });
 
 test("a rename that frees up a character's own-cue name is settled before a stale row can take that name", () => {
   // a1 moved to BOB (BOB saved), b1 to b3 moved to CAROL (CAROL saved), then BOB became ROBERT and CAROL became CARRIE.
   const stored = [identity("a1", "ALICE", [], ["a1"]), identity("b1", "BOB", [], ["b1", "b2", "b3", "b4", "a1"]), identity("c1", "CAROL", [], ["c1", "b1", "b2", "b3"])];
   const registry = buildCharacterRegistry(cast(["a1", "ROBERT"], ["b1", "CARRIE"], ["b2", "CARRIE"], ["b3", "CARRIE"], ["b4", "ROBERT"], ["c1", "CARRIE"]), stored);
-  assert.deepEqual(rows(registry), [["b1", "ROBERT", ["BOB"], ["a1", "b4"]], ["c1", "CARRIE", ["CAROL"], ["b1", "b2", "b3", "c1"]]]);
+  assert.deepEqual(rows(registry), [["b1", "ROBERT", [], ["a1", "b4"]], ["c1", "CARRIE", [], ["b1", "b2", "b3", "c1"]]]);
 });
 
 test("retyping a character's only main-name cue to a new name leaves her alias cues and her voice alone", () => {
@@ -213,33 +231,4 @@ test("evidence packets carry descriptions and parentheticals but stay bounded", 
     + bounded.descriptions.reduce((sum, row) => sum + row.text.length, 0)
     + bounded.parentheticals.reduce((sum, row) => sum + row.text.length, 0);
   assert(length <= 12);
-});
-
-test("an evidence fingerprint ignores nothing the character says", () => {
-  const maya = identity("c", "MAYA", [], ["c"]);
-  const one: Script = { titlePage: [], paragraphs: [p("s", "sceneHeading", "INT. ROOM - DAY"), p("c", "character", "MAYA"), p("d1", "dialogue", "First line."), p("d2", "dialogue", "Second line.")] };
-  const two = { ...one, paragraphs: one.paragraphs.map((row) => row.id === "d2" ? { ...row, runs: [{ text: "Changed line." }] } : row) };
-  const first = characterEvidence(one, maya, { maxLines: 1 });
-  const second = characterEvidence(two, maya, { maxLines: 1 });
-  assert.equal(first.lines[0]!.text, "First line.");
-  assert.equal(second.lines[0]!.text, "First line.");
-  assert.notEqual(first.fingerprint, second.fingerprint);
-});
-
-test("the packet cache reuses unchanged characters and rebuilds changed ones", () => {
-  const maya = identity("c", "MAYA", [], ["c"]);
-  const eli = identity("e", "ELI", [], ["e"]);
-  const one: Script = { titlePage: [], paragraphs: [
-    p("s", "sceneHeading", "INT. ROOM - DAY"), p("c", "character", "MAYA"), p("cd", "dialogue", "Stay."), p("e", "character", "ELI"), p("ed", "dialogue", "No."),
-  ] };
-  const cache = new EvidenceCache();
-  const first = cache.build(one, [maya, eli]);
-  assert.deepEqual(first.reused, []);
-  const second = cache.build(one, [maya, eli]);
-  assert.deepEqual(second.reused, ["c", "e"]);
-  assert.equal(second.packets[0], first.packets[0]);
-  const edited = { ...one, paragraphs: one.paragraphs.map((row) => row.id === "ed" ? { ...row, runs: [{ text: "Never." }] } : row) };
-  const third = cache.build(edited, [maya, eli]);
-  assert.deepEqual(third.reused, ["c"]);
-  assert.notEqual(third.packets[1]!.fingerprint, first.packets[1]!.fingerprint);
 });

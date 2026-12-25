@@ -10,7 +10,7 @@ import type { ProjectRecord } from "../rewrite/records.ts";
 import { MicIcon } from "../dictation/Panel.tsx";
 import { abandonQuickNote, closeQuickNote, flushQuickNote, setQuickCaret, setQuickText, toggleQuickMic, useQuickNote } from "./box.ts";
 import { isPhoneNote, relativeTime } from "./since.ts";
-import { bindSession, closeTray, dismissNote, openTray, pinNote, resolveNote, saveSeen, unbind, useTray } from "./tray.ts";
+import { bindSession, closeTray, dismissNote, openTray, pinNote, resolveNote, saveSeen, useTray } from "./tray.ts";
 import "./quick-notes.css";
 
 const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
@@ -141,7 +141,7 @@ const feature: Feature = {
   status: [{ id: "quick-notes.new", order: 45, component: NewNotesStatus }],
   activate(a) {
     bindSession(a.session);
-    const offSession = a.onSession((session) => {
+    a.onSession((session) => {
       // The box belongs to the script it was started in; setSession has already written it there.
       abandonQuickNote();
       bindSession(session);
@@ -149,12 +149,6 @@ const feature: Feature = {
     const leaving = () => { flushQuickNote(); saveSeen(); };
     window.addEventListener("pagehide", leaving);
     window.addEventListener("beforeunload", leaving);
-    return () => {
-      offSession();
-      window.removeEventListener("pagehide", leaving);
-      window.removeEventListener("beforeunload", leaving);
-      unbind();
-    };
   },
 };
 

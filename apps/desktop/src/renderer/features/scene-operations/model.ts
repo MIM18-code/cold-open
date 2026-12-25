@@ -20,9 +20,9 @@ export type SceneOperation = {
     kind: "merge";
     sceneId: string;
 };
-export function applySceneOperation(session: DocumentSession, expected: number, operation: SceneOperation): string {
-    if (session.readOnly || session.version !== expected)
-        throw new Error("The draft changed. Close Edit Scene and open it again.");
+export function applySceneOperation(session: DocumentSession, operation: SceneOperation): string {
+    if (session.readOnly)
+        throw new ReadOnlyError();
     const doc = session.doc, ps = doc.paragraphs(), scenes = scenesOf(ps), scene = scenes.find(s => s.sceneId === operation.sceneId);
     if (!scene)
         throw new Error("That scene is no longer in the script. Choose another scene.");

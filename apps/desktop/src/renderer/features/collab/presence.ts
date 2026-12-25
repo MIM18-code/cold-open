@@ -6,7 +6,7 @@ import type { BacklotProductionState } from "../../../shared/channels/backlot.ts
 
 export interface PresenceState {
   user: { name: string; color: string; readOnly?: boolean; app?: string; followsMoves?: boolean };
-  /** Caret and selection by paragraph ID and offset, or null when the editor is not focused on the script. */
+  /** Caret and selection by paragraph ID and offset, or null when the script is not on screen. */
   cursor: { anchor: Position; head: Position } | null;
   /** The host's document name, so guests can title their window. */
   doc?: { name: string };

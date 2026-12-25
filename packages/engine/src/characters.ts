@@ -59,11 +59,8 @@ const startsWith = (words: readonly string[], head: readonly string[]) =>
 const GROUP_WORDS = new Set(["ALL", "BOTH", "EVERYONE", "EVERYBODY", "CROWD", "GROUP"]);
 const namesSeveral = (name: string) => /[&+/,]|\b(?:AND|WITH)\b/i.test(name) || GROUP_WORDS.has(normalizeCharacterName(name).split(" ")[0]!.toUpperCase());
 
-/** Why one name might be the same person as another, or null. Only a suggestion: never a merge. */
-function aliasReason(first: string, second: string): string | null {
-  if (namesSeveral(first) || namesSeveral(second)) return null;
-  const a = bareWords(first), b = bareWords(second);
-  if (!a.length || !b.length) return null;
+/** Why one name might be the same person as another, or null, from each name and its bareWords. Only a suggestion: never a merge. */
+function aliasReason(first: string, a: readonly string[], second: string, b: readonly string[]): string | null {
   if (a.join(" ") === b.join(" ")) return `${first} and ${second} differ only by a title.`;
   if (endsWith(a, b) && b.join("").length >= 3) return `${first} ends with ${second}.`;
   if (endsWith(b, a) && a.join("").length >= 3) return `${second} ends with ${first}.`;
@@ -125,8 +122,8 @@ export function buildCharacterRegistry(script: Script, stored: readonly Characte
   }
   // A cue two characters list is weak evidence, because one of the rows is a stale listing of a line that moved.
   // A character's new name is the most common free name on its cues. Renames are granted one at a time, first
-  // to a character with a cue of its own under its pick, because each grant takes a name out of play and can
-  // change what the others would pick.
+  // to a character with a cue of its own under its pick, because each grant takes a name out of play, frees the old
+  // one, and can change what the others would pick.
   const owned = new Set(confirmed.flatMap((identity) => [identity.displayName, ...identity.aliases]));
   const pending = new Map([...surviving].filter(([identity, found]) => !found.some((cue) => owns(identity, cue.name))));
   const pick = (found: { name: string; shared: boolean }[]) => {
@@ -148,16 +145,18 @@ export function buildCharacterRegistry(script: Script, stored: readonly Characte
     for (const own of [true, false]) {
       for (const [identity, found] of pending) {
         const choice = pick(found);
-        // Names are only ever taken, so a character with none left to pick is done.
-        if (!choice) pending.delete(identity);
-        else if (choice.own || !own) { grant = [identity, choice.name]; break; }
+        if (choice && (choice.own || !own)) { grant = [identity, choice.name]; break; }
       }
       if (grant) break;
     }
     if (!grant) break;
     const [identity, renamed] = grant;
     pending.delete(identity);
-    if (!identity.aliases.includes(identity.displayName)) identity.aliases.push(identity.displayName);
+    // The old name is let go. Nobody said it is another name for this character, so whoever has it next is someone else.
+    // They can have a saved row under it already.
+    const old = identity.displayName, heir = confirmed.find((other) => other !== identity && owns(other, old));
+    if (heir) byName.set(old, heir);
+    else { byName.delete(old); owned.delete(old); }
     identity.displayName = renamed;
     byName.set(renamed, identity);
     owned.add(renamed);
@@ -197,10 +196,12 @@ export function buildCharacterRegistry(script: Script, stored: readonly Characte
   }
 
   const suggestions: AliasSuggestion[] = [];
-  for (let i = 0; i < characters.length; i++) {
-    for (let j = i + 1; j < characters.length; j++) {
-      const target = characters[i]!, other = characters[j]!;
-      const reason = aliasReason(target.displayName, other.displayName);
+  const single = characters.filter(({ displayName }) => !namesSeveral(displayName)).map((character) => ({ character, words: bareWords(character.displayName) }))
+    .filter(({ words }) => words.length);
+  for (let i = 0; i < single.length; i++) {
+    for (let j = i + 1; j < single.length; j++) {
+      const { character: target, words } = single[i]!, { character: other, words: otherWords } = single[j]!;
+      const reason = aliasReason(target.displayName, words, other.displayName, otherWords);
       if (reason && !target.aliases.includes(other.displayName) && !other.aliases.includes(target.displayName)) {
         suggestions.push({ characterId: target.id, aliasCharacterId: other.id, name: other.displayName, reason });
       }
@@ -234,8 +235,6 @@ export interface EvidenceLine {
 export interface EvidencePacket {
   characterId: string;
   name: string;
-  /** Changes when any speech or description of this character changes. */
-  fingerprint: string;
   lineCount: number;
   wordCount: number;
   sceneCount: number;
@@ -349,17 +348,9 @@ export function characterEvidence(script: Script, identity: CharacterIdentity, o
     truncated = true;
   }
 
-  const source = [
-    identity.displayName, ...identity.aliases,
-    ...lines.map((line) => `${line.paragraphId}\u0001${line.text}`),
-    ...allParentheticals.map((row) => `${row.paragraphId}\u0001${row.text}`),
-    ...descriptions.map((row) => `${row.paragraphId}\u0001${row.text}`),
-  ].join("\u0002");
-
   return {
     characterId: identity.id,
     name: identity.displayName,
-    fingerprint: fingerprintOf(source),
     lineCount: lines.length,
     wordCount: lines.reduce((sum, line) => sum + countWords(line.text), 0),
     sceneCount: sceneIds.length,
@@ -370,29 +361,4 @@ export function characterEvidence(script: Script, identity: CharacterIdentity, o
     anchors: [...new Set([...packet.lines.map((line) => line.paragraphId), ...packet.descriptions.map((row) => row.paragraphId), ...packet.parentheticals.map((row) => row.paragraphId)])],
     truncated,
   };
-}
-
-/** Packets keyed by character ID. An unchanged fingerprint reuses the previous packet object. */
-export class EvidenceCache {
-  private readonly entries = new Map<string, EvidencePacket>();
-
-  build(script: Script, identities: readonly CharacterIdentity[], options?: EvidenceOptions): { packets: EvidencePacket[]; reused: string[] } {
-    const packets: EvidencePacket[] = [], reused: string[] = [];
-    for (const identity of identities) {
-      const next = characterEvidence(script, identity, options);
-      const previous = this.entries.get(identity.id);
-      if (previous && previous.fingerprint === next.fingerprint) {
-        packets.push(previous);
-        reused.push(identity.id);
-      } else {
-        this.entries.set(identity.id, next);
-        packets.push(next);
-      }
-    }
-    return { packets, reused };
-  }
-
-  clear(): void {
-    this.entries.clear();
-  }
 }

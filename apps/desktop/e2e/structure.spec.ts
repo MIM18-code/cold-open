@@ -750,7 +750,7 @@ test("typing that a co-writer's move leaves without a place has a session notice
     const peer = ScreenplayDoc.fromUpdate(new Uint8Array(state));
     try {
       await leaveBehind(page, peer);
-      const notice = page.getByRole("button", { name: "Your typing was left behind by a co-writer's move · Review" });
+      const notice = page.getByRole("button", { name: "Your typing was left behind by a co-writer's change · Review" });
       await expect(notice).toBeVisible();
       await notice.click();
       await expect(page.getByRole("textbox", { name: `Text left behind from ${OFFICE}` })).toHaveValue("LEFT BEHIND ");
@@ -773,7 +773,7 @@ test("scene move review selects stranded text for manual cutting and dismisses o
     const peer = ScreenplayDoc.fromUpdate(new Uint8Array(state));
     try {
       await leaveBehind(page, peer);
-      const notice = page.getByRole("button", { name: "Your typing was left behind by a co-writer's move · Review" });
+      const notice = page.getByRole("button", { name: "Your typing was left behind by a co-writer's change · Review" });
       await notice.click();
       await expect(page.getByRole("button", { name: /^Move it into/ })).toHaveCount(0);
       await expect(page.getByRole("textbox", { name: `Text left behind from ${OFFICE}` })).toHaveAttribute("readonly", "");

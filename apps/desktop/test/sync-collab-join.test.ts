@@ -140,11 +140,9 @@ test("Join while Share is starting is refused and leaves Share to finish", async
     readOnlyInvite: formatInvite({ relay: "ws://127.0.0.1:1", room, key: readKeyFor(key), readOnly: true }) };
   const bridge = (globalThis as any).window.desktop;
   const invoke = bridge.invoke;
-  t.mock.method(bridge, "invoke", async (channel: string, ...args: unknown[]) => {
-    if (channel !== SYNC.hostStart) return invoke(channel, ...args);
-    await wait(20);
-    return info;
-  });
+  let start = (_info: HostInfo) => {};
+  t.mock.method(bridge, "invoke", (channel: string, ...args: unknown[]) =>
+    channel === SYNC.hostStart ? new Promise<HostInfo>((resolve) => (start = resolve)) : invoke(channel, ...args));
   const app = fakeApp(DocumentSession.untitled());
   const own = app.session;
   const collab = new CollabController(app);
@@ -154,6 +152,7 @@ test("Join while Share is starting is refused and leaves Share to finish", async
   const joining = collab.join(formatInvite({ relay: "ws://127.0.0.1:1", room: randomId(), key: randomId(), readOnly: false }));
   assert.equal(collab.state.mode, "idle");
   await assert.rejects(joining, /Sharing is still starting/);
+  start(info);
   await sharing;
   assert.equal(collab.state.mode, "host");
   assert.equal(app.session, own);
@@ -205,7 +204,7 @@ test("a Join that times out leaves no listener on the abandoned session", async 
     if (!created.includes(this)) created.push(this);
     return original.call(this, listener);
   });
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.timers.enable({ apis: ["setInterval"] });
   const joining = collab.join(invite).catch((error: Error) => error);
   // The relay answers, but no host is there: the room stays empty until Join gives up.
   for (let i = 0; i < 5000 && !created.length; i++) await new Promise((resolve) => setImmediate(resolve));

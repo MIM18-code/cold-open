@@ -19,7 +19,7 @@ test("PDF furniture is only removed when that exact line is checked", () => {
 test("literal paste and screenplay paste are each one Undo, retaining surrounding text and marks", () => {
     for (const mode of ["plain", "screenplay"] as const) {
         const s = make(), before = s.script();
-        applyPaste(s, s.version, { anchor: { paragraphId: "a", offset: 2 }, head: { paragraphId: "a", offset: 10 } }, mode === "plain" ? "BLUE\nGATE" : "MARA\nOpen it.", mode);
+        applyPaste(s, "red door", "a", { anchor: { paragraphId: "a", offset: 2 }, head: { paragraphId: "a", offset: 10 } }, mode === "plain" ? "BLUE\nGATE" : "MARA\nOpen it.", mode);
         assert.notDeepEqual(s.script().paragraphs, before.paragraphs);
         s.undo.undo();
         assert.deepEqual(s.script(), before);
@@ -28,11 +28,11 @@ test("literal paste and screenplay paste are each one Undo, retaining surroundin
     }
 });
 test("a stale or read-only paste never deletes current text", () => {
-    const s = make(), version = s.version, selection = { anchor: { paragraphId: "a", offset: 2 }, head: { paragraphId: "a", offset: 10 } };
+    const s = make(), selection = { anchor: { paragraphId: "a", offset: 2 }, head: { paragraphId: "a", offset: 10 } };
     s.edit(() => s.doc.insertText("a", 0, "Now "));
-    assert.throws(() => applyPaste(s, version, selection, "changed", "plain"), /draft changed/);
+    assert.throws(() => applyPaste(s, "red door", "a", selection, "changed", "plain"), /text you selected changed/);
     s.setReadOnly(true);
-    assert.throws(() => applyPaste(s, s.version, selection, "changed", "plain"), /read-only/);
+    assert.throws(() => applyPaste(s, "red door", "a", selection, "changed", "plain"), /read-only/);
     assert.equal(plainText(s.doc.paragraph("a").runs), "Now A red door opens.");
     s.destroy();
     s.doc.ydoc.destroy();

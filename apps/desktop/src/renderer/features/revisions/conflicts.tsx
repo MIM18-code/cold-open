@@ -5,6 +5,7 @@ import { useState } from "react";
 import { app, type ModalProps } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useScript, useSession } from "../../core/hooks.ts";
+import { revealScene } from "../../core/reveal-scene.ts";
 
 export function SceneNumberStatus() {
   const session = useSession(), script = useScript(500), conflicts = sceneNumberConflicts(script.paragraphs);
@@ -29,7 +30,7 @@ export function SceneNumberConflicts({ close }: ModalProps) {
       session.undo.stopCapturing(); setError("");
     } catch (e) { setError(errorMessage(e)); }
   };
-  const reveal = (id: string) => { close(); app.setView("script"); requestAnimationFrame(() => app.editor?.revealParagraph(id)); };
+  const reveal = (id: string) => { close(); revealScene(id); };
   return <div className="roadmap-dialog">
     {renumbered.length > 0 && <fieldset><legend>Renumbered to remove a duplicate</legend>
       <p>Two writers added a scene in the same locked gap, or a locked draft already used a number. The later scene in the script gets the next free number. Every other number stayed as it was.</p>

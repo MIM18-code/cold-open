@@ -8,8 +8,8 @@ import { fileURLToPath } from "node:url";
 
 import { parseProposalObject } from "../src/models.ts";
 import {
-  audit, automaticInsertionErrors, capitalizeIntroductions, droppedSpeech, dropUnanchoredOmissions,
-  normalizeProposal, parseProposal, pasteNotes, shortcutErrors, sourceErrors, spokenHeading, structureDiagnostics,
+  audit, capitalizeIntroductions, droppedSpeech, dropUnanchoredOmissions,
+  normalizeProposal, parseProposal, shortcutErrors, sourceErrors, spokenHeading, structureDiagnostics,
 } from "../src/validation.ts";
 
 type Outcome = { ok?: unknown; error?: string };
@@ -41,8 +41,6 @@ function proposalOutputs(raw: unknown, transcript: string): Record<string, unkno
     source_errors: sourceErrors(p, transcript),
     audit: safe(() => audit(p, transcript)),
     shortcut_errors: safe(() => shortcutErrors(p, transcript)),
-    automatic: safe(() => automaticInsertionErrors(p, transcript)),
-    paste_notes: safe(() => pasteNotes(p, transcript)),
     dropped_speech: safe(() => droppedSpeech(p, transcript).toObject()),
     drop_unanchored: safe(() => dropUnanchoredOmissions(p, transcript)),
     normalize: safe(() => normalizeProposal(p, transcript)),
@@ -50,9 +48,6 @@ function proposalOutputs(raw: unknown, transcript: string): Record<string, unkno
   const normalized = (out.normalize as Outcome).ok as ReturnType<typeof normalizeProposal> | undefined;
   if (normalized) {
     out.normalized_audit = safe(() => audit(normalized, transcript));
-    out.normalized_automatic = safe(() => automaticInsertionErrors(normalized, transcript));
-    out.normalized_strict = safe(() => automaticInsertionErrors(normalized, transcript, { strict: true }));
-    out.normalized_paste_notes = safe(() => pasteNotes(normalized, transcript));
   }
   return out;
 }

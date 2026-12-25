@@ -99,7 +99,7 @@ function Card({ scene, active, locked, text, ai, busy, running }: {
       </header>
       <div className={`cards-body ${busy ? "busy" : ""}`}>
         <SynopsisField className="cards-synopsis" value={scene.synopsis} label={`Synopsis of scene ${scene.number ?? scene.index + 1}`}
-          onCommit={(value) => editSynopsis({ kind: "scene", id: scene.sceneId }, value)} />
+          onCommit={(change) => editSynopsis({ kind: "scene", id: scene.sceneId }, change)} />
         {/* Drawn over the empty field and hidden once the writer types, so a click still lands in the synopsis. */}
         {!scene.synopsis && text?.preview ? <p className="cards-preview">{text.preview}</p> : null}
         {busy || (ai && !locked) ? <SummaryControl scene={scene} text={text} provider={ai} busy={busy} running={running} /> : null}
@@ -119,7 +119,7 @@ function Divider({ section }: { section: OutlineSection }) {
   return (
     <div ref={ref} className={`cards-divider cards-divider-${Math.min(section.depth, 3)} ${reorderClass({ edge, dragging: false })}`}>
       <EditableText className="cards-divider-title" value={section.title} label="Section title" placeholder="Section title"
-        onCommit={(title) => editSectionTitle(section.id, title)} />
+        onCommit={(change) => editSectionTitle(section.id, change)} />
     </div>
   );
 }

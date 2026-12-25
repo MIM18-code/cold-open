@@ -122,11 +122,11 @@ const Beat = memo(function Beat({ record, stored, index, board, zoom, scenes, ba
 
   const title = (
     <EditableText className="beats-title" value={record.title} label={`Title of ${name}`} placeholder="Untitled beat" autoFocus={focus}
-      onCommit={(text) => edit(() => editBeat(app.session.doc, record.id, { title: text.trim().slice(0, 160) }))} />
+      onCommit={(change) => edit(() => editBeat(app.session.doc, record.id, ({ title }) => ({ title: change(title).trim().slice(0, 160) })))} />
   );
   const text = (
     <SynopsisField className="beats-text" value={record.text} label={`Text of ${name}`} placeholder="What happens" maxLength={20000} {...(board ? {} : { rest: "" })}
-      onCommit={(value) => edit(() => editBeat(app.session.doc, record.id, { text: value }))} />
+      onCommit={(change) => edit(() => editBeat(app.session.doc, record.id, ({ text }) => ({ text: change(text) })))} />
   );
   const remove = (
     <button type="button" className="icon-button beats-remove" aria-label={`Remove ${name}`} title="Remove this beat" disabled={readOnly}

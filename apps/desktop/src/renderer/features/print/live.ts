@@ -1,15 +1,16 @@
-// The open script's pagination, kept current while the writer types: re-run 300 ms after the document stops
-// changing, after an Open, when the printing settings change, and whenever an editor appears. Feeds the
+// The open script's pagination, kept current while people type: re-run 300 ms after the document stops changing
+// (see whenStill), after an Open, when the printing settings change, and whenever an editor appears. Feeds the
 // editor's page breaks and the status bar. currentPagination and useCurrentPagination give other views the
 // same pages for whichever version of the script they show.
-import { pageLocks, type Pagination, type Script } from "@screenplay/engine";
+import { changedSpan, pageLocks, plainText, type PageLock, type Pagination, type Script } from "@screenplay/engine";
 import PaginationWorker from "./pagination.worker.ts?worker";
 import { useMemo, useSyncExternalStore } from "react";
 
 import { app as openApp, type App } from "../../core/app.ts";
 import type { EditorBridge } from "../../core/editor-bridge.ts";
 import { useApp } from "../../core/hooks.ts";
-import { SETTINGS, paginationKey, readPrintSettings, seedSharedPagination, sharedPagination } from "./options.ts";
+import { whenStill } from "../../core/when-still.ts";
+import { SETTINGS, paginationKey, readPrintSettings, seedSharedPagination, sharedPagination, type PrintSettings } from "./options.ts";
 import { latestPagination, onPagination, publishPagination } from "./latest.ts";
 import { pageBreaks, printMarks } from "./pages.ts";
 
@@ -21,9 +22,14 @@ export function usePagination(): Pagination | null {
   return useSyncExternalStore(onPagination, latestPagination);
 }
 
-/** Everything the editor draws from the printed pages. */
-function drawInEditor(editor: EditorBridge, pagination: Pagination, script: Script): void {
-  editor.setPageBreaks(pageBreaks(pagination));
+/** Everything the editor draws from the printed pages. A break inside a line follows what was typed there since they were laid out. */
+function drawInEditor(editor: EditorBridge, pagination: Pagination, script: Script, laidOut = script): void {
+  const textOf = ({ paragraphs }: Script, id: string) => plainText(paragraphs.find((paragraph) => paragraph.id === id)?.runs ?? []);
+  editor.setPageBreaks(pageBreaks(pagination).map((mark) => {
+    if (laidOut === script || !mark.offset) return mark;
+    const before = textOf(laidOut, mark.paragraphId), now = textOf(script, mark.paragraphId), { from } = changedSpan(before, now);
+    return mark.offset < from ? mark : { ...mark, offset: Math.max(from, mark.offset + now.length - before.length) };
+  }));
   editor.setPrintMarks?.(printMarks(pagination, script));
 }
 
@@ -47,23 +53,24 @@ export function useCurrentPagination(script: Script): Pagination {
 
 /** Start keeping the pagination current. Returns a function that stops it. */
 export function startLivePagination(app: App): () => void {
-  let timer: ReturnType<typeof setTimeout> | undefined;
   let editor: EditorBridge | null = app.editor;
   let settings = settingsKey(app);
   let worker: Worker | undefined;
   let workerFailed = false;
   let requestId = 0;
-  let pending: { id: number; script: Script; key: string } | undefined;
+  let pending: { id: number; script: Script; settings: PrintSettings; locks: PageLock[] | null } | undefined;
 
-  const apply = (pagination: Pagination) => {
+  const apply = (pagination: Pagination, laidOut?: Script) => {
     publishPagination(pagination);
-    if (app.editor) drawInEditor(app.editor, pagination, app.session.script());
+    if (app.editor) drawInEditor(app.editor, pagination, app.session.script(), laidOut);
   };
   const runSynchronous = () => {
     try { apply(currentPagination(app)); }
     catch (error) { console.error("Pagination failed", error); }
   };
   const runBackground = () => {
+    // One at a time: a slow Mac would fall further behind with each.
+    if (pending) return schedule();
     // The in-memory browser test uses about:blank: it cannot resolve a bundled worker URL.
     // Degrade safely in environments where Worker isn't available.
     if (workerFailed || typeof Worker === "undefined" || location.protocol === "about:") return runSynchronous();
@@ -71,24 +78,18 @@ export function startLivePagination(app: App): () => void {
       if (!worker) {
         worker = new PaginationWorker();
         worker.onmessage = (event: MessageEvent<{ id: number; pagination?: Omit<Pagination, "positions"> & { positions: [string, { page: number; line: number }][] }; error?: string }>) => {
-          if (event.data.id !== requestId) return; // Discard obsolete document/settings results.
           const request = pending;
+          if (event.data.id !== request?.id) return; // Another document is open by now.
           pending = undefined;
           if (event.data.error || !event.data.pagination) {
             console.error("Background pagination failed", event.data.error);
             return runSynchronous();
           }
           const pagination: Pagination = { ...event.data.pagination, positions: new Map(event.data.pagination.positions) };
-          const currentSettings = readPrintSettings(app.settings);
-          const currentLocks = pageLocks(app.session.doc);
-          if (
-            !request ||
-            request.id !== event.data.id ||
-            request.script !== app.session.script() ||
-            request.key !== paginationKey(currentSettings, currentLocks)
-          ) return;
-          seedSharedPagination(request.script, currentSettings, currentLocks, pagination);
-          apply(pagination);
+          if (paginationKey(request.settings) !== paginationKey(readPrintSettings(app.settings))) return;
+          seedSharedPagination(request.script, request.settings, request.locks, pagination);
+          // Shown even if the script has changed meanwhile: with several people typing, it always has.
+          apply(pagination, request.script);
         };
         worker.onerror = (event) => {
           console.error("Pagination worker stopped", event.message);
@@ -97,12 +98,8 @@ export function startLivePagination(app: App): () => void {
           runSynchronous();
         };
       }
-      const id = ++requestId;
-      const script = app.session.script();
-      const printSettings = readPrintSettings(app.settings);
-      const locks = pageLocks(app.session.doc);
-      pending = { id, script, key: paginationKey(printSettings, locks) };
-      worker.postMessage({ id, script, settings: printSettings, locks });
+      pending = { id: ++requestId, script: app.session.script(), settings: readPrintSettings(app.settings), locks: pageLocks(app.session.doc) };
+      worker.postMessage(pending);
     } catch (error) {
       console.error("Could not start background pagination", error);
       pending = undefined;
@@ -110,19 +107,13 @@ export function startLivePagination(app: App): () => void {
       runSynchronous();
     }
   };
-  const schedule = () => {
-    clearTimeout(timer);
-    ++requestId; // Invalidate any result made while another keystroke arrived.
-    pending = undefined;
-    timer = setTimeout(runBackground, DELAY);
-  };
+  const schedule = whenStill(runBackground, DELAY);
 
   let offChange = app.session.onChange(schedule);
   const offSession = app.onSession((session) => {
-    clearTimeout(timer);
+    schedule.cancel();
     offChange();
     offChange = session.onChange(schedule);
-    ++requestId;
     pending = undefined;
     runSynchronous(); // New documents need correct page numbers immediately.
   });
@@ -137,8 +128,7 @@ export function startLivePagination(app: App): () => void {
   });
   runSynchronous();
   return () => {
-    clearTimeout(timer);
-    ++requestId;
+    schedule.cancel();
     pending = undefined;
     worker?.terminate();
     offChange(); offSession(); offApp();

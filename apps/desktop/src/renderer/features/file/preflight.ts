@@ -1,5 +1,5 @@
 import {
-  NON_PRINTING, TEMPLATE_NAMES, documentTemplate, fountainSceneNumber, hasSceneNumbers, importedDeletionMarks, deletionMarks, pageLocks,
+  NON_PRINTING, TEMPLATE_NAMES, documentTemplate, fountainSceneNumber, hasSceneNumbers, importedDeletionMarks, deletionMarks, namesInUse, normalizeCharacterName, otherNames, pageLocks,
   printedTagPlacements, revisedRanges, revisionState, sceneColor, sceneNumbersLocked, scriptNotes, structurePoints, type ScreenplayDoc,
 } from "@screenplay/engine";
 import { dialogueAlts } from "./alternate-dialogue.ts";
@@ -64,9 +64,9 @@ export function exchangeLosses(doc: ScreenplayDoc, format: ExchangeFormat, optio
     }
     add("alternative-names", named, "alternate dialogue name or author", "alternate dialogue names or authors");
   }
-  // Final Draft lists characters without a line in a scene, but it cannot say that someone its action names is not there.
-  const said = doc.paragraphs().flatMap((p) => p.type === "sceneHeading" ? Object.values(p.silentCast ?? {}) : []);
-  if (format === "fountain") add("silent-cast", said.filter((there) => there).length, "silent appearance");
+  // FDX keeps both: characters without a line in Final Draft's own list, and ones who are not there in a private attribute.
+  const said = format !== "fountain" ? [] : doc.paragraphs().flatMap((p) => p.type === "sceneHeading" ? Object.values(p.silentCast ?? {}) : []);
+  add("silent-cast", said.filter((there) => there).length, "silent appearance");
   add("absent-cast", said.filter((there) => !there).length, "name marked as not in a scene", "names marked as not in a scene");
   const items = records(doc).filter((r) => !kept.has(r.id));
   const notes = items.filter((r) => r.kind === "note" && !(options.tableReadKept && "readSession" in r));
@@ -83,10 +83,12 @@ export function exchangeLosses(doc: ScreenplayDoc, format: ExchangeFormat, optio
   // Undo can leave a deleted point's position behind; only points that still exist count.
   add("structure-points", structurePoints(doc).length, "structure point");
   if (!options.tableReadKept) {
+    // FDX has the other names that stand in the script.
+    const names = otherNames(doc), carried = new Set(format === "fdx" ? namesInUse(names, doc.paragraphs()) : []);
     const cast = readStoredCast(doc), voiced = [cast.narrator, ...cast.characters.map((c) => c.voices)];
     add("voices", voiced.filter((voices) => Object.keys(voices).length).length, "Table Read voice");
     // Names the writer joined under one character, and pairs they said are different people.
-    add("cast-names", cast.characters.reduce((n, c) => n + c.aliases.length, 0) + cast.ignoredAliases.length,
+    add("cast-names", cast.characters.reduce((n, c) => n + c.aliases.filter((alias) => !carried.has(normalizeCharacterName(alias))).length, 0) + cast.ignoredAliases.length,
       "name choice in the Table Read cast", "name choices in the Table Read cast");
     add("pronunciations", parsePronunciations(doc.meta.get(PRONUNCIATION_KEY)).length, "pronunciation");
   }

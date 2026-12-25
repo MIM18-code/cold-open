@@ -1,5 +1,6 @@
 // Hosting from the app: the embedded relay, the invites it hands out, and presence as the panel reads it.
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { createConnection } from "node:net";
 import type { NetworkInterfaceInfo } from "node:os";
 import { test } from "node:test";
@@ -10,7 +11,10 @@ import { RelayClient } from "@screenplay/relay/client";
 import { parseInvite } from "@screenplay/relay/protocol";
 import { Awareness } from "y-protocols/awareness";
 
+import type { Handler, ServiceContext } from "../src/main/context.ts";
+import { register } from "../src/main/services/sync.ts";
 import { Host, lanAddress } from "../src/main/sync/host.ts";
+import { SYNC, type HostInfo } from "../src/shared/channels/sync.ts";
 import { colorFor, hostDocName, participantsFrom, remoteCursorsFrom } from "../src/renderer/features/collab/presence.ts";
 
 async function waitFor(check: () => boolean, what: string, timeout = 3000): Promise<void> {
@@ -336,4 +340,21 @@ test("the Mac's co-writing relay runs with connection, document and presence lim
     assert.deepEqual({ maxConnections, maxDocBytes, maxAwarenessBytes, maxAwarenessClients, allowClaim },
       { maxConnections: 32, maxDocBytes: 32 * 1024 * 1024, maxAwarenessBytes: 64 * 1024, maxAwarenessClients: 8, allowClaim: false });
   } finally { await host.close(); }
+});
+
+test("a window that crashes ends its session, so what it shares after a reload gets a room of its own", async (t) => {
+  const e2e = process.env.SCREENPLAY_E2E;
+  process.env.SCREENPLAY_E2E = "1";
+  t.after(() => { if (e2e === undefined) delete process.env.SCREENPLAY_E2E; else process.env.SCREENPLAY_E2E = e2e; });
+  const handlers = new Map<string, Handler>(), page = Object.assign(new EventEmitter(), { id: 1 });
+  register({ handle: (channel: string, handler: Handler) => handlers.set(channel, handler), onQuit() {} } as unknown as ServiceContext);
+  const share = () => handlers.get(SYNC.hostStart)!({ sender: page } as never) as Promise<HostInfo>;
+  t.after(() => page.emit("destroyed"));
+  const first = await share();
+  const guest = new RelayClient({ relay: first.relay, room: first.room, key: first.key, doc: new ScreenplayDoc().ydoc });
+  t.after(() => guest.destroy());
+  await guest.whenSynced();
+  page.emit("render-process-gone");
+  await waitFor(() => guest.status === "ended", "the guest to hear that the session ended");
+  assert.notEqual((await share()).room, first.room);
 });

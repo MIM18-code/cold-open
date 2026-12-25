@@ -524,7 +524,7 @@ test("first-time Dictate opens the inline offline speech engine download card an
     let installed = false;
     ipcMain.removeHandler("dictation:model-status");
     ipcMain.handle("dictation:model-status", () => ({
-      installed, bundled: false, required: !installed, downloading: false,
+      installed, required: !installed, downloading: false,
       totalBytes: 632_169_729, diskBytes: installed ? 632_169_729 : 0,
       license: "cc-by-4.0", licenseUrl: "https://creativecommons.org/licenses/by/4.0/", provenance: "Parakeet",
     }));
@@ -536,7 +536,7 @@ test("first-time Dictate opens the inline offline speech engine download card an
       installed = true;
       for (const win of BrowserWindow.getAllWindows()) win.webContents.send("dictation:model-changed");
       return {
-        installed: true, bundled: false, required: false, downloading: false,
+        installed: true, required: false, downloading: false,
         totalBytes: 632_169_729, diskBytes: 632_169_729,
         license: "cc-by-4.0", licenseUrl: "https://creativecommons.org/licenses/by/4.0/", provenance: "Parakeet",
       };

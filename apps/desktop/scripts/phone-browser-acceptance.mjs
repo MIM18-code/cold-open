@@ -30,50 +30,22 @@ const link = await server.start('127.0.0.1', undefined, undefined, undefined, un
 const browser = await chromium.launch({ headless: true,
   ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE } : {}),
   args: ['--no-sandbox'] });
-const bridged = process.argv.includes('--transport-bridge');
-const savedStorage = {};
 const checks = [], errors = [];
 const check = name => { checks.push(name); console.log(`PASS ${name}`); };
 let success = false;
 try {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   page.on('pageerror', error => errors.push(error.message));
-  if (bridged) {
-    // Restricted validation browsers may refuse local-network navigations. This optional fixture
-    // preserves the shipped client logic but replaces browser transport/storage/location with explicit
-    // test adapters. It is NOT browser TLS, native link handling, or persistent-storage acceptance.
-    await page.exposeFunction('__phoneHttp', async (path, options = {}) => {
-      if (!['/api/snapshot', '/api/inbox', '/api/command'].includes(path)) throw new Error('Test transport refused');
-      const response = await fetch(new URL(path, link.url), options);
-      return { status: response.status, body: await response.text() };
-    });
-    await page.exposeFunction('__phoneRemember', (name, value) => { if (value === null) delete savedStorage[name]; else savedStorage[name] = value; });
-  }
   const loadPage = async () => {
     // Reopening the same link can otherwise change only the fragment and leave the old page alive.
     await page.goto('about:blank');
-    if (!bridged) return page.goto(link.url);
-    const html = await (await fetch(new URL('/', link.url))).text();
-    const code = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)?.[1];
-    assert(code, 'Phone page needs its shipped client script');
-    await page.setContent(html.replace(/<script nonce="[^"]+">[\s\S]*?<\/script>/, ''));
-    await page.evaluate(({ code, token, storage }) => {
-      const data = { ...storage };
-      const store = { getItem: key => data[key] ?? null,
-        setItem: (key, value) => { data[key] = value; void window.__phoneRemember(key, value); },
-        removeItem: key => { delete data[key]; void window.__phoneRemember(key, null); } };
-      const transport = async (path, options) => { const reply = await window.__phoneHttp(path, options); return new Response(reply.body, { status: reply.status }); };
-      window.__testPhoneStorage = data; window.__testPhoneFetch = transport;
-      new Function('fetch', 'location', 'history', 'localStorage', code)(transport, { hash: '#' + token, pathname: '/' },
-        { replaceState: (_state, _title, path) => { window.__testPhonePath = path; } }, store);
-    }, { code, token: new URL(link.url).hash.slice(1), storage: savedStorage });
+    return page.goto(link.url);
   };
   await loadPage();
   await expect(page.getByRole('heading', { name: snapshot.title, exact: true })).toBeVisible();
-  if (bridged) assert.equal(await page.evaluate(() => window.__testPhonePath), '/');
-  else assert.equal(new URL(page.url()).hash, '');
-  assert.equal(await page.evaluate(() => JSON.stringify(window.__testPhoneStorage ?? { ...localStorage }).includes('Bearer')), false);
-  assert.equal(await page.evaluate(async () => (await (window.__testPhoneFetch ?? fetch)('/api/snapshot')).status), 401);
+  assert.equal(new URL(page.url()).hash, '');
+  assert.equal(await page.evaluate(() => JSON.stringify({ ...localStorage }).includes('Bearer')), false);
+  assert.equal(await page.evaluate(async () => (await fetch('/api/snapshot')).status), 401);
   check('pairing secret leaves the URL and is not persisted; unauthenticated reading is refused');
   const send = page.getByRole('button', { name: 'Send to Review inbox', exact: true });
   const text = page.getByRole('textbox', { name: 'Note or dictated text' });
@@ -152,12 +124,11 @@ try {
   await expect.poll(() => commands).toEqual(['pause']);
   check('remote transport emits the bounded command without changing script text');
   await text.fill('An unsent draft survives reopening its pairing link.');
-  if (bridged) await expect.poll(() => Object.values(savedStorage).some(v => v.includes('An unsent draft'))).toBe(true);
   await loadPage();
   await expect(page.locator('#connection')).toContainText('fixture:4');
   await expect(text).toHaveValue('An unsent draft survives reopening its pairing link.');
   await expect(page.getByRole('alert')).toBeEmpty();
-  const local = await page.evaluate(() => JSON.stringify(window.__testPhoneStorage ?? { ...localStorage }));
+  const local = await page.evaluate(() => JSON.stringify({ ...localStorage }));
   assert(!local.includes(new URL(link.url).hash.slice(1)));
   check('browser reload retains unsent words but not the pairing secret');
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'Phone page must not scroll horizontally');
@@ -181,6 +152,6 @@ try {
 } finally {
   await browser.close(); await server.stop(); await store.flush();
   await writeFile(join(output, 'result.json'), JSON.stringify({ success, checks, pageErrors: errors,
-    scope: bridged ? 'Shipped client in mobile-sized Chromium with explicit HTTP/storage/location test adapters to the real Node server and durable inbox. Not browser network/TLS, native link handling, iPhone/Safari, or VoiceOver acceptance.' : 'Real loopback HTTP server and durable inbox in mobile-sized Chromium; not an iPhone/Safari or VoiceOver test.' }, null, 2));
+    scope: 'Real loopback HTTP server and durable inbox in mobile-sized Chromium; not an iPhone/Safari or VoiceOver test.' }, null, 2));
   await rm(root, { recursive: true, force: true });
 }

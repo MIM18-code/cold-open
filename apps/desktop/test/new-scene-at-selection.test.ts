@@ -106,7 +106,7 @@ test("notes on the moved text keep pointing at the same words", () => {
 test("Split at cursor in the scene operation preview shares the split and keeps notes too", () => {
   const s = make();
   s.edit(() => putRecord(s.doc, createRecord("note", "Kettle", "Louder", { anchor: anchorAt(s.doc, { paragraphId: "a1", offset: SECOND + 4 }, { paragraphId: "a1", offset: SECOND + 10 }) })));
-  const id = applySceneOperation(s, s.version, { kind: "split", sceneId: "s1", at: { paragraphId: "a1", offset: SECOND }, heading: "int. hall - day" });
+  const id = applySceneOperation(s, { kind: "split", sceneId: "s1", at: { paragraphId: "a1", offset: SECOND }, heading: "int. hall - day" });
   assert.equal(text(s, id), "INT. HALL - DAY");
   const target = resolveAnchor(s.doc, records(s.doc, "note")[0]!.anchor)!;
   assert.notEqual(target.paragraphId, "a1");
@@ -143,7 +143,7 @@ test("a partly numbered draft is refused by the scene operation preview too", ()
     { kind: "split", sceneId: "s1", at: { paragraphId: "a1", offset: SECOND }, heading: "INT. HALL - DAY" },
     { kind: "duplicate", sceneId: "s1", copyNotes: false },
     { kind: "move", sceneId: "s1", before: null },
-  ] as const) assert.throws(() => applySceneOperation(s, s.version, operation), /Script > Remove Scene Numbers/);
+  ] as const) assert.throws(() => applySceneOperation(s, operation), /Script > Remove Scene Numbers/);
   dispose(s);
 });
 
@@ -173,7 +173,7 @@ test("a split never cuts a character in two: emoji, skin tones and combining acc
     s.undo.undo();
     assert.deepEqual(s.script(), before);
     // The scene operation preview's Split at cursor snaps the caret the same way.
-    applySceneOperation(s, s.version, { kind: "split", sceneId: "s1", at: { paragraphId: "a1", offset: inside }, heading: "INT. BOOTH - DAY" });
+    applySceneOperation(s, { kind: "split", sceneId: "s1", at: { paragraphId: "a1", offset: inside }, heading: "INT. BOOTH - DAY" });
     assert.equal(text(s, "a1"), head);
     dispose(s);
   }
@@ -424,7 +424,7 @@ test("duplicating a scene with its notes, after a split, a co-writer's save and 
   for (const [one, two] of [[1, 2], [2, 1]]) {
     const { a, b } = staleAfterUndo(one!, two!, (doc) => createRecord("note", "Kettle", "Loud", {
       anchor: anchorAt(doc, { paragraphId: "a1", offset: SECOND + 4 }, { paragraphId: "a1", offset: SECOND + 10 }) }));
-    const first = applySceneOperation(a, a.version, { kind: "duplicate", sceneId: "s1", copyNotes: true });
+    const first = applySceneOperation(a, { kind: "duplicate", sceneId: "s1", copyNotes: true });
     const notes = records(a.doc, "note");
     assert.equal(notes.length, 2, `clients ${one}, ${two}`);
     const copy = notes.map((n) => resolveAnchor(a.doc, n.anchor)!).find((at) => at.paragraphId !== "a1")!;

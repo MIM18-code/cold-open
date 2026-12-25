@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { app, type Feature } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { desktop } from "../../core/platform.ts";
+import { revealScene } from "../../core/reveal-scene.ts";
 import { CHANNELS } from "../../../shared/api.ts";
 import "./project-search.css";
 import type { ScriptHit } from "../../../main/workspace/search.ts";
@@ -58,8 +59,7 @@ function SearchDialog() {
         const paragraph = app.session.script().paragraphs[hit.paragraphIndex];
         if (app.session.dirty || app.session.fileHash !== result.hash || !paragraph) return setError("This script has changed since it was saved. Use Find in its own window.");
         app.closeModal();
-        app.setView("script");
-        setTimeout(() => { app.editor?.revealParagraph(paragraph.id); app.editor?.setSelection({ paragraphId: paragraph.id, offset: hit.offset }); }, 0);
+        revealScene(paragraph.id, hit.offset);
     };
     const mark = (hit: ScriptHit) => {
         const at = matchCase ? hit.text.indexOf(searched) : hit.text.toLowerCase().indexOf(searched.toLowerCase());

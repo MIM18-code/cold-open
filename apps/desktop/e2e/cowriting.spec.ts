@@ -1,13 +1,8 @@
 // Co-writing between two hidden app instances with the real editor on both sides: each writer's caret is drawn in
 // the other's editor, typing in both converges, and a read-only invite gives a script that follows but cannot change.
-import { expect, test, type ElectronApplication, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
-import { confirmNextPrompt, launch, runCommand } from "./helpers.ts";
-
-async function quit(electronApp: ElectronApplication): Promise<void> {
-  await electronApp.evaluate(({ app }) => void setTimeout(() => app.exit(0), 10)).catch(() => undefined);
-  await electronApp.close().catch(() => undefined);
-}
+import { confirmNextPrompt, launch, quit, runCommand } from "./helpers.ts";
 
 const texts = (page: Page) => page.evaluate(() =>
   (window as any).__app.session.script().paragraphs.map((p: any) => `${p.type}:${p.runs.map((r: any) => r.text).join("")}`));
@@ -82,6 +77,43 @@ test("two writers type in their own editors, see each other's carets, and end wi
     await expect.poll(async () => (await texts(host.page)).join("\n")).not.toContain("Ben adds a line.");
     expect((await texts(host.page)).join("\n")).toContain("Ana keeps going.");
     expect(errors).toEqual([]);
+  } finally {
+    await quit(host.electronApp);
+    await quit(guest.electronApp);
+  }
+});
+
+test("a co-writer's caret is drawn where they have it after every key, and goes when they leave the script", async () => {
+  const host = await launch();
+  const guest = await launch();
+  const own = (page: Page) => page.evaluate(() => (window as any).__app.editor.getSelection().head);
+  const drawn = (page: Page) => page.evaluate(() => {
+    const caret = document.querySelector(".editor-pm .editor-remote-caret"), line = caret?.closest<HTMLElement>(".editor-p");
+    if (!caret || !line) return null;
+    const before = document.createRange();
+    before.setStart(line, 0);
+    before.setEndBefore(caret);
+    return { paragraphId: line.dataset.id, offset: before.toString().length };
+  });
+  try {
+    await host.page.waitForSelector(".editor-pm");
+    await host.page.evaluate(() => {
+      const { session } = (window as any).__app;
+      session.edit(() => session.doc.load({ titlePage: [], paragraphs: [
+        { id: "h1", type: "sceneHeading", runs: [{ text: "INT. ROOM - DAY" }] }, { id: "a1", type: "action", runs: [{ text: "Hello world." }] },
+      ] }));
+    });
+    const { write } = await share(host.page);
+    await join(guest.page, write);
+    await expect.poll(() => texts(guest.page)).toEqual(["sceneHeading:INT. ROOM - DAY", "action:Hello world."]);
+    await guest.page.locator(".editor-pm").click();
+    await guest.page.evaluate(() => (window as any).__app.editor.setSelection({ paragraphId: "a1", offset: 5 }));
+    for (const key of ["x", "y", "Backspace", "ArrowLeft", "Enter", "z", "Backspace", "End", "Enter"]) {
+      await guest.page.keyboard.press(key);
+      await expect.poll(() => drawn(host.page), key).toEqual(await own(guest.page));
+    }
+    await guest.page.evaluate(() => (window as any).__app.setView("cards"));
+    await expect(host.page.locator(".editor-remote-caret")).toHaveCount(0);
   } finally {
     await quit(host.electronApp);
     await quit(guest.electronApp);

@@ -19,8 +19,8 @@
 // length (every insert advances the clock and every delete of text shortens the body). Deleting only
 // formatting moves neither (undoing Bold, or a co-writer clearing a field), so a body change in a
 // transaction the cache did not record also marks it stale. A clock moved only by the metadata does not. The editing methods below patch the cache in
-// place for edits inside one paragraph; anything else, including undo and remote updates, rebuilds it,
-// keeping the objects of paragraphs that did not change.
+// place for edits inside one paragraph, and takeOver does for a co-writer's typing; anything else, including undo,
+// rebuilds it, keeping the objects of paragraphs that did not change.
 //
 // Repeated and missing paragraph IDs. Yjs has no move, so moving a scene (structure.ts) deletes it and inserts a
 // copy with the same IDs. Two writers moving the same scene at once leave two copies. Undo makes more: undoing a
@@ -35,13 +35,17 @@
 // items the same way on every peer). A heading that gets a new ID takes it as its scene ID too, and a repeated
 // scene ID is replaced the same way. The repair reports both copies to onRepair listeners.
 //
-// Lost paragraph types. Y.Text keeps each attribute as a marker before the characters it applies to, and a
-// deletion removes markers it makes redundant. When a co-writer's text lands between a marker and the line break it
-// belonged to (one writer presses Return at the end of a section title and moves the next scene away while another
-// moves a scene in before the following section), a line break can end up with no type, which reads as General on
-// every peer. The repair then gives it a type back, in the same formatting-only way: the type of another copy of
-// the paragraph if there is one, otherwise sceneHeading when it has a scene ID and section when it has a depth, so
-// a scene heading or an act or sequence title keeps its place in the structure. Any other paragraph stays General.
+// The ID a line was written with stays in the text, in the marker directly before its line break (body-text.ts). A line
+// break that Undo restored can lose sight of it when a co-writer's lines come between the two. It then takes that ID
+// back instead of a new one, if no other line has it. So does a line that a co-writer's repair has renamed: two Macs
+// that hadn't met can each have renamed the copy that the other one kept.
+//
+// Lost paragraph types. Before body-text.ts, a deletion removed markers that it made redundant, and a co-writer's text
+// could land between a marker and the line break it belonged to, so scripts from older versions can have a line break
+// with no type, which reads as General on every peer. The repair then gives it a type back, in the same
+// formatting-only way: the type of another copy of the paragraph if there is one, otherwise sceneHeading when it has a
+// scene ID and section when it has a depth, so a scene heading or an act or sequence title keeps its place in the
+// structure. Any other paragraph stays General.
 //
 // Text with no line break. When one writer deletes every paragraph while another types in one, the merged text has
 // characters and no line break. It is read as one General paragraph whose text is all lead (see readEntries), with an
@@ -81,15 +85,15 @@
 // (withdrawCopies in the desktop app). Edited versions remain available for comparison.
 import * as Y from "yjs";
 import { changedSpan, diffWords } from "./compare.ts";
-import { rememberMarks } from "./moved-marks.ts";
 import { linkMoves, MOVE_KNOWLEDGE_PREFIX, moveHistory, recordedMoves, recordMove } from "./move-knowledge.ts";
 
+import { deltaOf, endMarks, ownMarkers } from "./body-text.ts";
 import { newId } from "./ids.ts";
 import {
   MARKS, type ElementType, type Paragraph, type Run, type Scene, type Script, isElementType, normalizeRuns, plainText, scenesOf,
 } from "./model.ts";
 import { fdxExtras } from "./revisions.ts";
-import { captureScriptNotes, prepareScriptNoteAnchors, projectScriptNotes, SCRIPT_NOTE_ANCHOR_MAP } from "./script-notes.ts";
+import { captureScriptNotes, prepareScriptNoteAnchors, projectScriptNotes, repairScriptNotes, SCRIPT_NOTE_ANCHOR_MAP } from "./script-notes.ts";
 import { asTitlePage, paragraphField, paragraphFields } from "./shapes.ts";
 import { isTemplateId } from "./template-rules.ts";
 import { isXmlName } from "./xml.ts";
@@ -295,27 +299,43 @@ function deletions(transaction: Y.Transaction): number {
   return total;
 }
 
+/** What a transaction added to the text and deleted from it. */
+function changedItems(transaction: Y.Transaction, body: Y.Text): { added: Y.Item[]; deleted: Y.Item[] } {
+  const added: Y.Item[] = [], deleted: Y.Item[] = [], isInText = (item: unknown): item is Y.Item => item instanceof Y.Item && item.parent === body;
+  for (const [client, clock] of transaction.afterState) {
+    const from = transaction.beforeState.get(client) ?? 0;
+    if (clock <= from) continue;
+    const structs = transaction.doc.store.clients.get(client)!;
+    for (const item of structs.slice(Y.findIndexSS(structs, from))) if (isInText(item)) added.push(item);
+  }
+  Y.iterateDeletedStructs(transaction, transaction.deleteSet, (item) => { if (isInText(item)) deleted.push(item); });
+  return { added, deleted };
+}
+
 /**
  * The transaction may have repeated or dropped a paragraph or scene ID: it added a line break (typed, pasted or put
  * back by undo), or added or removed an ID attribute. Typing inside a paragraph does neither, so it skips the repair.
  */
-function touchesIds(transaction: Y.Transaction, body: Y.Text): boolean {
-  const store = transaction.doc.store;
-  for (const [client, clock] of transaction.afterState) {
-    const from = transaction.beforeState.get(client) ?? 0;
-    if (clock <= from) continue;
-    const structs = store.clients.get(client)!;
-    for (let i = Y.findIndexSS(structs, from); i < structs.length; i++) {
-      const item = structs[i];
-      if (!(item instanceof Y.Item) || item.parent !== body) continue;
-      if (item.content instanceof Y.ContentFormat ? ID_KEYS.has(item.content.key) : item.content instanceof Y.ContentString ? item.content.str.includes("\n") : item.countable) return true;
-    }
+export function touchesIds(transaction: Y.Transaction, body: Y.Text): boolean {
+  const { added, deleted } = changedItems(transaction, body), isId = ({ content }: Y.Item) => content instanceof Y.ContentFormat && ID_KEYS.has(content.key);
+  return added.some((item) => isId(item) || (item.content instanceof Y.ContentString ? item.content.str.includes("\n") : item.countable)) || deleted.some(isId);
+}
+
+/** The transaction only typed and deleted inside lines: all other text keeps its formatting, and every line its place. */
+function isTyping(transaction: Y.Transaction, body: Y.Text): boolean {
+  const { added, deleted } = changedItems(transaction, body);
+  return [...added, ...deleted].every(({ content }) => content instanceof Y.ContentString && !content.str.includes("\n")) && !added.some((item) => item.deleted);
+}
+
+/** The ID or scene ID that a line break was inserted with: a marker that its writer wrote directly before it, though a co-writer's lines can have come between. */
+function insertedWith({ store }: Y.Doc, { client, clock }: Y.ID, key: "id" | "sceneId"): string | undefined {
+  const structs = store.clients.get(client)!, at = Y.findIndexSS(structs, clock);
+  for (let index = structs[at]!.id.clock === clock ? at - 1 : -1; index >= 0; index--) {
+    const item = structs[index]!;
+    if (!(item instanceof Y.Item && item.content instanceof Y.ContentFormat)) break;
+    if (item.content.key === key) return item.deleted ? undefined : item.content.value as unknown as string ?? undefined;
   }
-  let removed = false;
-  Y.iterateDeletedStructs(transaction, transaction.deleteSet, (item) => {
-    if (!removed && item instanceof Y.Item && item.parent === body && item.content instanceof Y.ContentFormat && ID_KEYS.has(item.content.key)) removed = true;
-  });
-  return removed;
+  return undefined;
 }
 
 export interface DocOptions {
@@ -347,23 +367,31 @@ export class ScreenplayDoc {
     this.repairs = options.repair !== false;
     // Register the shared text before the first applyUpdate so transaction.changed tracks this Y.Text instance.
     void this.body;
-    // A line's element is its own, also when the line above has the same one. After a co-writer's deletion Yjs would take it out as
-    // a repetition, and an Undo that then takes the line above away would leave this line without an element.
-    Object.defineProperty(this.body, "_hasFormatting", { get: () => false, set() {} });
+    ownMarkers(this.body);
     moveHistory(this);
     void this.sceneCopies;
+    void this.scriptNoteAnchors;
     // Before observers run, so a view reading paragraphs() in its observer never sees the old list.
     ydoc.on("beforeTransaction", (transaction: Y.Transaction) => { this.open.add(transaction); });
     ydoc.on("beforeObserverCalls", (transaction: Y.Transaction) => {
       this.open.delete(transaction);
       const changed = transaction.changed as Map<unknown, unknown>;
       // Anything written after the last patch may have changed the text too.
-      if (this.cache && changed.has(this.body) && (this.cache.clock !== this.clock() || this.patched.get(transaction) !== deletions(transaction))) this.cache.clock = -1;
+      if (this.cache && changed.has(this.body) && (this.cache.clock !== this.clock() || this.patched.get(transaction) !== deletions(transaction))
+        && !this.takeOver(transaction)) this.cache.clock = -1;
     });
     // Local, remote and undo transactions alike. Typing touches no ID, so it skips the check.
     ydoc.on("afterTransaction", (transaction: Y.Transaction) => {
-      if (!this.repairs || transaction.origin === REPAIR_ORIGIN || !(transaction.changed as Map<unknown, unknown>).has(this.body)) return;
-      if (touchesIds(transaction, this.body)) this.repairDuplicates();
+      const changed = transaction.changed as Map<unknown, Set<string | null>>;
+      if (!this.repairs || transaction.origin === REPAIR_ORIGIN) return;
+      if (changed.has(this.scriptNoteAnchors) || changed.get(this.meta)?.has("fdx")) this.repairNotes(transaction);
+      if (!changed.has(this.body)) return;
+      if (!touchesIds(transaction, this.body)) return;
+      if (!transaction.local) ydoc.transact((repair) => {
+        endMarks(this.body, transaction, repair);
+        this.takeBackIds(transaction);
+      }, REPAIR_ORIGIN);
+      this.repairDuplicates();
     });
   }
 
@@ -375,8 +403,13 @@ export class ScreenplayDoc {
   setRepairs(on: boolean): void {
     const was = this.repairs;
     this.repairs = on;
-    if (on && !was) this.repairDuplicates();
+    if (on && !was) {
+      this.repairNotes();
+      this.repairDuplicates();
+    }
   }
+
+  private repairNotes(after?: Y.Transaction): void { this.ydoc.transact(() => repairScriptNotes(this, after), REPAIR_ORIGIN); }
 
   static fromScript(script: Script, ydoc?: Y.Doc): ScreenplayDoc {
     const doc = new ScreenplayDoc(ydoc);
@@ -601,13 +634,19 @@ export class ScreenplayDoc {
 
   /**
    * Record an edit inside one paragraph in the cache: its new fields and runs, and how far the
-   * paragraphs after it moved. Call inside the edit's transaction, right after the change.
+   * paragraphs after it moved. Call inside the edit's transaction, right after the change. Returns false if the text
+   * has to be read again instead.
    */
-  private patch(index: number, paragraph: Paragraph, shift: number, typed = false): void {
+  private patch(index: number, change: Paragraph, shift: number, typed = false): boolean {
     const cache = this.cache!;
     const entry = cache.entries[index]!;
-    // The first paragraph's lead is in its runs but not between its start and end (see readEntries): read it again.
-    if (index === 0 && entry.start > 0) return;
+    // The first paragraph's lead is in its runs but not between its start and end (see readEntries). And Yjs replaces
+    // both halves of a letter that an edit cuts in two, such as an emoji.
+    if (index === 0 && entry.start > 0 || change.runs.some(({ text }) => /[\uD800-\uDFFF]/u.test(text))) {
+      cache.clock = -1;
+      return false;
+    }
+    const paragraph = { ...change, runs: normalizeRuns(change.runs) };
     // A heading that now repeats another heading's scene ID gives the repair work (see repairDuplicates).
     const { type, sceneId } = paragraph;
     if (type === "sceneHeading" && sceneId !== undefined && (entry.paragraph.type !== type || entry.paragraph.sceneId !== sceneId)
@@ -624,6 +663,28 @@ export class ScreenplayDoc {
     cache.clock = this.clock();
     cache.length = this.body.length;
     if (this.ydoc._transaction) this.patched.set(this.ydoc._transaction, deletions(this.ydoc._transaction));
+    return true;
+  }
+
+  /** Record what a co-writer typed in the cache, if the transaction did nothing else and the cache is from before it. */
+  private takeOver(transaction: Y.Transaction): boolean {
+    const { body, ydoc } = this, { entries, embeds, clock } = this.cache!, before = [...transaction.beforeState.values()].reduce((sum, at) => sum + at, 0);
+    // For one from inside another's observers, the text can have changed again and Yjs has merged some of what it added.
+    if (transaction.local || ydoc._transactionCleanups[0] !== transaction || clock === -1 || clock > before || embeds || !isTyping(transaction, body)) return false;
+    let at = 0;
+    for (const { retain, insert = "", delete: length = 0, attributes } of deltaOf(new Y.YTextEvent(body, transaction, new Set()))) {
+      if (retain) {
+        at += retain;
+        continue;
+      }
+      // Before the first line break.
+      if (!at) return false;
+      const text = insert as string, index = this.entryAt(at), { paragraph, start } = entries[index]!, offset = at - start - 1;
+      const runs = [...cutRuns(paragraph.runs, 0, offset), toRun(text, attributes), ...cutRuns(paragraph.runs, offset + length)];
+      if (!this.patch(index, { ...paragraph, runs }, text.length - length)) return false;
+      at += text.length;
+    }
+    return entries.at(-1)?.end === body.length;
   }
 
   private locate(id: string): Entry & { index: number; entries: Entry[] } {
@@ -775,18 +836,23 @@ export class ScreenplayDoc {
     return Math.min(this.body.length, this.bodyAt(entry, entry.index, Math.max(0, Math.min(at.offset, this.textLength(entry, entry.index)))));
   }
 
-  /** The text position at a body offset. An offset on a paragraph's line break reads as the end of the paragraph before it. */
-  positionAt(index: number): TextPosition | null {
-    const entries = this.entries();
-    if (!entries.length) return null;
+  /** The last cached entry whose line break is before a body offset, or the first. */
+  private entryAt(index: number): number {
+    const { entries } = this.cache!;
     let low = 0, high = entries.length - 1;
-    // The last entry whose line break is before the index.
     while (low < high) {
       const mid = (low + high + 1) >> 1;
       if (entries[mid]!.start < index) low = mid;
       else high = mid - 1;
     }
-    const entry = entries[low]!;
+    return low;
+  }
+
+  /** The text position at a body offset. An offset on a paragraph's line break reads as the end of the paragraph before it. */
+  positionAt(index: number): TextPosition | null {
+    const entries = this.entries();
+    if (!entries.length) return null;
+    const low = this.entryAt(index), entry = entries[low]!;
     // The first paragraph's lead counts from the start of the body.
     let offset = low > 0 ? index - entry.start - 1 : index <= entry.start ? index : index - 1;
     if (entry.embeds) {
@@ -876,7 +942,7 @@ export class ScreenplayDoc {
     const at = this.bodyAt(entry, index, offset);
     this.ydoc.transact(() => {
       this.body.applyDelta([...(at > 0 ? [{ retain: at }] : []), ...textInserts(text, attributes)]);
-      const runs = normalizeRuns([...cutRuns(paragraph.runs, 0, offset), toRun(text, attributes), ...cutRuns(paragraph.runs, offset)]);
+      const runs = [...cutRuns(paragraph.runs, 0, offset), toRun(text, attributes), ...cutRuns(paragraph.runs, offset)];
       this.patch(index, { ...paragraph, runs }, text.length);
     });
   }
@@ -911,7 +977,7 @@ export class ScreenplayDoc {
     if (!count) return;
     this.ydoc.transact(() => {
       for (const [from, to] of this.bodyRanges(entry, index, at, at + count).reverse()) this.body.delete(from, to - from);
-      const runs = normalizeRuns([...cutRuns(paragraph.runs, 0, at), ...cutRuns(paragraph.runs, at + count)]);
+      const runs = [...cutRuns(paragraph.runs, 0, at), ...cutRuns(paragraph.runs, at + count)];
       this.patch(index, { ...paragraph, runs }, -count);
     });
   }
@@ -993,14 +1059,14 @@ export class ScreenplayDoc {
 
   /** Set or clear marks on a range of one paragraph. Pass false to clear a mark. */
   format(id: string, offset: number, length: number, marks: Marks): void {
-    this.formatRuns(id, offset, length, Object.fromEntries(Object.entries(marks).map(([mark, on]) => [mark, on ? true : null])), true);
+    this.formatRuns(id, offset, length, Object.fromEntries(Object.entries(marks).map(([mark, on]) => [mark, on ? true : null])));
   }
 
   /**
    * Set or clear (null) run attributes on a range of one paragraph: a mark, "styleExtra", "note", or an FDX
    * attribute as "fdx:<name>" (fdx:RevisionID marks revised text). The paragraph list is patched, not re-read.
    */
-  formatRuns(id: string, offset: number, length: number, attributes: Record<string, string | true | null>, trackMarks = false): void {
+  formatRuns(id: string, offset: number, length: number, attributes: Record<string, string | true | null>): void {
     this.mend();
     const entry = this.locate(id);
     const { paragraph, index } = entry;
@@ -1009,17 +1075,9 @@ export class ScreenplayDoc {
     const count = Math.max(0, Math.min(length, size - at));
     if (!count) return;
     const change = (run: Run) => toRun(run.text, { ...runAttributes(run), ...attributes });
-    this.ydoc.transact(transaction => {
+    this.ydoc.transact(() => {
       for (const [from, to] of this.bodyRanges(entry, index, at, at + count)) this.body.format(from, to - from, { ...attributes });
-      if (trackMarks) {
-        let pos = at;
-        for (const run of cutRuns(paragraph.runs, at, at + count)) {
-          const marks = Object.fromEntries(MARKS.filter(key => key in attributes && !!run[key] !== !!attributes[key]).map(key => [key, attributes[key] ? true : null]));
-          if (Object.keys(marks).length) for (const [from, to] of this.bodyRanges(entry, index, pos, pos + run.text.length)) rememberMarks(this, transaction, from, to - from, marks);
-          pos += run.text.length;
-        }
-      }
-      const runs = normalizeRuns([...cutRuns(paragraph.runs, 0, at), ...cutRuns(paragraph.runs, at, at + count).map(change), ...cutRuns(paragraph.runs, at + count)]);
+      const runs = [...cutRuns(paragraph.runs, 0, at), ...cutRuns(paragraph.runs, at, at + count).map(change), ...cutRuns(paragraph.runs, at + count)];
       this.patch(index, { ...paragraph, runs }, 0);
     });
   }
@@ -1206,7 +1264,8 @@ export class ScreenplayDoc {
     }
     for (const list of scenes.values()) if (list.length > 1) for (const entry of list) renamed.add(entry);
     // The characters of every line break involved, in one walk of the text.
-    const made = this.lineBreakIds([...renamed].map((entry) => entry.start));
+    const breaks = this.lineBreaks([...renamed].map((entry) => entry.start));
+    const made = new Map([...breaks].map(([start, { client, clock }]) => [start, idFromItem(client, clock)]));
     // Where mend() added one of the line breaks, for text that had this ID, the last holds that text and keeps the
     // ID, and the "mend" attribute goes from the others (see the top of this file).
     const mended = (list: Entry[], id: string) => list.some((entry) => entry.mended === id);
@@ -1218,7 +1277,8 @@ export class ScreenplayDoc {
       const keeper = id ? keeperOf(list, id) : undefined;
       if (id && mended(list, id)) for (const entry of list) if (entry !== keeper && entry.mended !== undefined) settled.add(entry);
       for (const entry of list) {
-        const fresh = made.get(entry.start);
+        const own = id || !made.has(entry.start) ? undefined : insertedWith(this.ydoc, breaks.get(entry.start)!, "id");
+        const fresh = own && !groups.has(own) ? own : made.get(entry.start);
         if (entry !== keeper && fresh && fresh !== id) nextIds.set(entry, fresh);
       }
     }
@@ -1258,7 +1318,8 @@ export class ScreenplayDoc {
       if (id !== undefined) {
         attributes.id = id;
         const heading = (type ?? paragraph.type) === "sceneHeading";
-        if (heading || (paragraph.sceneId !== undefined && paragraph.sceneId === paragraph.id)) attributes.sceneId = id;
+        const keepsScene = id !== made.get(entry.start) && paragraph.sceneId !== undefined;
+        if (heading && !keepsScene || (paragraph.sceneId !== undefined && paragraph.sceneId === paragraph.id)) attributes.sceneId = id;
         if (paragraph.id) {
           report.copies.push(id);
           if (heading) {
@@ -1274,9 +1335,33 @@ export class ScreenplayDoc {
     return changes;
   }
 
-  /** The ID made from the line break character at each of these body offsets; offsets that hold no line break are left out. */
-  private lineBreakIds(starts: number[]): Map<number, string> {
-    const out = new Map<number, string>();
+  /** Two Macs that hadn't met can each have renamed the copy that the other one kept. The line that had the ID here takes it back if no line has it now. */
+  private takeBackIds({ beforeState, afterState }: Y.Transaction): void {
+    const { store } = this.ydoc, renamed = new Map<string, Y.ID>();
+    for (const [client, to] of afterState) {
+      const from = beforeState.get(client) ?? 0, structs = to > from ? store.clients.get(client)! : [];
+      for (let index = structs.length && Y.findIndexSS(structs, from); index < structs.length; index++) {
+        let item: Y.Item | null = structs[index] as Y.Item;
+        if (item.deleted || !(item.content instanceof Y.ContentFormat) || item.content.key !== "id" || item.parent !== this.body) continue;
+        const { value } = item.content;
+        while (item && (item.deleted || !item.countable)) item = item.right;
+        if (item && item.id.clock < (beforeState.get(item.id.client) ?? 0) && idFromItem(item.id.client, item.id.clock) === value as unknown) renamed.set(value as unknown as string, item.id);
+      }
+    }
+    if (!renamed.size) return;
+    const entries = this.entries(), ids = new Set(entries.map(({ paragraph }) => paragraph.id));
+    const scenes = new Set(entries.map(({ paragraph }) => paragraph.sceneId));
+    for (const { start, paragraph: { id, sceneId } } of entries) {
+      // One Mac's ID and the other one's scene ID.
+      if (sceneId !== undefined && sceneId !== id && renamed.has(sceneId) && !scenes.has(id)) this.body.format(start, 1, { sceneId: id });
+      const at = renamed.get(id), own = at && insertedWith(this.ydoc, at, "id");
+      if (own && !ids.has(own)) this.body.format(start, 1, { id: own, ...(sceneId === id ? { sceneId: insertedWith(this.ydoc, at, "sceneId") ?? own } : {}) });
+    }
+  }
+
+  /** The line break character at each of these body offsets; offsets that hold no line break are left out. */
+  private lineBreaks(starts: number[]): Map<number, Y.ID> {
+    const out = new Map<number, Y.ID>();
     if (!starts.length) return out;
     const wanted = [...new Set(starts)].sort((a, b) => a - b);
     let next = 0;
@@ -1286,7 +1371,7 @@ export class ScreenplayDoc {
       const end = index + item.length;
       while (next < wanted.length && wanted[next]! < end) {
         const at = wanted[next++]!;
-        if (item.content instanceof Y.ContentString && item.content.str[at - index] === "\n") out.set(at, idFromItem(item.id.client, item.id.clock + at - index));
+        if (item.content instanceof Y.ContentString && item.content.str[at - index] === "\n") out.set(at, Y.createID(item.id.client, item.id.clock + at - index));
       }
       index = end;
     }

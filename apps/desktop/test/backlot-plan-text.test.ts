@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { planGroups } from "../src/renderer/features/backlot/plan-text.ts";
+import { castLines, planGroups } from "../src/renderer/features/backlot/plan-text.ts";
 
 test("Backlot's import plan reads as writer-facing groups", () => {
   const plan = { unresolved: [], matched: [{ number: "1", heading: "INT. ROOM - DAY" }], headingChanged: [{ number: "2", heading: "EXT. CUL-DE-SAC - NIGHT", previousHeading: "EXT. STREET - NIGHT" }],
@@ -37,4 +37,15 @@ test("Backlot's own review of the changed scenes reads as one group, issued days
 test("the production panel names where its schedule flags came from", () => {
   assert.deepEqual(PRODUCTION_SOURCE_LABELS, { live: "Live from Backlot", service: "From Backlot on this Mac", file: "From the Backlot project file (update Backlot for live updates)", closed: "From the Backlot project file (Backlot isn’t running)" });
   assert.equal(partialListNote(800, 1214), "Backlot sent part of the list (800 of 1,214 scenes).");
+});
+
+test("a cast change says who, and how they are in the scene now", () => {
+  assert.deepEqual(castLines([
+    { name: "ADA", from: "speaks", to: null }, { name: "BOB", from: null, to: "speaks" }, { name: "DOG", from: null, to: "silent" }, { name: "JO", from: null, to: "silent" },
+    { name: "KIM", from: "silent", to: "speaks" }, { name: "LEE", from: "speaks", to: "silent" }, { name: "MAX", from: "silent", to: "absent" },
+    { name: "NAN", from: "absent", to: null }, { name: "OLA", from: "silent", to: null },
+  ]), [
+    "Characters removed: ADA", "Characters added: BOB", "Characters added without a line: DOG, JO", "Characters who now have a line: KIM",
+    "Characters now without a line: LEE", "Characters marked not in the scene: MAX", "Characters no longer marked not in the scene: NAN", "Characters without a line removed: OLA",
+  ]);
 });

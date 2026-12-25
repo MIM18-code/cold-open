@@ -148,9 +148,9 @@ function RowMenu({ menu, readOnly, close }: { menu: Menu; readOnly: boolean; clo
 
 /** Someone the script neither gives a cue nor introduces with an age, a dog or a crowd, can still be in a scene. */
 function AddSilent({ name, done }: { name: string; done: () => void }) {
-  const editor = useEditor();
+  const editor = useEditor(), script = useScript();
   const [here, setHere] = useState(sceneHere);
-  useEffect(() => { setHere(sceneHere()); return editor?.onSelectionChange(() => setHere(sceneHere())); }, [editor]);
+  useEffect(() => { setHere(sceneHere()); return editor?.onSelectionChange(() => setHere(sceneHere())); }, [editor, script]);
   if (!here || name.length > 160) return null;
   return <button type="button" className="button characters-add" onClick={() => {
     change(() => setAppearance(app.session, here.sceneId, name, true));

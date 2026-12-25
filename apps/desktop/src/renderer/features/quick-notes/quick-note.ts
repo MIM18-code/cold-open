@@ -2,7 +2,7 @@
 // the box ends up empty. No Save step, so nothing the writer typed or said is lost by closing the box.
 import type { Selection } from "../../core/editor-bridge.ts";
 import type { DocumentSession } from "../../core/session.ts";
-import { anchorAt, createRecord, putRecord, RECORD_PREFIX, type Anchor, type ProjectRecord } from "../rewrite/records.ts";
+import { anchorAt, createRecord, deleteRecord, putRecord, RECORD_PREFIX, type Anchor, type ProjectRecord } from "../rewrite/records.ts";
 
 export const NOTE_LIMIT = 20000;
 
@@ -68,7 +68,7 @@ export class QuickNote {
     if (!next.trim()) {
       if (!this.base || !this.exists) return "none";
       this.session.undo.stopCapturing();
-      this.session.edit(() => doc.meta.delete(RECORD_PREFIX + this.base!.id));
+      this.session.edit(() => deleteRecord(doc, this.base!.id));
       this.session.undo.stopCapturing();
       this.saved = "";
       return "removed";

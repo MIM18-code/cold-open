@@ -446,7 +446,7 @@ test("joining onto and deleting a first paragraph whose only text is before its 
 
 test("a Return and two scene moves at once leave the next section title a section on every peer", () => {
   // The final review's case: A presses Return at the end of "SEC 1" and moves scene 2 to the end; B moves scene 6
-  // before "SEC 3". Y.Text drops the type marker of SEC 3's line break, which then read as General everywhere.
+  // before "SEC 3". Yjs's own edits drop the type marker of SEC 3's line break, which then read as General everywhere.
   const h = (n: number, text: string): Paragraph => ({ id: `h${n}`, type: "sceneHeading", sceneId: `s${n}`, sceneNumber: String(n), runs: [{ text }] });
   const script = {
     titlePage: [],
@@ -477,8 +477,7 @@ test("a Return and two scene moves at once leave the next section title a sectio
     }
     assert.deepEqual(a.toScript(), b.toScript());
     const sec3 = a.paragraph("sec3");
-    // Without the repair the cause shows: the title reads as General. With it, the title is a section again.
-    assert.deepEqual([sec3.type, sec3.depth, plainText(sec3.runs)], [repair ? "section" : "general", 1, "SEC 3"], `repair ${repair}`);
+    assert.deepEqual([sec3.type, sec3.depth, plainText(sec3.runs)], ["section", 1, "SEC 3"], `repair ${repair}`);
     if (!repair) continue;
     assert.deepEqual(rows(a).map(([type]) => type), ["sceneHeading", "section", "section", "sceneHeading", "section", "action", "sceneHeading", "synopsis"]);
     assert.deepEqual(a.validate(), []);

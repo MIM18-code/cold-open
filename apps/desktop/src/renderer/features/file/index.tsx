@@ -23,6 +23,7 @@ import { historyId, recordVersion } from "../history/index.tsx";
 import { resolveSceneNumbersForDelivery } from "../revisions/settle.ts";
 import { chooseTableReadStorage, keepsTableReadFile, restoreTableReadForOpen, writeTableReadSidecar } from "../table-read/sidecar-files.ts";
 import { backlotScript } from "../backlot/link.ts";
+import { collab } from "../collab/index.tsx";
 import { openTemplate } from "../document-style/own-templates-ui.tsx";
 import { persistProductionBaseline, prepareProductionBaselineSave, productionHeadingIdentities, restoreProductionBaseline, sessionBaseline } from "../backlot/baseline.ts";
 import { DocumentSession, LOCAL_ORIGIN, type SourceFormat } from "../../core/session.ts";
@@ -303,6 +304,7 @@ export async function save(target: App = app): Promise<boolean> {
         return false;
       }
       target.setSession(reloaded);
+      await restoreAfterOpen(reloaded);
       return true;
     }
     return false;
@@ -413,7 +415,7 @@ export async function confirmDiscard(action = "closing", answered?: () => void):
     // Asked again after a late edit kept the last close open (E25): that edit may already be saved.
     detail: isRewriteWindow()
       ? "Save keeps this scene in a separate file. Choose Cancel, then Review rewrite… to update the original script."
-      : session.dirty ? "Your changes are lost if you don't save them." : "The script changed while the window was closing. That change is already saved.",
+      : session.dirty ? collab.state.folder.active ? "Folder sync has already shared your changes. Even if you don't save, they'll come back when you reopen the script." : "Your changes are lost if you don't save them." : "The script changed while the window was closing. That change is already saved.",
     buttons: ["Save", "Don't Save", "Cancel"],
     defaultId: 0,
     cancelId: 2,
@@ -652,6 +654,8 @@ const feature: Feature = {
     { id: "file.revert", label: "Revert to Saved…", menu: "File", group: "save",
       enabled: (a) => !!a.session.path && a.session.dirty,
       run: async (a) => {
+        // The unsaved edits are in the sync folder by now, and would come straight back.
+        if (collab.state.folder.active) throw new Error("Folder sync has already shared these edits, so Revert can't discard them. Use Undo, or restore an earlier version from Draft History.");
         const waitingIn = a.session, path = waitingIn.path!, closes = closesStarted;
         // The writer may have moved to another script while the file was read, or its baseline restored. A close
         // that started meanwhile asked about this draft, and its answer (Save, say) is the one that stands. A Save As

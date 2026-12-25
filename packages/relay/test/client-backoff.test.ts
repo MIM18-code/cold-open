@@ -132,3 +132,37 @@ test("a connection that syncs starts the backoff over", t => {
     assert.equal(FakeSocket.instances.length, count + 1);
   } finally { client.destroy(); doc.destroy(); }
 });
+
+test("a connection that ends in an error without a close is retried, as Node 22's own WebSocket reports a refused one", t => {
+  const { client, doc } = start(t);
+  try {
+    FakeSocket.instances[0]!.onerror!();
+    assert.equal(client.status, "reconnecting");
+    untilNextSocket(t);
+    assert.equal(FakeSocket.instances.length, 2);
+    // Browsers send both. The close that follows must not count as another failure.
+    const socket = FakeSocket.instances[1]!;
+    socket.onerror!();
+    socket.close();
+    untilNextSocket(t);
+    t.mock.timers.tick(900);
+    assert.equal(FakeSocket.instances.length, 3);
+  } finally { client.destroy(); doc.destroy(); }
+});
+
+test("a script still going up is not silence; one that has stopped is", t => {
+  const { client, doc } = start(t);
+  try {
+    const socket = Object.assign(FakeSocket.instances[0]!, { bufferedAmount: 3000 });
+    open(socket);
+    syncStep2(socket);
+    for (const left of [2000, 1000]) {
+      socket.bufferedAmount = left;
+      t.mock.timers.tick(30_000);
+      assert.equal(client.status, "connected");
+    }
+    t.mock.timers.tick(30_000);
+    assert.equal(client.status, "reconnecting");
+    assert.equal(socket.readyState, 3);
+  } finally { client.destroy(); doc.destroy(); }
+});

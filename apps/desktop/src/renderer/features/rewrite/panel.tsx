@@ -6,6 +6,7 @@ import { errorMessage } from "../../core/errors.ts";
 import { useApp, useDocVersion, useEditor, useSession, useSessionState } from "../../core/hooks.ts";
 import { messageBox } from "../../core/platform.ts";
 import type { DocumentSession } from "../../core/session.ts";
+import { whenStill } from "../../core/when-still.ts";
 import { revealScene } from "../navigator/structure-data.ts";
 import { relativeTime } from "../quick-notes/since.ts";
 import {
@@ -42,11 +43,10 @@ function reveal(doc: ScreenplayDoc, item: NoteItem): void {
 }
 
 async function swap(session: DocumentSession, record: ProjectRecord): Promise<void> {
-  swapSource(session.doc, record);
-  const version = session.version;
+  const line = () => plainText(swapSource(session.doc, record).runs), before = line();
   const answer = await messageBox({ type: "question", message: "Swap this alternate line into the script?", detail: "The current wording is kept as the alternate line.", buttons: ["Swap", "Cancel"], defaultId: 1, cancelId: 1 });
   if (answer !== 0) return;
-  if (app.session !== session || session.version !== version) throw new Error("The script changed. Check the current wording before swapping.");
+  if (app.session !== session || line() !== before) throw new Error("The script changed. Check the current wording before swapping.");
   edited(session, () => swapAlternative(session.doc, record));
 }
 
@@ -215,15 +215,14 @@ function useNoteItems(session: DocumentSession, delay = 250): NoteItem[] {
     setState({ session, revision, items });
   }
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
     const refresh = () => {
       const next = noteItems(session.doc);
       startTransition(() => setState((old) => old.session === session && sameItems(old.items, next) ? old : { ...old, session, items: next }));
     };
     // The script can change between the first render and this effect.
     refresh();
-    const off = session.onChange(() => { clearTimeout(timer); timer = setTimeout(refresh, delay); });
-    return () => { off(); clearTimeout(timer); };
+    const later = whenStill(refresh, delay), off = session.onChange(later);
+    return () => { off(); later.cancel(); };
   }, [session, delay]);
   return items;
 }

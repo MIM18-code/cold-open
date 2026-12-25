@@ -545,7 +545,7 @@ test("revision state and page lock snapshots stay referentially stable across bo
     bundle: true, write: false, format: "cjs", platform: "node", jsx: "automatic",
     packages: "external", loader: { ".css": "empty" },
     plugins: [{ name: "revisions-meta-mocks", setup(plugin) {
-      plugin.onResolve({ filter: /^react(?:\/jsx-runtime)?$|\/core\/(hooks|app)\.ts$|\/print\/options\.ts$/ }, (args) => ({
+      plugin.onResolve({ filter: /^react(?:\/jsx-runtime)?$|\/core\/(hooks|app)\.ts$|^\.\/app\.ts$|\/print\/options\.ts$/ }, (args) => ({
         path: args.path.startsWith("react") ? args.path : args.path.split("/").at(-1)!, namespace: "mock",
       }));
       plugin.onLoad({ filter: /.*/, namespace: "mock" }, (args) => ({ contents: mocks[args.path]! }));
@@ -711,7 +711,7 @@ test("idle revisions activation skips body scans and timers during ordinary typi
     bundle: true, write: false, format: "cjs", platform: "node", jsx: "automatic",
     packages: "external", loader: { ".css": "empty" },
     plugins: [{ name: "revisions-idle-mocks", setup(plugin) {
-      plugin.onResolve({ filter: /^react(?:\/jsx-runtime)?$|\/core\/(hooks|app|session)\.ts$|\/print\/options\.ts$/ }, (args) => ({
+      plugin.onResolve({ filter: /^react(?:\/jsx-runtime)?$|\/core\/(hooks|app|session)\.ts$|^\.\/app\.ts$|\/print\/options\.ts$/ }, (args) => ({
         path: args.path.startsWith("react") ? args.path : args.path.split("/").at(-1)!, namespace: "mock",
       }));
       plugin.onLoad({ filter: /.*/, namespace: "mock" }, (args) => ({ contents: mocks[args.path]! }));

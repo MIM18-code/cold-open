@@ -67,6 +67,8 @@ test("phone production changes follow the Mac and scene suggestions require a de
     await expect(page.getByRole("button", { name: "Accept scene", exact: true })).toBeEnabled();
     await page.getByRole("button", { name: "Accept scene", exact: true }).click();
     await expect.poll(() => rows.at(-1)?.text).toBe(ending.text);
+    // The accepted item leaves the inbox a moment after its words reach the script.
+    await expect(page.getByRole("button", { name: "Accept scene", exact: true })).toHaveCount(0);
     const stale: Take = { ...take, id: randomUUID(), paragraphId: "heading-2", sourceText: "EXT. ROAD - DAY", text: "Choose my destination." };
     await page.evaluate(() => {
       const s = (window as any).__app.session;

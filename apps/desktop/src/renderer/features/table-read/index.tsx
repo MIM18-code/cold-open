@@ -1,24 +1,11 @@
 import * as React from "react";
 import { app, type Feature, type ModalProps } from "../../core/app.ts";
+import { FocusModalBody } from "../../shell/FocusModalBody.tsx";
+import { followCues } from "./cast-store.ts";
 import { currentPlayback, getReader, runSessionReset } from "./runtime.ts";
 import "./shared.css";
 
 export { getReader };
-
-const MODAL_FOCUSABLE = ':is(input,textarea,select,button):not([disabled]):not([type="hidden"])';
-function FocusModalBody() {
-  React.useEffect(() => {
-    const dialog = document.querySelector<HTMLElement>(".modal");
-    const body = dialog?.querySelector<HTMLElement>(".modal-body");
-    if (!dialog || !body) return;
-    const active = document.activeElement;
-    if (active && body.contains(active)) return;
-    if (!active || active === document.body || active === dialog || active.closest(".modal-header")) {
-      body.querySelector<HTMLElement>(MODAL_FOCUSABLE)?.focus();
-    }
-  }, []);
-  return null;
-}
 
 let LazyReaderPanel: React.LazyExoticComponent<React.ComponentType> | null = null;
 function ReaderPanelLoader() {
@@ -70,7 +57,8 @@ const feature: Feature = {
       const body = a.session.doc.body;
       const changed = () => currentPlayback()?.markEdited();
       body.observe(changed);
-      off = () => body.unobserve(changed);
+      const unfollow = followCues(a.session);
+      off = () => { body.unobserve(changed); unfollow(); };
     };
     window.addEventListener("beforeunload", () => currentPlayback()?.close());
     navigator.mediaDevices?.addEventListener("devicechange", () => currentPlayback()?.outputChanged());

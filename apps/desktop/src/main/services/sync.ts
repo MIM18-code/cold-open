@@ -18,7 +18,10 @@ export function register(ctx: ServiceContext): void {
     // One listener per window, however many times it shares and stops.
     if (!watched.has(contents)) {
       watched.add(contents);
-      contents.once("destroyed", () => void host.stop(contents.id));
+      const stop = () => void host.stop(contents.id);
+      contents.once("destroyed", stop);
+      // The window reloads with its script read afresh, or another one. In the old room it would merge with the one there.
+      contents.on("render-process-gone", stop);
     }
     return host.start(contents.id);
   });

@@ -14,7 +14,7 @@ import {
   BUNDLE_EXTENSION, BUNDLE_IMPORT_EXTENSIONS, bytesToBase64, createBundle, MAX_BUNDLE_BYTES, MAX_RENDERED_BYTES, parseBundle,
   type BundleAudio, type BundleRestoreProps,
 } from "./bundle.ts";
-import { completeBundleImport, importBundle } from "./bundle-files.ts";
+import { completeBundleImport, importBundle, saveBundleAudio } from "./bundle-files.ts";
 import { readStoredCast } from "./cast-store.ts";
 import {
   readTableReadSidecar, sidecarAttached, sidecarMode, tableReadScriptFormat, writeTableReadSidecar,
@@ -177,7 +177,10 @@ export function ReaderPersistence({ session, writable }: { session: DocumentSess
     const file = files?.[0];
     if (!file) return;
     if (file.data.length > MAX_BUNDLE_BYTES) throw new Error("That bundle is too large.");
-    const outcome = await importBundle(session, parseBundle(file.data));
+    const bundle = parseBundle(file.data);
+    await saveBundleAudio(bundle);
+    if (app.session !== session) throw new Error("The open script changed. Import the bundle again.");
+    const outcome = await importBundle(session, bundle);
     if (outcome === "exact") app.toast("Attached the table read from the bundle.", "success");
   });
 

@@ -28,6 +28,8 @@ export class FolderSyncClient {
   private subscription: string | null = null;
   /** Bumped by stop(). A start begun in an earlier generation is stale: it ends its own subscription and nothing else. */
   private generation = 0;
+  /** What other devices and windows send while a start is under way: its reply may be older. */
+  private readonly starting = new Set<{ path: string; updates: Uint8Array[] }>();
   private stopSession: (() => void)[] = [];
   private watching: { session: DocumentSession; off: () => void; checked: string | null } | null = null;
 
@@ -36,8 +38,9 @@ export class FolderSyncClient {
     this.onChange = onChange;
     if (!isDesktop) return;
     desktop.on(SYNC.folderUpdates, (path, updates) => {
-      if (path !== this.path || !this.session || !Array.isArray(updates) || !updates.length) return;
-      this.apply(this.session, updates as Uint8Array[]);
+      if (!Array.isArray(updates) || !updates.length) return;
+      for (const start of this.starting) if (start.path === path) start.updates.push(...updates as Uint8Array[]);
+      if (this.session && path === this.path) this.apply(this.session, updates as Uint8Array[]);
     });
     desktop.on(SYNC.folderError, (path, message) => {
       if (path !== this.path) return;
@@ -85,7 +88,8 @@ export class FolderSyncClient {
   async retry(session: DocumentSession): Promise<void> {
     if (!this.eligible(session) || session !== this.app.session) return;
     await this.stop();
-    if (session === this.app.session) await this.start(session);
+    // It was on, also when its folder is gone.
+    if (session === this.app.session) await this.autoStart(session, true);
   }
 
   async stop(): Promise<void> {
@@ -101,11 +105,11 @@ export class FolderSyncClient {
     if (path && subscription) await desktop.invoke(SYNC.folderStop, path, subscription).catch(() => undefined);
   }
 
-  private async autoStart(session: DocumentSession): Promise<void> {
+  private async autoStart(session: DocumentSession, isOn = false): Promise<void> {
     if (!this.eligible(session) || this.path === session.path) return;
     const generation = this.generation;
     try {
-      if (await desktop.invoke<boolean>(SYNC.folderEnabled, session.path)) await this.start(session, generation);
+      if (isOn || await desktop.invoke<boolean>(SYNC.folderEnabled, session.path)) await this.start(session, generation);
     } catch (error) {
       if (generation === this.generation) this.set({ error: errorMessage(error) });
     }
@@ -123,11 +127,14 @@ export class FolderSyncClient {
     const early: Uint8Array[] = [];
     const collect = (update: Uint8Array, origin: unknown) => void (origin !== FOLDER_ORIGIN && early.push(update));
     session.doc.ydoc.on("update", collect);
+    const starting = { path, updates: [] as Uint8Array[] };
+    this.starting.add(starting);
     let result: FolderStartResult;
     try {
       result = await desktop.invoke<FolderStartResult>(SYNC.folderStart, path, session.doc.encodeState());
     } finally {
       session.doc.ydoc.off("update", collect);
+      this.starting.delete(starting);
     }
     // Revert or Open replaced the document meanwhile (perhaps with one at the same path, which the main process
     // tells apart only by subscription), or another start got there first: end this start's subscription alone.
@@ -153,7 +160,7 @@ export class FolderSyncClient {
     this.stopSession.push(() => session.doc.ydoc.off("update", onUpdate));
     if (early.length) send(Y.mergeUpdates(early));
     this.set({ active: true, folder: result.folder, error: null });
-    this.apply(session, result.updates);
+    this.apply(session, [...result.updates, ...starting.updates]);
   }
 
   /**

@@ -26,7 +26,7 @@ const testCipher: Cipher = {
 /**
  * safeStorage's asynchronous calls. Electron 45 deprecates the synchronous ones and 46 removes them. They use the same
  * keychain item, and Electron documents that data from encryptString opens with decryptStringAsync, so keys saved by
- * beta 29 and earlier still open (scripts/safe-storage-compat.mjs checks this inside Electron).
+ * beta 29 and earlier still open (checked on Electron 45.6.1).
  */
 const keychainCipher: Cipher = {
   available: () => safeStorage.isAsyncEncryptionAvailable(),

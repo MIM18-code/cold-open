@@ -3,6 +3,7 @@ import type { Invite } from "@screenplay/relay/protocol";
 import { app, type Feature } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { desktop } from "../../core/platform.ts";
+import { whenStill } from "../../core/when-still.ts";
 import { historyId } from "../history/index.tsx";
 import { filePhoneNotes } from "./receipts.ts";
 import { phoneDocumentKey, phoneIdentity, watchPhoneDocumentKey } from "./identity.ts";
@@ -98,21 +99,18 @@ const feature: Feature = {
             };
             const offKey = watchPhoneDocumentKey(session, historyId, pathKey, moveInbox,
                 error => a.toast(errorMessage(error), "error"), claimKey, adoptLegacy);
-            let publishTimer: ReturnType<typeof setTimeout>;
-            const offProduction = session.onChange(() => {
-                clearTimeout(publishTimer);
-                publishTimer = setTimeout(() => {
-                    // Nothing receives it with no link, no remembered iPhone and no iCloud folder.
-                    if (disposed || a.session !== session) return;
-                    if (!shared) { skipped = true; return; }
-                    void desktop.invoke("phone:publish", snapshot(false)).catch(e => a.toast(errorMessage(e), "error"));
-                }, 300);
-            });
+            const publish = whenStill(() => {
+                // Nothing receives it with no link, no remembered iPhone and no iCloud folder.
+                if (disposed || a.session !== session) return;
+                if (!shared) { skipped = true; return; }
+                void desktop.invoke("phone:publish", snapshot(false)).catch(e => a.toast(errorMessage(e), "error"));
+            }, 300);
+            const offProduction = session.onChange(publish);
             const offState = session.onState(() => { void resume(); });
             const offSharing = desktop.on("phone:sharing-changed", () => { void resume(true); });
             const offInbox = desktop.on("phone:inbox-changed", () => { void fileNotes(); });
             void resume();
-            return () => { disposed = true; clearTimeout(publishTimer); offProduction(); offKey(); offState(); offSharing(); offInbox(); };
+            return () => { disposed = true; publish.cancel(); offProduction(); offKey(); offState(); offSharing(); offInbox(); };
         };
         let offIdentity = watch();
         const offSession = a.onSession(() => {

@@ -1,7 +1,30 @@
-// Positions in the text as the editor last drew it, carried onto today's text after co-writers changed it: what
-// an input method's composition needs when it commits after a co-writer's edit. Pure functions of the Y.Text.
-import type { MoveSpan } from "@screenplay/engine";
+// Positions carried onto today's text after co-writers changed it: the selection, and what an input method's
+// composition needs when it commits after a co-writer's edit, as counted in the text the editor last drew. Pure
+// functions of the Y.Text.
+import type { MoveSpan, ScreenplayDoc } from "@screenplay/engine";
 import * as Y from "yjs";
+
+import type { Selection } from "../../core/editor-bridge.ts";
+
+/** A selection tied to its text, to be found again after others have edited it. */
+export interface Held {
+  anchor: Y.RelativePosition;
+  head: Y.RelativePosition;
+  /** How far the head was from the anchor. */
+  length: number;
+}
+
+/**
+ * A caret is tied to the character before it, so at the end of a paragraph it stays there when a co-writer presses
+ * Return at the same spot (tied to the next character, it would jump into their new paragraph). A selection is tied to
+ * its first and last characters, so that what a co-writer types right beside it stays out of it.
+ */
+export function holdSelection(doc: ScreenplayDoc, { anchor, head }: Selection): Held | null {
+  if (!doc.has(anchor.paragraphId) || !doc.has(head.paragraphId)) return null;
+  const from = doc.bodyIndex(anchor), to = doc.bodyIndex(head);
+  const tie = (index: number, other: number) => Y.createRelativePositionFromTypeIndex(doc.body, index, index < other ? 0 : -1);
+  return { anchor: tie(from, to), head: tie(to, from), length: to - from };
+}
 
 /**
  * A relative position for a body offset counted in the text as it was at a snapshot: after the character that was
@@ -31,13 +54,19 @@ export function relativeAt(body: Y.Text, state: Y.Snapshot, offset: number): Y.R
 }
 
 /**
- * Where the ends of a selection are. A caret goes along with letters that a co-writer moved, and a selection only when
- * both its ends moved: it doesn't grow over what is in between.
+ * Where a held selection is, as body offsets. A caret goes along with letters that a co-writer moved or that Undo
+ * brought back. A selection does so only if it is as long there as it was, or all in one line: it doesn't grow over
+ * lines that are in between.
  */
-export function selectionNow(ydoc: Y.Doc, ends: [Y.RelativePosition, Y.RelativePosition]): (Y.AbsolutePosition | null)[] {
-  const isGone = ({ item }: Y.RelativePosition) => !!item && Y.getItem(ydoc.store, item).deleted;
-  const follows = Y.compareRelativePositions(...ends) || ends.every(isGone);
-  return ends.map(at => Y.createAbsolutePositionFromRelativePosition(at, ydoc, follows));
+export function selectionNow(ydoc: Y.Doc, held: Held): { anchor: number; head: number } | null {
+  const find = (follows: boolean) => {
+    const [anchor, head] = [held.anchor, held.head].map(at => Y.createAbsolutePositionFromRelativePosition(at, ydoc, follows));
+    return anchor && head ? { anchor: anchor.index, head: head.index, body: head.type as Y.Text } : null;
+  };
+  const isWhole = ({ anchor, head, body }: NonNullable<ReturnType<typeof find>>) => head - anchor === held.length
+    || Math.sign(head - anchor) === Math.sign(held.length) && !body.toString().slice(Math.min(anchor, head), Math.max(anchor, head)).includes("\n");
+  const moved = find(true), now = moved && isWhole(moved) ? moved : find(false);
+  return now && { anchor: now.anchor, head: now.head };
 }
 
 /** The Yjs IDs of the characters between two body offsets counted in the text as it was at a snapshot. */

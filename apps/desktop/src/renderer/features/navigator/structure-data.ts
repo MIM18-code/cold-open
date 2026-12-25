@@ -1,18 +1,18 @@
 // What the navigator, index cards and outline share beyond the pure model: React hooks over the open script,
 // revealing a scene in the editor, and the edits the three views make (moving, synopsis, color, section titles).
-import { moveScenes, moveSection, scenesOf, setSceneColor, setSceneSynopsis, setSectionSynopsis, setSectionTitle, type ScreenplayDoc } from "@screenplay/engine";
+import { moveScenes, moveSection, plainText, scenesOf, setSceneColor, setSceneSynopsis, setSectionSynopsis, setSectionTitle, type ScreenplayDoc } from "@screenplay/engine";
 import { useEffect, useLayoutEffect, useMemo, useState, type KeyboardEvent, type RefObject } from "react";
 
 import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useEditor, useScript, useSession } from "../../core/hooks.ts";
-import { requestReveal } from "../../core/reveal.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import { useOtherNames } from "../characters/use-names.ts";
 import { usePagination } from "../print/live.ts";
 import { getLastCaret } from "../story-map/caret.ts";
 import { dropAnchor, structureOf, type Edge, type ItemRef, type Structure } from "./structure-model.ts";
 
+export { revealScene } from "../../core/reveal-scene.ts";
 export { flattenOutline, type Edge, type FlatItem, type ItemRef, type Structure } from "./structure-model.ts";
 
 /**
@@ -90,17 +90,6 @@ function contextOffset(area: HTMLElement, row: HTMLElement, rows: number): numbe
   return Math.max(top - box.top - 10, own.bottom - box.top - area.clientHeight + 10);
 }
 
-/**
- * Show a scene in the script view, switching to it first when another view is showing. There is no editor in the
- * other views: the one the switch mounts opens on the scene (core/reveal.ts).
- */
-export function revealScene(paragraphId: string, offset?: number): void {
-  if (!app.views.some((view) => view.id === "script")) return;
-  if (!app.editor) requestReveal(app.session, { paragraphId, ...(offset === undefined ? {} : { offset }) });
-  if (app.ui.view !== "script") app.setView("script");
-  app.editor?.revealParagraph(paragraphId, offset === undefined ? { select: true } : { select: true, offset });
-}
-
 /** Run a document edit from a view. A scene can be gone by the time a slow field commits; say so instead of throwing. */
 function edit(change: (doc: ScreenplayDoc) => void): void {
   const session = app.session;
@@ -149,14 +138,20 @@ export function moveSceneBy(sceneId: string, direction: -1 | 1): boolean {
   return true;
 }
 
-export function editSynopsis(item: ItemRef, text: string): void {
-  edit((doc) => (item.kind === "scene" ? setSceneSynopsis(doc, item.id, text) : setSectionSynopsis(doc, item.id, text)));
+/** `change` gets the synopsis there now, "" for none. */
+export function editSynopsis(item: ItemRef, change: (now: string) => string): void {
+  edit((doc) => {
+    const isScene = item.kind === "scene", paragraphs = doc.paragraphs();
+    const owner = paragraphs.findIndex((p) => isScene ? p.type === "sceneHeading" && (p.sceneId ?? p.id) === item.id : p.id === item.id);
+    const synopsis = owner < 0 ? undefined : paragraphs[owner + 1];
+    (isScene ? setSceneSynopsis : setSectionSynopsis)(doc, item.id, change(synopsis?.type === "synopsis" ? plainText(synopsis.runs) : ""));
+  });
 }
 
 export function editSceneColor(sceneId: string, color: string | null): void {
   edit((doc) => setSceneColor(doc, sceneId, color));
 }
 
-export function editSectionTitle(sectionId: string, title: string): void {
-  edit((doc) => setSectionTitle(doc, sectionId, title));
+export function editSectionTitle(sectionId: string, change: (now: string) => string): void {
+  edit((doc) => setSectionTitle(doc, sectionId, change(plainText(doc.paragraph(sectionId).runs))));
 }

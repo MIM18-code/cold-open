@@ -3,7 +3,7 @@ import * as Y from "yjs";
 
 import type { DocumentSession } from "../../core/session.ts";
 import {
-  createRecord, DRAFT_TEXT_PREFIX, editDraftText, putRecord, records, RECORD_PREFIX,
+  createRecord, deleteRecord, DRAFT_TEXT_PREFIX, editDraftText, putRecord, records, RECORD_PREFIX,
 } from "../rewrite/records.ts";
 
 interface DialogueDraft { base: string; text: string; }
@@ -29,7 +29,7 @@ export function discardDialogueDraft(session: DocumentSession, id: string, recor
   session.edit(() => {
     const current = draftRecord(session, id, recordId);
     if (!current) return;
-    session.doc.meta.delete(RECORD_PREFIX + current.id);
+    deleteRecord(session.doc, current.id);
     if (current.dialogueDraft?.textKey) {
       session.doc.meta.delete(DRAFT_TEXT_PREFIX + current.dialogueDraft.textKey);
     }
@@ -100,7 +100,7 @@ export function saveDialogueDraft(
     putRecord(session.doc, {
       ...record, dialogueDraft: { paragraphId: id, base, textKey: record.id },
     });
-    if (current) session.doc.meta.delete(RECORD_PREFIX + current.id);
+    if (current) deleteRecord(session.doc, current.id);
   });
   stamp?.();
 }

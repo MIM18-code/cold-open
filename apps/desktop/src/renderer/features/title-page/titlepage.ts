@@ -191,16 +191,16 @@ export function titlePageNode(fields: readonly TitleField[], page: PageLayout = 
  * footer settings). With no fields the title page is removed.
  */
 export function withTitlePage(extras: FdxDocumentExtras, fields: readonly TitleField[]): FdxDocumentExtras {
-  const next = structuredClone(extras);
-  const generated = fields.length ? titlePageNode(fields) : undefined;
-  for (const list of [next.before, next.after]) {
-    const index = list.findIndex((node) => node.name === "TitlePage");
-    if (index < 0) continue;
-    if (!generated) list.splice(index, 1);
-    else list[index] = { ...list[index]!, children: [...list[index]!.children.filter((child) => typeof child === "string" || child.name !== "Content"), ...generated.children] };
-    return next;
-  }
-  if (generated) next.after.unshift(generated);
+  const page = fdxTitlePage({ fdx: extras }), generated = fields.length ? titlePageNode(fields) : undefined;
+  return withPage(extras, generated && page ? { ...page, children: [...page.children.filter((child) => typeof child === "string" || child.name !== "Content"), ...generated.children] } : generated);
+}
+
+/** FDX extras with this TitlePage element in place of the one they have, or with none. */
+export function withPage(extras: FdxDocumentExtras, page?: XmlNode): FdxDocumentExtras {
+  const next = structuredClone(extras), pages = page ? [structuredClone(page)] : [];
+  const list = [next.before, next.after].find((nodes) => nodes.some((node) => node.name === "TitlePage"));
+  if (list) list.splice(list.findIndex((node) => node.name === "TitlePage"), 1, ...pages);
+  else next.after.unshift(...pages);
   return next;
 }
 

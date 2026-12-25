@@ -8,7 +8,7 @@ async function stubDictation(run: Run): Promise<void> {
   await run.electronApp.evaluate(({ ipcMain }) => {
     ipcMain.removeHandler("dictation:model-status");
     ipcMain.handle("dictation:model-status", () => ({
-      installed: true, bundled: false, required: false, downloading: false,
+      installed: true, required: false, downloading: false,
       totalBytes: 632_169_729, diskBytes: 632_169_729, license: "cc-by-4.0", licenseUrl: "", provenance: "",
     }));
     ipcMain.removeHandler("dictation:prepare");

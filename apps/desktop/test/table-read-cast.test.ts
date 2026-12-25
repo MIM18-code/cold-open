@@ -5,14 +5,14 @@ import {
   type CastBinding, type CharacterIdentity, type Script,
 } from "@screenplay/engine";
 import { DocumentSession } from "../src/renderer/core/session.ts";
-import { ScreenplayDoc } from "@screenplay/engine";
+import { ScreenplayDoc, withCastNames } from "@screenplay/engine";
 import * as Y from "yjs";
 import {
   castForScript, fillCast, parseCast, parseCastProposal, requestCastProposal, voiceMap,
   CastingProposalError, castingRequest, type ProposalContext,
 } from "../src/renderer/features/table-read/casting.ts";
 import {
-  LEGACY_CAST_KEY, ignoreAlias, mergeStoredCharacters, readStoredCast, renameStoredName, writeCast, writeCastState,
+  LEGACY_CAST_KEY, followCues, ignoreAlias, mergeStoredCharacters, readStoredCast, renameStoredName, writeCast, writeCastState,
   type StoredCharacter,
 } from "../src/renderer/features/table-read/cast-store.ts";
 import { assignEnsemble, auditionChoices, recastCharacter, subjectFromPacket, voiceInfos, type VoiceInfo } from "../src/renderer/features/table-read/cast-ensemble.ts";
@@ -132,7 +132,7 @@ test("Rename Character keeps one character and its voice whether the main name o
     session.edit(() => { renameStoredName(session.doc, session.script(), from, plan.upper); applyTextEdits(session.doc, plan.edits); });
   };
   const cast = (session: DocumentSession) => castForScript(session.script(), readStoredCast(session.doc)).state.cast.map((c) => [c.id, c.name, c.aliases, c.cueIds, c.voices.system]);
-  for (const [from, name, aliases] of [["ALICE", "CAROL", ["ALICE", "ALICIA"]], ["ALICIA", "ALICE", ["ALICIA", "CAROL"]]] as const) {
+  for (const [from, name, aliases] of [["ALICE", "CAROL", ["ALICIA"]], ["ALICIA", "ALICE", ["ALICIA", "CAROL"]]] as const) {
     const session = new DocumentSession(ScreenplayDoc.fromScript(script));
     writeCast(session, { characters: [{ ...row("a1", "ALICE", "Moira", true, ["ALICIA"]), cueIds: ["a1", "a2"] }, { ...row("b1", "BOB", "Daniel"), cueIds: ["b1"] }] });
     const before = cast(session);
@@ -141,28 +141,135 @@ test("Rename Character keeps one character and its voice whether the main name o
     session.undo.undo();
     assert.deepEqual(cast(session), before);
   }
+  // Someone given the old name after a rename is a new character, here and in what Backlot is sent.
+  const reused = new DocumentSession(ScreenplayDoc.fromScript(script));
+  writeCast(reused, { characters: [{ ...row("b1", "BOB", "Daniel"), cueIds: ["b1"] }] });
+  rename(reused, "BOB", "Carol");
+  reused.edit(() => applyTextEdits(reused.doc, [{ paragraphId: "a2", from: 0, to: 6, text: "BOB", kind: "cue" }]));
+  assert.deepEqual(cast(reused).map(([, name, aliases, , voice]) => [name, aliases, voice]), [["ALICE", [], undefined], ["BOB", [], undefined], ["CAROL", [], "Daniel"]]);
+  assert.equal(withCastNames(reused.script(), reused.doc).castNames, undefined);
   // Renaming to a name another saved character has moves the lines to that character.
   const session = new DocumentSession(ScreenplayDoc.fromScript(script));
   writeCast(session, { characters: [{ ...row("a1", "ALICE", "Moira", true, ["ALICIA"]), cueIds: ["a1", "a2"] }, { ...row("b1", "BOB", "Daniel"), cueIds: ["b1"] }] });
   rename(session, "ALICIA", "Bob");
   assert.deepEqual(cast(session), [["a1", "ALICE", ["ALICIA"], ["a1"], "Moira"], ["b1", "BOB", [], ["a2", "b1"], "Daniel"]]);
   // BOB's only cue was retyped CAROL by hand, so Table Read shows CAROL with BOB's ID and voice while the saved
-  // row still says BOB. Merging ALICE into CAROL keeps that character, not ALICE's.
+  // row still says BOB. Merging ALICE into CAROL keeps that character, not ALICE's, and ALICE's other name goes along.
   session.undo.stopCapturing();
   session.edit(() => applyTextEdits(session.doc, planRename(session.script(), "BOB", "Carol").edits));
-  assert.deepEqual(cast(session).at(-1), ["b1", "CAROL", ["BOB"], ["a2", "b1"], "Daniel"]);
+  assert.deepEqual(cast(session).at(-1), ["b1", "CAROL", [], ["a2", "b1"], "Daniel"]);
   rename(session, "ALICE", "Carol");
-  assert.deepEqual(cast(session), [["b1", "CAROL", ["BOB"], ["a1", "a2", "b1"], "Daniel"]]);
+  assert.deepEqual(cast(session), [["b1", "CAROL", ["ALICIA"], ["a1", "a2", "b1"], "Daniel"]]);
   // DAN's saved row has no cue left. Renaming CAROL to DAN joins his row and does not make a second DAN.
   writeCast(session, { characters: [{ ...row("d1", "DAN", "Fred"), cueIds: ["d1"] }] });
   rename(session, "CAROL", "Dan");
-  assert.deepEqual(readStoredCast(session.doc).characters.map((c) => [c.id, c.name]), [["a1", "ALICE"], ["b1", "CAROL"], ["d1", "DAN"]]);
-  assert.deepEqual(cast(session), [["d1", "DAN", [], ["a1", "a2", "b1"], "Fred"]]);
+  assert.deepEqual(readStoredCast(session.doc).characters.map((c) => [c.id, c.name]), [["d1", "DAN"]]);
+  assert.deepEqual(cast(session), [["d1", "DAN", ["ALICIA"], ["a1", "a2", "b1"], "Fred"]]);
   session.undo.undo();
-  assert.deepEqual(cast(session), [["b1", "CAROL", ["BOB"], ["a1", "a2", "b1"], "Daniel"]]);
+  assert.deepEqual(cast(session), [["b1", "CAROL", ["ALICIA"], ["a1", "a2", "b1"], "Daniel"]]);
   // A name too long for a saved row is not written, and the row stays readable.
   rename(session, "CAROL", "D".repeat(161));
   assert.equal(readStoredCast(session.doc).characters.find((c) => c.id === "b1")!.name, "CAROL");
+});
+
+test("a character renamed to someone else's name brings the names joined to them", () => {
+  // BOB is COP's other name. COP becomes JO, so BOB's line is JO's too, with or without voices to keep.
+  for (const voices of [true, false]) {
+    const session = new DocumentSession(ScreenplayDoc.fromScript({ titlePage: [], paragraphs: [
+      p("b1", "character", "BOB"), p("b1d", "dialogue", "One."), p("c1", "character", "COP"), p("c1d", "dialogue", "Two."), p("j1", "character", "JO"), p("j1d", "dialogue", "Three."),
+    ] }));
+    const saved = (id: string, name: string, voice: string, aliases: string[] = []) => ({ ...row(id, name, voice, false, aliases), cueIds: [id], ...voices ? {} : { voices: {} } });
+    writeCast(session, { characters: [saved("c1", "COP", "Daniel", ["BOB"]), saved("j1", "JO", "Moira")] });
+    session.edit(() => { const plan = planRename(session.script(), "COP", "Jo"); renameStoredName(session.doc, session.script(), "COP", plan.upper); applyTextEdits(session.doc, plan.edits); });
+    assert.deepEqual(castForScript(session.script(), readStoredCast(session.doc)).state.cast.map((c) => [c.name, c.aliases, c.cueIds, c.voices.system]),
+      [["JO", ["BOB"], ["b1", "c1", "j1"], voices ? "Moira" : undefined]]);
+    assert.deepEqual(withCastNames(session.script(), session.doc).castNames, { BOB: "JO" });
+  }
+});
+
+test("a voice stays with a character who loses the only line they had when it was chosen", () => {
+  const script: Script = { titlePage: [], paragraphs: [["b1", "BOB"], ["j1", "JO"], ["b2", "BOB"], ["b3", "BOB"]].flatMap(([id, name]) => [p(id!, "character", name!), p(`${id}d`, "dialogue", `Line ${id}.`)]) };
+  const open = () => {
+    const session = new DocumentSession(ScreenplayDoc.fromScript(script));
+    // The voice was chosen when b1 was BOB's only cue.
+    writeCast(session, { characters: [{ ...row("b1", "BOB", "Daniel"), cueIds: ["b1"] }] });
+    session.undo.clear();
+    followCues(session);
+    return session;
+  };
+  const heard = (session: DocumentSession) => Object.fromEntries(castForScript(session.script(), readStoredCast(session.doc)).state.cast.map((c) => [c.name, [c.cueIds, c.voices.system]]));
+  // One letter at a time, as it is typed.
+  const type = (session: DocumentSession, id: string, name: string) => {
+    session.undo.stopCapturing();
+    const length = session.doc.paragraph(id).runs[0]!.text.length;
+    [...name].forEach((letter, at) => session.edit(() => session.doc.replaceText(id, at, at ? 0 : length, letter)));
+  };
+  for (const name of ["JO", "KIT"]) {
+    const session = open(), before = heard(session), text = () => session.doc.paragraph("b1").runs[0]!.text;
+    type(session, "b1", name);
+    assert.deepEqual(heard(session), { ...name === "JO" ? { JO: [["b1", "j1"], undefined] } : { KIT: [["b1"], undefined], JO: [["j1"], undefined] }, BOB: [["b2", "b3"], "Daniel"] }, name);
+    while (text() !== "BOB") session.undo.undo();
+    assert.deepEqual(heard(session), before, name);
+    while (text() !== name) session.undo.redo();
+    // His last lines typed over are BOB renamed, and the line he gave away has no part in it.
+    type(session, "b2", "ROB");
+    type(session, "b3", "ROB");
+    assert.deepEqual(heard(session).ROB, [["b2", "b3"], "Daniel"], name);
+  }
+  // A name typed over by hand is settled when the writer goes on. The next person given it joins them and does not replace them.
+  const both = new DocumentSession(ScreenplayDoc.fromScript(script));
+  writeCast(both, { characters: [{ ...row("b1", "BOB", "Daniel"), cueIds: ["b1", "b2", "b3"] }, { ...row("j1", "JO", "Moira"), cueIds: ["j1"] }] });
+  followCues(both);
+  type(both, "j1", "KIT");
+  for (const id of ["b1", "b2", "b3"]) type(both, id, "KIT");
+  assert.deepEqual(heard(both), { KIT: [["b1", "j1", "b2", "b3"], "Moira"] });
+  // Rename Character writes the cast itself. A line under another of BOB's names that no list has does not undo that.
+  const renamed = open();
+  writeCast(renamed, { characters: [{ ...row("b1", "BOB", "Daniel", false, ["JO"]), cueIds: ["b1"] }] });
+  renamed.edit(() => { renameStoredName(renamed.doc, renamed.script(), "BOB", "CY"); applyTextEdits(renamed.doc, planRename(renamed.script(), "BOB", "CY").edits); });
+  assert.deepEqual(readStoredCast(renamed.doc).characters.map((c) => [c.name, c.aliases]), [["CY", ["JO"]]]);
+  assert.deepEqual(heard(renamed), { CY: [["b1", "j1", "b2", "b3"], "Daniel"] });
+  const cut = open();
+  cut.edit(() => { for (const id of ["b1", "b1d"]) cut.doc.deleteParagraph(id); });
+  type(cut, "b2", "JO");
+  assert.deepEqual(heard(cut), { JO: [["j1", "b2"], undefined], BOB: [["b3"], "Daniel"] });
+});
+
+test("a name met halfway while a character's only line is typed over takes no part in it", () => {
+  // JOHN is JO for a moment, who has lines. With another line in the script since, or Backspace instead of typing over it all.
+  const cases: [string, string, string, number][] = [
+    ["BOB", "JO", "JOHN", 0], ["ANNA", "ANN", "ANNA", 3], ["COP", "GUARD", "GUARD 2", 0], ["DANA REYES", "DANA", "MARLA", 0], ["DANA REYES", "DANA", "MARLA", 1],
+  ];
+  for (const [from, other, to, kept] of cases) {
+    const session = new DocumentSession(ScreenplayDoc.fromScript({ titlePage: [], paragraphs: [
+      p("s1", "sceneHeading", "INT. DINER - NIGHT"), p("a1", "character", from), p("a1d", "dialogue", "One."), p("o1", "character", other), p("o1d", "dialogue", "Two."),
+      p("s2", "sceneHeading", "EXT. ALLEY - DAWN"), p("o2", "character", other), p("o2d", "dialogue", "Three."),
+    ] }));
+    writeCast(session, { characters: [{ ...row("a1", from, "Daniel"), cueIds: ["a1"] }] });
+    session.undo.clear();
+    followCues(session);
+    const heard = () => Object.fromEntries(castForScript(session.script(), readStoredCast(session.doc)).state.cast.map((c) => [c.name, [c.cueIds, c.voices.system]]));
+    const text = () => session.doc.paragraph("a1").runs.map((run) => run.text).join("");
+    if (kept) while (text().length > kept) session.edit(() => session.doc.deleteText("a1", text().length - 1, 1));
+    else session.edit(() => session.doc.replaceText("a1", 0, text().length, to[0]!));
+    // Backspace goes back to the letters the two names share, then on to none.
+    if (kept && !to.startsWith(text())) session.edit(() => session.doc.deleteText("a1", 0, text().length));
+    for (const letter of to.slice(text().length)) session.edit(() => session.doc.insertText("a1", text().length, letter));
+    assert.deepEqual(heard(), { [to]: [["a1"], "Daniel"], [other]: [["o1", "o2"], undefined] }, `${from} to ${to}`);
+    if (from === to) continue;
+    // Their old name is free once the writer is on another line.
+    session.edit(() => session.doc.replaceText("o2", 0, other.length, from));
+    assert.deepEqual(heard(), { [to]: [["a1"], "Daniel"], [other]: [["o1"], undefined], [from]: [["o2"], undefined] }, `${from} to ${to}, then a new ${from}`);
+  }
+  // A line that has gone is not being typed. KIT, who has BOB's voice now, keeps it.
+  const cut = new DocumentSession(ScreenplayDoc.fromScript({ titlePage: [], paragraphs: [
+    p("s1", "sceneHeading", "INT. DINER - NIGHT"), p("k1", "character", "KIT"), p("k1d", "dialogue", "One."), p("b1", "character", "BOB"), p("b1d", "dialogue", "Two."),
+  ] }));
+  writeCast(cut, { characters: [{ ...row("b1", "BOB", "Daniel"), cueIds: ["b1"] }] });
+  followCues(cut);
+  cut.edit(() => cut.doc.replaceText("b1", 0, 3, "KIT"));
+  cut.edit(() => { for (const id of ["b1", "b1d"]) cut.doc.deleteParagraph(id); });
+  assert.deepEqual(castForScript(cut.script(), readStoredCast(cut.doc)).state.cast.map((c) => [c.name, c.voices.system]), [["KIT", "Daniel"]]);
 });
 
 test("confirmed aliases keep the voice map and rename-safe identity", () => {

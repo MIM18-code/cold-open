@@ -5,6 +5,7 @@ import { startTransition, useCallback, useEffect, useRef, useState, useSyncExter
 import { app, type App } from "./app.ts";
 import type { EditorBridge } from "./editor-bridge.ts";
 import type { DocumentSession, SourceFormat } from "./session.ts";
+import { whenStill } from "./when-still.ts";
 
 /**
  * Re-render on app state changes and return a derived value. The selector runs once per app state revision,
@@ -46,8 +47,8 @@ export function useDocVersion(): number {
 }
 
 /**
- * The plain script, refreshed after the document has been still for `delay` ms. Panels that summarize the
- * whole script (navigator, reports) use this so typing stays fast on long scripts.
+ * The plain script, refreshed after the document has been still for `delay` ms (see whenStill). Panels that summarize
+ * the whole script (navigator, reports) use this so typing stays fast on long scripts.
  */
 export function useScript(delay = 250): Script {
   const session = useSession();
@@ -61,18 +62,15 @@ export function useScript(delay = 250): Script {
   const setScript = (next: Script) => setState({ session, script: next });
   useEffect(() => {
     setScript(session.script());
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const off = session.onChange(() => {
-      clearTimeout(timer);
-      // A transition, so React can render a long panel in slices and a key pressed meanwhile is not kept waiting.
-      timer = setTimeout(() => {
-        const next = session.script();
-        startTransition(() => setScript(next));
-      }, delay);
-    });
+    // A transition, so React can render a long panel in slices and a key pressed meanwhile is not kept waiting.
+    const refresh = whenStill(() => {
+      const next = session.script();
+      startTransition(() => setScript(next));
+    }, delay);
+    const off = session.onChange(refresh);
     return () => {
       off();
-      clearTimeout(timer);
+      refresh.cancel();
     };
   }, [session, delay]);
   return script;

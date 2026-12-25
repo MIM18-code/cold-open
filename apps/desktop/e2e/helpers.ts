@@ -18,6 +18,19 @@ function removeFinishedProfiles(current: string): void {
   }
 }
 
+/**
+ * Close the app, and end it if that takes longer than `ms`. On a busy Mac Electron can wait a minute for its helper
+ * processes to end, long after the app itself is done.
+ */
+async function closeWithin(ms: number, electronApp: ElectronApplication, close = () => electronApp.close()): Promise<void> {
+  const { pid } = electronApp.process();
+  const timer = setTimeout(() => {
+    // It can have ended by itself, with only Playwright's answer to come.
+    try { process.kill(-pid!, "SIGKILL"); } catch { /* No such app any more. */ }
+  }, ms);
+  await close().finally(() => clearTimeout(timer));
+}
+
 export async function launch(args: string[] = [], existingUserData?: string): Promise<{ electronApp: ElectronApplication; page: Page; userData: string }> {
   const current = test.info().testId;
   removeFinishedProfiles(current);
@@ -28,6 +41,8 @@ export async function launch(args: string[] = [], existingUserData?: string): Pr
     args: [join(import.meta.dirname, ".."), `--user-data-dir=${userData}`, ...args],
     env: { ...process.env, SCREENPLAY_E2E: "1" },
   });
+  const close = electronApp.close.bind(electronApp);
+  electronApp.close = () => closeWithin(15_000, electronApp, close);
   if (profile) {
     profile.test = current;
     profile.open++;
@@ -47,6 +62,12 @@ export async function runCommand(page: Page, id: string): Promise<void> {
 export async function close(electronApp: ElectronApplication, page?: Page): Promise<void> {
   if (page && !page.isClosed()) await page.evaluate(() => ((window as any).__app.session.dirty = false)).catch(() => undefined);
   await electronApp.close();
+}
+
+/** Quit without the "Save changes?" sheet: a native sheet on a hidden window would show the window. */
+export async function quit(electronApp: ElectronApplication): Promise<void> {
+  await electronApp.evaluate(({ app }) => void setTimeout(() => app.exit(0), 10)).catch(() => undefined);
+  await closeWithin(3000, electronApp).catch(() => undefined);
 }
 
 /** Answer the next in-app confirmation (a renderer messageBox) with its second button, then go back to cancelling. */

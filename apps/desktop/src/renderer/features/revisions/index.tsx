@@ -12,6 +12,7 @@ import type * as Y from "yjs";
 import { app, type App, type Feature, type ModalProps } from "../../core/app.ts";
 import { useSession, useSessionState } from "../../core/hooks.ts";
 import { LOCAL_ORIGIN, type DocumentSession } from "../../core/session.ts";
+import { whenStill } from "../../core/when-still.ts";
 import { paginateForPrint, readPrintSettings } from "../print/options.ts";
 import { latestPagination, onPagination } from "../print/latest.ts";
 import { revisionDecorations, revisionLineDecorations, revisionStyles } from "./marks.ts";
@@ -324,7 +325,6 @@ function startMarks(target: App): () => void {
   const style = document.createElement("style");
   style.dataset.feature = "revisions";
   document.head.append(style);
-  let timer: ReturnType<typeof setTimeout> | undefined;
   let editor = target.editor;
   let css = "";
   let lastState: RevisionState | undefined;
@@ -332,14 +332,14 @@ function startMarks(target: App): () => void {
   let drawnLines = false;
   let state = revisionState(target.session.doc);
   let attachedSession = target.session;
-  /** The marks in the margin: on the lines of these pages, so only with a pagination of the text as it is. */
+  /** The marks in the margin: on the lines of these pages, so drawn again with each new pagination. */
   const drawLines = (pagination: Pagination | null) => {
     const lines = drawn && pagination ? revisionLineDecorations(target.session.script(), pagination, revisionState(target.session.doc)) : [];
     if (lines.length || drawnLines) target.editor?.setDecorations(LINES_SOURCE, lines);
     drawnLines = lines.length > 0;
   };
   const draw = () => {
-    clearTimeout(timer);
+    schedule.cancel();
     const doc = target.session.doc;
     state = revisionState(doc);
     const changed = state !== lastState;
@@ -357,10 +357,7 @@ function startMarks(target: App): () => void {
     // Typing moves the marks with the text until the next pagination. Showing, hiding or clearing them shows at once.
     if (changed || !drawn) drawLines(latestPagination());
   };
-  const schedule = () => {
-    clearTimeout(timer);
-    timer = setTimeout(draw, DELAY);
-  };
+  const schedule = whenStill(draw, DELAY);
   const offPages = onPagination(() => {
     // A script opened just now is paginated before its tint is drawn.
     if (!drawn) draw();
@@ -406,7 +403,7 @@ function startMarks(target: App): () => void {
   });
   draw();
   return () => {
-    clearTimeout(timer);
+    schedule.cancel();
     offPages();
     offDoc();
     offTracking();

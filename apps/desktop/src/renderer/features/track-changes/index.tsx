@@ -4,6 +4,7 @@ import { errorMessage } from "../../core/errors.ts";
 import { useApp, useDocVersion, useEditor, useSession, useSessionState, useSetting } from "../../core/hooks.ts";
 import { messageBox } from "../../core/platform.ts";
 import type { DocumentSession } from "../../core/session.ts";
+import { whenStill } from "../../core/when-still.ts";
 import { collab } from "../collab/index.tsx";
 import { NAME_SETTING } from "../collab/controller.ts";
 import { revealScene } from "../navigator/structure-data.ts";
@@ -27,15 +28,19 @@ function select(session: DocumentSession, id: string) {
   app.emit();
 }
 
-function useChanges() {
-  const session = useSession(), version = useDocVersion();
-  // Status and the open panel share one pass over the pending edits per document version.
+/** Status and the open panel share one pass over the pending edits per document version. */
+function pending(session: DocumentSession): Change[] {
+  const { version } = session;
   let review = reviews.get(session);
   if (review?.version !== version) {
     review = { version, items: changes(session.doc) };
     reviews.set(session, review);
   }
-  const { items } = review;
+  return review.items;
+}
+
+function useChanges() {
+  const session = useSession(), items = pending(session);
   const selected = useApp(a => selection.get(a.session));
   const index = Math.max(0, items.findIndex(item => item.id === selected));
   return { items, index, session };
@@ -44,15 +49,18 @@ function useChanges() {
 function Status() {
   const { items, index, session } = useChanges();
   const editor = useEditor();
+  // Not for every letter: with hundreds of pending changes, the pass over them would double what each one costs.
+  const [, setPass] = useState(0);
+  useEffect(() => {
+    const later = whenStill(() => setPass(pass => pass + 1), 100), off = session.onChange(later);
+    return () => { off(); later.cancel(); };
+  }, [session]);
   const selected = useApp(a => a.ui.rightPanel === PANEL) ? items[index]?.id : undefined;
   const [show] = useSetting(SHOW_MARKS, true);
   const enabled = tracking(session.doc);
   useEffect(() => {
-    if (!editor || !show || !items.length) return;
-    const timer = setTimeout(() => {
-      editor.setDecorations(PANEL, reviewMarks(session.doc, items, selected, id => select(session, id)));
-    }, 100);
-    return () => clearTimeout(timer);
+    // Someone may have typed since `items` was read.
+    if (editor && show && items.length) editor.setDecorations(PANEL, reviewMarks(session.doc, pending(session), selected, id => select(session, id)));
   }, [editor, session, items, selected, show]);
   const drawn = show && !!items.length;
   useEffect(() => {
@@ -71,6 +79,7 @@ function wording(text: string): string {
 }
 
 function ReviewPanel() {
+  useDocVersion();
   const { session, items, index } = useChanges();
   const { readOnly, format } = useSessionState();
   const [name, setName] = useSetting(NAME_SETTING, "");
@@ -94,7 +103,6 @@ function ReviewPanel() {
     try {
       app.flushPending();
       if (all) {
-        const version = session.version;
         const accepting = decision === "accept";
         const answer = await messageBox({
           message: (accepting ? "Accept" : "Reject") + " all " + items.length + " changes?",
@@ -103,9 +111,9 @@ function ReviewPanel() {
           buttons: ["Cancel", accepting ? "Accept All" : "Reject All"], defaultId: 0, cancelId: 0,
         });
         if (answer !== 1 || session !== app.session) return;
-        if (session.version !== version) throw new Error("The script changed. Review the changes again.");
       }
-      decide(session, all ? items : [current], decision);
+      // What a co-writer wrote while the question was open has not been reviewed.
+      decide(session, all ? changes(session.doc).filter(now => items.some(({ id, revision }) => id === now.id && revision === now.revision)) : [current], decision);
       setError("");
       if (!all && items.length > 1) {
         const left = changes(session.doc);
@@ -166,8 +174,7 @@ const feature: Feature = {
   activate(a) {
     const attach = (s: DocumentSession) => watchChanges(s, () => collab.name);
     let stop = attach(a.session);
-    const off = a.onSession(session => { stop(); stop = attach(session); });
-    return () => { off(); stop(); };
+    a.onSession(session => { stop(); stop = attach(session); });
   },
 };
 export default feature;

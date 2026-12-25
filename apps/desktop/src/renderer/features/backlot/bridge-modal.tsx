@@ -1,8 +1,7 @@
 import { planGroups, productionReviewGroup } from "./plan-text.ts";
-import { currentPagination } from "../print/live.ts";
-import { assertUniqueSceneNumbers, changedSceneLines, currentRevisionSet, productionSnapshot, revisionLabel, revisionState, type BacklotBaseline, type ProductionSnapshot, writeBacklotFdx } from "@screenplay/engine";
+import { assertUniqueSceneNumbers, changedSceneLines, currentRevisionSet, productionSnapshot, revisionLabel, revisionState, type BacklotBaseline, type ProductionSnapshot, withCastNames, writeBacklotFdx } from "@screenplay/engine";
 import { backlotScript } from "./link.ts";
-import { acceptProductionBaseline, sessionBaseline } from "./baseline.ts";
+import { acceptProductionBaseline, backlotPagination, sessionBaseline } from "./baseline.ts";
 import { resolveSceneNumbersForDelivery } from "../revisions/settle.ts";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { app, type ModalProps } from "../../core/app.ts";
@@ -157,15 +156,15 @@ export function Bridge({ close }: ModalProps) {
         } : options;
         if (!source) {
             resolveSceneNumbersForDelivery(session);
-            const script = session.script();
+            const script = session.script(), named = withCastNames(script, session.doc);
             assertUniqueSceneNumbers(script);
-            const pagination = currentPagination(app, script);
-            const current = productionSnapshot(script, pagination);
+            const pagination = backlotPagination(session, script);
+            const current = productionSnapshot(named, pagination);
             const baseline = sessionBaseline(session, connection?.projectId);
             source = {
                 lines: changedSceneLines(script, baseline, current),
                 time: new Date().toLocaleTimeString(),
-                xml: writeBacklotFdx(script, pagination),
+                xml: writeBacklotFdx(named, pagination),
                 version: session.version,
                 current, baseline,
             };

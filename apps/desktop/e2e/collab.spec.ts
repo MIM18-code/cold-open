@@ -5,15 +5,9 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 
-import { confirmNextPrompt, launch, runCommand } from "./helpers.ts";
+import { confirmNextPrompt, launch, quit, runCommand } from "./helpers.ts";
 import { encodeHeader, encodeRecords } from "../src/main/sync/folder-log.ts";
 import type { HostInfo } from "../src/shared/channels/sync.ts";
-
-/** Quit without the "Save changes?" sheet: a native sheet on a hidden window would show the window. */
-async function quit(electronApp: ElectronApplication): Promise<void> {
-  await electronApp.evaluate(({ app }) => void setTimeout(() => app.exit(0), 10)).catch(() => undefined);
-  await electronApp.close().catch(() => undefined);
-}
 
 /** Tests must never put a window on the writer's screen. */
 async function expectHidden(electronApp: ElectronApplication): Promise<void> {
@@ -44,6 +38,15 @@ async function join(page: Page, invite: string): Promise<void> {
   await runCommand(page, "collab.join");
   await page.locator(".collab-join-input").fill(invite);
   await page.locator(".collab-join-submit").click();
+}
+
+/** A switch for this window's connections. While it's offline they go nowhere, as if the network dropped; the client keeps retrying. */
+async function network(page: Page): Promise<(isOn: boolean) => Promise<void>> {
+  await page.evaluate(() => {
+    const W = window.WebSocket, w = window as any; w.__sockets = []; w.__offline = false;
+    w.WebSocket = class extends W { constructor(url: string | URL, p?: string | string[]) { super(w.__offline ? "ws://127.0.0.1:9/" : url, p); w.__sockets.push(this); } };
+  });
+  return (isOn) => page.evaluate((isOn) => { const w = window as any; w.__offline = !isOn; if (!isOn) for (const s of w.__sockets) s.close(); }, isOn);
 }
 
 test("two instances share, join, edit in both and converge", async () => {
@@ -650,7 +653,8 @@ test("links a co-writer puts in a shared sync folder never bring another script'
     mkdirSync(joinPath(sharedDir, "Draft.screenplay-sync"));
     symlinkSync(privateLog, joinPath(sharedDir, "Draft.screenplay-sync", "cowriter.ylog"));
     await runCommand(second.page, "collab.folderSync");
-    await expect(second.page.locator(".collab-statusbar")).toHaveText("Folder sync on");
+    // The first scan says that it skips the link.
+    await expect(second.page.locator(".collab-statusbar")).toHaveText("Folder sync needs attention");
     // Give a rescan time to run too.
     await new Promise((resolve) => setTimeout(resolve, 1500));
     expect(await wholeScript(second.page)).toContain("SHARED ROOM");
@@ -686,14 +690,9 @@ test("a guest who drops offline and reconnects keeps everyone's work: typing goe
   const script = (page: Page) => page.evaluate(() => (window as any).__app.session.doc.toScript());
   const texts = (s: any) => JSON.stringify(s.paragraphs.map((p: any) => [p.type, p.sceneNumber ?? "", p.runs.map((r: any) => r.text).join("")]));
   const converge = () => expect.poll(async () => texts(await script(guest.page)) === texts(await script(host.page)), { timeout: 60000 }).toBe(true);
-  // While offline, the guest's sockets go nowhere, as if the network dropped; the client keeps retrying.
-  const offline = (on: boolean) => guest.page.evaluate((on) => { const w = window as any; w.__offline = on; if (on) for (const s of w.__sockets) s.close(); }, on);
   const notice = /left behind by a co-writer/;
   try {
-    await guest.page.evaluate(() => {
-      const W = window.WebSocket, w = window as any; w.__sockets = []; w.__offline = false;
-      w.WebSocket = class extends W { constructor(url: string | URL, p?: string | string[]) { super(w.__offline ? "ws://127.0.0.1:9/" : url, p); w.__sockets.push(this); } };
-    });
+    const online = await network(guest.page);
     await host.page.evaluate(() => {
       const a = (window as any).__app, p = (id: string, type: string, text: string, sceneId?: string) => ({ id, type, runs: [{ text }], ...(sceneId ? { sceneId } : {}) });
       a.session.edit(() => a.session.doc.load({ titlePage: [], paragraphs: [
@@ -705,7 +704,7 @@ test("a guest who drops offline and reconnects keeps everyone's work: typing goe
     await join(guest.page, await share(host.page));
     await converge();
 
-    await offline(true);
+    await online(false);
     await expect(guest.page.locator(".collab-statusbar")).toContainText("Reconnecting");
     await runCommand(host.page, "scenes.operations");
     await host.page.getByLabel("Scene operation source").selectOption("s2");
@@ -716,7 +715,7 @@ test("a guest who drops offline and reconnects keeps everyone's work: typing goe
     await guest.page.locator(".ProseMirror").first().click();
     await guest.page.evaluate(() => (window as any).__app.editor.setSelection({ paragraphId: "d2", offset: 6 }));
     await guest.page.keyboard.type(" EVER");
-    await offline(false);
+    await online(true);
     await converge();
     const line = () => host.page.evaluate(() => (window as any).__app.session.doc.toScript().paragraphs.slice(-2).map((p: any) => p.runs.map((r: any) => r.text).join("")));
     await expect.poll(line).toEqual(["MAYA", "Do not EVER touch the water."]);
@@ -728,12 +727,12 @@ test("a guest who drops offline and reconnects keeps everyone's work: typing goe
     await runCommand(host.page, "structure.numberScenes");
     await runCommand(host.page, "revisions.lockScenes");
     await converge();
-    await offline(true);
+    await online(false);
     for (const [page, name] of [[host.page, "INT. HALLWAY - DAY"], [guest.page, "INT. ATTIC - DAY"]] as const) {
       await page.evaluate((name) => { const s = (window as any).__app.session, ps = s.doc.toScript().paragraphs; const second = ps.findIndex((p: any, i: number) => p.type === "sceneHeading" && i > 0);
         s.edit(() => { s.doc.insertParagraph(second, { type: "sceneHeading", runs: [{ text: name }] }); s.doc.insertParagraph(second + 1, { type: "action", runs: [{ text: "New." }] }); }); }, name);
     }
-    await offline(false);
+    await online(true);
     await converge();
     const numbers = (await script(host.page)).paragraphs.filter((p: any) => p.type === "sceneHeading").map((p: any) => p.sceneNumber);
     expect(numbers).toEqual(["1", "1A", "1B", "2", "3"]);
@@ -742,4 +741,70 @@ test("a guest who drops offline and reconnects keeps everyone's work: typing goe
     await expectHidden(host.electronApp);
     await expectHidden(guest.electronApp);
   } finally { await quit(host.electronApp); await quit(guest.electronApp); }
+});
+
+test("three writers type at the same moment, in one line and in a scene being moved, while a reader follows", async () => {
+  test.slow();
+  const apps = await Promise.all([launch(), launch(), launch(), launch()]), pages = apps.map(({ page }) => page), errors: string[] = [];
+  const [ana, ben, cleo, reader] = pages as [Page, Page, Page, Page], writers = [ana, ben, cleo];
+  const lines = (page: Page): Promise<string[]> => page.evaluate(() => (window as any).__app.session.doc.paragraphs().map((p: any) => p.runs.map((r: any) => r.text).join("")));
+  const everyoneHas = async (expected: string[]) => { for (const page of pages) await expect.poll(() => lines(page), { timeout: 30_000 }).toEqual(expected); };
+  const caret = async (page: Page, paragraphId: string, offset: number) => {
+    await page.locator(".ProseMirror").first().click();
+    await page.evaluate((at) => (window as any).__app.editor.setSelection(at), { paragraphId, offset });
+  };
+  const beforeCaret = (page: Page): Promise<string> => page.evaluate(() => {
+    const { editor, session } = (window as any).__app, { paragraphId, offset } = editor.getSelection().head;
+    return session.doc.paragraph(paragraphId).runs.map((r: any) => r.text).join("").slice(0, offset);
+  });
+  try {
+    for (const page of pages) page.on("pageerror", (error) => errors.push(error.message));
+    await ana.evaluate(() => {
+      const { session } = (window as any).__app, p = (id: string, type: string, text: string, sceneId?: string) => ({ id, type, runs: [{ text }], ...(sceneId ? { sceneId } : {}) });
+      session.edit(() => session.doc.load({ titlePage: [], paragraphs: [
+        p("h1", "sceneHeading", "INT. BARN - DAY", "s1"), p("a1", "action", "Hay falls."), p("h2", "sceneHeading", "EXT. DAIRY - DAY", "s2"), p("a2", "action", "Milk drips."),
+      ] }));
+    });
+    const online = await network(reader), invite = await share(ana);
+    for (const page of [ben, cleo]) await join(page, invite);
+    await join(reader, await ana.locator(".collab-invite-read").inputValue());
+    await everyoneHas(["INT. BARN - DAY", "Hay falls.", "EXT. DAIRY - DAY", "Milk drips."]);
+
+    await caret(ana, "a1", 10);
+    await caret(ben, "a1", 3);
+    await caret(cleo, "a2", 4);
+    await Promise.all([ana.keyboard.type(" The barn door swings open.", { delay: 15 }), ben.keyboard.type(" slowly, silently", { delay: 25 }), cleo.keyboard.type(" still", { delay: 40 })]);
+    await everyoneHas(["INT. BARN - DAY", "Hay slowly, silently falls. The barn door swings open.", "EXT. DAIRY - DAY", "Milk still drips."]);
+    expect(await Promise.all(writers.map(beforeCaret))).toEqual(["Hay slowly, silently falls. The barn door swings open.", "Hay slowly, silently", "Milk still"]);
+
+    // Cleo moves the scene to the end while the others type on in it, one of them into a new line.
+    await runCommand(cleo, "scenes.operations");
+    await cleo.getByLabel("Scene operation source").selectOption("s1");
+    await cleo.getByLabel("Scene operation", { exact: true }).selectOption("move");
+    await cleo.getByLabel("Move scene before").selectOption("");
+    await Promise.all([
+      ana.keyboard.type(" Wind.", { delay: 60 }).then(() => ana.keyboard.press("Enter")).then(() => ana.keyboard.type("Dust settles.", { delay: 40 })),
+      ben.keyboard.type(" and softly", { delay: 80 }),
+      cleo.getByRole("button", { name: "Move scene" }).click({ delay: 300 }),
+    ]);
+    const moved = ["EXT. DAIRY - DAY", "Milk still drips.", "INT. BARN - DAY", "Hay slowly, silently and softly falls. The barn door swings open. Wind.", "Dust settles."];
+    await everyoneHas(moved);
+    expect(await Promise.all([ana, ben].map(beforeCaret))).toEqual(["Dust settles.", "Hay slowly, silently and softly"]);
+
+    // The reader can't type, and is back in everyone's list as soon as the connection is.
+    await online(false);
+    await expect(reader.locator(".collab-statusbar")).toContainText("Reconnecting");
+    await caret(reader, "a1", 0);
+    await reader.keyboard.type("No.");
+    await ben.keyboard.press("ControlOrMeta+z");
+    await online(true);
+    for (const page of pages) await expect(page.locator(".collab-statusbar .collab-count")).toHaveText("4", { timeout: 30_000 });
+    await expect(reader.locator(".editor-remote-caret")).toHaveCount(3);
+    await expect.poll(() => lines(ben)).not.toEqual(moved);
+    const left = await lines(ben);
+    expect(left[3]).toMatch(/^Hay (slowly, silently( and softly)? )?falls\. The barn door swings open\. Wind\.$/);
+    await everyoneHas(left);
+    expect(errors).toEqual([]);
+    for (const { electronApp } of apps) await expectHidden(electronApp);
+  } finally { for (const { electronApp } of apps) await quit(electronApp); }
 });

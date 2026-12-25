@@ -49,7 +49,7 @@ export async function chooseTableReadStorage(session: DocumentSession): Promise<
   if (!isDesktop || !path || !format || session.readOnly) return "exchange";
   const store = storage();
   const offered = `tableRead.sidecar.offered:${path}`;
-  if (sidecarMode(path) || store?.getItem(offered) || !hasTableReadData(session.doc)) return "exchange";
+  if (sidecarMode(path) || store?.getItem(offered) || !hasTableReadData(session.doc, format)) return "exchange";
   store?.setItem(offered, "1");
   const choice = await messageBox({
     type: "question",
@@ -103,6 +103,16 @@ export function keepsTableReadFile(session: DocumentSession): boolean {
     && sidecarMode(path) === "sidecar" && refusedAtOpen.get(session) !== path;
 }
 
+/** Say that a table read which belongs to this script was refused, and why. */
+export async function reportRefused(source: "sidecar" | "bundle", reason: string | undefined): Promise<void> {
+  await messageBox({
+    type: "warning",
+    message: source === "bundle" ? "This table-read bundle could not be attached." : "This table-read file could not be attached.",
+    detail: `${reason ?? ""} Nothing was attached and neither file was changed.`.trim(),
+    buttons: ["Keep It"], defaultId: 0, cancelId: 0,
+  });
+}
+
 /** Restore, review or refuse. Never attaches across a mismatch; never writes in a read-only session. */
 export async function restoreTableRead(
   session: DocumentSession, sidecar: TableReadSidecar, source: "sidecar" | "bundle",
@@ -114,8 +124,12 @@ export async function restoreTableRead(
     if (session.readOnly) return "skipped";
     const wasClean = !session.dirty;
     const result = applySidecar(session, sidecar, match);
+    if (!result.applied) {
+      await reportRefused(source, result.reason);
+      return "mismatch";
+    }
     // The sidecar already holds exactly what was attached, so opening it again should not ask to save the FDX.
-    if (result.applied && wasClean && source === "sidecar" && session.path) {
+    if (wasClean && source === "sidecar" && session.path) {
       session.markSaved(session.path, session.format, session.name, session.version);
     }
     return "exact";

@@ -2,7 +2,9 @@
 // sync starts, and the state it shows when it moves from one document to the next.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
+import { build } from "esbuild";
 import * as Y from "yjs";
 
 import { SYNC } from "../src/shared/channels/sync.ts";
@@ -163,6 +165,10 @@ test("failed local appends remain visible and retry sends the complete current d
   assert.equal(client.state.error, null);
   const rebuilt = new Y.Doc(); Y.applyUpdate(rebuilt, snapshots.at(-1)!);
   assert.equal(rebuilt.getText("body").toString(), session.doc.ydoc.getText("body").toString());
+  // Its folder is gone, and nothing but the folder had turned sync on.
+  handlers.set(SYNC.folderEnabled, () => false);
+  await client.retry(session);
+  assert.deepEqual([client.state.active, snapshots.length], [true, 3]);
   await client.stop(); rebuilt.destroy(); session.destroy();
 });
 
@@ -241,4 +247,79 @@ test("folder sync still starts when the logs hold a record that is not a Yjs upd
   assert.equal(client.state.active, true, client.state.error ?? "");
   assert.ok(session.doc.ydoc.getText("body").toString().includes("FROM THE OTHER MAC "));
   await client.stop();
+});
+
+test("changes that arrive while folder sync starts are kept, and a start that failed keeps none", async () => {
+  const path = "/scripts/Joining.screenplay";
+  const session = savedSession(path, "INT. LAB - NIGHT");
+  const app = { session, toast: () => undefined };
+  const text = () => session.doc.ydoc.getText("body").toString();
+  let fail = true;
+  handlers.set(SYNC.folderEnabled, () => true);
+  handlers.set(SYNC.folderStart, () => {
+    // Another window types after the main process has put the reply together.
+    emit(SYNC.folderUpdates, path, [remoteEdit(session, fail ? "ANOTHER SCRIPT " : "MEANWHILE ")]);
+    if (fail) throw new Error("belongs to a different script");
+    return { folder: `${path}-sync`, deviceId: "device-aaaa", subscription: "sub-joining", updates: [] };
+  });
+  handlers.set(SYNC.folderAppend, () => undefined);
+  handlers.set(SYNC.folderStop, () => undefined);
+  const client = new FolderSyncClient(app, () => undefined);
+  client.watch(session);
+  await until(() => !!client.state.error);
+  // A Retry that fails too leaves the message up.
+  await client.retry(session);
+  assert.match(client.state.error ?? "", /different script/);
+  fail = false;
+  await client.retry(session);
+  assert.equal(client.state.error, null);
+  assert.match(text(), /MEANWHILE/);
+  assert.doesNotMatch(text(), /ANOTHER SCRIPT/);
+  await client.stop();
+});
+
+test("two starts at once for one script lose nothing that arrives meanwhile", async () => {
+  const path = "/scripts/Twice.screenplay";
+  const session = savedSession(path, "INT. LAB - NIGHT");
+  const replies: (() => void)[] = [];
+  handlers.set(SYNC.folderSet, () => undefined);
+  handlers.set(SYNC.folderStart, () => new Promise((resolve) => {
+    const subscription = `sub-${replies.length}`;
+    replies.push(() => resolve({ folder: `${path}-sync`, deviceId: "device-aaaa", subscription, updates: [] }));
+  }));
+  handlers.set(SYNC.folderAppend, () => undefined);
+  handlers.set(SYNC.folderStop, () => undefined);
+  const client = new FolderSyncClient({ session, toast: () => undefined }, () => undefined);
+  const both = [client.toggle(session), client.toggle(session)];
+  await until(() => replies.length === 2);
+  emit(SYNC.folderUpdates, path, [remoteEdit(session, "FIRST ")]);
+  replies[0]!();
+  await until(() => client.state.active);
+  emit(SYNC.folderUpdates, path, [remoteEdit(session, "SECOND ")]);
+  replies[1]!();
+  await Promise.all(both);
+  assert.match(session.doc.ydoc.getText("body").toString(), /SECOND FIRST |FIRST SECOND /);
+  await client.stop();
+});
+
+test("Revert to Saved refuses while folder sync is on, since the edits would come straight back", async () => {
+  // The file feature alone, with nothing behind its imports but the shared constants.
+  const { outputFiles } = await build({
+    entryPoints: [fileURLToPath(new URL("../src/renderer/features/file/index.tsx", import.meta.url))], bundle: true, write: false, format: "iife", globalName: "file",
+    plugins: [{ name: "alone", setup(b) {
+      b.onResolve({ filter: /./ }, ({ path, kind }) => kind === "entry-point" || path.includes("/shared/") ? undefined : { path, namespace: "stub" });
+      b.onLoad({ filter: /./, namespace: "stub" }, ({ path }) => ({ contents: `module.exports = stubs[${JSON.stringify(path.split("/").at(-1))}] ?? {}` }));
+    } }],
+  });
+  const folder = { active: true }, asked: string[] = [];
+  const session = { name: "Draft", path: "/scripts/Draft.screenplay" };
+  const messageBox = ({ message }: { message: string }) => (asked.push(message), 1);
+  const stubs = { "index.tsx": { collab: { state: { folder } } }, "platform.ts": { messageBox, isDesktop: true } };
+  const { default: feature } = new Function("stubs", `${outputFiles[0]!.text}; return file;`)(stubs);
+  const revert = feature.commands.find((command: { id: string }) => command.id === "file.revert");
+  await assert.rejects(revert.run({ session }), /Folder sync has already shared these edits/);
+  assert.deepEqual(asked, []);
+  folder.active = false;
+  await revert.run({ session });
+  assert.equal(asked.length, 1);
 });

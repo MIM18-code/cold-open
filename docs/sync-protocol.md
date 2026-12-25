@@ -50,7 +50,7 @@ screenplay://join?relay=wss%3A%2F%2Frelay.example.com&room=<room>&key=<key>
 - The **room name** is derived from the read-write key too: the first 16 bytes of `SHA-256("screenplay-room:" + key)`, base64url (`deriveRoom` in `protocol.ts`, `roomFor` in `relay.ts`). It proves to a relay that whoever presents the key owns the room, and reveals nothing about either key.
 - A relay stores only a room's read-only key. A client that presents `k` gets read-write access if `derive(k)` equals the stored read-only key, read-only access if `k` equals it, and is refused otherwise. Comparisons are constant time.
 - **Opening a room:** the self-hosted relay creates a room when a client connects to an unknown room name with the read-write key that name is derived from, and stores that key's read-only key. Any other key for an unknown room (a reader who arrives before any writer, after a relay restart or after an empty room expired) is refused with 4425 and creates nothing, so a read-only key can never open a room, take one over or lock writers out. The embedded relay never opens rooms on request; its rooms exist only because the host made them, and they use the same derivation.
-- A read-only client receives sync and awareness messages and may publish its own awareness (so writers see "Backlot, read-only"). The relay silently drops every sync step 2 and update message it sends, and any awareness message that names a client ID another connection speaks for.
+- A read-only client receives sync and awareness messages and may publish its own awareness (so writers see "Backlot, read-only"). The relay silently drops every sync step 2 and update message it sends, and any awareness message that names a client ID a writer's connection speaks for.
 - Keys travel only in invites and connection URLs. Neither the app nor the relay logs them.
 
 Backlot joins with the read-only invite the host copies from the Co-writing panel.
@@ -77,7 +77,9 @@ with binary messages. A refused connection is accepted at the WebSocket level, s
 | 1001 | A self-hosted relay is shutting down | Reconnect with backoff; the first writer back rebuilds the room. |
 | anything else | Network loss | Reconnect with backoff. |
 
-The desktop client backs off from 0.5 s, doubling to 30 s, with jitter. The relay pings every 30 s and drops connections that miss a pong.
+The desktop client backs off from 0.5 s, doubling to 30 s, with jitter. The relay pings every 30 s and drops a connection that neither answers nor moves any bytes in between (on a slow link a script on its way holds the answer up).
+
+A connection can also go silent without closing: the other Mac sleeps, or a VPN drops. Once synced, `RelayClient` sends a query awareness message about every 30 s, which the relay always answers, and reconnects when nothing at all has arrived by the next one. The question matters more than the interval: the timers of a covered window run about once a minute.
 
 ### Messages
 
@@ -90,7 +92,9 @@ The wire protocol is y-websocket's. Every message starts with a varUint message 
 | 2 | auth | varUint 0 (permission denied), then a varString reason. Sent by the relay only. |
 | 3 | query awareness | No body. The receiver replies with an awareness message holding every state it knows. |
 
-Handshake: on connect the relay sends sync step 1 (its state vector) and an awareness message with everyone present. The client sends sync step 1; the relay answers with step 2 (what the client lacks). The client answers the relay's step 1 with its own step 2, which is how the host's script reaches the relay. After that both sides send `update` messages as the document changes. A client is "synced" once it has received step 2.
+Handshake: on connect the relay sends sync step 1 (its state vector) and an awareness message with everyone present. The client sends sync step 1; the relay answers with step 2 (what the client lacks). The client answers the relay's step 1 with its own step 2, which is how the host's script reaches the relay, and then announces its presence with a new clock. After that both sides send `update` messages as the document changes. A client is "synced" once it has received step 2.
+
+The relay takes messages in order and sends a client's own presence back to it. So a presence sent after an edit, once it is back, shows that the relay has the edit (`RelayClient.undelivered`). A relay whose step 1 lacks something it once had has restarted, or dropped the room and opened it again; what others wrote meanwhile may be gone from it (`RelayClient.forgotten`).
 
 Apply remote updates with a transaction origin that your undo manager does not track (the desktop app uses the client object), so a writer's undo never removes someone else's typing.
 
@@ -107,7 +111,7 @@ Each client publishes one JSON object:
 ```
 
 - `user.name` is required; states without it are ignored. The desktop default is the macOS account's full name, overridden by the "collab.name" setting. `color` is `#rrggbb`. `readOnly` and `app` are optional. Desktop writers send `user.followsMoves: true` when they can keep edits with a moved scene. A missing flag on another desktop writer prompts an update warning. Readers can ignore it.
-- `cursor` is the caret and selection by paragraph ID (the engine's stable IDs) and character offset into the paragraph's text, or `null`.
+- `cursor` is the caret and selection by paragraph ID (the engine's stable IDs) and character offset into the paragraph's text, or `null`. Publish it after the edit that moved it, so that the offset counts in text the others have; up to beta 43 the desktop app published it before. Draw it again when more of the script arrives, because after a reconnection the carets come first.
 - `doc.name` is published only by the host; guests use it to title their window.
 - `production` is published only by Backlot (`user.app` is `"backlot"`) while it follows the live script. It lists the scenes on Backlot's board:
 
@@ -118,11 +122,11 @@ Each client publishes one JSON object:
 
   Each tuple is `[sceneId, headingId or null, flags]`; flag 1 means scheduled, flag 2 means on a day that has an issued call sheet (the board as it stands now). `headingId` is the script's heading paragraph ID, and a part split in Backlot carries the heading ID of the scene it came from, so it can repeat. When Backlot had to leave scenes out to stay under 32,768 bytes, `complete` is false and `total` counts every flagged scene. The desktop app reads the field only from a state whose `user.app` is `"backlot"`, only with `v` 1, string IDs of at most 200 characters, at most 5,000 tuples and flags 1 to 3, and otherwise ignores it whole. Of several, it takes the highest `revision` for the project. The Production changes panel uses it, labelled "Live from Backlot", only for the project the script was last handed off to and only when `complete` is true. The field is advisory: anyone in the session could publish one, so it never decides what a handoff may do. Older readers ignore the key.
 
-The relay keeps awareness per room and removes a client's states when its socket closes. Clients renew their state every 15 seconds; states not renewed for 30 seconds expire (y-protocols defaults).
+The relay keeps awareness per room and removes a client's states when its socket closes. Clients renew their state every 15 seconds; states not renewed for 30 seconds expire (y-protocols defaults). `RelayClient` also renews its own when a presence message arrives and its own is more than 10 seconds old, because a covered window's timers run too rarely.
 
 ### Joining from the desktop app
 
-"Join Co-writing Session…" takes an invite. If the window holds an untitled, unchanged script, the shared script replaces it; otherwise it opens in a new window. Either way the guest starts from an empty Y.Doc, so the host's document wins and nothing of the guest's mixes in. The window keeps its own script until the host's state has arrived; a refused, closed or unreachable session (15 s) is reported in the Join dialog and changes nothing. If the writer types in the window (or opens another script) while the host's state is on its way, the window keeps that work and the shared script opens in a new window instead. "Stop Sharing" closes the room (guests get 4404 and keep their copy open, unshared); "Leave Session" disconnects one guest.
+"Join Co-writing Session…" takes an invite. If the window holds an untitled, unchanged script, the shared script replaces it; otherwise it opens in a new window. Either way the guest starts from an empty Y.Doc, so the host's document wins and nothing of the guest's mixes in. The window keeps its own script until the host's state has arrived; a refused, closed or unreachable session (15 s, or longer while a large script is still arriving) is reported in the Join dialog and changes nothing. If the writer types in the window (or opens another script) while the host's state is on its way, the window keeps that work and the shared script opens in a new window instead. "Stop Sharing" closes the room (guests get 4404 and keep their copy open, unshared); "Leave Session" disconnects one guest.
 
 ## Folder sync
 
@@ -136,7 +140,7 @@ Pilot.screenplay-sync/
   <deviceId>.ylog      one per device, appended only by that device
 ```
 
-The sidecar folder is named after the document without its extension, plus `.screenplay-sync`. A device ID is 128 random bits in base64url, created once per app install (setting `sync.deviceId`). Because each file has one writer, cloud services never see conflicting writes to it. Temporary files start with `.` and must be ignored.
+The sidecar folder is named after the document without its extension, plus `.screenplay-sync`. A device ID is 128 random bits in base64url, created once per app install (setting `sync.deviceId`). Because each file has one writer, cloud services never see conflicting writes to it. A Mac set up from another one starts with the same ID, though. So before each append and on each scan, a device checks that its log holds only what it wrote. If not (another Mac wrote to it, or the cloud put an older copy back), it takes a new ID, writes everything its old log held to a new log, and from then on reads the old one like any other device's. Temporary files start with `.` and must be ignored.
 
 Folder sync is on for a document when the writer turned it on (File > Sync Through Folder; setting `collab.folderSync`, path to on or off) or, when they have made no choice on this Mac, when the sync folder already exists next to the file as a real folder (a link in its place does not count). The `.screenplay` file itself is still saved in full on every Save; it may get the cloud's "conflicted copy" treatment if two Macs save it at once, but either copy plus the logs holds every change.
 
@@ -155,8 +159,10 @@ A file is a header followed by zero or more records.
 
 - Append records for local changes. The desktop app batches changes for 250 ms and merges them (`Y.mergeUpdates`) into one record.
 - On start, the device appends whatever its document has that its log lacks (`Y.diffUpdate` against the log's merged state vector), so edits made while sync was off still reach the other Macs.
+- The folder is found by the script's name alone, so another script saved under that name would find it too. Every log starts with the whole script, so copies of one script always share a Yjs client ID. If the document shares none with the logs, the device writes nothing and sync stays off with an error.
+- If its own log is there but cannot be read, or is over the size limit, the device leaves it alone and sync stays off with an error: the log may hold edits that are nowhere else.
 - If its own log ends in a torn record (a crash mid-append), or holds a record that is not a Yjs update, the device rewrites the log before appending, so readers are never stuck behind it. After its own append fails partway, the desktop app first truncates the log back to the end of its last whole record, keeping the generation (this needs no free space), and rewrites if that cannot be done or the log is not the one it last wrote. It cuts only bytes after the last whole record, so a reader of an untampered log never has an offset inside a later one.
-- **Compaction:** past 1 MB the device rewrites its log as a single merged record under a new random generation, written to a temporary file and renamed into place.
+- **Compaction:** past 1 MB the device rewrites its log as a single record under a new random generation, written to a temporary file and renamed into place. The record is the state of a fresh Y.Doc with every record applied, which leaves out deleted text (`Y.mergeUpdates` would keep it, and takes far longer).
 - Temporary files get a random name (`.<deviceId>.ylog.<random>.tmp`) and are created with `O_CREAT | O_EXCL`, so a file or link someone put at a guessable name is never written through.
 
 ### Reading (every other device)
@@ -166,6 +172,7 @@ A file is a header followed by zero or more records.
 - Read from the offset. Stop at the first record that is incomplete (fewer bytes than its length) or whose CRC does not match: the file is still arriving. Do not advance past it; read again on the next change.
 - A CRC shows only that a record arrived whole. Anyone who can write the folder can write a record with a valid CRC that is not a Yjs update, and merging or applying it throws. Decode each record (`Y.decodeUpdate`) before passing it on. Skip one that fails, advance past it (it will never become valid), and tell the writer once per log.
 - Treat each log on its own. A log that cannot be read, or is larger than 64 MiB (`MAX_LOG_BYTES`; a sparse file costs nothing to make), is skipped and reported, and the other logs are still read. Check the size on the open descriptor before reading.
+- Skip and report a log that shares no Yjs client ID with the document: that Mac still has a different script open under this name.
 - Apply the records one at a time, so a record that decodes but fails to apply costs only itself. A reader has already moved its offsets past a batch by the time it applies it, so a batch dropped whole is lost for good.
 - If the generation changed (the owner compacted) or the file is now shorter than the offset (an older version was synced in), read the file from the start. Re-applying records is harmless.
 - Apply records with a transaction origin the undo manager does not track.
@@ -598,7 +605,8 @@ only entries whose script paths no longer exist, retaining every entry for an ex
 Both preview and apply requests to Backlot's existing `POST /breakdown/import` include
 an additive `productionChanges` field beside `fdxPath`, `mode`, import options and the
 existing plan token. The exact captured list is reused at apply. Only the handoff copy
-carries the printed scene lengths and start pages from this preview. Tag IDs
+carries scene lengths and start pages. They are measured from the script alone, as the
+live link measures them, without this Mac's paper size and other printing settings. Tag IDs
 and normal FDX export keep their existing behavior. The JSON shape is:
 
 ```ts
@@ -610,7 +618,7 @@ interface ProductionScene {
   omitted: boolean;
   characters: string[];        // Normalized speaking character names, sorted
   tags: { id: string; category: string; label: string }[];
-  eighths: number;             // Integer, using shared print pagination
+  eighths: number;             // Integer
 }
 interface ProductionChanges {
   version: 1;

@@ -7,7 +7,7 @@ import { errorMessage } from "../../core/errors.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import { rememberOwn } from "../quick-notes/tray.ts";
 import type { NoteItem } from "./notes.ts";
-import { anchorAt, createRecord, putRecord, records, RECORD_ANCHOR_PREFIX, RECORD_PREFIX, type ProjectRecord } from "./records.ts";
+import { anchorAt, createRecord, deleteRecord, putRecord, records, type ProjectRecord } from "./records.ts";
 
 export interface Range { from: TextPosition; to: TextPosition }
 interface Fields { title: string; text: string; author: string; color: string; pin: TextAnchorRef | null }
@@ -191,8 +191,7 @@ function remove(session: DocumentSession, stored: Stored): void {
   const { record } = stored, { doc } = session;
   if (freshRecord(doc, record.id)?.revision !== record.revision) throw new Error("This item changed. Look at it again before deleting it.");
   edited(session, () => {
-    const gone = [record.id, ...repliesTo(doc, record).map((r) => r.id)];
-    for (const id of gone) { doc.meta.delete(RECORD_PREFIX + id); doc.meta.delete(RECORD_ANCHOR_PREFIX + id); }
+    for (const { id } of [record, ...repliesTo(doc, record)]) deleteRecord(doc, id);
   });
 }
 

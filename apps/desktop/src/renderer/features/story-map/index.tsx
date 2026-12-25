@@ -9,7 +9,7 @@ function StoryMapLoader() {
   return <Suspense fallback={null}><StoryMapView /></Suspense>;
 }
 
-function watchCaret(app: App): () => void {
+function watchCaret(app: App): void {
   let editor: EditorBridge | null = null;
   let offSelection: (() => void) | undefined;
   const track = () => {
@@ -26,13 +26,8 @@ function watchCaret(app: App): () => void {
     offSelection = editor.onSelectionChange(note);
   };
   track();
-  const offApp = app.subscribe(track);
-  const offSession = app.onSession(() => { setLastCaret(null); });
-  return () => {
-    offApp();
-    offSession();
-    offSelection?.();
-  };
+  app.subscribe(track);
+  app.onSession(() => { setLastCaret(null); });
 }
 
 const feature: Feature = {

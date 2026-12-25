@@ -11,7 +11,7 @@ import { ReferenceBank, referenceChecksum } from "../src/main/tts/reference-bank
 import { ReaderRuntime } from "../src/main/tts/runtime.ts";
 import { VoiceWorker } from "../src/main/tts/worker.ts";
 import { voiceCatalogue } from "../src/main/tts/catalogue.ts";
-import { validateSynthesis, type SynthesisRequest } from "../src/shared/channels/table-read.ts";
+import { type SynthesisRequest } from "../src/shared/channels/table-read.ts";
 import { STARTER_TRANSCRIPT, STARTER_VOICES } from "../../../native/voice-helper/scripts/starter-voices.ts";
 
 const bytes = Buffer.from("synthetic model fixture");
@@ -139,15 +139,13 @@ test("every synthesis identity component invalidates cached audio", () => {
   for (const field of ["engineVersion", "modelChecksum", "quantization", "voiceChecksum"] as const) {
     assert.notEqual(key, audioKey(request, { ...identity, [field]: "changed" }), field);
   }
-  for (const patch of [{ engine: "kokoro" as const }, { voice: "other" }, { text: "Goodbye." }, { direction: "quiet" },
-    { pronunciations: { Hello: "hullo" } }, { generationSettings: { seed: 7 } }, { generationSettings: { temperature: 0.8 } },
-    { generationSettings: { speed: 1.1 } }, { contextFingerprint: "scene-before" }]) {
+  for (const patch of [{ engine: "kokoro" as const }, { voice: "other" }, { text: "Goodbye." }]) {
     assert.notEqual(key, audioKey({ ...request, ...patch }, identity), JSON.stringify(patch));
   }
   assert.equal(key, audioKey({ ...request, text: " Hello.\r\n" }, identity));
-  assert.equal(key, audioKey({ ...request, priority: "prefetch" }, identity));
-  const a = { ...request, pronunciations: { Hello: "hullo", world: "werld" } };
-  assert.equal(audioKey(a, identity), audioKey({ ...a, pronunciations: { world: "werld", Hello: "hullo" } }, identity));
+  // Keys beta 43 wrote. If one changes, every writer's saved speech is generated again.
+  assert.equal(key, "b4ed03362f6ff802e25bf83015dda18dc6891921fb8c50a6e9a0a33268d8ddc2");
+  assert.equal(audioKey({ ...request, engine: "system" }), "83de0586a6e0f8504f5259614e1d3f26f57a92859dafa6662261afc5d585c66a");
 });
 
 class FakeWorker extends VoiceWorker {
@@ -196,21 +194,6 @@ test("installed synthesis and engine reloads stay offline, warm once, release on
   } finally { f.runtime.dispose(); await rm(f.root, { recursive: true, force: true }); }
 });
 
-test("typing/dictation hints defer only prefetch and validate input", async (t) => {
-  const f = await installedRuntime(t);
-  try {
-    await f.runtime.prepare("phonon", true);
-    assert.throws(() => f.runtime.activity({ typing: "yes", dictating: false }));
-    f.runtime.activity({ typing: true, dictating: false });
-    await assert.rejects(f.runtime.synthesize({ ...request, id: "prefetch", priority: "prefetch" }), /Prefetch paused/);
-    await f.runtime.synthesize({ ...request, id: "foreground" });
-    f.runtime.activity({ typing: false, dictating: true });
-    await assert.rejects(f.runtime.synthesize({ ...request, id: "prefetch2", priority: "prefetch" }), /Prefetch paused/);
-    f.runtime.activity({ typing: false, dictating: false });
-    await f.runtime.synthesize({ ...request, id: "prefetch3", priority: "prefetch" });
-  } finally { f.runtime.dispose(); await rm(f.root, { recursive: true, force: true }); }
-});
-
 test("designed voices persist exact references and Base reuses them for every line", async (t) => {
   const f = await installedRuntime(t);
   try {
@@ -250,15 +233,6 @@ test("catalogues annotate installed voices only; starter bank has sixteen distin
   assert(list[0]!.tags!.includes("feminine")); assert(list[1]!.tags!.includes("British English"));
   assert.equal(STARTER_VOICES.length, 16); assert.equal(new Set(STARTER_VOICES.map((v) => v[1])).size, 16);
   assert(STARTER_TRANSCRIPT.length > 100);
-});
-
-test("new IPC synthesis fields reject malformed settings and unbounded metadata", () => {
-  const valid = { ...request, id: "valid" };
-  for (const patch of [{ priority: "whatever" }, { direction: 3 }, { contextFingerprint: "x".repeat(201) },
-    { pronunciations: [] }, { pronunciations: { hello: 3 } }, { generationSettings: { seed: -1 } },
-    { generationSettings: { temperature: 2 } }, { generationSettings: { speed: 99 } }, { generationSettings: { network: true } }]) {
-    assert.throws(() => validateSynthesis({ ...valid, ...patch }));
-  }
 });
 
 test("wrong resumed ranges never become usable models", async () => {
@@ -358,12 +332,10 @@ test("catalogue discovery enumerates installed packs without warming any engine"
   } finally { runtime.dispose(); await rm(root, { recursive: true, force: true }); }
 });
 
-test("unsupported acting controls and VoiceDesign line playback fail before generation", async (t) => {
+test("VoiceDesign line playback fails before generation", async (t) => {
   const f = await installedRuntime(t);
   try {
     await f.runtime.prepare("phonon", true);
-    await assert.rejects(f.runtime.synthesize({ ...request, id: "acting", direction: "whisper" }), /does not support/);
-    await assert.rejects(f.runtime.synthesize({ ...request, id: "speed", generationSettings: { speed: 1.2 } }), /Unsupported/);
     await assert.rejects(f.runtime.synthesize({ ...request, engine: "qwen-design", id: "design-line" }), /Design a reference once/);
     assert.equal(f.worker.payloads.filter((p) => p.op === "synthesize").length, 0);
   } finally { f.runtime.dispose(); await rm(f.root, { recursive: true, force: true }); }

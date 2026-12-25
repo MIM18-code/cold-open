@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  type OtherNames, type Paragraph, type Script, ScreenplayDoc, applyTextEdits, castList, characterName, characterPresence, characterReport, dialogueReport, findMentions, introductionMatches, locationReport, omitScene, paginate, parseFdx, parseFountain, parseHeading,
-  plainText, planRename, renameSilentCast, sceneReport, sceneSpeakerReport, sceneSummaries, scenesOf, scriptStatistics, setSilentCast, sidesScript, toCsv, unomitScene, writeFdx, writeFountain,
+  type OtherNames, type Paragraph, type Script, ScreenplayDoc, applyTextEdits, castList, characterName, characterPresence, characterReport, dialogueReport, fdxParagraphNodes, findMentions, introductionMatches, locationReport, omitScene, paginate, paragraphsFromFdxNodes, parseFdx, parseFountain, parseHeading,
+  plainText, planRename, renameSilentCast, sceneReport, sceneSpeakerReport, sceneSummaries, scenesOf, scriptStatistics, setSilentCast, sidesScript, toCsv, unomitScene, writeBacklotFdx, writeFdx, writeFountain,
 } from "../src/index.ts";
 
 const SOURCE = `Title: SYNTHETIC
@@ -243,6 +243,73 @@ test("rename keeps formatting of the replaced text and leaves headings and lower
   assert.deepEqual(doc.toScript().paragraphs[1]!.runs, [{ text: "Hi " }, { text: "Bob", bold: true }, { text: " and a robert." }]);
 });
 
+test("a rename that makes a name longer leaves the longer name alone where the script has it already", () => {
+  const doc = ScreenplayDoc.fromScript({ titlePage: [], paragraphs: [
+    { id: "a", type: "action", runs: [{ text: "DANA REYES (30s) sits. Dana Reyes waits. Dana sits." }] },
+    { id: "c", type: "character", runs: [{ text: "DANA" }] },
+    { id: "d", type: "dialogue", runs: [{ text: "I'm Dana Reyes. Just Dana." }] },
+  ] });
+  const plan = planRename(doc.toScript(), "DANA", "Dana Reyes");
+  assert.deepEqual([plan.cues, plan.mentions], [1, 2]);
+  applyPlan(doc, plan);
+  assert.deepEqual(doc.toScript().paragraphs.map((p) => plainText(p.runs)),
+    ["DANA REYES (30s) sits. Dana Reyes waits. Dana Reyes sits.", "DANA REYES", "I'm Dana Reyes. Just Dana Reyes."]);
+});
+
+/** The script's texts after a rename, with how many mentions the dialog counts. */
+const renamed = (from: string, to: string, action: string, cues: string[] = [], names?: OtherNames) => {
+  const doc = ScreenplayDoc.fromScript({ titlePage: [], paragraphs: [
+    { id: "a", type: "action", runs: [{ text: action }] }, ...[from, ...cues].map((text, i) => ({ id: `c${i}`, type: "character" as const, runs: [{ text }] })),
+  ] });
+  const plan = planRename(doc.toScript(), from, to, names);
+  applyPlan(doc, plan);
+  return [plainText(doc.toScript().paragraphs[0]!.runs), plan.mentions];
+};
+
+test("a rename does not double a name that the new one has a part of", () => {
+  const text = "DANA REYES (30s) sits. Dana waves.";
+  assert.deepEqual(renamed("DANA", "Reyes", text), ["DANA REYES (30s) sits. Reyes waves.", 1]);
+  assert.deepEqual(renamed("DANA", "Mrs. Reyes", text), ["MRS. REYES (30s) sits. Mrs. Reyes waves.", 2]);
+  // The new name stands in front of the old one.
+  assert.deepEqual(renamed("REYES", "Dana", "DANA REYES (30s) sits. Reyes waves."), ["DANA REYES (30s) sits. Dana waves.", 1]);
+  // The new name brings the surname that is there, so all of the old name goes.
+  assert.deepEqual(renamed("DANA", "Rose Reyes", "DANA REYES (30s) sits. Dana Reyes's coat. Dana waves."), ["ROSE REYES (30s) sits. Rose Reyes's coat. Rose Reyes waves.", 3]);
+  assert.deepEqual(renamed("DETECTIVE", "Jane Marsh", "DETECTIVE MARSH enters."), ["JANE MARSH enters.", 1]);
+  assert.deepEqual(renamed("MAN", "The Stranger", "The Man waits. He sees the MAN."), ["The Stranger waits. He sees THE STRANGER.", 2]);
+});
+
+test("a rename leaves a longer name alone when it is someone else who speaks", () => {
+  assert.deepEqual(renamed("COP", "Ray", "COP draws. COP #2 covers him. Cop #2 runs.", ["COP #2"]), ["RAY draws. COP #2 covers him. Cop #2 runs.", 1]);
+  assert.deepEqual(renamed("MAN", "Walter", "OLD MAN (70s) sits. The Man nods.", ["OLD MAN (V.O.)"]), ["OLD MAN (70s) sits. The Walter nods.", 1]);
+  // Nobody speaks as COP #2, or COP does. MAYA & DEREK are the two of them.
+  assert.deepEqual(renamed("COP", "Ray", "COP #2 covers him."), ["RAY #2 covers him.", 1]);
+  assert.deepEqual(renamed("COP", "Ray", "COP #2 covers him.", ["COP #2"], new Map([["COP #2", "COP"]])), ["RAY #2 covers him.", 1]);
+  assert.deepEqual(renamed("MAYA", "Rose", "MAYA & DEREK sit.", ["MAYA & DEREK"]), ["ROSE & DEREK sit.", 1]);
+});
+
+test("a question that opens with Will or May is not taken for the new name", () => {
+  assert.deepEqual(renamed("SAM", "Will", "Will Sam be there? May Sam sit?"), ["Will Will be there? May Will sit?", 2]);
+  assert.deepEqual(renamed("SAM", "Will Reyes", "Sam nods. Will Sam be there?"), ["Will Reyes nods. Will Will Reyes be there?", 2]);
+  assert.deepEqual(renamed("SAM", "May", "WILL SAM COME? \u201cMay Sam come in?\u201d"), ["WILL MAY COME? \u201cMay May come in?\u201d", 2]);
+  // Someone called Will is still himself.
+  assert.deepEqual(renamed("REYES", "Will", "WILL REYES (30s) sits. Will Reyes? Will Reyes, is that you? Will Reyes is here? Reyes nods."),
+    ["WILL REYES (30s) sits. Will Reyes? Will Reyes, is that you? Will Reyes is here? Will nods.", 1]);
+});
+
+test("small words of the new name do not take the writer's own beside the old one", () => {
+  assert.deepEqual(renamed("VOICE", "Voice on Phone", "A VOICE ON THE RADIO crackles."), ["A VOICE ON PHONE ON THE RADIO crackles.", 1]);
+  assert.deepEqual(renamed("GUARD", "Guard at the Gate", "THE GUARD AT THE DOOR FIRES."), ["THE GUARD AT THE GATE AT THE DOOR FIRES.", 1]);
+  assert.deepEqual(renamed("MAN", "Man in Hat", "THE MAN IN THE DOORWAY FIRES."), ["THE MAN IN HAT IN THE DOORWAY FIRES.", 1]);
+});
+
+test("a rename reaches someone named after the character, and stays off a name the writer keeps apart", () => {
+  assert.deepEqual(renamed("DANA", "Rose", "Dana's mother sits. DANA'S MOTHER waits.", ["DANA'S MOTHER"]), ["Rose's mother sits. ROSE'S MOTHER waits.", 2]);
+  const source = { titlePage: [], paragraphs: [{ id: "a", type: "action" as const, runs: [{ text: "A YOUNG WOMAN sweeps. The Woman nods." }] }, { id: "c", type: "character" as const, runs: [{ text: "WOMAN" }] }] };
+  const texts = (apart: string[]) => { const doc = ScreenplayDoc.fromScript(source); applyPlan(doc, planRename(doc.toScript(), "WOMAN", "Young Mother", undefined, apart)); return plainText(doc.toScript().paragraphs[0]!.runs); };
+  assert.equal(texts(["YOUNG WOMAN"]), "A YOUNG WOMAN sweeps. The Young Mother nods.");
+  assert.equal(texts([]), "A YOUNG MOTHER sweeps. The Young Mother nods.");
+});
+
 test("renaming to the same name or an empty name changes nothing", () => {
   assert.equal(planRename(script, "NELL", "Nell").edits.length, 0);
   assert.equal(planRename(script, "NELL", "  ").edits.length, 0);
@@ -290,24 +357,15 @@ test("applyTextEdits gives the same document as one edit at a time, with formatt
   const source: Script = { titlePage: [], paragraphs };
   const plan = planRename(source, "VERN", "Bartholomew");
   assert.equal(plan.cues, 1500);
-  const slow = ScreenplayDoc.fromScript(structuredClone(source));
-  const few = { ...plan, edits: plan.edits.slice(0, 40) };
-  applyPlan(slow, few);
-  const fast = ScreenplayDoc.fromScript(structuredClone(source));
-  applyTextEdits(fast, few.edits);
-  assert.deepEqual(fast.toScript(), slow.toScript());
-  // Fast means one pass for the whole plan, not one per edit: all of it takes less time than applying a third of
-  // it one edit at a time. Both are timed here, so a busy machine slows both alike.
-  const whole = ScreenplayDoc.fromScript(structuredClone(source));
-  let started = performance.now();
-  whole.ydoc.transact(() => applyTextEdits(whole, plan.edits));
-  const batch = performance.now() - started;
-  const oneByOne = ScreenplayDoc.fromScript(structuredClone(source));
-  started = performance.now();
-  oneByOne.ydoc.transact(() => applyPlan(oneByOne, { ...plan, edits: plan.edits.slice(0, plan.edits.length / 3) }));
-  const third = performance.now() - started;
-  assert.ok(batch < third, `the whole plan took ${batch.toFixed(0)} ms, a third of it one edit at a time ${third.toFixed(0)} ms`);
-  const after = whole.toScript();
+  // Both are timed here, so a busy machine slows both alike.
+  const [whole, oneByOne] = [applyTextEdits, (doc: ScreenplayDoc) => applyPlan(doc, plan)].map((apply) => {
+    const doc = ScreenplayDoc.fromScript(structuredClone(source)), started = performance.now();
+    doc.ydoc.transact(() => apply(doc, plan.edits));
+    return { script: doc.toScript(), ms: performance.now() - started };
+  }) as [{ script: Script; ms: number }, { script: Script; ms: number }];
+  assert.deepEqual(whole.script, oneByOne.script);
+  assert.ok(whole.ms < oneByOne.ms, `the whole plan took ${whole.ms.toFixed(0)} ms, one edit at a time ${oneByOne.ms.toFixed(0)} ms`);
+  const after = whole.script;
   assert.equal(after.paragraphs.length, paragraphs.length);
   assert.deepEqual(after.paragraphs[1]!.runs.slice(0, 2), [{ text: "Then " }, { text: "Bartholomew", bold: true }]);
   assert.ok(after.paragraphs.every((p) => !/vern/i.test(plainText(p.runs))));
@@ -401,6 +459,9 @@ Aye.
   const pages = paginate(source);
   assert.deepEqual(sceneReport(source, pages, names).map((r) => r.characters), [[], ["CAPTAIN VEGA"], ["CAPTAIN VEGA", "GUS"]]);
   assert.deepEqual(sceneSummaries(source, { pagination: pages, names }).map((s) => s.characters), [[], ["CAPTAIN VEGA"], ["CAPTAIN VEGA", "GUS"]]);
+  // A note in a cue is no part of the name.
+  const noted: Script = { ...source, paragraphs: source.paragraphs.map((p) => p.type === "character" ? { ...p, runs: [...p.runs, { text: " spelling?", note: true }] } : p) };
+  assert.deepEqual(sceneSummaries(noted, { pagination: pages, names }).map((s) => s.characters), [[], ["CAPTAIN VEGA"], ["CAPTAIN VEGA", "GUS"]]);
   assert.deepEqual(dialogueReport(source, pages, names).map((r) => [r.character, r.cue]), [["CAPTAIN VEGA", "CAPTAIN VEGA"], ["CAPTAIN VEGA", "VEGA"], ["GUS", "GUS"]]);
   assert.equal(scriptStatistics(source, pages, undefined, names).speakingCharacters, 2);
   // Nothing said: every name is its own character, and the script is never changed.
@@ -527,8 +588,63 @@ test("a silent appearance goes into a Final Draft file that had none, after the 
     setSilentCast(doc, scenesOf(doc.paragraphs())[0]!.sceneId, "GUS", false);
     const xml = writeFdx(doc.toScript());
     assert.match(xml, /(<Summary\s*\/>|<\/Summary>|<SceneProperties[^>]*>)\s*<SceneArcBeats>\s*<CharacterArcBeat Name="GIRL">/);
-    assert.deepEqual(parseFdx(xml).paragraphs[0]!.silentCast, { GIRL: true });
+    assert.deepEqual(parseFdx(xml).paragraphs[0]!.silentCast, { GIRL: true, ...(source.fdx ? {} : { GUS: false }) }, "GUS speaks in the file");
   }
+});
+
+const absentIn = (xml: string) => /ColdOpenNotInScene="([^"]*)"/.exec(xml)?.[1]!.replaceAll("&quot;", '"');
+
+test("a name marked as not in a scene goes through FDX, the handoff and copied paragraphs", () => {
+  const doc = ScreenplayDoc.fromScript(parseFountain("INT. HALL - DAY\n\n= Nobody home.\n\nJo's jacket hangs on the door.\n\nINT. YARD - DAY\n\nJO\nHi.\n"));
+  const { sceneId } = scenesOf(doc.paragraphs())[0]!, said = () => doc.toScript().paragraphs[0]!.silentCast;
+  setSilentCast(doc, sceneId, "JO", false);
+  const script = doc.toScript();
+  for (const xml of [writeFdx(script), writeBacklotFdx(script, paginate(script)), writeFdx(parseFdx(writeFdx(script)))]) {
+    assert.equal(absentIn(xml), '["JO"]');
+    assert.doesNotMatch(xml, /SceneArcBeats/);
+    const back = parseFdx(xml);
+    assert.deepEqual(back.paragraphs[0]!.silentCast, { JO: false });
+    assert.equal(plainText(back.paragraphs[1]!.runs), "Nobody home.");
+    assert.deepEqual(characterPresence(back).find((row) => row.name === "JO")!.scenes.map((scene) => scene.how), ["speaks"]);
+  }
+  assert.deepEqual(paragraphsFromFdxNodes(fdxParagraphNodes(script.paragraphs))[0]!.silentCast, { JO: false });
+
+  // From a file, through a rename, and gone when the choice is taken back.
+  doc.load(parseFdx(writeFdx(script)));
+  renameSilentCast(doc, "JO", "JOAN");
+  assert.equal(absentIn(writeFdx(doc.toScript())), '["JOAN"]');
+  setSilentCast(doc, sceneId, "JOAN", undefined);
+  assert.deepEqual(said(), {});
+  assert.equal(absentIn(writeFdx(doc.toScript())), undefined);
+  // Speaking there says otherwise, in the script and in a file.
+  setSilentCast(doc, sceneId, "JO", false);
+  const cue: Paragraph = { id: "cue", type: "character", runs: [{ text: "JO (O.S.)" }] };
+  const speaks = doc.toScript();
+  assert.equal(absentIn(writeFdx({ ...speaks, paragraphs: speaks.paragraphs.toSpliced(2, 0, cue) })), undefined);
+  const file = writeFdx(speaks).replace('<Paragraph Type="Action"', '<Paragraph Type="Character"><Text>JO</Text></Paragraph><Paragraph Type="Action"');
+  assert.deepEqual(parseFdx(file).paragraphs[0]!.silentCast, {});
+});
+
+test("words about someone marked as not in a scene stay in Final Draft's list, and an empty entry there says they are back", () => {
+  const doc = ScreenplayDoc.fromScript(parseFdx(fdxScene(arcBeat("PIET", "Gives up.") + arcBeat("GIRL"))));
+  const { sceneId } = scenesOf(doc.paragraphs())[0]!;
+  for (const name of ["PIET", "GIRL"]) setSilentCast(doc, sceneId, name, false);
+  const xml = writeFdx(doc.toScript());
+  assert.match(xml, /CharacterArcBeat Name="PIET"[^]*Gives up\./);
+  assert.doesNotMatch(xml, /Name="GIRL"/);
+  assert.deepEqual(parseFdx(xml).paragraphs[0]!.silentCast, { PIET: false, GIRL: false });
+  assert.deepEqual(parseFdx(xml.replace("<SceneArcBeats>", `<SceneArcBeats>${arcBeat("GIRL")}`)).paragraphs[0]!.silentCast, { PIET: false, GIRL: true });
+});
+
+test("a malformed list of names not in a scene names nobody and is not written back", () => {
+  const read = (value: string) => parseFdx(fdxScene("").replace('Title="Dock"', `Title="Dock" ColdOpenNotInScene="${value.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}"`));
+  for (const value of ["", "JO", "{", '"JO"', '{"JO":true}', "null", "[]", '[1,null,{},["JO"]," ","(V.O.)"]', "[".repeat(100_000), JSON.stringify(["X".repeat(161)])]) {
+    const script = read(value);
+    assert.equal(script.paragraphs[0]!.silentCast, undefined, value.slice(0, 40));
+    assert.equal(absentIn(writeFdx(script)), undefined);
+  }
+  assert.deepEqual(read('["jo (V.O.)",7,"__proto__"]').paragraphs[0]!.silentCast, { JO: false, __PROTO__: false });
+  assert.equal(Object.keys(read(JSON.stringify(Array.from({ length: 50_000 }, (_, i) => `N${i}`))).paragraphs[0]!.silentCast!).length, 300);
 });
 
 test("an omitted scene's silent appearances go to Final Draft with it and come back when it is restored", () => {

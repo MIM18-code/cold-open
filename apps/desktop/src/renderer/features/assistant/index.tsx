@@ -1,7 +1,7 @@
 // The Ask panel (a chat about the script and, when a Backlot project is chosen, the production) and the AI
 // section of Settings. Quick actions send nothing until clicked; the assistant never speaks unprompted.
 import type { App, Feature } from "../../core/app.ts";
-import { Boundary } from "./Boundary.tsx";
+import { ErrorBoundary } from "../../shell/ErrorBoundary.tsx";
 import { AssistantPanel, getChat } from "./Panel.tsx";
 import { AiSettings } from "./Settings.tsx";
 import { AiSetup } from "./Setup.tsx";
@@ -13,12 +13,11 @@ const askAbout = (kind: "notes" | "summarize" | "continuity") => (app: App) => {
   void getChat().quick(kind, { backlot: true });
 };
 
-const AskPanel = () => <Boundary label="Ask"><AssistantPanel /></Boundary>;
-const AiSection = () => <Boundary label="AI settings"><AiSettings /></Boundary>;
+const AiSection = () => <ErrorBoundary name="AI settings"><AiSettings /></ErrorBoundary>;
 
 const feature: Feature = {
   id: "assistant",
-  panels: [{ id: "assistant", title: "Ask", side: "right", order: 60, component: AskPanel }],
+  panels: [{ id: "assistant", title: "Ask", side: "right", order: 60, component: AssistantPanel }],
   commands: [
     { id: "ai.setup", label: "Set Up AI…", menu: "Tools", group: "ai", run: openAiSetup },
     { id: "assistant.open", label: "Ask About the Script", menu: "Tools", group: "ai", run: (app) => app.togglePanel("assistant") },

@@ -140,10 +140,10 @@ const feature: Feature = {
     { id: "format-draft.problem", title: "Formatting Can't Run", width: 480, component: Problem }],
   settings: [{ id: "format-draft", title: "Format Draft and Auto-format", order: 35, component: FormatSettings }],
   activate(a) {
-    const off = a.onSession(() => { draftFormatter.cancel(); incomingFormatter.cancel(); });
+    a.onSession(() => { draftFormatter.cancel(); incomingFormatter.cancel(); });
     let editor = a.editor;
     let offPaste = editor?.onPlainTextPaste(incomingFormatter.accept);
-    const appState = a.subscribe(() => {
+    a.subscribe(() => {
       if (!a.setting(AUTO_INCOMING, AUTO_INCOMING_DEFAULT)) {
         incomingFormatter.clearHeld();
         if (incomingFormatter.snapshot()) incomingFormatter.cancel();
@@ -154,10 +154,9 @@ const feature: Feature = {
       editor = a.editor;
       offPaste = editor?.onPlainTextPaste(incomingFormatter.accept);
     });
-    const state = draftFormatter.subscribe(() => a.refreshMenu());
+    draftFormatter.subscribe(() => a.refreshMenu());
     // UI testing uses the same controller; this does not expose any credentials or file access.
     (window as unknown as { __draftFormatter: unknown }).__draftFormatter = draftFormatter;
-    return () => { off(); state(); appState(); offPaste?.(); draftFormatter.cancel(); incomingFormatter.cancel(); };
   },
 };
 export { hasSelection };

@@ -19,7 +19,7 @@ import { recordMove } from "./move-knowledge.ts";
 import { compareNumbers, numberBetween, paginate, sceneEighths, type Pagination } from "./pagination.ts";
 import { NON_PRINTING, type FdxDocumentExtras, type Paragraph, type Script, type XmlNode, plainText } from "./model.ts";
 import { renamedArcBeats } from "./silent-cast.ts";
-import { characterName, goesBy, silentIn, type OtherNames } from "./reports.ts";
+import { characterName, cueCharacter, goesBy, silentIn, visibleText, type OtherNames } from "./reports.ts";
 import { storedFdx } from "./shapes.ts";
 import { sceneLetters, templateSceneNumbering } from "./template-rules.ts";
 
@@ -322,13 +322,14 @@ export function setSilentCast(doc: ScreenplayDoc, sceneId: string, name: string,
 
 /** Carry what scenes say about a character's silent appearances, and Final Draft's notes on them, over to a new name. */
 export function renameSilentCast(doc: ScreenplayDoc, from: string, to: string): void {
+  const name = characterName(to) || to;
   doc.ydoc.transact(() => {
     for (const heading of doc.paragraphs()) {
       if (heading.type !== "sceneHeading") continue;
       const { silentCast } = heading;
       if (silentCast && from in silentCast) {
         const { [from]: there, ...rest } = silentCast;
-        doc.setField(heading.id, "silentCast", { ...rest, [to]: there === true || rest[to] === true });
+        doc.setField(heading.id, "silentCast", { ...rest, [name]: there === true || rest[name] === true });
       }
       const fdx = heading.fdx && renamedArcBeats(heading.fdx, from, to);
       if (fdx) doc.setField(heading.id, "fdx", fdx);
@@ -422,14 +423,14 @@ export function sceneSummaries(script: Script, options: { pagination?: Paginatio
   const names: OtherNames = options.names ?? new Map();
   return blocks.map((block, index) => {
     const heading = paragraphs[block.start]!;
-    const text = plainText(heading.runs);
+    const text = visibleText(heading);
     const characters: string[] = [];
     let words = 0;
     for (let i = block.start; i < block.end; i++) {
       const paragraph = paragraphs[i]!;
       words += wordCount(paragraph);
       if (paragraph.type === "character") {
-        const name = goesBy(names, characterName(plainText(paragraph.runs)));
+        const name = goesBy(names, cueCharacter(paragraph));
         if (name && !characters.includes(name)) characters.push(name);
       }
     }

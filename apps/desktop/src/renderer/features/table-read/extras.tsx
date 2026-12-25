@@ -9,7 +9,7 @@ import { TABLE_READ, type ReadEngine } from "../../../shared/channels/table-read
 import { listeningNote } from "./notes.ts";
 import { captureRead, restrictPassages } from "./workflow.ts";
 import type { ReadPlayer } from "./player.ts";
-import { parsePronunciationLines, pronunciationLines, pronounce, PRONUNCIATION_KEY } from "./pronunciation.ts";
+import { mergePronunciations, parsePronunciationLines, parsePronunciations, pronunciationLines, pronounce, PRONUNCIATION_KEY, type Pronunciation } from "./pronunciation.ts";
 import { anchorAt, createRecord, putRecord } from "../rewrite/records.ts";
 
 export { PRONUNCIATION_KEY };
@@ -37,10 +37,11 @@ export function scopedRead(source: Script, options: ReadOptions, scope: string):
   return cues;
 }
 export function ReaderExtras({player,engine,voices,options,scope,ready,onExporting}:{player:ReadPlayer;engine:ReadEngine;voices:Record<string,string>;options:ReadOptions;scope:string;ready:boolean;onExporting(active:boolean):void}){
-  const session=useSession(),[rules,setRules]=useState(()=>pronunciationLines(session.doc.meta.get(PRONUNCIATION_KEY))),[error,setError]=useState("");
+  const session=useSession(),savedRules=()=>parsePronunciations(session.doc.meta.get(PRONUNCIATION_KEY)),[opened,setOpened]=useState(savedRules),[rules,setRules]=useState(()=>pronunciationLines(opened)),[error,setError]=useState("");
   const [exporting,setExporting]=useState(false),[progress,setProgress]=useState({completed:0,total:0}),[manifest,setManifest]=useState<unknown>(null);
   const activeExport=useRef<string|null>(null);
-  useEffect(()=>{setRules(pronunciationLines(session.doc.meta.get(PRONUNCIATION_KEY)));setManifest(null);},[session]);
+  const showRules=(list:Pronunciation[])=>{setOpened(list);setRules(pronunciationLines(list));};
+  useEffect(()=>{showRules(savedRules());setManifest(null);},[session]);
   useEffect(()=>{
     const off=desktop.on("table-read:export-progress",(raw)=>{const p=raw as {id:string;completed:number;total:number};if(p?.id===activeExport.current)setProgress(p);});
     return()=>{off();if(activeExport.current){activeExport.current=null;void desktop.invoke(TABLE_READ.cancel).catch(()=>undefined);}};
@@ -87,7 +88,7 @@ export function ReaderExtras({player,engine,voices,options,scope,ready,onExporti
     })}>Bookmark</button><button className="button" disabled={!ready||exporting} onClick={()=>handle(exportAudio)}>Export audio…</button></div>
     {exporting&&<div role="status"><progress value={progress.completed} max={Math.max(1,progress.total)}/><p>{progress.completed} / {progress.total} passages</p><button className="button" onClick={()=>handle(async()=>{await desktop.invoke(TABLE_READ.cancel);})}>Cancel audio export</button></div>}
     {manifest!==null&&<button className="button" onClick={()=>handle(async()=>{const path=await desktop.invoke<string|null>(CHANNELS.saveDialog,{title:"Save Chapter List",defaultPath:`${session.name} reading chapters.json`,filters:[{name:"JSON",extensions:["json"]}]});if(path)await desktop.invoke(CHANNELS.writeFile,path,JSON.stringify(manifest,null,2));})}>Save chapter list…</button>}
-    <details><summary>Pronunciations</summary><p>One per line, such as Mara = Mah-rah. The script itself doesn't change.</p><textarea aria-label="Project pronunciations" rows={5} value={rules} maxLength={25000} onChange={(e)=>setRules(e.target.value)}/><button className="button" disabled={session.readOnly||player.active||exporting} onClick={()=>handle(()=>{const parsed=parsePronunciationLines(rules);session.undo.stopCapturing();session.edit(()=>session.doc.meta.set(PRONUNCIATION_KEY,parsed));session.undo.stopCapturing();app.toast("Pronunciations saved.","success");})}>Save pronunciations</button></details>
+    <details><summary>Pronunciations</summary><p>One per line, such as Mara = Mah-rah. The script itself doesn't change.</p><textarea aria-label="Project pronunciations" rows={5} value={rules} maxLength={25000} onChange={(e)=>setRules(e.target.value)}/><button className="button" disabled={session.readOnly||player.active||exporting} onClick={()=>handle(()=>{const merged=mergePronunciations(opened,parsePronunciationLines(rules),savedRules());session.undo.stopCapturing();session.edit(()=>session.doc.meta.set(PRONUNCIATION_KEY,merged));session.undo.stopCapturing();showRules(merged);app.toast("Pronunciations saved.","success");})}>Save pronunciations</button></details>
     {error&&<p role="alert">{error}</p>}
   </section>;
 }

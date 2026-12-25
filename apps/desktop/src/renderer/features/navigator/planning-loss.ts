@@ -18,11 +18,11 @@ export function planningLoss(doc: ScreenplayDoc, paragraphs: readonly Paragraph[
   }
   if (structurePoints(doc).length) lost.push("structure points");
   if (records(doc, "beat").length) lost.push("beats");
-  // Final Draft lists characters without a line in a scene, but it cannot say that someone its action names is not there.
-  const said = paragraphs.flatMap((p) => p.type === "sceneHeading" ? Object.values(p.silentCast ?? {}) : []);
-  if (format === "fountain" && said.includes(true)) lost.push("silent appearances");
+  // FDX keeps both: characters without a line in Final Draft's own list, and ones who are not there in a private attribute.
+  const said = format !== "fountain" ? [] : paragraphs.flatMap((p) => p.type === "sceneHeading" ? Object.values(p.silentCast ?? {}) : []);
+  if (said.includes(true)) lost.push("silent appearances");
   if (said.includes(false)) lost.push("names marked as not in a scene");
-  if (namesInUse(otherNames(doc, paragraphs), paragraphs).length) lost.push("joined names");
+  if (format === "fountain" && namesInUse(otherNames(doc, paragraphs), paragraphs).length) lost.push("joined names");
   return lost;
 }
 

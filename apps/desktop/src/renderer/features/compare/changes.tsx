@@ -3,6 +3,7 @@ import type { Comparison, ParagraphChange, SceneChange, WordDiffPart } from "@sc
 import { useState, type KeyboardEvent, type ReactNode } from "react";
 
 import { app } from "../../core/app.ts";
+import { revealScene } from "../../core/reveal-scene.ts";
 import "./compare.css";
 
 const TYPE_LABEL: Record<string, string> = {
@@ -48,8 +49,7 @@ function ChangeRow({ change, mode }: { change: ParagraphChange; mode: "inline" |
     ? () => {
         const id = change.revisedId!;
         app.closeModal();
-        if (app.ui.view !== "script") app.setView("script");
-        requestAnimationFrame(() => app.editor?.revealParagraph(id, { select: true }));
+        revealScene(id);
       }
     : undefined;
   const props = { className: `compare-row ${mode === "side" ? "side" : ""} ${reveal ? "click" : ""}`,

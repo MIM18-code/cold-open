@@ -21,8 +21,8 @@ export function audioKey(request: Omit<SynthesisRequest, "id">, identity?: Speec
     schema: 2, engine: request.engine, engineVersion: identity?.engineVersion ?? "system-v2",
     modelChecksum: identity?.modelChecksum ?? "system", quantization: identity?.quantization ?? "native",
     voice: request.voice, voiceChecksum: identity?.voiceChecksum ?? request.voice,
-    text: normalizedSpeech(request.text), direction: request.direction ?? "",
-    pronunciations: request.pronunciations ?? {}, generationSettings: request.generationSettings ?? {},
-    contextFingerprint: request.contextFingerprint ?? ""
+    text: normalizedSpeech(request.text),
+    // Options requests no longer carry. The empty values stay in the key, so speech saved before is still found.
+    direction: "", pronunciations: {}, generationSettings: {}, contextFingerprint: "",
   }))).digest("hex");
 }

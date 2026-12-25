@@ -1,11 +1,12 @@
 import * as Y from "yjs";
+import { formatted } from "./body-text.ts";
 import type { ScreenplayDoc } from "./doc.ts";
-import { applyMarks, keepMarks, movedMarks, transferredMarks } from "./moved-marks.ts";
+import { applyMarks, type Change, hasMoved, keepLooks, keepMarks, takeBackMarks, transferredMarks, turnedMarks, turnMarks } from "./moved-marks.ts";
 import {
-  deleteSetOf, follow, isIn, lead, linkMoves, MOVE_KNOWLEDGE_PREFIX, moveHistory, newMoves, recordedMoves, recordMove,
+  deleteSetOf, follow, isIn, lead, linkMoves, MOVE_KNOWLEDGE_PREFIX, newMoves, recordedMoves, recordMove, recordRestored,
   type DeleteSet, type MoveSpan, type Pair, type RecordedMove, type Unwanted,
 } from "./move-knowledge.ts";
-import { deleteCharacters, putInPlace, straysOf, type Carried } from "./structural-move-conflicts.ts";
+import { deleteCharacters, lostText, putBack, putInPlace, straysOf, type Carried, type LostText } from "./structural-move-conflicts.ts";
 
 type Step = Y.UndoManager["undoStack"][number];
 type Part = ReturnType<typeof follow>[number];
@@ -39,13 +40,20 @@ function staysAfter(doc: ScreenplayDoc, moved: Step["insertions"]): Carried["sta
 export class ScriptUndoManager extends Y.UndoManager {
   /** To be taken out by placeTyping(). */
   unwanted: Unwanted[] = [];
+  private lost: LostText[] = [];
   private dropped = Y.createDeleteSet();
+  /** The characters that this app deleted. */
+  private deleted = Y.createDeleteSet();
   /** The characters that moves deleted and those they inserted, also when their records are gone. */
   private taken = Y.createDeleteSet();
   private made = Y.createDeleteSet();
   private moves = 0;
   private shared = false;
-  private pendingMarks: ReturnType<typeof transferredMarks> = [];
+  /** Every change of formatting by this app, also by Undo, in their order. */
+  private marks: Change[] = [];
+  private pendingMarks: Change[] = [];
+  /** What takes back the formatting of the step that is being undone or redone. */
+  private turned: ReturnType<typeof turnedMarks> = [];
   /** For each deleted text, by the ID of its first character: the character before it. */
   private readonly before = new Map<string, MoveSpan>();
   private readonly script: ScreenplayDoc;
@@ -77,24 +85,38 @@ export class ScriptUndoManager extends Y.UndoManager {
     this.putBack();
     if (!transaction.local) this.shared = true;
     // Ordinary Undo also makes new characters. Only the window doing it has Yjs's links to them.
-    if (this.shared && transaction.origin === this && this.currStackItem) this.publishRestored(transaction, this.currStackItem);
-    const moves = newMoves(this.script, transaction);
-    if (moves.length) this.learn(moves);
-    const wasDeleted = (char: MoveSpan) => !transaction.local && !isIn(transaction.deleteSet, char)
-      && (isIn(this.dropped, char) || [...this.undoStack, ...this.redoStack].some(({ deletions }) => isIn(deletions, char)));
-    const unwanted = linkMoves(this.script, transaction, moves, wasDeleted);
-    if (moves.length && !transaction.local) this.pendingMarks.push(...transferredMarks(this.script, this.undoStack, moves));
+    if (transaction.origin === this && this.currStackItem) {
+      this.publishRestored(transaction, this.currStackItem.deletions);
+      turnMarks(transaction, this.turned);
+    }
+    if (this.trackedOrigins.has(transaction.origin)) this.marks.push(...formatted.get(transaction) ?? []);
+    const moves = newMoves(this.script, transaction), moved = moves.filter(({ restored }) => !restored);
+    if (moved.length) this.learn(moved);
+    const lost: Pair[] = [], unwanted = linkMoves(this.script, transaction, moves, char => !transaction.local && isIn(this.deleted, char), lost);
+    if (lost.length) this.lost.push(...lostText(this.script, transaction, lost));
+    if (moves.length) this.pendingMarks.push(...transferredMarks(this.script, this.marks, moves));
     if (unwanted.length) this.dropped = Y.mergeDeleteSets([this.dropped, deleteSetOf(unwanted.map(([copy]) => copy))]);
     this.unwanted.push(...unwanted);
+    const deleted: MoveSpan[] = [];
     Y.iterateDeletedStructs(transaction, transaction.deleteSet, item => {
-      if (!(item instanceof Y.Item) || item.parent !== this.script.body || !item.countable || item.redone) return;
+      if (!(item instanceof Y.Item) || item.parent !== this.script.body || !item.countable) return;
+      if (transaction.local) deleted.push([item.id.client, item.id.clock, item.length]);
+      if (item.redone) return;
       let { left } = item;
       while (left && !(left.countable && (!left.deleted || Y.isDeleted(transaction.deleteSet, left.id)))) left = left.left;
       if (left) this.before.set(`${item.id.client} ${item.id.clock}`, lastOf(left));
     });
+    if (deleted.length) this.deleted = Y.mergeDeleteSets([this.deleted, deleteSetOf(deleted)]);
   };
 
-  followMarks(): void { applyMarks(this.script, this.pendingMarks.splice(0)); }
+  followMarks(): void {
+    const marks = this.pendingMarks.splice(0);
+    applyMarks(this.script, marks);
+    this.marks.push(...marks);
+  }
+
+  /** Text that is gone from both of its places, because two writers each left the other one's copy: only this one can tell. */
+  bringBack(): void { if (this.lost.length) putBack(this.script, this.lost.splice(0)).forEach(pairs => recordRestored(this.script, pairs)); }
 
   /** Withdraw only this window's isolated move. Its Undo would otherwise erase the surviving copy. */
   withdrawMove(move: RecordedMove): boolean {
@@ -112,18 +134,9 @@ export class ScriptUndoManager extends Y.UndoManager {
     return true;
   }
 
-  private publishRestored(transaction: Y.Transaction, step: Step): void {
-    const { clientID } = this.doc, start = transaction.beforeState.get(clientID) ?? 0;
-    const chars: MoveSpan[] = [], copy: MoveSpan[] = [];
-    Y.iterateDeletedStructs(transaction, step.deletions, item => {
-      if (!(item instanceof Y.Item) || item.parent !== this.script.body || !item.countable || item.redone?.client !== clientID || item.redone.clock < start) return;
-      chars.push([item.id.client, item.id.clock, item.length]);
-      copy.push([clientID, item.redone.clock, item.length]);
-    });
-    if (!chars.length) return;
-    const sv = btoa(Array.from(Y.encodeStateVector(transaction.beforeState), byte => String.fromCharCode(byte)).join(""));
-    const at = Y.getState(this.doc.store, clientID);
-    moveHistory(this.script).set(`${MOVE_KNOWLEDGE_PREFIX}${clientID}:${at}`, [{ sv, at, chars, copy, spans: [], restored: true }]);
+  private publishRestored(transaction: Y.Transaction, deletions: DeleteSet): void {
+    const start = transaction.beforeState.get(this.doc.clientID) ?? 0;
+    if (this.shared) recordRestored(this.script, this.partsOf(deletions).flatMap(({ from, to, live }): Pair[] => live && to[0] === this.doc.clientID && to[1] >= start ? [[from, to]] : []));
   }
 
   override destroy(): void {
@@ -131,8 +144,8 @@ export class ScriptUndoManager extends Y.UndoManager {
     super.destroy();
   }
 
-  override undo() { return this.step("undoing", this.undoStack, () => super.undo()); }
-  override redo() { return this.step("redoing", this.redoStack, () => super.redo()); }
+  override undo(): Step | null { return this.step("undoing", this.undoStack, () => super.undo()); }
+  override redo(): Step | null { return this.step("redoing", this.redoStack, () => super.redo()); }
 
   /** Yjs says that a step is done when change() is not, so step() does it. */
   override emit(...event: Parameters<Y.UndoManager["emit"]>): void {
@@ -144,15 +157,31 @@ export class ScriptUndoManager extends Y.UndoManager {
     // Yjs keeps this after an error, and would then take the next step for done.
     this.currStackItem = null;
     while (!done && stack.length) {
+      this.turned = turnedMarks(this.script, stack.at(-1)!);
       // Yjs goes on to the next step when there is nothing left of this one.
       const earlier = stack.splice(0, stack.length - 1);
       this.putBack = () => { stack.unshift(...earlier.splice(0)); };
       try {
         const step = stack[0]!;
-        done = this.isTouched(step) || movedMarks(step).length ? this.change(state, step, pop) : pop();
+        this.passLost(step);
+        done = this.isTouched(step) || hasMoved(step) ? this.change(state, step, pop) : pop();
       } finally { this.putBack(); }
     }
     return done;
+  }
+
+  /**
+   * When two writers set a value at the same moment, one of the two is lost. Yjs takes that one for a later change, and
+   * wouldn't bring back the value that this step replaced.
+   */
+  private passLost(step: Step): void {
+    const lost = this.partsOf(step.deletions).flatMap(({ from: [client, clock] }) => {
+      const { parent, parentSub, right } = Y.getItem(this.doc.store, Y.createID(client, clock)), now = parentSub && (parent as Y.Map<unknown>)._map.get(parentSub);
+      const passed: MoveSpan[] = [];
+      if (now && !now.deleted) for (let item = right!; item !== now; item = item.right!) if (!item.redone) passed.push([item.id.client, item.id.clock, item.length]);
+      return passed;
+    });
+    if (lost.length) step.insertions = Y.mergeDeleteSets([step.insertions, deleteSetOf(lost)]);
   }
 
   /** Whether a step is a move, or a move has taken some of it along or parted what it brings back from the text before. */
@@ -160,10 +189,13 @@ export class ScriptUndoManager extends Y.UndoManager {
     if (meta.has(STAYS)) return true;
     // Text that Undo restored can be in more or fewer pieces since. Yjs takes out one whole piece for each one it was.
     if (this.partsOf(insertions).some(part => !isSame(part) && ![part.from, part.to].every(span => isWhole(this.doc, span)))) return true;
+    const deleted = this.partsOf(deletions).filter(part => !isIn(insertions, part.from));
+    // A co-writer has brought some of it back already.
+    if (!deleted.every(isSame)) return true;
     if (meta.get(MOVES) === this.moves) return false;
     const isTaken = ({ clients }: DeleteSet) => [...clients].some(([client, spans]) =>
       this.taken.clients.get(client)?.some(({ clock, len }) => spans.some(span => span.clock < clock + len && clock < span.clock + span.len)));
-    return isTaken(insertions) || isTaken(deletions) || this.returning(this.partsOf(deletions).filter(part => isSame(part) && !isIn(insertions, part.from)), insertions).length > 0;
+    return isTaken(insertions) || isTaken(deletions) || this.returning(deleted, insertions).length > 0;
   }
 
   private partsOf = ({ clients }: DeleteSet) =>
@@ -235,40 +267,31 @@ export class ScriptUndoManager extends Y.UndoManager {
         for (const { from, to } of this.partsOf(step.insertions)) for (const span of [from, to]) Y.iterateDeletedStructs(transaction, deleteSetOf([span]), () => {});
         const own = this.partsOf(step.insertions), wasMoved = (part: Part) => part.live && !isSame(part) && isIn(this.made, part.to);
         const takenOut = deleteSetOf(own.flatMap(({ from, to, live }) => live ? [to] : isIn(step.deletions, from) ? [from] : []));
-        // What is in the script already, or was deleted there by others, doesn't come back.
-        const wasDeleted = (part: Part) => isSame(part) || isIn(this.dropped, part.to);
+        // What is in the script already, or was deleted by others where this step put it, doesn't come back.
+        const put = deleteSetOf(own.map(({ to }) => to)), stays = step.meta.get(STAYS) as Carried["stays"] | undefined;
+        // Of the text of a move that means also what a co-writer had brought back and deleted again.
+        const wasDeleted = (part: Part) => isSame(part) || isIn(this.dropped, part.to) || !part.live && !isIn(put, part.to) && (!stays || isIn(this.deleted, part.to));
         const gone = this.partsOf(step.deletions).filter(part => !isIn(step.insertions, part.from) && (wasDeleted(part) || isIn(takenOut, part.to)));
         const led = gone.filter(part => !isSame(part)), swapped = led.filter(part => !wasDeleted(part));
-        const returning = step.meta.get(MOVES) === this.moves ? [] : this.returning(gone.filter(wasDeleted), takenOut, swapped);
+        const back = gone.filter(wasDeleted), returning = step.meta.get(MOVES) === this.moves ? [] : this.returning(back, takenOut, swapped);
         for (const { from } of led) lead(transaction, from);
         // What a move took along goes separately: Yjs would leave its formats, which Redo then doesn't bring back.
         const elsewhere = own.filter(wasMoved);
         // The list of moves stays, and recordMove() adds to it.
-        const marks = movedMarks(step);
-        const handled = ({ from: [client, clock] }: Part) => {
-          const item = Y.getItem(this.doc.store, Y.createID(client, clock)), format = item.content;
-          return item.parentSub === MOVE_KNOWLEDGE_PREFIX + this.doc.clientID ||
-            (format instanceof Y.ContentFormat && marks.some(c => format.key in c.marks));
-        };
-        step.insertions = deleteSetOf(own.flatMap(part => wasMoved(part) || handled(part) ? [] : [part.from]));
-        step.deletions = deleteSetOf(gone.flatMap(part => handled(part) ? [] : [part.from]));
-        const stays = step.meta.get(STAYS) as Carried["stays"] | undefined, now = (span: MoveSpan) => follow(doc, [span])[0]!.to;
+        const isList = ({ from: [client, clock] }: Part) => Y.getItem(this.doc.store, Y.createID(client, clock)).parentSub === MOVE_KNOWLEDGE_PREFIX + this.doc.clientID;
+        step.insertions = deleteSetOf(own.flatMap(part => wasMoved(part) || isList(part) ? [] : [part.from]));
+        step.deletions = deleteSetOf(gone.flatMap(part => isList(part) ? [] : [part.from]));
+        const now = (span: MoveSpan) => follow(doc, [span])[0]!.to;
+        // What a co-writer changed about a copy stays. What this step did itself goes, and a copy that it deleted has no looks.
+        const copies = swapped.filter(({ live }) => live);
+        takeBackMarks(doc, step, copies.map(({ to }) => to));
+        const follows = keepLooks(doc, copies);
         let away: typeof returning = [];
         recordMove(doc, (_transaction, known) => {
           done = pop() ?? (elsewhere.length ? step : null);
-          if (applyMarks(doc, marks, transaction)) done = step;
-          // Yjs tidies the formats up after a deletion, and would take the type of the next line for a repetition. It must do so for a
-          // co-writer's copy, or directly after a format.
-          const plain: Y.Item[] = [], formatted: MoveSpan[] = [];
-          Y.iterateDeletedStructs(transaction, deleteSetOf(elsewhere.map(({ to }) => to)), item => {
-            if (!(item instanceof Y.Item) || item.deleted) return;
-            let { left } = item;
-            while (left?.deleted) left = left.left;
-            if (item.id.client !== this.doc.clientID || left?.content instanceof Y.ContentFormat && left.content.value !== null) formatted.push([item.id.client, item.id.clock, item.length]);
-            else plain.push(item);
-          });
-          for (const item of plain) item.delete(transaction);
-          deleteCharacters(doc, formatted);
+          deleteCharacters(doc, elsewhere.map(({ to }) => to));
+          follows();
+          if (hasMoved(step) && takeBackMarks(doc, step)) done = step;
           for (const { from, to } of led) lead(transaction, to, from);
           away = returning.filter(({ place, left }) => String(now(place)) !== String(left && now(left)));
           const carried = stays ? [{ stays, chars: deleteSetOf(swapped.map(({ to }) => to)), copy: deleteSetOf(swapped.map(({ from }) => now(from))) }] : [];
@@ -277,6 +300,8 @@ export class ScriptUndoManager extends Y.UndoManager {
           putInPlace(doc, transaction, straysOf(doc, transaction, carried, places, known).filter(({ place }) => place));
         }, !stays, chars => follow(doc, [...chars, ...away.map(({ from }) => from)])
           .flatMap(({ from, to, live }): Pair[] => live && from[1] < (transaction.beforeState.get(from[0]) ?? 0) ? [[from, to]] : []));
+        this.publishRestored(transaction, deleteSetOf(back.map(({ from }) => from)));
+        turnMarks(transaction, this.turned);
         this[state] = true;
       }, this);
     } finally { this[state] = false; }

@@ -181,6 +181,28 @@ test("writing-first navigation and full dialogue reports use the actual document
   } finally { await close(run.electronApp, run.page); }
 });
 
+test("the narrator audition plays the voice chosen now, not the one from the last playback", async () => {
+  const run = await launch();
+  try {
+    await run.electronApp.evaluate(({ ipcMain }) => {
+      for (const channel of ["table-read:status", "table-read:synthesize", "table-read:cancel"]) ipcMain.removeHandler(channel);
+      ipcMain.handle("table-read:status", () => ({ cacheBytes: 0, engines: [{ id: "system", label: "Fake voices", tier: "Test", ready: true,
+        available: true, note: "", voices: ["Ava", "Tom"].map((id) => ({ id, label: id, language: "en-US" })) }] }));
+      const voices: string[] = [];
+      (globalThis as any).__readVoices = voices;
+      ipcMain.handle("table-read:cancel", () => {});
+      ipcMain.handle("table-read:synthesize", (_event, request) => { voices.push(request.voice); throw new Error("No sound in this test"); });
+    });
+    await runCommand(run.page, "tableRead.open");
+    const audition = run.page.getByRole("button", { name: "Audition narrator" }), choice = run.page.getByLabel("Narrator voice");
+    for (const voice of ["Ava", "Tom"]) {
+      await choice.selectOption(voice);
+      await audition.click();
+      await expect.poll(() => run.electronApp.evaluate(() => (globalThis as any).__readVoices.at(-1))).toBe(voice);
+    }
+  } finally { await close(run.electronApp, run.page); }
+});
+
 test("fake TTS drives modes, seeking, pause, notes and read-only listening", async () => {
   const run = await launch();
   try {
@@ -244,19 +266,15 @@ test("fake TTS drives modes, seeking, pause, notes and read-only listening", asy
   } finally { await close(run.electronApp, run.page); }
 });
 
-test("voice model requirements and writer activity are exposed without installing a pack", async () => {
+test("voice model requirements are exposed without installing a pack", async () => {
   const run = await launch();
   try {
     const result = await run.page.evaluate(async () => {
       const bridge = (window as any).desktop;
       const models = await bridge.invoke("table-read:models");
-      await bridge.invoke("table-read:activity", { typing: true, dictating: false });
-      const paused = await bridge.invoke("table-read:status");
-      await bridge.invoke("table-read:activity", { typing: false, dictating: false });
-      const resumed = await bridge.invoke("table-read:status");
+      const status = await bridge.invoke("table-read:status");
       const voices = await bridge.invoke("table-read:voice-catalogue");
-      return { models, paused: paused.prefetchPaused, resumed: resumed.prefetchPaused,
-        engines: resumed.engines.map((e: any) => e.id), tagged: voices.every((v: any) => Array.isArray(v.tags) && v.tags.length >= 4) };
+      return { models, engines: status.engines.map((e: any) => e.id), tagged: voices.every((v: any) => Array.isArray(v.tags) && v.tags.length >= 4) };
     });
     expect(result.models.map((m: any) => m.id)).toContain("qwen-base-06b");
     expect(result.models.map((m: any) => m.id)).toContain("qwen-base-17b");
@@ -269,7 +287,7 @@ test("voice model requirements and writer activity are exposed without installin
       expect(model).not.toHaveProperty("directory");
     }
     expect(result.engines).toContain("kokoro"); expect(result.engines).toContain("qwen");
-    expect(result.paused).toBe(true); expect(result.resumed).toBe(false); expect(result.tagged).toBe(true);
+    expect(result.tagged).toBe(true);
   } finally { await close(run.electronApp, run.page); }
 });
 

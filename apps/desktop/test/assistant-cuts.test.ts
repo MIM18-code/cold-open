@@ -25,7 +25,7 @@ test("an action paragraph cut is proposed without changing the script", async ()
   const script = sample(), before = structuredClone(script);
   const output = await propose(script, "Rain falls.");
   assert.deepEqual(output.result, { ok: true, scene: "Scene 1 (INT. ROOM - DAY)", proposed: true, cut: "paragraph", removes: 1 });
-  assert.deepEqual(output.proposal, { scene: "1", find: "Rain falls.", replace: "", why: "Trim.", cut: "paragraph" });
+  assert.deepEqual(output.proposal, { scene: "1", sceneIds: ["h"], find: "Rain falls.", replace: "", why: "Trim.", cut: "paragraph" });
   assert.deepEqual(locateCut(script, output.proposal!), { cut: "paragraph", paragraphIds: ["a"] });
   assert.deepEqual(script, before);
 });

@@ -1,20 +1,6 @@
-import { lazy, Suspense, useEffect } from "react";
+import { lazy, Suspense } from "react";
 import type { Feature, ModalProps } from "../../core/app.ts";
-
-const MODAL_FOCUSABLE = ':is(input,textarea,select,button):not([disabled]):not([type="hidden"])';
-function FocusModalBody() {
-  useEffect(() => {
-    const dialog = document.querySelector<HTMLElement>(".modal");
-    const body = dialog?.querySelector<HTMLElement>(".modal-body");
-    if (!dialog || !body) return;
-    const active = document.activeElement;
-    if (active && body.contains(active)) return;
-    if (!active || active === document.body || active === dialog || active.closest(".modal-header")) {
-      body.querySelector<HTMLElement>(MODAL_FOCUSABLE)?.focus();
-    }
-  }, []);
-  return null;
-}
+import { FocusModalBody } from "../../shell/FocusModalBody.tsx";
 
 const ProductionPanel = lazy(() => import("./production-panel.tsx").then((m) => ({ default: m.ProductionPanel })));
 const Bridge = lazy(() => import("./bridge-modal.tsx"));

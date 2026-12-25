@@ -62,7 +62,6 @@ export function register(ctx: ServiceContext): void {
   let quitting = false;
   const parakeet = new ParakeetModelManager({
     root: join(ctx.paths.userData, "models", "parakeet-tdt-0.6b-v3"),
-    bundledDir: app.isPackaged ? join(process.resourcesPath, "parakeet-tdt-0.6b-v3") : undefined,
   });
   let runtime: Promise<DictationRuntime> | undefined;
   const load = () => (runtime ??= import("../dictation/runtime.ts").then(({ DictationRuntime }) => new DictationRuntime({

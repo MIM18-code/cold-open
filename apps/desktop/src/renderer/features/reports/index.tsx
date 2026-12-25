@@ -1,10 +1,11 @@
 // Tools > Reports (characters, scenes, locations, statistics, each exportable as CSV) and File > Export Sides.
-import { characterPresence, formatEighths, sceneReport, sidesScript, writeFdx, writeFountain } from "@screenplay/engine";
+import { characterPresence, formatEighths, sceneReport, sidesScript, withCastNames, writeFdx, writeFountain } from "@screenplay/engine";
 import * as React from "react";
 
 import { app, type Feature, type ModalProps } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useApp, useScript, useSession } from "../../core/hooks.ts";
+import { FocusModalBody } from "../../shell/FocusModalBody.tsx";
 import { daySidesHelp, openDelivery, type SidesSelection } from "../delivery/open.ts";
 import { holdExportedVersion } from "../history/exported.ts";
 import { useOtherNames } from "../characters/use-names.ts";
@@ -12,21 +13,6 @@ import { useCurrentPagination } from "../print/live.ts";
 import { confirmFormat } from "../proofread/format-check.ts";
 import { reportViews, saveText } from "./state.ts";
 import "./sides.css";
-
-const MODAL_FOCUSABLE = ':is(input,textarea,select,button):not([disabled]):not([type="hidden"])';
-function FocusModalBody() {
-  React.useEffect(() => {
-    const dialog = document.querySelector<HTMLElement>(".modal");
-    const body = dialog?.querySelector<HTMLElement>(".modal-body");
-    if (!dialog || !body) return;
-    const active = document.activeElement;
-    if (active && body.contains(active)) return;
-    if (!active || active === document.body || active === dialog || active.closest(".modal-header")) {
-      body.querySelector<HTMLElement>(MODAL_FOCUSABLE)?.focus();
-    }
-  }, []);
-  return null;
-}
 
 let LazyReportsModal: React.LazyExoticComponent<React.ComponentType> | null = null;
 function ReportsModalLoader() {
@@ -80,7 +66,7 @@ function SidesModal({ close, props }: ModalProps<SidesSelection | undefined>) {
       const sides = sidesScript(draft, chosen);
       if (!await confirmFormat(app, draft, "export", new Set(sides.paragraphs.map(p => p.id)))) return;
       const warnings: string[] = [];
-      const text = format === "fdx" ? writeFdx(sides, { warnings }) : writeFountain(sides);
+      const text = format === "fdx" ? writeFdx(withCastNames(sides, session.doc), { warnings }) : writeFountain(sides);
       const label = format === "fdx" ? "Final Draft" : "Fountain", keep = holdExportedVersion(session);
       const path = await saveText("Export Editable Sides", `${session.name} sides.${format}`, [{ name: label, extensions: [format] }], text);
       if (!path) return;

@@ -59,7 +59,7 @@ export interface Comparison {
 // ---------- sequence helpers ----------
 
 /** Indexes of one longest strictly increasing subsequence. */
-function increasing(values: readonly number[]): number[] {
+export function increasing(values: readonly number[]): number[] {
   const tails: number[] = [];
   const previous: number[] = new Array(values.length).fill(-1);
   values.forEach((value, i) => {

@@ -123,10 +123,10 @@ export interface EditorBridge {
   /** Whether the script itself has keyboard focus. */
   hasFocus?(): boolean;
   selectionRectAt?(at: Position): { left: number; top: number; bottom: number; areaTop: number; areaRight?: number } | null;
-  /** The caret or selection moved, the text under it changed, or a mark was toggled at the caret. */
+  /** The caret or selection moved, the text of its lines changed, or a mark was toggled at the caret. Not for edits elsewhere in the script. */
   onSelectionChange(listener: (selection: Selection | null) => void): () => void;
-  /** Insert plain text literally into the current element without parsing or Auto-format. */
-  pasteLiteral?(text: string): void;
+  /** Insert plain text literally into the current element, once it is read, without parsing or Auto-format. */
+  pasteLiteral?(text: string | Promise<string>): Promise<void>;
   /** Handle incoming plain text before normal paste. Return true when the text was inserted. */
   onPlainTextPaste(listener: (text: string) => boolean): () => void;
 }

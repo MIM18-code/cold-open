@@ -10,6 +10,8 @@ import {
 import { DocumentSession } from "../src/renderer/core/session.ts";
 import { fdxText, fountainText, readSession } from "../src/renderer/features/file/formats.ts";
 import { exchangeLosses, exchangeQuestion, type ExchangeFormat } from "../src/renderer/features/file/preflight.ts";
+import { joinNames, otherNames, separateName } from "../src/renderer/features/characters/names.ts";
+import { hasTableReadData } from "../src/renderer/features/table-read/sidecar.ts";
 import { createRecord, putRecord } from "../src/renderer/features/rewrite/records.ts";
 import { ignoreAlias, writeCast } from "../src/renderer/features/table-read/cast-store.ts";
 import { trackSession } from "../src/renderer/features/revisions/tracking.ts";
@@ -150,6 +152,25 @@ test("a narrator's voice and the names joined or kept apart in the table read ca
   assert.deepEqual(exchangeLosses(s.doc, "fdx", { tableReadKept: true }), []);
 });
 
+test("joined names go with an FDX file and can still be taken apart; names apart and voices don't", () => {
+  const s = open("Dana.fountain", "INT. KITCHEN - DAY\n\nDANA REYES (30s) waits.\n\nBOB\nHello?\n\nDANA\nWell?\n\nTHE VOICE\nMe.\n");
+  joinNames(s, "DANA REYES", "DANA");
+  joinNames(s, "THE VOICE", "BOB");
+  assert.deepEqual(texts(s, "fdx"), []);
+  assert.deepEqual(texts(s, "fountain"), ["2 name choices in the Table Read cast"]);
+
+  const copy = reopen(s, "fdx"), names = () => Object.fromEntries(otherNames(copy.doc));
+  assert.deepEqual(names(), { "DANA REYES": "DANA", "THE VOICE": "BOB" });
+  assert.equal(copy.dirty, false);
+  assert.equal(fdxText(copy).xml, fdxText(s).xml);
+  // FDX has these, so saving doesn't ask where the table read should live.
+  assert.equal(hasTableReadData(copy.doc, "fdx"), false);
+  assert.equal(hasTableReadData(copy.doc, "fountain"), true);
+  separateName(copy, "THE VOICE");
+  assert.deepEqual(names(), { "DANA REYES": "DANA" });
+  assert.deepEqual(Object.fromEntries(otherNames(reopen(copy, "fdx").doc)), { "DANA REYES": "DANA" });
+});
+
 test("the question offers a Final Draft copy only when it keeps something, and says what it won't keep", () => {
   const tags = { kind: "tags", text: "14 breakdown tags" }, locks = { kind: "page-locks", text: "2 locked pages" }, beats = { kind: "beats", text: "3 beats" };
   const all = exchangeQuestion("Night Ferry", "fountain", "export", [locks, tags], [], false);
@@ -168,14 +189,14 @@ test("the question offers a Final Draft copy only when it keeps something, and s
   assert.match(none.detail, /“Night Ferry” itself keeps everything\.$/);
 });
 
-test("silent appearances: Fountain drops them all, Final Draft only the names said not to be in a scene", () => {
+test("silent appearances: Fountain drops them all, FDX keeps them with the names said not to be in a scene", () => {
   const s = production();
   s.edit(() => { setSilentCast(s.doc, "h1", "JUNE", true); setSilentCast(s.doc, "h2", "JUNE", false); });
   const kinds = (x: DocumentSession, format: ExchangeFormat) => exchangeLosses(x.doc, format).filter((loss) => loss.kind.endsWith("-cast")).map((loss) => loss.text);
   assert.deepEqual(kinds(s, "fountain"), ["1 silent appearance", "1 name marked as not in a scene"]);
-  assert.deepEqual(kinds(s, "fdx"), ["1 name marked as not in a scene"]);
+  assert.deepEqual(kinds(s, "fdx"), []);
 
   const said = (x: DocumentSession) => x.script().paragraphs.flatMap((p) => p.silentCast ? [p.silentCast] : []);
   assert.deepEqual(said(reopen(s, "fountain")), []);
-  assert.deepEqual(said(reopen(s, "fdx")), [{ JUNE: true }]);
+  assert.deepEqual(said(reopen(s, "fdx")), [{ JUNE: true }, { JUNE: false }]);
 });

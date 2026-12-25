@@ -6,6 +6,7 @@
 import * as Y from "yjs";
 import type { ScreenplayDoc, TextPosition } from "./doc.ts";
 import { plainText, type Paragraph } from "./model.ts";
+import { copiesOf } from "./move-knowledge.ts";
 
 export interface TextAnchorRef {
   /** Encoded Y.RelativePosition of each end. */
@@ -40,8 +41,28 @@ export function movedAnchor(doc: ScreenplayDoc, position: Y.RelativePosition): Y
     if (!isClockId(next)) break;
     id = Y.createID(next.client, next.clock);
   }
-  if (!id || id === position.item) return position;
-  return Y.createRelativePositionFromJSON({ ...(Y.relativePositionToJSON(position) as object), item: { client: id.client, clock: id.clock } });
+  return !id || id === position.item ? position : onCharacter(position, id);
+}
+const onCharacter = (position: Y.RelativePosition, { client, clock }: { client: number; clock: number }): Y.RelativePosition =>
+  Y.createRelativePositionFromJSON({ ...(Y.relativePositionToJSON(position) as object), item: { client, clock } });
+
+/**
+ * An anchor as the character it stands for now, through every writer's moves and Undos. It goes by the records in the
+ * shared document and not by Yjs's own links (Item.redone), which depend on the order in which the changes came here.
+ */
+function currentAnchor(doc: ScreenplayDoc, position: Y.RelativePosition): Y.RelativePosition {
+  const waiting = [position], seen = new Set<string>();
+  let gone: Y.RelativePosition | undefined;
+  while (waiting.length) {
+    const at = movedAnchor(doc, waiting.pop()!), id = at.item;
+    if (!id || onLiveText(doc, at)) return at;
+    if (seen.has(`${id.client} ${id.clock}`)) continue;
+    seen.add(`${id.client} ${id.clock}`);
+    const copies = copiesOf(doc, [id.client, id.clock, 1]);
+    if (!copies.length) gone ??= at;
+    waiting.push(...copies.reverse().map(([client, clock]) => onCharacter(at, { client, clock })));
+  }
+  return gone ?? position;
 }
 
 /**
@@ -113,8 +134,8 @@ export function sceneAround(doc: ScreenplayDoc, paragraphId: string): readonly P
  */
 export function resolveTextAnchor(doc: ScreenplayDoc, anchor: TextAnchorRef): ResolvedRange | null {
   try {
-    const start = movedAnchor(doc, Y.decodeRelativePosition(Uint8Array.from(anchor.start))), end = movedAnchor(doc, Y.decodeRelativePosition(Uint8Array.from(anchor.end)));
-    const a = Y.createAbsolutePositionFromRelativePosition(start, doc.ydoc), b = Y.createAbsolutePositionFromRelativePosition(end, doc.ydoc);
+    const [start, end] = [anchor.start, anchor.end].map(side => currentAnchor(doc, Y.decodeRelativePosition(Uint8Array.from(side)))) as [Y.RelativePosition, Y.RelativePosition];
+    const [a, b] = [start, end].map(at => Y.createAbsolutePositionFromRelativePosition(at, doc.ydoc, false));
     if (a?.type === doc.body && b?.type === doc.body && b.index >= a.index) {
       const from = doc.positionAt(a.index), to = doc.positionAt(b.index);
       if (from && to) {

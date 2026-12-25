@@ -138,6 +138,15 @@ test("marking inserted text, deletion marks and clearing them, through FDX", () 
   assert.equal(doc.paragraph("a1").runs.length, 1);
 });
 
+test("clearing revised text and deletion marks together leaves neither in the paragraph list", () => {
+  const doc = docOf(scenes(1));
+  markInserted(doc, doc.range("a1").start, "Sentence", "1");
+  addDeletionMark(doc, "d1", 9, "1");
+  assert.equal(clearRevisionMarks(doc, null), 2);
+  assert.deepEqual(revisedRanges(doc.paragraph("a1")), []);
+  assert.deepEqual(doc.paragraphs(), ScreenplayDoc.fromUpdate(doc.encodeState()).paragraphs());
+});
+
 test("pages with revised lines: which lines get a mark and the latest set on the page", () => {
   const doc = docOf(scenes(16));
   const state: RevisionState = { ...NO_REVISIONS, sets: [newRevisionSet(NO_REVISIONS), { ...newRevisionSet(NO_REVISIONS), id: "2", name: "Pink Rev." }] };
@@ -307,7 +316,7 @@ test("a locked page on a section, synopsis or note is written where its page sta
       { id: "a3", type: "action", runs: [{ text: long(10) }] },
     ]);
     lockPages(doc, paginate(doc.toScript()));
-    omitScene(doc, "h2");
+    for (const id of ["h2", "a2"]) doc.deleteParagraph(id);
     assert.equal(pageLocks(doc)![1]!.paragraphId, "sec", "the lock now sits on the paragraph FDX does not hold");
     const pages = (d: ScreenplayDoc) => paginate(d.toScript(), { locks: pageLocks(d)! }).pages.map((page) => page.number);
     const xml = writeFdx(doc.toScript());

@@ -69,7 +69,7 @@ test("AI casting reads gender from context, sees voice tags, and cannot give a w
     cast: [{ id: "m", name: "MOTHER", aliases: [], cueIds: [], voices: {}, locked: false }],
     inventory: [{ id: "Daniel", label: "Daniel", language: "en-GB", tags: ["masculine", "adult", "British English", "male"] },
       { id: "Karen", label: "Karen", language: "en-AU", tags: ["feminine", "adult", "Australian English", "female"] }],
-    packets: [{ characterId: "m", name: "MOTHER", fingerprint: "f", lineCount: 3, wordCount: 20, sceneCount: 1, sceneIds: ["s"], lines: [], descriptions: [], parentheticals: [], anchors: ["p1"] }],
+    packets: [{ characterId: "m", name: "MOTHER", lineCount: 3, wordCount: 20, sceneCount: 1, sceneIds: ["s"], lines: [], descriptions: [], parentheticals: [], anchors: ["p1"] }],
   } as any;
   const prompt = castingRequest(context);
   assert.match(prompt.system, /woman, a man, or unclear/);
@@ -87,7 +87,7 @@ test("a casting answer must state gender, and a voice tagged both ways fits eith
   const context = {
     cast: [{ id: "m", name: "MOTHER", aliases: [], cueIds: [], voices: {}, locked: false }],
     inventory: [{ id: "Daniel", label: "Daniel", language: "en-GB", tags: ["masculine", "male"] }, { id: "Ref", label: "Ref", language: "en", tags: ["female", "male"] }],
-    packets: [{ characterId: "m", name: "MOTHER", fingerprint: "f", lineCount: 1, wordCount: 1, sceneCount: 1, sceneIds: [], lines: [], descriptions: [], parentheticals: [], anchors: ["p1"] }],
+    packets: [{ characterId: "m", name: "MOTHER", lineCount: 1, wordCount: 1, sceneCount: 1, sceneIds: [], lines: [], descriptions: [], parentheticals: [], anchors: ["p1"] }],
   } as any;
   assert.throws(() => parseCastProposal(JSON.stringify({ assignments: [{ id: "m", voice: "Daniel", evidence: ["p1"] }] }), context), /female, male or unclear/);
   assert.equal(parseCastProposal(JSON.stringify({ assignments: [{ id: "m", voice: "Ref", gender: "female", evidence: ["p1"] }] }), context)[0]!.voice, "Ref");

@@ -254,6 +254,44 @@ test("undo and redo step through the shared document and put the caret back", as
   await expect(page.locator(".editor-pm > .editor-p")).toHaveText(["Hello world", "Second."]);
 });
 
+test("a selection and a caret stay on their words while a co-writer types before, in and after them", async () => {
+  const [first, line] = await load(page, [["action", "Before."], ["action", "The cat sleeps."]]);
+  type Letter = [paragraphId: string, offset: number, text: string];
+  const peer = (...letters: Letter[]) => page.evaluate((letters) => {
+    const { doc } = (window as any).__app.session;
+    for (const letter of letters) doc.ydoc.transact(() => doc.insertText(...letter), "peer");
+  }, letters);
+  // Presses a key once for each letter, which arrives as a message during it: the browser can have moved its caret
+  // without the editor having heard of it.
+  const press = async (key: string, ...letters: Letter[]) => {
+    await page.evaluate((letters) => {
+      window.addEventListener("keydown", function next() {
+        const letter = letters.shift()!, { port1, port2 } = new MessageChannel(), { doc } = (window as any).__app.session;
+        port1.onmessage = () => doc.ydoc.transact(() => doc.insertText(...letter), "peer");
+        port2.postMessage(0);
+        if (!letters.length) window.removeEventListener("keydown", next, true);
+      }, true);
+    }, letters);
+    for (const _ of letters) await page.keyboard.press(key);
+  };
+  const place = (offset: number) => ({ paragraphId: line!, offset });
+
+  await select(page, [line!, 7]);
+  await press("Shift+ArrowLeft", [first!, 0, "a"], [line!, 0, "b"], [line!, 8, "c"]);
+  await expect.poll(async () => [await rows(page), await selection(page)])
+    .toEqual([[["action", "aBefore."], ["action", "bThe catc sleeps."]], { anchor: place(8), head: place(5) }]);
+  await peer([line!, 5, "d"], [line!, 8, "e"]);
+  expect([(await rows(page))[1]![1], await selection(page)]).toEqual(["bThe dcaetc sleeps.", { anchor: place(10), head: place(6) }]);
+  await page.keyboard.type("dog");
+  expect((await rows(page))[1]![1]).toBe("bThe ddogc sleeps.");
+
+  await press("ArrowLeft", [first!, 0, "f"], [line!, 0, "g"]);
+  await expect.poll(async () => [(await rows(page))[1]![1], await selection(page)]).toEqual(["gbThe ddogc sleeps.", { anchor: place(8), head: place(8) }]);
+  await peer([line!, 6, "h"], [line!, 9, "i"]);
+  await page.keyboard.type("Z");
+  expect(await rows(page)).toEqual([["action", "faBefore."], ["action", "gbThe hddZiogc sleeps."]]);
+});
+
 test("a selection across paragraphs is deleted, or typed over, with engine operations", async () => {
   const list = await load(page, [["sceneHeading", "INT. HALL - DAY"], ["action", "One two three."], ["character", "NELL"], ["dialogue", "Four five."], ["action", "Six."]]);
   await select(page, [list[1]!, 4], [list[3]!, 5]);

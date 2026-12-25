@@ -6,14 +6,14 @@
 // paragraph ID on import, so its sidecar stores names and fingerprints only. An exact match attaches without a
 // question; a partial one opens a reviewed remapping; no match leaves both files alone and says so.
 import {
-  buildCharacterRegistry, fingerprintOf, NON_PRINTING, plainText,
+  asIdentities, buildCharacterRegistry, fingerprintOf, NON_PRINTING, plainText,
   type CharacterIdentity, type Paragraph, type ScreenplayDoc, type Script,
 } from "@screenplay/engine";
 
 import { isReadEngine } from "../../../shared/channels/table-read.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import { anchorAt, createRecord, putRecord, records, resolveAnchor, type ProjectRecord } from "../rewrite/records.ts";
-import { readStoredCast, writeCast, type StoredCast, type StoredCharacter } from "./cast-store.ts";
+import { mergeStoredCharacters, readStoredCast, splitTypedOver, writeCast, type StoredCast, type StoredCharacter } from "./cast-store.ts";
 import { parsePronunciations, PRONUNCIATION_KEY, type Pronunciation } from "./pronunciation.ts";
 
 export const SIDECAR_VERSION = 1;
@@ -212,12 +212,28 @@ function listeningNotes(doc: ScreenplayDoc): SidecarNote[] {
   });
 }
 
-/** Whether this document holds anything an FDX or Fountain file cannot carry. */
-export function hasTableReadData(doc: ScreenplayDoc): boolean {
+/** Whether this document holds anything a file of this format cannot carry; without a format, any table-read data. */
+export function hasTableReadData(doc: ScreenplayDoc, format?: SidecarFormat): boolean {
   const cast = readStoredCast(doc);
-  return cast.characters.length > 0 || Object.keys(cast.narrator).length > 0
+  // FDX carries a character's other names.
+  return cast.characters.some((row) => format !== "fdx" || row.locked || Object.keys(row.voices).length) || Object.keys(cast.narrator).length > 0
     || parsePronunciations(doc.meta.get(PRONUNCIATION_KEY)).length > 0
     || listeningNotes(doc).length > 0;
+}
+
+/**
+ * The saved characters with cues, under the names the script gives them now: a reopened script is matched by name, and a
+ * name typed over by hand can be someone else's by then. A name is written once, though co-writers can each have saved a
+ * character for it.
+ */
+function castNow(script: Script, rows: readonly StoredCharacter[]): StoredCharacter[] {
+  const saved = new Map(rows.map((row) => [row.id, row])), names = new Set<string>();
+  return buildCharacterRegistry(script, asIdentities(rows)).characters.flatMap(({ id, displayName, aliases }) => {
+    const row = saved.get(id);
+    if (!row || names.has(displayName)) return [];
+    names.add(displayName);
+    return [{ ...row, name: displayName, aliases: [...aliases], voices: { ...row.voices } }];
+  });
 }
 
 export function buildSidecar(
@@ -236,7 +252,7 @@ export function buildSidecar(
     source: buildSourceManifest(script, format),
     cast: {
       narrator: { ...cast.narrator },
-      characters: cast.characters.map((character) => ({ ...character, aliases: [...character.aliases], voices: { ...character.voices } })),
+      characters: castNow(script, cast.characters),
       ignoredAliases: [...cast.ignoredAliases],
     },
     pronunciations: parsePronunciations(session.doc.meta.get(PRONUNCIATION_KEY)),
@@ -527,6 +543,27 @@ function remapIgnored(key: string, resolve: (id: string) => string | null): stri
 }
 
 /**
+ * The cast rows of a file. One from an older version has a character typed over by hand under the old name (see
+ * splitTypedOver), and the file's cue IDs give the new one, in the order the script has them. A Fountain file has no
+ * cue IDs, but a character's own ID is their first cue's. Any other cue a row lists there may still have the old name,
+ * unless that name has one cue and it is another.
+ */
+function castRows({ cast, source }: TableReadSidecar, script: Script): StoredCharacter[] {
+  const order = new Map(script.paragraphs.map((paragraph, i) => [paragraph.id, i]));
+  const cueOf = (id: string, name: string): Paragraph => ({ id, type: "character", runs: [{ text: name }] });
+  const cues = source.characters.flatMap(({ id, name, cueIds }) => (cueIds.length ? cueIds : [id]).map((cue) => cueOf(cue, name)));
+  if (source.format === "fountain") {
+    const known = new Set(cues.map(({ id }) => id));
+    for (const { name, cueIds = [] } of cast.characters) {
+      const old = source.characters.find((person) => normalize(person.name) === normalize(name));
+      if (old?.cueCount !== 1) cues.push(...cueIds.filter((id) => !known.has(id)).map((id) => cueOf(id, name)));
+    }
+  }
+  const place = (cue: Paragraph) => order.get(cue.id) ?? order.size;
+  return splitTypedOver(cues.sort((a, b) => place(a) - place(b)), cast.characters);
+}
+
+/**
  * Attach a matched sidecar. `confirmed` limits character rows to the writer's reviewed choices; narrator,
  * pronunciations and listening notes belong to the project as a whole. A read-only session is
  * refused before anything is touched. `voiceRemap` follows imported reference voices to their local IDs.
@@ -538,12 +575,27 @@ export function applySidecar(
   const result: ApplyResult = { applied: false, characters: 0, pronunciations: 0, notes: 0, detachedNotes: 0 };
   if (session.readOnly) return { ...result, reason: "This script is read-only." };
   const pairsById = new Map(match.pairs.map((pair) => [pair.storedId, pair]));
-  // A sidecar normally uses one ID for a source character and its cast row. Older or hand-edited files may not,
-  // so a row without a direct pair is matched to its source character by name before it is discarded.
+  // A cast row and its source character normally share an ID, but the ID is a cue's, and a cue given to someone else takes
+  // the ID along. So names come first, and an ID counts by itself only where no other row has that character's name.
   const resolved = new Map<string, { sourceId: string; currentId: string }>();
-  for (const stored of sidecar.cast.characters) {
-    const source = sidecar.source.characters.find((row) => row.id === stored.id)
-      ?? sidecar.source.characters.find((row) => namesMatch(row, stored));
+  const sources = sidecar.source.characters, saved = castRows(sidecar, session.script());
+  const cast = saved.flatMap((row) => {
+    // KIT is ALI too, and KIT's one cue was changed to COP outside the app. ALI is still that person, so the voice stays there as well.
+    const theirs = sources.filter((source) => namesMatch(source, row) && pairsById.get(source.id)?.currentName);
+    const left = theirs.find((source) => namesMatch({ name: pairsById.get(source.id)!.currentName!, aliases: [] }, row));
+    const main = theirs.find((source) => normalize(source.name) === normalize(row.name));
+    // The row's own name still stands where that character's cue was, so the voice belongs there, whatever its ID says.
+    if (main && normalize(pairsById.get(main.id)!.currentName!) === normalize(row.name) && !saved.some((other) => other !== row && other.id === main.id)) return [{ ...row, id: main.id }];
+    if (!main || !left || namesMatch({ name: pairsById.get(main.id)!.currentName!, aliases: [] }, row)) return [row];
+    if (saved.some((other) => other !== row && (other.id === left.id || other.id === main.id))) return [row];
+    return [{ ...row, id: left.id }, { ...row, id: main.id, aliases: [] }];
+  });
+  for (const stored of cast) {
+    const own = sources.find((row) => row.id === stored.id);
+    const source = (own && namesMatch(own, stored) ? own : undefined)
+      ?? sources.find((row) => normalize(row.name) === normalize(stored.name))
+      ?? sources.find((row) => namesMatch(row, stored))
+      ?? (own && !cast.some((other) => other !== stored && namesMatch(own, other)) ? own : undefined);
     if (!source || (confirmed && !confirmed.has(source.id))) continue;
     const pair = pairsById.get(source.id);
     if (pair?.currentId) resolved.set(stored.id, { sourceId: source.id, currentId: pair.currentId });
@@ -552,10 +604,9 @@ export function applySidecar(
   for (const [storedId, entry] of resolved) {
     const first = claimed.get(entry.currentId);
     if (first !== undefined) {
-      const name = (id: string) => sidecar.cast.characters.find((row) => row.id === id)?.name ?? id;
+      const name = (id: string) => cast.find((row) => row.id === id)?.name ?? id;
       return { ...result, reason: `${name(first)} and ${name(storedId)} are both attached to `
-        + `${match.current.find((row) => row.id === entry.currentId)?.name ?? "the same character"}. `
-        + "Choose a different character for one of them, or don't attach it." };
+        + `${match.current.find((row) => row.id === entry.currentId)?.name ?? "the same character"}.` };
     }
     claimed.set(entry.currentId, storedId);
   }
@@ -567,7 +618,7 @@ export function applySidecar(
   const currentCueIds = new Map(currentCharacters.map((row) => [row.id, row.cueIds]));
   const seen = new Set<string>();
   const rows: StoredCharacter[] = [];
-  for (const stored of sidecar.cast.characters) {
+  for (const stored of cast) {
     const mapped = resolved.get(stored.id);
     if (!mapped || seen.has(mapped.currentId)) continue;
     seen.add(mapped.currentId);
@@ -582,7 +633,8 @@ export function applySidecar(
       id: mapped.currentId,
       name: currentName,
       cueIds: currentCueIds.get(mapped.currentId) ?? [],
-      aliases: [...new Set([...stored.aliases, stored.name]
+      // The saved main name stays only where the two were joined. One that was typed over belongs to nobody now.
+      aliases: [...new Set([...stored.aliases, ...stored.aliases.some((alias) => normalize(alias) === normalize(currentName)) ? [stored.name] : []]
         .map((name) => name.trim()).filter((name) => name && name !== currentName))].slice(0, 20),
       locked: stored.locked || existing?.locked === true,
       voices,
@@ -603,6 +655,13 @@ export function applySidecar(
     characters: rows,
     ignoredAliases,
   });
+  // The script's own file can have brought a character's other names under a newer ID. The row with the voices has the lines.
+  // When a cue was retyped or cut, that row can go by one of the other names. The script's file says which is the main one.
+  for (const row of rows) for (const other of existingCast.values()) {
+    if (other.id === row.id || seen.has(other.id) || other.locked || Object.keys(other.voices).length) continue;
+    if (normalize(other.name) === normalize(row.name)) mergeStoredCharacters(session, other.id, row.id);
+    else if (other.aliases.some((alias) => normalize(alias) === normalize(row.name))) mergeStoredCharacters(session, row.id, other.id);
+  }
   result.applied = true;
   result.characters = rows.length;
   if (sidecar.pronunciations.length) {

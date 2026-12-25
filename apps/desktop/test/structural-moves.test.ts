@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ScreenplayDoc, moveScenes, moveSection, plainText, strandedMoveRange, structuralMoveScene } from "@screenplay/engine";
+import { ScreenplayDoc, isOmitted, moveScenes, moveSection, omitScene, plainText, strandedMoveRange, structuralMoveScene } from "@screenplay/engine";
 import { DocumentSession } from "../src/renderer/core/session.ts";
 import { decodeNative, encodeNative } from "../src/renderer/core/fileformat.ts";
 import { exchangeLosses } from "../src/renderer/features/file/preflight.ts";
@@ -125,6 +125,25 @@ test("a removed source scene disables Show the scene without discarding the stra
     assert.ok(b.doc.body.toString().includes("RECOVER "));
     b.leaveMoveText(conflict.id); assert.deepEqual(b.moveConflicts, []);
   } finally { close(); }
+});
+
+test("only the writer who was typing in a scene hears that a co-writer omitted it, until it is back", () => {
+  const inLine = (doc: ScreenplayDoc) => doc.insertText("b-text", 2, "MORE"), atEnd = (doc: ScreenplayDoc) => doc.insertText("b-text", 6, "MORE");
+  const below = (doc: ScreenplayDoc) => doc.insertText(doc.splitParagraph("b-text", 6, "action"), 0, "MORE");
+  for (const type of [inLine, atEnd, below]) for (const ids of [[1, 2], [2, 1]] as const) for (const scene of ["a", "b"]) {
+    const { a, b, sync, close } = pair();
+    try {
+      if (scene === "a") { a.edit(() => moveScenes(a.doc, ["b"], "a")); sync(); a.undo.clear(); }
+      [a.doc.ydoc.clientID, b.doc.ydoc.clientID] = ids;
+      a.edit(() => omitScene(a.doc, "b")); b.edit(() => type(b.doc)); sync();
+      assert.deepEqual([a, b].map(({ moveConflicts }) => moveConflicts.map(({ text, heading }) => [text.trim(), heading])), [[], [["MORE", "INT. B - DAY"]]]);
+      assert.ok(isOmitted(b.doc.paragraph(structuralMoveScene(b.doc, b.moveConflicts[0]!).headingId!)));
+      a.undo.undo(); sync();
+      assert.deepEqual(b.moveConflicts, []);
+      const at = b.doc.indexOf("b-text") + Number(type === below);
+      assert.ok(plainText(b.doc.paragraphs()[at]!.runs).includes("MORE"));
+    } finally { close(); }
+  }
 });
 
 test("single-writer moves, plain deletes, concurrent moves, and different-scene moves produce no session notices", () => {
@@ -297,5 +316,22 @@ for (const operation of ["undo", "redo"] as const) test(`concurrent typing goes 
     assert.equal(b.moveConflicts.length, 0);
     assert.ok(b.doc.body.toString().includes("UNRECORDED"));
     assert.equal(plainText(b.doc.paragraph("b-text").runs).includes("UNRECORDED"), true);
+  } finally { close(); }
+});
+
+test("a scene is not lost when each writer's app takes out the other one's copy", () => {
+  const { a, b, close } = pair(), forA: Uint8Array[] = [], forB: Uint8Array[] = [];
+  const hear = () => { for (const [s, updates] of [[a, forA], [b, forB]] as const) for (const update of updates.splice(0)) s.doc.applyUpdate(update, "net"); };
+  const move = (s: DocumentSession, id: string, before: string | null) => { s.edit(() => moveScenes(s.doc, [id], before)); s.undo.stopCapturing(); };
+  try {
+    [a.doc.ydoc.clientID, b.doc.ydoc.clientID] = [10, 20];
+    for (const [s, updates] of [[a, forB], [b, forA]] as const) s.doc.ydoc.on("update", (update: Uint8Array, origin: unknown) => { if (origin !== "net") updates.push(update); });
+    move(a, "a", null); hear();
+    move(b, "c", "b"); move(b, "a", "b"); move(a, "c", "b");
+    for (const update of forA.splice(0)) a.doc.applyUpdate(update, "net");
+    b.undo.undo(); a.undo.undo();
+    for (let round = 0; round < 5; round++) hear();
+    assert.deepEqual([forA, forB], [[], []]);
+    for (const { doc } of [a, b]) assert.equal(doc.body.toString(), "\nINT. B - DAY\nb text\nINT. C - DAY\nc text\nINT. A - DAY\na text");
   } finally { close(); }
 });

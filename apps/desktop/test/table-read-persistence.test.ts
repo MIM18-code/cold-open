@@ -7,11 +7,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  parseFdx, parseFountain, ScreenplayDoc, writeFdx, writeFountain,
+  applyTextEdits, parseFdx, parseFountain, plainText, planRename, ScreenplayDoc, withCastNames, writeFdx, writeFountain,
   type Script,
 } from "@screenplay/engine";
 import { DocumentSession, type SourceFormat } from "../src/renderer/core/session.ts";
-import { readStoredCast, writeCast } from "../src/renderer/features/table-read/cast-store.ts";
+import { joinNames, keepApart, keepCastNames, nameQuestions, otherNames, renameOtherNames, separateName } from "../src/renderer/features/characters/names.ts";
+import { encodeNative } from "../src/renderer/core/fileformat.ts";
+import { readSession } from "../src/renderer/features/file/formats.ts";
+import { castForScript } from "../src/renderer/features/table-read/cast-parse.ts";
+import { followCues, mergeStoredCharacters, readStoredCast, renameStoredName, settleStoredCast, storedCharacters, writeCast } from "../src/renderer/features/table-read/cast-store.ts";
 import { PRONUNCIATION_KEY } from "../src/renderer/features/table-read/pronunciation.ts";
 import { anchorAt, createRecord, putRecord, records, resolveAnchor } from "../src/renderer/features/rewrite/records.ts";
 import {
@@ -26,6 +30,7 @@ import {
   importReferences, isShareableProvenance, isScriptPath, LEGACY_SIDECAR_SUFFIX, readSidecar, shareableReferences, sidecarPathFor, writeSidecar, SIDECAR_SUFFIX,
 } from "../src/main/table-read-sidecar.ts";
 import { ReferenceBank } from "../src/main/tts/reference-bank.ts";
+import { TABLE_READ } from "../src/shared/channels/table-read.ts";
 
 const PROJECT = "11111111-1111-4111-8111-111111111111";
 
@@ -101,6 +106,363 @@ test("an FDX sidecar round-trips cast, pronunciations and listening notes", asyn
     assert.equal((await readSidecar(scriptPath))!.includes("2026-11-01"), true);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("names an FDX file brought join the table-read file's character, who keeps the voice", () => {
+  // The table-read file knows her by the cue that was her first then. A line added above it gives her another ID here.
+  const script: Script = { titlePage: [], paragraphs: SCRIPT.paragraphs.toSpliced(1, 0,
+    { id: "m0", type: "character", runs: [{ text: "MAYA" }] }, { id: "m0d", type: "dialogue", runs: [{ text: "Hello?" }] }) };
+  const sidecar = sidecarOf(sessionWith()), target = sessionWith(script, "fdx", false);
+  keepCastNames(target, { "MAYA LIN": "MAYA" });
+  assert.deepEqual(readStoredCast(target.doc).characters.map((row) => row.id), ["m0"]);
+  assert.equal(applySidecar(target, sidecar, matchSidecar(sidecar, target.script(), "fdx")).applied, true);
+  const maya = readStoredCast(target.doc).characters.filter((row) => row.name === "MAYA");
+  assert.deepEqual(maya.map((row) => [row.id, row.aliases, row.voices, row.locked]), [["m1", ["MAYA LIN"], { system: "Samantha" }, true]]);
+});
+
+test("a joined character keeps one name and the voice through saves after a cue is retyped or cut", () => {
+  const cue = (id: string, name: string): Script["paragraphs"] => [{ id, type: "character", runs: [{ text: name }] }, { id: `${id}d`, type: "dialogue", runs: [{ text: "Hello." }] }];
+  const scene = (id: string, text: string): Script["paragraphs"][number] => ({ id, type: "sceneHeading", sceneId: id, runs: [{ text }] });
+  const make = (second: string) => {
+    const session = sessionWith({ titlePage: [], paragraphs: [scene("s1", "INT. ONE - DAY"), ...cue("b1", "BOB"), ...cue("c1", "CY"), scene("s2", "INT. TWO - DAY"), ...cue("b2", second)] }, "fdx", false);
+    writeCast(session, { characters: [{ id: "b1", name: "BOB", aliases: [], cueIds: second === "BOB" ? ["b1", "b2"] : ["b1"], locked: true, voices: { system: "Samantha" } }] });
+    return session;
+  };
+  const retyped = make("BOB"), cut = make("THE VOICE");
+  retyped.edit(() => applyTextEdits(retyped.doc, [{ paragraphId: "b1", from: 0, to: 3, text: "THE VOICE", kind: "cue" }]));
+  joinNames(retyped, "THE VOICE", "BOB");
+  joinNames(cut, "THE VOICE", "BOB");
+  cut.edit(() => { for (const id of ["b1", "b1d"]) cut.doc.deleteParagraph(id); });
+  for (let session of [retyped, cut]) for (let save = 1; save <= 3; save++) {
+    const file = parseFdx(writeFdx(withCastNames(session.script(), session.doc))), sidecar = sidecarOf(session);
+    session = sessionWith(file, "fdx", false);
+    if (file.castNames) keepCastNames(session, file.castNames);
+    assert.equal(applySidecar(session, sidecar, matchSidecar(sidecar, session.script(), "fdx")).applied, true);
+    assert.deepEqual(readStoredCast(session.doc).characters.filter((row) => Object.keys(row.voices).length).map((row) => [row.name, row.aliases, row.voices, row.locked]),
+      [["BOB", ["THE VOICE"], { system: "Samantha" }, true]], `save ${save}`);
+    assert.deepEqual(withCastNames(session.script(), session.doc).castNames, { "THE VOICE": "BOB" }, `save ${save}`);
+  }
+});
+
+// Scenes of cues, each cue as [paragraph ID, name] with a line of its own.
+const scenes = (...list: [string, string][][]): Script => ({ titlePage: [], paragraphs: list.flatMap((cues, i): Script["paragraphs"] => [
+  { id: `s${i}`, type: "sceneHeading", sceneId: `s${i}`, runs: [{ text: `INT. ROOM ${i} - DAY` }] },
+  ...cues.flatMap(([id, name]): Script["paragraphs"] => [{ id, type: "character", runs: [{ text: name }] }, { id: `${id}d`, type: "dialogue", runs: [{ text: `Line ${id}.` }] }]),
+]) });
+const retype = (session: DocumentSession, id: string, name: string) =>
+  session.edit(() => applyTextEdits(session.doc, [{ paragraphId: id, from: 0, to: plainText(session.doc.paragraphs().find((p) => p.id === id)!.runs).length, text: name, kind: "cue" }]));
+const rename = (session: DocumentSession, from: string, to: string) => {
+  const plan = planRename(session.script(), from, to, otherNames(session.doc));
+  session.edit(() => {
+    renameStoredName(session.doc, session.script(), from, plan.upper);
+    renameOtherNames(session, from, plan.upper);
+    applyTextEdits(session.doc, plan.edits);
+  });
+};
+const saveAndReopen = (session: DocumentSession): DocumentSession => {
+  const file = parseFdx(writeFdx(withCastNames(session.script(), session.doc))), sidecar = sidecarOf(session), next = sessionWith(file, "fdx", false);
+  if (file.castNames) keepCastNames(next, file.castNames);
+  assert.equal(applySidecar(next, sidecar, matchSidecar(sidecar, next.script(), "fdx")).applied, true);
+  return next;
+};
+/** Who speaks in Listen, with their voice and how many cues they have. */
+const heard = (session: DocumentSession) => Object.fromEntries(castForScript(session.script(), readStoredCast(session.doc)).state.cast.map((c) => [c.name, `${c.voices.system ?? "no voice"} x${c.cueIds.length}`]));
+const voiced = (id: string, name: string, voice: string, ...cueIds: string[]) => ({ id, name, aliases: [], cueIds: [id, ...cueIds], locked: true, voices: { system: voice } });
+
+test("a first line given to someone else keeps both people and their voices through saves", () => {
+  for (const [to, joined] of [["JO", false], ["JO", true], ["KIT", false]] as const) {
+    let session = sessionWith(scenes([["b1", "BOB"], ["j1", "JO"]], [["b2", "BOB"], ["v1", "THE VOICE"]]), "fdx", false);
+    writeCast(session, { characters: [voiced("b1", "BOB", "Sam", "b2")] });
+    if (joined) joinNames(session, "THE VOICE", "BOB");
+    retype(session, "b1", to);
+    const before = heard(session), castNames = joined ? { "THE VOICE": "BOB" } : undefined;
+    assert.equal(before.BOB, `Sam x${joined ? 2 : 1}`);
+    for (let save = 1; save <= 3; save++) {
+      session = saveAndReopen(session);
+      assert.deepEqual(heard(session), before, `${to} save ${save}`);
+      assert.deepEqual(withCastNames(session.script(), session.doc).castNames, castNames, `${to} save ${save}`);
+    }
+  }
+});
+
+test("renaming someone to a name another character has keeps every voice through saves", () => {
+  let session = sessionWith(scenes([["b1", "BOB"], ["c1", "CY"], ["j1", "JO"]], [["b2", "BOB"]]), "fdx", false);
+  writeCast(session, { narrator: { system: "Tom" }, characters: [voiced("b1", "BOB", "Sam", "b2"), voiced("c1", "CY", "Dan"), voiced("j1", "JO", "Moira")] });
+  rename(session, "BOB", "Cy");
+  for (let save = 1; save <= 3; save++) {
+    session = saveAndReopen(session);
+    assert.deepEqual(heard(session), { CY: "Dan x3", JO: "Moira x1" }, `save ${save}`);
+    assert.deepEqual(readStoredCast(session.doc).narrator, { system: "Tom" });
+  }
+});
+
+test("a name typed over by hand is free after a save, a voice choice or a rename: its next owner is someone else", () => {
+  const steps: Record<string, [string, (session: DocumentSession) => DocumentSession]> = {
+    "straight away": ["MARLA", (session) => session],
+    "after a save": ["MARLA", saveAndReopen],
+    "after a voice choice": ["MARLA", (session) => {
+      const row = storedCharacters(castForScript(session.script(), readStoredCast(session.doc)).state).find((c) => c.name === "MARLA")!;
+      writeCast(session, { characters: [{ ...row, voices: { system: "Sam" } }] });
+      return session;
+    }],
+    "after a rename": ["ANNA", (session) => { rename(session, "MARLA", "Anna"); return session; }],
+  };
+  for (const [when, [name, step]] of Object.entries(steps)) {
+    let session = sessionWith(scenes([["c1", "COP"], ["a1", "AL"]], [["a2", "AL"], ["a3", "AL"]]), "fdx", false);
+    writeCast(session, { characters: [voiced("c1", "COP", "Sam")] });
+    retype(session, "c1", "MARLA");
+    session = step(session);
+    retype(session, "a3", "COP");
+    assert.deepEqual(heard(session), { [name]: "Sam x1", AL: "no voice x2", COP: "no voice x1" }, when);
+    assert.equal(withCastNames(session.script(), session.doc).castNames, undefined, when);
+  }
+});
+
+test("a voice stays with someone typed over by hand through saves, whoever has their old name since", () => {
+  const typed: [string, Script, ReturnType<typeof voiced>[], (session: DocumentSession) => void, Record<string, string>][] = [
+    ["another cue typed over", scenes([["c1", "COP"], ["a1", "AL"]], [["a2", "AL"], ["a3", "AL"]]), [voiced("c1", "COP", "Sam")],
+      (session) => { retype(session, "c1", "MARLA"); retype(session, "a3", "COP"); }, { MARLA: "Sam x1", AL: "no voice x2", COP: "no voice x1" }],
+    ["Rename Character", scenes([["c1", "COP"], ["a1", "AL"]], [["a2", "AL"], ["a3", "AL"]]), [voiced("c1", "COP", "Sam")],
+      (session) => { retype(session, "c1", "MARLA"); rename(session, "AL", "Cop"); }, { MARLA: "Sam x1", COP: "no voice x3" }],
+    ["two voices", scenes([["m1", "MARLA"], ["b1", "BOB"]]), [voiced("m1", "MARLA", "Moira"), voiced("b1", "BOB", "Fred")],
+      (session) => { retype(session, "b1", "JO"); retype(session, "m1", "BOB"); }, { BOB: "Moira x1", JO: "Fred x1" }],
+    ["a name with lines already", scenes([["k1", "KIT"], ["b1", "BOB"]]), [voiced("b1", "BOB", "Sam")],
+      (session) => retype(session, "b1", "KIT"), { KIT: "Sam x2" }],
+  ];
+  for (const [what, script, characters, type, expected] of typed) {
+    let session = sessionWith(script, "fdx", false);
+    writeCast(session, { characters });
+    type(session);
+    for (let save = 0; save <= 3; save++) {
+      if (save) session = saveAndReopen(session);
+      assert.deepEqual(heard(session), expected, `${what}, save ${save}`);
+    }
+  }
+});
+
+test("a voice keeps to its person when names change hands before anything is saved", () => {
+  const cast = (session: DocumentSession, ...characters: ReturnType<typeof voiced>[]) => { writeCast(session, { characters }); followCues(session); return session; };
+  const cases: [string, () => DocumentSession, Record<string, string>][] = [
+    ["Rename Character to a name typed over a moment ago", () => {
+      const session = cast(sessionWith(scenes([["c1", "COP"], ["a1", "AL"]], [["a2", "AL"]]), "fdx", false), voiced("c1", "COP", "Sam"), voiced("a1", "AL", "Dan", "a2"));
+      retype(session, "c1", "MARLA");
+      rename(session, "AL", "Cop");
+      return session;
+    }, { MARLA: "Sam x1", COP: "Dan x2" }],
+    ["typed over after a join was taken back", () => {
+      const session = cast(sessionWith(scenes([["b1", "BOB"], ["a1", "AL"]], [["a2", "AL"]]), "fdx", false), voiced("b1", "BOB", "Sam"));
+      joinNames(session, "AL", "BOB");
+      separateName(session, "AL");
+      retype(session, "b1", "ROB");
+      return session;
+    }, { ROB: "Sam x1", AL: "no voice x2" }],
+    ["a joined name renamed to someone with no voice", () => {
+      const session = cast(sessionWith(scenes([["b1", "BOB"], ["n1", "ANNA"]], [["n2", "ANNE"]]), "fdx", false), voiced("b1", "BOB", "Sam"));
+      joinNames(session, "ANNA", "BOB");
+      rename(session, "ANNA", "Anne");
+      return session;
+    }, { BOB: "Sam x1", ANNE: "no voice x2" }],
+    ["a second person of a name a rename put away, joined and separated", () => {
+      const session = cast(sessionWith(scenes([["d1", "DANA"], ["r1", "ROSE"]], [["a1", "AL"], ["a2", "AL"]]), "fdx", false), voiced("d1", "DANA", "Sam"), voiced("r1", "ROSE", "Moira"));
+      rename(session, "DANA", "Rose");
+      retype(session, "a2", "DANA");
+      const row = storedCharacters(castForScript(session.script(), readStoredCast(session.doc)).state).find((c) => c.name === "DANA")!;
+      writeCast(session, { characters: [{ ...row, voices: { system: "Fred" } }] });
+      joinNames(session, "DANA", "AL");
+      separateName(session, "DANA");
+      return session;
+    // AL took the voice when the two were one person, and keeps it.
+    }, { ROSE: "Moira x2", AL: "Fred x1", DANA: "Fred x1" }],
+  ];
+  for (const [what, run, expected] of cases) {
+    let session = run();
+    for (let save = 0; save <= 2; save++) {
+      if (save) session = saveAndReopen(session);
+      assert.deepEqual(heard(session), expected, `${what}, save ${save}`);
+      assert.equal(withCastNames(session.script(), session.doc).castNames, undefined, `${what}, save ${save}`);
+    }
+  }
+});
+
+test("a new character added at the end with a name typed over a moment ago has no voice when a .screenplay is reopened", () => {
+  const session = sessionWith(scenes([["c1", "COP"], ["a1", "AL"]]), "fdx", false);
+  writeCast(session, { characters: [voiced("c1", "COP", "Sam")] });
+  followCues(session);
+  retype(session, "c1", "MARLA");
+  session.edit(() => { for (const line of scenes([["c2", "COP"]]).paragraphs.slice(1)) session.doc.insertParagraph(session.doc.paragraphs().length, line); });
+  const expected = { MARLA: "Sam x1", AL: "no voice x1", COP: "no voice x1" };
+  assert.deepEqual(heard(session), expected);
+  settleStoredCast(session);
+  assert.deepEqual(heard(session), expected);
+});
+
+test("a voice stays with its character when a cue under another of their names is changed outside the app", () => {
+  let session = sessionWith(scenes([["b1", "BOB"], ["k1", "KIT"]], [["b2", "BOB"]]), "fdx", false);
+  writeCast(session, { characters: [voiced("b1", "BOB", "Sam", "b2")] });
+  followCues(session);
+  retype(session, "b1", "THE VOICE");
+  joinNames(session, "THE VOICE", "BOB");
+  const sidecar = sidecarOf(session), file = parseFdx(writeFdx(withCastNames(session.script(), session.doc)));
+  file.paragraphs.find((p) => p.type === "character")!.runs = [{ text: "COP" }];
+  session = sessionWith(file, "fdx", false);
+  if (file.castNames) keepCastNames(session, file.castNames);
+  assert.equal(applySidecar(session, sidecar, matchSidecar(sidecar, session.script(), "fdx")).applied, true);
+  assert.equal(heard(session).BOB, "Sam x1");
+  assert.equal(heard(session).COP, "no voice x1");
+});
+
+test("a table-read file from an older version keeps the voice of someone typed over by hand", () => {
+  // Those versions wrote the row under the old name, and gave the old name's other lines the voice too.
+  const older = (cues: [string, string][], ...characters: ReturnType<typeof voiced>[]) => {
+    const session = sessionWith(scenes(cues), "fdx", false), file = { ...sidecarOf(session), cast: { narrator: {}, ignoredAliases: [], characters } };
+    assert.equal(applySidecar(session, file, matchSidecar(file, session.script(), "fdx")).applied, true);
+    // Nobody joined them, so they are two people, for Backlot as well.
+    assert.equal(withCastNames(session.script(), session.doc).castNames, undefined);
+    return heard(session);
+  };
+  assert.deepEqual(older([["c1", "MARLA"], ["a1", "AL"]], voiced("c1", "COP", "Sam")), { MARLA: "Sam x1", AL: "no voice x1" });
+  assert.deepEqual(older([["c1", "MARLA"], ["a1", "AL"], ["a2", "COP"]], voiced("c1", "COP", "Sam")), { MARLA: "Sam x1", AL: "no voice x1", COP: "Sam x1" });
+  assert.deepEqual(older([["b1", "JO"], ["b2", "BOB"], ["j1", "JO"]], voiced("b1", "BOB", "Sam")), { JO: "Sam x2", BOB: "Sam x1" });
+  // Typed over to two names, the first in the script is COP's. BOB, who speaks above both, is not.
+  assert.deepEqual(older([["b0", "BOB"], ["c1", "AL"], ["c2", "BOB"]], voiced("c1", "COP", "Sam", "c2")), { BOB: "no voice x2", AL: "Sam x1" });
+  // With a voice of their own, each keeps theirs.
+  assert.deepEqual(older([["c1", "MARLA"], ["a2", "COP"]], voiced("c1", "COP", "Sam"), voiced("a2", "COP", "Dan")), { MARLA: "Sam x1", COP: "Dan x1" });
+  assert.deepEqual(older([["m1", "BOB"], ["b1", "JO"]], voiced("m1", "MARLA", "Moira"), voiced("b1", "BOB", "Fred")), { BOB: "Moira x1", JO: "Fred x1" });
+});
+
+test("a Fountain table-read file from an older version does the same, as far as it says whose line is whose", () => {
+  // It has no cue IDs, only each character's first.
+  const older = (cues: [string, string][], ...characters: ReturnType<typeof voiced>[]) => {
+    const session = sessionWith(scenes(cues), "fountain", false), file = { ...sidecarOf(session), cast: { narrator: {}, ignoredAliases: [], characters } };
+    const next = sessionWith(parseFountain(writeFountain(session.script())), "fountain", false);
+    assert.equal(applySidecar(next, file, matchSidecar(file, next.script(), "fountain")).applied, true);
+    return heard(next);
+  };
+  assert.deepEqual(older([["c1", "MARLA"], ["a1", "AL"], ["c9", "COP"]], voiced("c1", "COP", "Sam")), { MARLA: "Sam x1", AL: "no voice x1", COP: "Sam x1" });
+  // b1 and b2 can be BOB's still, though b3 is ANN's.
+  assert.deepEqual(older([["k1", "BOB"], ["b1", "BOB"], ["b2", "BOB"], ["b3", "ANN"]], voiced("b1", "BOB", "Sam", "b2", "b3")), { BOB: "Sam x3", ANN: "no voice x1" });
+});
+
+test("a .screenplay file from an older version keeps the voice of someone typed over by hand, and of their old name", () => {
+  const older = (cues: [string, string][], ...characters: ReturnType<typeof voiced>[]) => {
+    const session = sessionWith(scenes(cues), "screenplay", false);
+    writeCast(session, { characters });
+    const open = (from: DocumentSession) => readSession({ name: "Draft.screenplay", path: "/tmp/Draft.screenplay", data: encodeNative(from.doc) }).session;
+    const next = open(session);
+    // Opening it is not an edit.
+    assert.deepEqual([next.dirty, next.undo.canUndo()], [false, false]);
+    assert.equal(withCastNames(next.script(), next.doc).castNames, undefined);
+    assert.deepEqual(heard(open(next)), heard(next));
+    return heard(next);
+  };
+  assert.deepEqual(older([["b1", "JO"], ["j1", "JO"], ["b3", "BOB"], ["b4", "BOB"]], voiced("b1", "BOB", "Sam")), { JO: "Sam x2", BOB: "Sam x2" });
+  assert.deepEqual(older([["c1", "MARLA"], ["a1", "AL"], ["c9", "COP"]], voiced("c1", "COP", "Sam")), { MARLA: "Sam x1", AL: "no voice x1", COP: "Sam x1" });
+  // Nobody has the old name now, so there is nobody to add.
+  assert.deepEqual(older([["c1", "MARLA"], ["a1", "AL"]], voiced("c1", "COP", "Sam")), { MARLA: "Sam x1", AL: "no voice x1" });
+});
+
+test("a joined character keeps the voice when the main name's only cue was changed outside the app", () => {
+  for (const cues of [[["k1", "KIT"], ["a1", "ALI"]], [["a1", "ALI"], ["k1", "KIT"]]] as [string, string][][]) {
+    const session = sessionWith(scenes(cues), "fdx", false);
+    writeCast(session, { characters: [voiced("k1", "KIT", "Sam")] });
+    joinNames(session, "ALI", "KIT");
+    const file = parseFdx(writeFdx(withCastNames(session.script(), session.doc)).replace(">KIT<", ">COP<")), sidecar = sidecarOf(session), next = sessionWith(file, "fdx", false);
+    keepCastNames(next, file.castNames!);
+    assert.equal(applySidecar(next, sidecar, matchSidecar(sidecar, next.script(), "fdx")).applied, true);
+    // The cue says it is COP's now, and ALI is the same person as before.
+    assert.deepEqual(castForScript(next.script(), readStoredCast(next.doc)).state.cast.map((c) => [c.cueIds, c.voices.system]).sort(), [[["a1"], "Sam"], [["k1"], "Sam"]]);
+    assert.deepEqual(Object.values(heard(saveAndReopen(next))), ["Sam x1", "Sam x1"]);
+  }
+});
+
+test("joining a name to someone whose cues were typed over joins the name they have now", () => {
+  let session = sessionWith(scenes([["b1", "BOB"], ["c1", "CY"]], [["v1", "THE VOICE"]]), "fdx", false);
+  writeCast(session, { characters: [voiced("b1", "BOB", "Sam")] });
+  retype(session, "b1", "ROB");
+  joinNames(session, "THE VOICE", "ROB");
+  for (let save = 0; save <= 3; save++) {
+    if (save) session = saveAndReopen(session);
+    assert.deepEqual(heard(session), { ROB: "Sam x2", CY: "no voice x1" }, `save ${save}`);
+    assert.deepEqual(withCastNames(session.script(), session.doc).castNames, { "THE VOICE": "ROB" }, `save ${save}`);
+  }
+});
+
+test("a joined character renamed to someone else's name, one name at a time, reopens with every voice", () => {
+  for (const steps of [["COP", "BOB"], ["BOB", "COP"]]) {
+    let session = sessionWith(scenes([["b1", "BOB"], ["c1", "COP"]], [["c2", "COP"], ["j1", "JO"]]), "fdx", false);
+    writeCast(session, { narrator: { system: "Tom" }, characters: [voiced("c1", "COP", "Sam", "c2"), voiced("j1", "JO", "Moira")] });
+    joinNames(session, "BOB", "COP");
+    for (const from of steps) rename(session, from, "Jo");
+    for (let save = 0; save <= 3; save++) {
+      if (save) session = saveAndReopen(session);
+      assert.deepEqual([heard(session), readStoredCast(session.doc).narrator], [{ JO: "Moira x4" }, { system: "Tom" }], `${steps[0]} first, save ${save}`);
+    }
+  }
+});
+
+test("co-writers who each gave one character a voice while apart save a table read that opens", () => {
+  const base = sessionWith(scenes([["b1", "BOB"], ["j1", "JO"], ["b2", "BOB"]]), "fdx", false);
+  // The line A adds above the others gives BOB another ID there. Either ID can sort first.
+  for (const top of ["a0", "z0"]) {
+    const [a, b] = [1, 2].map(() => new DocumentSession(ScreenplayDoc.fromUpdate(base.doc.encodeState()), { path: "/tmp/Draft.fdx", format: "fdx", name: "Draft" })) as [DocumentSession, DocumentSession];
+    a.edit(() => {
+      a.doc.insertParagraph(1, { id: top, type: "character", runs: [{ text: "BOB" }] });
+      a.doc.insertParagraph(2, { type: "dialogue", runs: [{ text: "First." }] });
+    });
+    writeCast(a, { narrator: { system: "Tom" }, characters: [voiced(top, "BOB", "Sam", "b1", "b2"), voiced("j1", "JO", "Moira")] });
+    writeCast(b, { characters: [voiced("b1", "BOB", "Dan", "b2")] });
+    a.doc.applyUpdate(b.doc.encodeState(), "net");
+    const opened = saveAndReopen(a);
+    assert.deepEqual([heard(opened), readStoredCast(opened.doc).narrator], [{ BOB: "Sam x3", JO: "Moira x1" }, { system: "Tom" }], top);
+  }
+});
+
+test("two characters answered as different people are not asked about again after a join changes who keeps the row", () => {
+  const session = sessionWith(scenes([["b1", "BOB"], ["b2", "BOB SMITH"], ["v1", "THE VOICE"]]), "fdx", false);
+  writeCast(session, { characters: [voiced("b1", "BOB", "Sam")] });
+  const [question] = nameQuestions(session.doc, session.script());
+  assert.deepEqual([question!.name, question!.into, question!.characterId], ["BOB SMITH", "BOB", "b1"]);
+  keepApart(session, question!);
+  writeCast(session, { characters: [{ id: "v1", name: "BOB", aliases: ["THE VOICE"], cueIds: ["v1"], locked: false, voices: {} }] });
+  mergeStoredCharacters(session, "b1", "v1");
+  assert.deepEqual(heard(session), { BOB: "Sam x2", "BOB SMITH": "no voice x1" });
+  assert.deepEqual(nameQuestions(session.doc, session.script()), []);
+});
+
+test("a table-read file that cannot be attached says so, and saves leave it alone", async () => {
+  const asked: { message: string; detail: string }[] = [], written: unknown[] = [];
+  const session = sessionWith(scenes([["b1", "BOB"], ["c1", "CY"]]), "fdx", false);
+  writeCast(session, { characters: [voiced("b1", "BOB", "Sam")] });
+  // Two rows for one character, as a file edited by hand or one from an older version can have.
+  const file = sidecarOf(session);
+  file.cast.characters.push({ id: "x9", name: "BOB", aliases: [], cueIds: [], locked: false, voices: { system: "Tom" } });
+  const had = Object.getOwnPropertyDescriptor(globalThis, "window"), store = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { desktop: { invoke: async (channel: string, ...args: unknown[]) => {
+    if (channel === "shell:message-box") { asked.push(args[0] as typeof asked[number]); return { response: 0 }; }
+    if (channel === TABLE_READ.readSidecar) return JSON.stringify(file);
+    if (channel === TABLE_READ.writeSidecar) written.push(args);
+    return null;
+  } }, addEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {} }) } });
+  const kept = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => kept.set(key, value) } });
+  try {
+    const { restoreTableReadForOpen, setSidecarMode, writeTableReadSidecar } = await import("../src/renderer/features/table-read/sidecar-files.ts");
+    const opened = sessionWith(parseFdx(writeFdx(session.script())), "fdx", false);
+    setSidecarMode(opened.path!, "sidecar");
+    assert.equal(await restoreTableReadForOpen(opened), "mismatch");
+    assert.match(`${asked[0]!.message} ${asked[0]!.detail}`, /could not be attached\. BOB and BOB are both attached to BOB\. .*neither file was changed/);
+    assert.deepEqual(readStoredCast(opened.doc).characters, []);
+    writeCast(opened, { characters: [voiced("c1", "CY", "Dan")] });
+    assert.equal(await writeTableReadSidecar(opened), false);
+    assert.deepEqual(written, []);
+    // The same table read in a bundle is refused the same way, and is not reported as attached.
+    const { importBundle } = await import("../src/renderer/features/table-read/bundle-files.ts");
+    assert.equal(await importBundle(opened, createBundle({ sidecar: file, references: [], rendered: [] })), "mismatch");
+    assert.match(`${asked[1]!.message} ${asked[1]!.detail}`, /bundle could not be attached\. BOB and BOB are both attached to BOB\. Nothing was attached/);
+    assert.deepEqual(readStoredCast(opened.doc).characters.map((c) => c.name), ["CY"]);
+  } finally {
+    for (const [name, was] of [["window", had], ["localStorage", store]] as const) if (was) Object.defineProperty(globalThis, name, was); else delete (globalThis as Record<string, unknown>)[name];
   }
 });
 

@@ -12,12 +12,13 @@ const bridge = {
 };
 Object.assign(globalThis, { window: { desktop: bridge } });
 const { Chat } = await import("../src/renderer/features/assistant/chat.ts");
+const { locate, splitAnswer } = await import("../src/renderer/features/assistant/suggestions.ts");
 const { runAiTurn } = await import("../src/renderer/features/assistant/client.ts");
 const emit = (event: AiEvent) => { for (const listener of [...listeners]) listener(event); };
 
 function harness(settings: Record<string, unknown> = {}) {
   listeners.clear();
-  const script = parseFountain("INT. ROOM - DAY #12#\n\nNell holds a gun. [[PRIVATE NOTE]]\n");
+  let script = parseFountain("INT. ROOM - DAY #12#\n\nNell holds a gun. [[PRIVATE NOTE]]\n");
   const doc = new ScreenplayDoc(); doc.load(script);
   let sessionChanged: () => void = () => undefined;
   const app = { session: { script: () => script, doc }, editor: null,
@@ -37,7 +38,7 @@ function harness(settings: Record<string, unknown> = {}) {
       return { id: request.id, provider: "ollama", model: "test" };
     }
   };
-  return { chat, requests, cancelled, sessionChanged: () => sessionChanged(), dispose: () => doc.ydoc.destroy() };
+  return { chat, requests, cancelled, script: (next = script) => script = next, sessionChanged: () => sessionChanged(), dispose: () => doc.ydoc.destroy() };
 }
 
 test("Chat uses tools by default without sending a whole-script snapshot", async (t) => {
@@ -59,6 +60,33 @@ test("Chat checkbox off preserves the single request with trimmed Fountain", asy
   assert.match(h.requests[0]!.system, /Nell holds a gun/);
   assert.doesNotMatch(h.requests[0]!.system, /PRIVATE NOTE/);
   assert.match(h.chat.messages.at(-1)!.note!, /whole script sent/);
+});
+
+test("a scene a co-writer adds above, before or after the answer, does not move a suggestion to another scene", async (t) => {
+  const twoRooms = parseFountain("INT. ROOM - DAY\n\nNELL\nGet out.\n\nEXT. LAKE - DAY\n\nTOM\nGet out.\n");
+  const added = { ...twoRooms, paragraphs: [...parseFountain("INT. DINER - DAY\n").paragraphs, ...twoRooms.paragraphs] };
+  const toms = twoRooms.paragraphs.at(-1)!.id;
+  const edit = { scene: "2", find: "Get out.", replace: "Please go.", why: "Softer." };
+
+  for (const wholeScript of [true, false]) {
+    const h = harness({ [AI_SETTINGS.wholeScript]: wholeScript }); t.after(h.dispose);
+    h.script(twoRooms);
+    handle = (channel, ...args) => {
+      if (channel === AI_CHANNELS.status) return { active: { provider: "ollama", contextChars: 36000 }, providers: [{ provider: "ollama", ready: true }] };
+      const request = args[0] as AiRequest;
+      h.script(added);
+      const answered = !request.tools || request.messages.some((message) => message.role === "tool");
+      emit({ id: request.id, type: "done", text: !request.tools ? "```suggestion\n" + JSON.stringify(edit) + "\n```" : answered ? "Scene 2." : "",
+        ...(answered ? {} : { toolCalls: [{ id: "edit", name: "propose_edit", arguments: edit }] }) });
+      return { id: request.id, provider: "ollama", model: "test" };
+    };
+    await h.chat.send("Soften Tom's line in scene 2.");
+    const reply = h.chat.messages.at(-1)!;
+    const suggestion = reply.proposals?.[0] ?? splitAnswer(reply.text, reply.scenes).flatMap((piece) => piece.type === "suggestion" ? [piece.suggestion] : [])[0]!;
+    assert.deepEqual(locate(h.script(), suggestion), { paragraphId: toms, from: 0, to: 8 });
+    const gone = { ...added, paragraphs: added.paragraphs.slice(0, 4) };
+    assert.match((locate(gone, suggestion) as { error: string }).error, /no longer in scene 2/);
+  }
 });
 
 test("Chat propagates tool-parse errors and exposes the fallback in the footer", async (t) => {

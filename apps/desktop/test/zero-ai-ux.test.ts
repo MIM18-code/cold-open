@@ -73,7 +73,7 @@ const mockModules: Record<string, string> = {
     export const isDesktop = true;
     export const messageBox = async (...args) => globalThis.fixture.messageBox(...args);
   `,
-  "Boundary.tsx": "export const Boundary = ({ children }) => children;",
+  "ErrorBoundary.tsx": "export const ErrorBoundary = ({ children }) => children;",
   "controller.ts": "export class EditorController { constructor(_el, session) { this.session = session; } focus() {} destroy() {} }",
   "worklet": 'export default "";',
 };
@@ -101,7 +101,7 @@ before(async () => {
     bundle: true, write: false, format: "cjs", platform: "node", jsx: "automatic",
     packages: "external", loader: { ".css": "empty", ".svg": "text" },
     plugins: [{ name: "zero-ai-mocks", setup(plugin) {
-      plugin.onResolve({ filter: /^react(?:\/jsx-runtime)?$|\/core\/(hooks|app|platform)\.ts$|\/assistant\/Boundary\.tsx$|^\.\/controller\.ts$|\?url/ }, (args) => {
+      plugin.onResolve({ filter: /^react(?:\/jsx-runtime)?$|\/core\/(hooks|app|platform)\.ts$|\/shell\/ErrorBoundary\.tsx$|^\.\/controller\.ts$|\?url/ }, (args) => {
         if (args.path.includes("?url")) return { path: "worklet", namespace: "mock" };
         if (args.path === "./controller.ts" && !args.importer.includes("/features/editor/")) return undefined;
         const name = args.path.startsWith("react") ? args.path : args.path.split("/").at(-1)!;

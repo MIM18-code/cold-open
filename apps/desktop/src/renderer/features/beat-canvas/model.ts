@@ -1,5 +1,5 @@
 import { plainText, scenesOf, setSceneSynopsis, type Paragraph, type Scene, type ScreenplayDoc } from "@screenplay/engine";
-import { createRecord, putRecord, RECORD_PREFIX, records, type ProjectRecord } from "../rewrite/records.ts";
+import { createRecord, deleteRecord, putRecord, RECORD_PREFIX, records, type ProjectRecord } from "../rewrite/records.ts";
 export const CANVAS_PREFIX = "workbench.canvas.";
 /** Which way the Beats view shows the beats: "board" or "list". */
 export const MODE_SETTING = "beats.mode";
@@ -85,18 +85,18 @@ export function beatToSynopsis(doc: ScreenplayDoc, id: string): void {
 }
 
 /** Change a beat's title or text, keeping whatever a co-writer did to the rest of it. */
-export function editBeat(doc: ScreenplayDoc, id: string, patch: { title?: string; text?: string }): void {
+export function editBeat(doc: ScreenplayDoc, id: string, change: (beat: ProjectRecord) => { title?: string; text?: string }): void {
     const record = doc.meta.get(RECORD_PREFIX + id) as ProjectRecord | undefined;
     if (record?.kind !== "beat")
         throw new Error("This beat was removed.");
-    putRecord(doc, { ...record, ...patch });
+    putRecord(doc, { ...record, ...change(record) });
 }
 
 /** Remove a beat and its place on the board. */
 export function removeBeat(doc: ScreenplayDoc, id: string): boolean {
     if (!doc.meta.has(RECORD_PREFIX + id)) return false;
     doc.ydoc.transact(() => {
-        doc.meta.delete(RECORD_PREFIX + id);
+        deleteRecord(doc, id);
         doc.meta.delete(CANVAS_PREFIX + id);
     });
     return true;

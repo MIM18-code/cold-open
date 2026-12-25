@@ -7,7 +7,7 @@ import { desktop } from "../../core/platform.ts";
 import { AiClientError, runAiTurn, type AiTurnRun } from "./client.ts";
 import { readStoredCast } from "../table-read/cast-store.ts";
 import { FALLBACK_NOTE, runAgent } from "./agent.ts";
-import type { Suggestion } from "./suggestions.ts";
+import { sceneNames, type SceneNames, type Suggestion } from "./suggestions.ts";
 import { QUICK_ACTIONS, assistantSystem, buildScriptContext, selectedText } from "./context.ts";
 import { cancelAiRetry, retryWhenAiReady } from "./setup.ts";
 import { needsAiSetup } from "./setup-state.ts";
@@ -25,6 +25,8 @@ export interface ChatMessage {
   steps?: string[];
   proposals?: Suggestion[];
   toolAnswer?: boolean;
+  /** In the script that was sent. */
+  scenes?: SceneNames;
 }
 
 export interface SendOptions {
@@ -126,6 +128,7 @@ export class Chat {
       const status = await desktop.invoke<AiStatus>(AI_CHANNELS.status);
       if (generation !== this.generation) return;
       const script = this.app.session.script();
+      reply.scenes = sceneNames(script);
       const context = buildScriptContext(script, this.app.editor?.currentParagraphId() ?? null, status.active.contextChars);
       const selection = options.selection ? selectionOf(this.app) : "";
       const useBacklot = !!options.backlot && !!this.app.setting<string>(AI_SETTINGS.backlotPath, "");
@@ -142,7 +145,8 @@ export class Chat {
           fallback, signal: controller.signal,
           resultBudget: Math.min(120_000, Math.max(4000, status.active.contextChars - 12_000)),
           context: {
-            script: () => this.app.session.script(),
+            // The model names scenes by number, so the numbers hold still until it has answered.
+            script: () => script,
             identities: () => readStoredCast(this.app.session.doc).characters.map((character) => ({
               id: character.id, displayName: character.name, aliases: character.aliases, cueIds: character.cueIds?.length ? character.cueIds : [character.id],
             })),

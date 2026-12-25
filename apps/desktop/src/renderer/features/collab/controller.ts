@@ -40,7 +40,7 @@ const IDLE: Omit<CollabState, "folder"> = {
   backlotProduction: [],
 };
 
-/** How long Join waits to reach the session before it gives up. */
+/** How long Join waits to reach the session, or for its host's script, before it gives up. */
 const JOIN_TIMEOUT_MS = 15_000;
 
 export const NAME_SETTING = "collab.name";
@@ -87,7 +87,8 @@ export class CollabController {
   private starting: Promise<void> | null = null;
   private defaultName = "";
   private editor: EditorBridge | null = null;
-  private offSelection: () => void = () => undefined;
+  private offSelection: (() => void) | undefined;
+  private caretTimer: ReturnType<typeof setTimeout> | undefined;
   private namedFromHost = false;
 
   constructor(app: App) {
@@ -200,6 +201,8 @@ export class CollabController {
   /** Join from an invite. The host's script opens in this window if it is untitled and unchanged, otherwise in a new one. */
   async join(text: string): Promise<void> {
     const invite = parseInvite(text);
+    // A read-only link that lost its end no longer says so. The room is named after the editing key, so the key tells.
+    if (await deriveRoom(invite.key) !== invite.room) invite.readOnly = true;
     if (this.state.mode !== "idle") throw new Error("Leave the current session first.");
     // The mode stays idle until Share has connected; joining then would leave Share connecting over the guest.
     if (this.starting) throw new Error("Sharing is still starting. Wait for it to finish, then stop sharing before you join.");
@@ -224,11 +227,12 @@ export class CollabController {
     this.namedFromHost = false;
     const live = this.connect(session, invite, "guest", false, { invite: null, readOnlyInvite: null, address: invite.relay, lan: true, tailscale: null });
     live.joining = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timer: ReturnType<typeof setInterval> | undefined;
     try {
       await Promise.race([
         live.client.whenSynced().then(() => hostScript(session, live.cleanup)),
-        new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("timeout")), JOIN_TIMEOUT_MS))),
+        // While the first connection holds, the script is still on its way; the client gives up on a silent relay itself.
+        new Promise((_, reject) => (timer = setInterval(() => live.client.status !== "connecting" && reject(new Error("timeout")), JOIN_TIMEOUT_MS))),
       ]);
     } catch {
       const { status, reason } = live.client;
@@ -236,9 +240,10 @@ export class CollabController {
       if (status === "denied") throw new Error(`The invite was refused: ${reason || "wrong key"}.`);
       if (status === "ended") throw new Error("That session is no longer open. Ask the writer for a new invite.");
       if (status === "stopped") return;
+      if (status === "reconnecting" && reason) throw new Error(`Could not join: ${reason}. Try again later.`);
       throw new Error("Could not reach the session. Ask the writer to keep sharing and send an invite for your location. If you’re using Tailscale, check that it’s connected and you have access to their Mac.");
     } finally {
-      clearTimeout(timer);
+      clearInterval(timer);
     }
     if (this.live !== live) return;
     // A draft typed into a card or outline field while waiting counts as an edit to this window's script.
@@ -257,9 +262,14 @@ export class CollabController {
     this.app.togglePanel("collab", true);
   }
 
+  /** Something written here has not reached the others. A host's changes only have to reach the relay in this app. */
+  get undelivered(): boolean {
+    return !!this.live && !this.live.embedded && this.live.client.undelivered;
+  }
+
   /** Stop sharing (host) or leave (guest). The script stays open in this window. */
   async stop(notice?: string): Promise<void> {
-    const live = this.live;
+    const { live, undelivered } = this;
     if (!live) return;
     this.live = null;
     for (const off of live.cleanup.splice(0)) off();
@@ -269,7 +279,8 @@ export class CollabController {
     this.app.editor?.setRemoteCursors([]);
     this.set({ ...IDLE });
     if (live.embedded) await desktop.invoke(SYNC.hostStop).catch(() => undefined);
-    if (notice) this.app.toast(notice);
+    if (notice && undelivered) this.app.toast(`${notice} Your latest changes didn’t reach the other writers.`, "error");
+    else if (notice) this.app.toast(notice);
   }
 
   get name(): string {
@@ -289,9 +300,11 @@ export class CollabController {
       live.cleanup.push(() => session.setReadOnly(false));
     }
     live.cleanup.push(client.onStatus((status) => this.onStatus(live, status)));
-    const onAwareness = () => this.onAwareness(live);
+    const onAwareness = (_change: unknown, origin: unknown) => this.onAwareness(live, origin);
+    const onUpdate = (_update: Uint8Array, origin: unknown) => { if (origin === client) this.drawCarets(); };
     awareness.on("change", onAwareness);
-    live.cleanup.push(() => awareness.off("change", onAwareness));
+    session.doc.ydoc.on("update", onUpdate);
+    live.cleanup.push(() => awareness.off("change", onAwareness), () => session.doc.ydoc.off("update", onUpdate));
     if (mode === "host") live.cleanup.push(session.onState(() => this.publishUser()));
     this.set({ ...IDLE, ...info, mode, status: client.status, readOnly: invite.readOnly, participants: participantsFrom(awareness.getStates(), awareness.clientID) });
     this.bindEditor();
@@ -301,7 +314,7 @@ export class CollabController {
   private presence(session: DocumentSession, mode: Mode, readOnly: boolean, clientId: number): PresenceState {
     return {
       user: { name: this.name, color: colorFor(clientId), app: "screenplay-desktop", followsMoves: true, ...(readOnly ? { readOnly: true } : {}) },
-      cursor: cursorOf(this.app.editor?.getSelection() ?? null),
+      cursor: null,
       ...(mode === "host" ? { doc: { name: session.name } } : {}),
     };
   }
@@ -313,12 +326,14 @@ export class CollabController {
     const wasConnected = this.state.status === "connected" || this.state.status === "reconnecting";
     this.set({ status });
     if (live.joining) return;
+    if (status === "connected" && live.client.forgotten) this.app.toast("The relay lost this session while you were disconnected. The other writers’ latest changes may be missing here.", "error");
     if (status === "ended") void this.stop(this.state.mode === "guest" ? "The host stopped sharing. The script stays open here." : "The session ended.");
     else if (status === "denied") void this.stop(`${wasConnected || this.state.mode === "host" ? "Co-writing stopped" : "The invite was refused"}: ${live.client.reason || "wrong key"}.`);
   }
 
-  private onAwareness(live: Live): void {
+  private onAwareness(live: Live, origin: unknown): void {
     if (this.live !== live) return;
+    if (origin !== "local") this.drawCarets();
     const states = live.awareness.getStates();
     const self = live.awareness.clientID;
     const production = backlotProductionsFrom(states);
@@ -329,8 +344,7 @@ export class CollabController {
       this.app.toast("A co-writer has an older version of Cold Open. Wait to move scenes until everyone has updated.");
     }
     this.set({ participants, ...(same ? {} : { backlotProduction: production }) });
-    this.app.editor?.setRemoteCursors(remoteCursorsFrom(states, self));
-    if (this.state.mode === "guest" && !this.namedFromHost) {
+    if (this.state.mode === "guest" && !this.namedFromHost && !live.session.path) {
       const name = hostDocName(states, self);
       if (name) {
         this.namedFromHost = true;
@@ -340,19 +354,39 @@ export class CollabController {
     }
   }
 
-  /** Follow the editor's caret while connected; the editor may mount after the session starts. */
+  /** Follow the editor's caret while connected; the editor may mount after the session starts, or go away for another view. */
   private bindEditor(): void {
     // Only while the shared script is the one on screen: a guest still joining must not publish a caret in its old script.
     const editor = this.live && this.live.session === this.app.session ? this.app.editor : null;
     if (editor === this.editor) return;
-    this.offSelection();
-    this.offSelection = () => undefined;
+    this.offSelection?.();
     this.editor = editor;
-    if (!editor || !this.live) return;
-    const awareness = this.live.awareness;
-    this.offSelection = editor.onSelectionChange((selection) => awareness.setLocalStateField("cursor", cursorOf(selection)));
-    awareness.setLocalStateField("cursor", cursorOf(editor.getSelection()));
-    editor.setRemoteCursors(remoteCursorsFrom(awareness.getStates(), awareness.clientID));
+    this.offSelection = editor?.onSelectionChange(() => this.publishCaret());
+    this.publishCaret();
+    this.drawCarets();
+  }
+
+  /**
+   * Tell the others where the caret is now, if that is news. The editor speaks up in the middle of an edit, so this
+   * waits for the end of it: by then the text has gone out, and the caret counts in it.
+   */
+  private publishCaret(): void {
+    queueMicrotask(() => {
+      const awareness = this.live?.awareness, cursor = cursorOf(this.editor?.getSelection() ?? null);
+      if (awareness && JSON.stringify(cursor) !== JSON.stringify(awareness.getLocalState()?.cursor)) awareness.setLocalStateField("cursor", cursor);
+    });
+  }
+
+  /**
+   * Draw the others' carets where they last said they are. A caret and its text arrive as two messages, the caret first
+   * from beta 43 and after a lost connection. So this follows either one, and gives the other a moment to arrive.
+   */
+  private drawCarets(): void {
+    this.caretTimer ??= setTimeout(() => {
+      this.caretTimer = undefined;
+      const { live, editor } = this;
+      if (live) editor?.setRemoteCursors(remoteCursorsFrom(live.awareness.getStates(), live.awareness.clientID));
+    }, 50);
   }
 
   /** Republish name and document title when they change. */

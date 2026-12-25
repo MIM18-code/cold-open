@@ -358,7 +358,7 @@ test("seedSharedPagination populates the shared cache and invalidates on setting
   assert.notEqual(sharedPagination(script, letter, null), withLocks);
 });
 
-test("startLivePagination seeds worker results into sharedPagination without main-thread recomputation, and rejects stale results", async () => {
+test("startLivePagination seeds worker results into sharedPagination without main-thread recomputation, and only as the pages of the script they were counted in", async () => {
   const result = await build({
     entryPoints: [fileURLToPath(new URL("../src/renderer/features/print/live.ts", import.meta.url))],
     bundle: true,
@@ -418,11 +418,11 @@ test("startLivePagination seeds worker results into sharedPagination without mai
   const session = new DocumentSession(ScreenplayDoc.fromScript(longScript()));
   const appListeners = new Set<() => void>();
   const sessionListeners = new Set<(s: DocumentSession) => void>();
-  const appliedBreaks: unknown[] = [];
+  const appliedBreaks: ReturnType<typeof pageBreaks>[] = [];
   const app = {
     session,
     settings: {} as Record<string, unknown>,
-    editor: { setPageBreaks: (breaks: unknown) => { appliedBreaks.push(breaks); } },
+    editor: { setPageBreaks: (breaks: ReturnType<typeof pageBreaks>) => { appliedBreaks.push(breaks); } },
     subscribe: (listener: () => void) => { appListeners.add(listener); return () => appListeners.delete(listener); },
     onSession: (listener: (s: DocumentSession) => void) => { sessionListeners.add(listener); return () => sessionListeners.delete(listener); },
     emitSettings: (patch: Record<string, unknown>) => {
@@ -513,20 +513,23 @@ test("startLivePagination seeds worker results into sharedPagination without mai
     assert.equal(currentPagination(app), a4Worker);
     assert.equal(paginateCalls, 0);
 
-    // 3. Stale worker reply (requestId superseded by an edit) must NOT seed cache or overwrite latestPagination.
-    session.edit(() => session.doc.insertText("a2", 0, "Edit 1. "));
+    // 3. With several people typing, the script has always moved on when the worker answers. Its pages are shown all the
+    // same, with each break where its text is now, but are kept only as those of the script they were counted in.
+    session.edit(() => session.doc.insertText("a12", 0, `${sentences(90)} `));
     flushTimers();
-    const supersededReq = posted[2]!;
-    // Another edit arrives before supersededReq finishes.
-    session.edit(() => session.doc.insertText("a2", 0, "Edit 2. "));
-    const beforeStale = latestPagination();
-    replyFromWorker(supersededReq);
-    assert.equal(latestPagination(), beforeStale, "superseded worker reply is ignored");
-    // And currentPagination must compute fresh for Edit 2 rather than returning a stale result.
+    const older = posted[2]!;
+    const split = pageBreaks(paginateForPrint(older.script, older.settings, older.locks)).find((mark) => mark.paragraphId === "a12")!;
+    session.edit(() => session.doc.insertText("a12", 0, "Edit 2. "));
+    flushTimers();
+    assert.equal(posted.length, 3, "one request at a time");
     paginateCalls = 0;
-    const freshEdit2 = currentPagination(app);
+    replyFromWorker(older);
+    const late = latestPagination()!;
+    assert.equal(currentPagination(app, older.script), late);
+    assert.equal(paginateCalls, 0);
+    assert.equal(appliedBreaks.at(-1)!.find((mark) => mark.paragraphId === "a12")!.offset, split.offset! + "Edit 2. ".length);
+    assert.notEqual(currentPagination(app), late, "currentPagination computes Edit 2 rather than returning older pages");
     assert.equal(paginateCalls, 1);
-    assert.notEqual(freshEdit2, beforeStale);
 
     // 4. Stale locks/settings even with matching requestId must NEVER seed cache or apply.
     app.emitSettings({ "print.paper": "letter" });

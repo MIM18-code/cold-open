@@ -4,6 +4,7 @@ import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import type { EditorBridge } from "../../core/editor-bridge.ts";
 import { desktop, messageBox } from "../../core/platform.ts";
+import { whenStill } from "../../core/when-still.ts";
 import { AiClientError, runAi, type AiRun } from "../assistant/client.ts";
 import { approvalKey, destinationName, preferredProvider, sendTo, staysOnMac } from "../assistant/provider.ts";
 import { cancelAiRetry, retryWhenAiReady } from "../assistant/setup.ts";
@@ -32,7 +33,6 @@ export class BreakdownStore {
   private token = 0;
   private session = app.session;
   private headingId?: string;
-  private timer?: ReturnType<typeof setTimeout>;
   private drawn = false;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   getVersion = () => this.revision;
@@ -56,16 +56,11 @@ export class BreakdownStore {
       this.drawn = marks.length > 0;
     }
   };
-  private refresh = () => {
-    clearTimeout(this.timer);
-    if (!this.isActive()) { this.timer = undefined; return; }
-    this.timer = setTimeout(() => {
-      this.timer = undefined;
-      if (!this.isActive()) return;
-      if (this.isOpen()) this.followCaret(false);
-      this.draw();
-    }, 150);
-  };
+  private readonly refresh = whenStill(() => {
+    if (!this.isActive()) return;
+    if (this.isOpen()) this.followCaret(false);
+    this.draw();
+  }, 150);
   private reviewRows(script: Script, suggestions: BreakdownSuggestion[]): ReviewSuggestion[] {
     const scenes = scenesOf(script.paragraphs);
     return suggestions.map(row => ({ ...row, checked: true, headingId: scenes[row.sceneIndex]!.headingId }));
@@ -207,7 +202,7 @@ export class BreakdownStore {
       if (this.isActive()) {
         if (!offChange) offChange = this.session.onChange(this.refresh);
       } else {
-        clearTimeout(this.timer); this.timer = undefined;
+        this.refresh.cancel();
         offChange?.(); offChange = undefined;
       }
       if (this.isOpen() && editor) {
@@ -217,7 +212,7 @@ export class BreakdownStore {
       }
     };
     const offSession = app.onSession(session => {
-      clearTimeout(this.timer); this.timer = undefined;
+      this.refresh.cancel();
       offChange?.(); offChange = undefined;
       if (this.isOpen()) this.cancel();
       else { cancelAiRetry(this); this.token++; this.run?.cancel(); this.run = undefined; this.busy = false; this.progress = ""; }
@@ -271,7 +266,7 @@ export class BreakdownStore {
     return () => {
       statusToken++;
       this.cancel();
-      clearTimeout(this.timer); this.timer = undefined;
+      this.refresh.cancel();
       offApp(); offSession(); offChange?.(); offSelection?.();
       if (this.drawn) { editor?.setDecorations("breakdown", []); this.drawn = false; }
     };

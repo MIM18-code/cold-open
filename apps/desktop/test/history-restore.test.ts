@@ -1,9 +1,9 @@
-// Restore with Whole draft: the text gets new character IDs, so everything tied to a place in the text has to be tied
-// to the same place again, and Undo has to bring back the places from before.
+// Restore with Whole draft: text that comes back has new character IDs, so everything tied to a place in the text has to
+// be tied to the same place again, and Undo has to bring back the places from before.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  addStructurePoint, changeScriptNote, lockPages, newRevisionSet, pageLocks, paginate, plainText, revisedRanges, ScreenplayDoc, scriptNotes,
+  addStructurePoint, changeScriptNote, lockPages, moveScene, newRevisionSet, pageLocks, paginate, plainText, revisedRanges, ScreenplayDoc, scriptNotes,
   setSceneNumbersLocked, structurePoints, updateRevisionState, type Paragraph, type Run,
 } from "@screenplay/engine";
 
@@ -220,6 +220,77 @@ test("script notes and structure points keep their places through a restore and 
   s.undo.undo();
   assert.deepEqual(notes(), current);
   assert.deepEqual(notes(reopen(s)), current);
+  // Also a note that already had no place in the version, and was removed since.
+  s.edit(() => changeScriptNote(s.doc, scriptNotes(s.doc).find((n) => n.text === "Lost")!.key, null));
+  restore(s, kept);
+  assert.deepEqual(notes(), before);
+});
+
+/** Two writers of the same script. What each one writes reaches the other one with sync(). */
+function pair(list = paragraphs()) {
+  const a = open(ScreenplayDoc.fromScript({ titlePage: [], paragraphs: list })), b = open(ScreenplayDoc.fromUpdate(a.doc.encodeState()));
+  const sync = () => { for (const [from, to] of [[a, b], [b, a], [a, b]] as const) to.doc.applyUpdate(from.doc.encodeState(), "net"); };
+  return { a, b, sync };
+}
+
+test("what a co-writer types during a restore, or before its Undo, stays in its line", () => {
+  const { a, b, sync } = pair(), kept = version(a);
+  a.edit(() => { a.doc.insertText("z", 5, " Hail."); a.doc.deleteParagraph("d"); moveScene(a.doc, "scene2", "scene"); });
+  sync();
+  b.edit(() => { b.doc.insertText("a", 12, " A dog barks."); b.doc.insertText("z", 4, " and wind"); });
+  restore(a, kept);
+  assert.deepEqual(a.script().paragraphs, paragraphs());
+  sync();
+  for (const s of [a, b]) assert.deepEqual(s.script().paragraphs.map((p) => plainText(p.runs)), [
+    "INT. DEPOT - NIGHT", "A bus idles. A dog barks. A bus leaves.", "WREN", "That was ours. That was ours.", "EXT. ROAD - NIGHT", "Rain and wind.",
+  ]);
+  b.edit(() => b.doc.insertText("a", 0, "Dawn. "));
+  sync();
+  a.undo.undo();
+  sync();
+  for (const s of [a, b]) assert.deepEqual(s.script().paragraphs.map((p) => plainText(p.runs)), [
+    "EXT. ROAD - NIGHT", "Rain and wind. Hail.", "INT. DEPOT - NIGHT", "Dawn. A bus idles. A dog barks. A bus leaves.", "WREN",
+  ]);
+});
+
+test("restoring a draft after any edits gives exactly the version, and a co-writer's word stays in its line", () => {
+  let seed = 11;
+  const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+  const list = (): Paragraph[] => Array.from({ length: 15 }, (_, i): Paragraph => i % 3
+    ? { id: `p${i}`, type: "action", runs: [{ text: `Line ${i} of ` }, { text: "the script.", bold: true }] }
+    : { id: `p${i}`, type: "sceneHeading", sceneId: `p${i}`, runs: [{ text: `INT. ROOM ${i} - DAY` }] });
+  for (let round = 0; round < 40; round++) {
+    const { a, b, sync } = pair(list());
+    const edit = () => a.edit(() => {
+      const all = a.doc.paragraphs(), p = all[1 + random(all.length - 1)]!, scenes = all.filter((each) => each.type === "sceneHeading"), at = random(plainText(p.runs).length + 1);
+      [
+        () => a.doc.insertText(p.id, at, "new "),
+        () => a.doc.deleteText(p.id, at, 1 + random(9)),
+        () => a.doc.splitParagraph(p.id, at),
+        () => a.doc.deleteParagraph(p.id),
+        () => a.doc.setType(p.id, (["action", "dialogue", "sceneHeading"] as const)[random(3)]!),
+        () => { if (scenes.length > 1) moveScene(a.doc, scenes[random(scenes.length)]!.sceneId!, scenes[random(scenes.length)]!.sceneId!); },
+      ][random(6)]!();
+    });
+    for (let i = random(4); i > 0; i--) edit();
+    const kept = version(a), wanted = a.script().paragraphs;
+    for (let i = random(8); i > 0; i--) edit();
+    const current = a.script().paragraphs;
+    sync();
+    const stays = current.filter((p) => wanted.some((each) => each.id === p.id)), line = stays[random(stays.length)];
+    if (line) b.edit(() => b.doc.insertText(line.id, 2, "WORD"));
+    restore(a, kept);
+    assert.deepEqual(a.script().paragraphs, wanted, `round ${round}`);
+    sync();
+    for (const s of [a, b]) {
+      assert.deepEqual(s.doc.validate(), []);
+      assert.deepEqual(s.script().paragraphs.filter((p) => plainText(p.runs).includes("WORD")).map((p) => p.id), line ? [line.id] : [], `round ${round}`);
+      assert.deepEqual(s.script().paragraphs.map((p) => [p.id, plainText(p.runs).replace("WORD", "")]), wanted.map((p) => [p.id, plainText(p.runs)]), `round ${round}`);
+    }
+    if (JSON.stringify(current) !== JSON.stringify(wanted)) a.undo.undo();
+    sync();
+    for (const s of [a, b]) assert.deepEqual(s.script().paragraphs.map((p) => [p.id, plainText(p.runs).replace("WORD", "")]), current.map((p) => [p.id, plainText(p.runs)]), `round ${round}`);
+  }
 });
 
 test("Open as New Draft keeps the version's own characters, so its tracked changes and notes still work", () => {

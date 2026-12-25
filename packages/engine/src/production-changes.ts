@@ -1,6 +1,8 @@
+import { asCastNames } from "./cast-names.ts";
 import { NON_PRINTING, type Paragraph, type Script } from "./model.ts";
 import { hashText } from "./proofread.ts";
 import type { Pagination } from "./pagination.ts";
+import { absentIn, goesBy, type OtherNames } from "./reports.ts";
 import { sceneBlocks, sceneSummaries } from "./structure.ts";
 import { isOmitted } from "./revisions.ts";
 import { printedTagPlacements, tagDefinitions } from "./tags.ts";
@@ -16,12 +18,23 @@ export interface ProductionScene {
   /** Local-only fingerprints for finding a changed line in the current script. */
   lineHashes?: string[];
   omitted: boolean;
+  /** Who speaks in the scene. */
   characters: string[];
+  /** Who the writer has in the scene without a line, and who they say is not in it. Handoffs up to beta 43 have neither. */
+  silent?: string[];
+  absent?: string[];
   tags: { id: string; category: string; label: string }[];
   eighths: number;
 }
-export interface ProductionSnapshot { version: 1; scenes: ProductionScene[] }
+export interface ProductionSnapshot {
+  version: 1;
+  scenes: ProductionScene[];
+  /** The other names the scenes' names were read through (Script.castNames). */
+  castNames?: Record<string, string>;
+}
 export interface BacklotBaseline extends ProductionSnapshot { sentAt: string; projectId: string; revision?: number }
+/** How a character is in a scene: with a line, without one, or not at all though the action names them. */
+export type CastAppearance = "speaks" | "silent" | "absent";
 export type ProductionChangeKind = "added" | "omitted" | "restored" | "moved" | "heading" | "characters" | "tags" | "length";
 export interface ProductionChange {
   sceneId: string;
@@ -42,13 +55,16 @@ export interface ProductionChanges { version: 1; baselineSentAt: string | null; 
 // Bound extra baseline data even for unusually long documents. All scenes still get a body fingerprint.
 const MAX_LINE_HASHES = 16_384;
 const printedText = (p: Paragraph) => p.runs.filter(r => !r.note).map(r => r.text).join("");
+const namesOf = (castNames: Record<string, string> | undefined): OtherNames => new Map(Object.entries(castNames ?? {}));
 const lineHash = (p: Paragraph) => hashText(p.type + "\n" + printedText(p));
 
+/** The scenes as production sees them. A character is named as `script.castNames` has it: see withCastNames(). */
 export function productionSnapshot(script: Script, pagination?: Pagination): ProductionSnapshot {
   const definitions = new Map(tagDefinitions(script).map(d => [d.number, d]));
   const blocks = sceneBlocks(script.paragraphs);
+  const castNames = asCastNames(script.castNames), names = namesOf(castNames);
   let remaining = MAX_LINE_HASHES;
-  return { version: 1, scenes: sceneSummaries(script, { pagination }).map((scene, i) => {
+  return { version: 1, ...(castNames ? { castNames } : {}), scenes: sceneSummaries(script, { pagination, names }).map((scene, i) => {
     const block = blocks[i]!, tags = new Map<string, ProductionScene["tags"][number]>();
     for (let j = block.start; j < block.end; j++) for (const { number } of printedTagPlacements(script.paragraphs[j]!)) {
       const d = definitions.get(number);
@@ -69,6 +85,7 @@ export function productionSnapshot(script: Script, pagination?: Pagination): Pro
     return { sceneId: scene.sceneId, headingId: scene.headingId, number: scene.number, heading: scene.heading,
       bodyHash: hashText(hashes.join(".")), ...(includeLines ? { lineHashes: hashes } : {}),
       omitted: isOmitted(script.paragraphs[block.start]!), characters: [...scene.characters].sort(),
+      silent: scene.silent, absent: absentIn(script.paragraphs[block.start], scene.characters, names),
       tags: [...tags.values()].sort((a, b) => a.id.localeCompare(b.id)), eighths: scene.eighths };
   }) };
 }
@@ -118,13 +135,15 @@ export function isProductionSnapshot(value: unknown): value is ProductionSnapsho
   let remaining = MAX_LINE_HASHES;
   // Through Array.from, because every() skips holes: a list of holes would pass and break backlotChanges.
   const all = <T,>(list: readonly T[], test: (item: T) => unknown) => Array.from(list).every(test);
-  return !!v && v.version === 1 && Array.isArray(v.scenes) && v.scenes.length <= 10000 &&
+  const isNames = (list: unknown) => Array.isArray(list) && all(list, c => typeof c === "string");
+  return !!v && v.version === 1 && (v.castNames === undefined || !!v.castNames && typeof v.castNames === "object") && Array.isArray(v.scenes) && v.scenes.length <= 10000 &&
     new Set(Array.from(v.scenes, s => s?.sceneId)).size === v.scenes.length && all(v.scenes, s => s &&
       [s.sceneId, s.headingId, s.heading].every(t => typeof t === "string" && t.length <= 20000) &&
       (s.bodyHash === undefined || isHash(s.bodyHash)) &&
       (s.lineHashes === undefined || (Array.isArray(s.lineHashes) && (remaining -= s.lineHashes.length) >= 0 && all(s.lineHashes, isHash))) &&
       (s.number === undefined || typeof s.number === "string") && typeof s.omitted === "boolean" &&
-      Number.isSafeInteger(s.eighths) && s.eighths >= 0 && Array.isArray(s.characters) && all(s.characters, c => typeof c === "string") &&
+      Number.isSafeInteger(s.eighths) && s.eighths >= 0 && isNames(s.characters) &&
+      (s.silent === undefined || isNames(s.silent)) && (s.absent === undefined || isNames(s.absent)) &&
       Array.isArray(s.tags) && all(s.tags, t => t && [t.id, t.category, t.label].every(x => typeof x === "string")));
 }
 export function backlotBaseline(value: unknown): BacklotBaseline | null {
@@ -140,12 +159,6 @@ function reviewScene(scene: ProductionScene | null): ProductionScene | null {
   return fields;
 }
 
-function sameStrings(a: readonly string[], b: readonly string[]): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-  return true;
-}
-
 function sameTags(a: readonly ProductionScene["tags"][number][], b: readonly ProductionScene["tags"][number][]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
@@ -155,8 +168,30 @@ function sameTags(a: readonly ProductionScene["tags"][number][], b: readonly Pro
   return true;
 }
 
+/** A scene of an earlier handoff with its people named as the writer names them now: joining two names moves nobody. */
+function renamedScene(scene: ProductionScene, names: OtherNames): ProductionScene {
+  const people = (list: readonly string[], speaking: readonly string[] = []) =>
+    [...new Set(list.map(name => goesBy(names, name)))].filter(name => !speaking.includes(name)).sort();
+  const characters = people(scene.characters);
+  return { ...scene, characters, ...(scene.silent ? { silent: people(scene.silent, characters) } : {}), ...(scene.absent ? { absent: people(scene.absent, characters) } : {}) };
+}
+
+/** What changed for each character of a scene, for the reviewer. Someone an older handoff said nothing about is left out. */
+export function castChanges(before: ProductionScene, after: ProductionScene): { name: string; from: CastAppearance | null; to: CastAppearance | null }[] {
+  const states = (scene: ProductionScene) => new Map<string, CastAppearance>([
+    ...(scene.absent ?? []).map((name): [string, CastAppearance] => [name, "absent"]), ...(scene.silent ?? []).map((name): [string, CastAppearance] => [name, "silent"]),
+    ...scene.characters.map((name): [string, CastAppearance] => [name, "speaks"]),
+  ]);
+  const old = states(before), now = states(after);
+  return [...new Set([...old.keys(), ...now.keys()])].sort().flatMap(name => {
+    const from = old.get(name) ?? null, to = now.get(name) ?? null;
+    return from === to || !from && (to === "silent" && !before.silent || to === "absent" && !before.absent) ? [] : [{ name, from, to }];
+  });
+}
+
 export function backlotChanges(baseline: BacklotBaseline | null, current: ProductionSnapshot): ProductionChanges {
-  const old = baseline?.scenes ?? [];
+  const names = namesOf(asCastNames(current.castNames));
+  const old = (baseline?.scenes ?? []).map(scene => names.size ? renamedScene(scene, names) : scene);
   const beforeById = new Map<string, ProductionScene>(), beforeIndex = new Map<string, number>();
   old.forEach((s, i) => { beforeById.set(s.sceneId, s); beforeIndex.set(s.sceneId, i + 1); });
   const afterById = new Map<string, ProductionScene>(), afterIndex = new Map<string, number>();
@@ -177,7 +212,7 @@ export function backlotChanges(baseline: BacklotBaseline | null, current: Produc
       if (before.omitted !== after.omitted) kinds.push(after.omitted ? "omitted" : "restored");
       if (oldPositions.get(id) !== newPositions.get(id)) kinds.push("moved");
       if (before.heading !== after.heading) kinds.push("heading");
-      if (!sameStrings(before.characters, after.characters)) kinds.push("characters");
+      if (castChanges(before, after).length) kinds.push("characters");
       if (!sameTags(before.tags, after.tags)) kinds.push("tags");
       if (before.eighths !== after.eighths) kinds.push("length");
     }

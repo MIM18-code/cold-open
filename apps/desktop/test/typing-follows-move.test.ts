@@ -1,12 +1,12 @@
 // What someone types while a co-writer moves the scene goes along with it, in the script, in Track Changes and in Undo.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { moveScene, moveSection, plainText, ScreenplayDoc, type ElementType, type Paragraph } from "@screenplay/engine";
+import { moveScene, moveSection, plainText, ScreenplayDoc, setSceneColor, type ElementType, type Paragraph } from "@screenplay/engine";
 import * as Y from "yjs";
 import { decodeNative, encodeNative } from "../src/renderer/core/fileformat.ts";
 import { DocumentSession } from "../src/renderer/core/session.ts";
 import { sceneCopies } from "../src/renderer/core/scene-copies.ts";
-import { relativeAt, selectionNow } from "../src/renderer/features/editor/positions.ts";
+import { holdSelection, relativeAt, selectionNow, type Held } from "../src/renderer/features/editor/positions.ts";
 import { anchorAt, createRecord, putRecord, records, resolveAnchor } from "../src/renderer/features/rewrite/records.ts";
 import { changes, decide, fragmentText, setTracking, watchChanges } from "../src/renderer/features/track-changes/model.ts";
 
@@ -369,11 +369,13 @@ for (const [name, { steps, result }] of Object.entries(UNDONE)) test(`Undo ${nam
 test("a caret and an accent stay in the scene that moves, and a selection doesn't grow over what is in between", () => {
   const { jo, bea, sync, move, close } = writers(), { doc } = jo, at = (paragraphId: string, offset: number) => doc.bodyIndex({ paragraphId, offset });
   try {
-    const drawn = Y.snapshot(doc.ydoc), select = (from: number, to: number) => [from, to].map(index => Y.createRelativePositionFromTypeIndex(doc.body, index, -1)) as [Y.RelativePosition, Y.RelativePosition];
-    const accent = relativeAt(doc.body, drawn, at("a2", 11)), caret = select(at("a2", 11), at("a2", 11)), inside = select(at("a2", 0), at("a2", 4)), across = select(at("a1", 4), at("a2", 4));
+    const drawn = Y.snapshot(doc.ydoc), place = (paragraphId: string, offset: number) => ({ paragraphId, offset });
+    const select = (...[anchor, head]: ReturnType<typeof place>[]) => holdSelection(doc, { anchor: anchor!, head: head! })!;
+    const end = relativeAt(doc.body, drawn, at("a2", 11)), accent: Held = { anchor: end, head: end, length: 0 };
+    const caret = select(place("a2", 11), place("a2", 11)), inside = select(place("a2", 0), place("a2", 4)), across = select(place("a1", 4), place("a2", 4));
     move(bea, "h2", null); sync();
-    const now = (ends: typeof caret) => selectionNow(doc.ydoc, ends).map(end => end!.index);
-    assert.deepEqual([now([accent, accent]), now(caret), now(inside)], [[at("a2", 11), at("a2", 11)], [at("a2", 11), at("a2", 11)], [at("a2", 0), at("a2", 4)]]);
+    const now = (held: Held) => Object.values(selectionNow(doc.ydoc, held)!);
+    assert.deepEqual([now(accent), now(caret), now(inside)], [[at("a2", 11), at("a2", 11)], [at("a2", 11), at("a2", 11)], [at("a2", 0), at("a2", 4)]]);
     assert.deepEqual(now(across), [at("a1", 4), at("a1", 10)]);
   } finally { close(); }
 });
@@ -537,6 +539,112 @@ test("a co-writer's Undo of a deletion keeps the original typing undoable", () =
   }
 });
 
+const CUTS: Record<string, (doc: ScreenplayDoc) => void> = {
+  "a word": doc => doc.deleteText("a2", 0, 5), "a line": doc => doc.deleteParagraph("a2"), "a line break": doc => doc.mergeWithPrevious("a2"),
+  "a scene": doc => { for (const id of ["h2", "a2"]) doc.deleteParagraph(id); },
+};
+const reject = (session: DocumentSession) => decide(session, changes(session.doc), "reject");
+const BROUGHT_BACK: Record<string, (w: Writers) => void> = {
+  "rejected by both": ({ jo, bea }) => { reject(jo); reject(bea); },
+  "undone while the co-writer rejects it": ({ jo, bea }) => { undo(jo); reject(bea); },
+  "undone after the co-writer has rejected it": ({ jo, bea, sync }) => { reject(bea); sync(); undo(jo); },
+  "undone after the co-writer has taken back the rejection": ({ jo, bea, sync }) => { reject(bea); sync(); undo(bea); sync(); undo(jo); },
+};
+for (const [name, bringBack] of Object.entries(BROUGHT_BACK)) test(`a deletion that is ${name} is back once`, () => {
+  for (const [what, cut] of Object.entries(CUTS)) for (const joWins of [true, false]) {
+    const all = writers(SCRIPT, joWins), { jo, sync } = all;
+    try {
+      jo.edit(() => cut(jo.doc)); sync();
+      bringBack(all); sync();
+      assert.deepEqual([read(jo), changes(jo.doc).filter(c => !c.kept)], [SCRIPT.map(p => plainText(p.runs)), []], what);
+    } finally { all.close(); }
+  }
+});
+
+test("what two writers cut and undo at the same moment is back once, also when its scene moves", () => {
+  for (const [what, cut] of Object.entries(CUTS)) for (const joWins of [true, false]) for (const moved of [false, true]) {
+    const all = writers(SCRIPT, joWins), { jo, bea, move, sync } = all;
+    try {
+      jo.edit(() => cut(jo.doc)); bea.edit(() => cut(bea.doc)); sync();
+      if (moved) { move(bea, what === "a scene" ? "h1" : "h2", null); sync(); undo(bea); }
+      undo(jo); undo(bea); sync();
+      assert.deepEqual(read(jo), SCRIPT.map(p => plainText(p.runs)), what);
+    } finally { all.close(); }
+  }
+});
+
+test("neighboring deletions by two writers come back in their order, whoever undoes first", () => {
+  for (const joWins of [true, false]) for (const order of [["jo", "bea"], ["bea", "jo"]] as const) {
+    const all = writers(SCRIPT, joWins), { jo, bea, sync } = all;
+    try {
+      jo.edit(() => jo.doc.deleteText("a4", 0, 5)); sync();
+      bea.edit(() => bea.doc.deleteText("a4", 0, 4)); sync();
+      for (const who of order) { undo(all[who]); sync(); }
+      assert.equal(read(jo).at(-1), "Hens scatter.");
+    } finally { all.close(); }
+  }
+});
+
+test("typing that was undone stays out when a co-writer moves its scene, also after another edit", () => {
+  const all = writers(), { jo, bea, move, sync } = all;
+  try {
+    jo.edit(() => type(jo, "a2", 4, " slowly")); sync();
+    undo(jo);
+    jo.edit(() => type(jo, "a4", 0, "X"));
+    move(bea, "h2", null); sync();
+    assert.equal(milk(jo), "Milk drips.");
+  } finally { all.close(); }
+});
+
+test("a scene is not lost when a writer cuts the copy that the other one's app has just kept", () => {
+  for (const [what, cut] of Object.entries(CUTS)) for (const tracked of [true, false]) {
+    const all = writers(), { jo, bea, deliver, move, sync } = all;
+    try {
+      if (!tracked) setTracking(jo, false);
+      jo.edit(() => putRecord(jo.doc, { ...createRecord("note", "Jo", "Why?"),
+        anchor: anchorAt(jo.doc, { paragraphId: "a2", offset: 0 }, { paragraphId: "a2", offset: 4 }) })); sync();
+      bea.undo.clear();
+      move(jo, "h2", null); move(bea, "h2", "h1"); const moved = read(bea);
+      deliver(bea);
+      assert.equal(sceneCopies(bea.doc).length, 1);
+      // Jo's app takes out his copy. Bea, who has not heard of that, cuts hers.
+      deliver(jo);
+      bea.undo.stopCapturing(); bea.edit(() => cut(bea.doc)); sync();
+      assert.deepEqual(read(jo), moved, what);
+      assert.deepEqual(resolveAnchor(jo.doc, records(jo.doc)[0]!.anchor), { paragraphId: "a2", from: 0, to: 4 }, what);
+      assert.deepEqual([...changes(jo.doc).filter(c => !c.move && !c.kept), ...jo.moveConflicts, ...bea.moveConflicts], [], what);
+      if (tracked) reject(jo); else { undo(bea); undo(bea); }
+      sync();
+      assert.deepEqual(read(jo), SCRIPT.map(p => plainText(p.runs)), what);
+    } finally { all.close(); }
+  }
+});
+
+test("a scene that a writer moves and deletes stays deleted when a co-writer moved it too", () => {
+  const all = writers(), { jo, bea, deliver, move, sync } = all, updates: Uint8Array[] = [];
+  jo.doc.ydoc.on("update", update => { updates.push(update); });
+  try {
+    move(jo, "h2", null); move(bea, "h2", "h1"); deliver(jo);
+    bea.edit(() => CUTS["a scene"]!(bea.doc));
+    // Bea hears of his copy and that his app has taken it out at once.
+    bea.doc.applyUpdate(Y.mergeUpdates(updates), "net"); sync();
+    assert.equal(read(jo).join("|"), "One|BARN|Hay falls.|Two|SILO|Dust settles.|YARD|Hens scatter.");
+  } finally { all.close(); }
+});
+
+test("a co-writer's Undo of two deletions, one of them rejected already, keeps the original typing undoable", () => {
+  const all = writers(), { jo, bea, sync } = all;
+  try {
+    jo.edit(() => type(jo, "a2", 4, " slowly")); sync();
+    bea.edit(() => { bea.doc.deleteText("a1", 0, 3); bea.doc.deleteText("a2", 4, 7); }); sync();
+    decide(jo, changes(jo.doc).filter(c => c.paragraphId === "a1"), "reject"); sync();
+    undo(bea); sync();
+    assert.deepEqual([read(jo)[2], milk(jo)], ["Hay falls.", "Milk slowly drips."]);
+    undo(jo); undo(jo); sync();
+    assert.equal(milk(jo), "Milk drips.");
+  } finally { all.close(); }
+});
+
 test("a mark set or cleared offline follows the moved characters and its own Undo step", () => {
   for (const bold of [true, false]) for (const seen of [true, false]) {
     const all = writers(), { jo, bea, move, sync, deliver } = all;
@@ -557,6 +665,121 @@ test("a mark set or cleared offline follows the moved characters and its own Und
       check(bold);
       undo(jo); sync(); check(!bold);
       jo.undo.redo(); sync(); check(bold);
+    } finally { all.close(); }
+  }
+});
+
+const LOOKS: Record<string, (doc: ScreenplayDoc) => void> = {
+  "an element": doc => doc.setType("a2", "lyrics"), "an alignment": doc => doc.setField("a2", "alignment", "right"),
+  "a scene number": doc => doc.setField("h2", "sceneNumber", "7"), "a scene color": doc => setSceneColor(doc, "h2", "#E5484D"),
+  "a mark": doc => doc.format("a2", 0, 4, { bold: true }), "a revision mark": doc => doc.formatRuns("a2", 0, 4, { "fdx:RevisionID": "2" }),
+};
+/** The moved scene. */
+const dairy = ({ doc }: DocumentSession) => ["h2", "a2"].map(id => doc.paragraph(id));
+
+for (const [name, change] of Object.entries(LOOKS)) test(`${name} given to a line is undone and redone, also after a co-writer's move of it`, () => {
+  for (const moment of ["unseen", "seen", "undone", "undone unseen"]) {
+    const all = writers(SCRIPT, moment === "seen"), { jo, bea, move, sync } = all;
+    try {
+      const plain = dairy(jo);
+      jo.edit(() => type(jo, "a4", 0, "X")); sync(); jo.undo.stopCapturing();
+      jo.edit(() => change(jo.doc)); const changed = dairy(jo);
+      if (moment !== "unseen") sync();
+      if (moment.startsWith("undone")) undo(jo);
+      if (moment === "undone") sync();
+      move(bea, "h2", "h1"); sync();
+      for (const redo of moment.startsWith("undone") ? [true, false] : [false, true, false]) {
+        assert.deepEqual(dairy(jo), redo ? plain : changed, moment);
+        if (redo) jo.undo.redo(); else undo(jo);
+        sync();
+      }
+      assert.deepEqual([dairy(jo), read(jo).at(-1)], [plain, "XHens scatter."], moment);
+    } finally { all.close(); }
+  }
+});
+
+test("what a co-writer changed about the lines of a moved scene stays when the move is undone and redone", () => {
+  for (const joWins of [true, false]) {
+    const all = writers(SCRIPT, joWins), { jo, bea, move, sync } = all;
+    try {
+      jo.edit(() => jo.doc.setField("a2", "alignment", "right")); sync();
+      move(bea, "h2", null); sync();
+      undo(jo); jo.edit(() => { for (const change of [LOOKS["an element"]!, LOOKS["a mark"]!, LOOKS["a scene number"]!]) change(jo.doc); }); sync();
+      const changed = dairy(jo);
+      undo(bea); sync(); assert.deepEqual([read(jo)[3], ...dairy(jo)], ["DAIRY", ...changed]);
+      bea.undo.redo(); sync(); assert.deepEqual([read(jo).at(-2), ...dairy(jo)], ["DAIRY", ...changed]);
+      undo(jo); sync(); assert.deepEqual(dairy(jo).map(({ type, runs }) => [type, runs]), SCRIPT.slice(3, 5).map(({ type, runs }) => [type, runs]));
+    } finally { all.close(); }
+  }
+});
+
+const bold = (session: DocumentSession) => session.doc.paragraphs().flatMap(p => p.runs.filter(run => run.bold).map(run => run.text));
+
+test("Undo of a move leaves out what a co-writer deleted, brought back and deleted again", () => {
+  for (const joWins of [true, false]) {
+    const all = writers(SCRIPT, joWins), { jo, bea, move, sync } = all;
+    try {
+      jo.edit(() => jo.doc.deleteText("a2", 4, 6)); move(bea, "h2", null); sync();
+      undo(jo); sync(); jo.undo.redo(); sync();
+      undo(bea); sync();
+      assert.equal(read(bea).join("|"), "One|BARN|Hay falls.|DAIRY|Milk.|Two|SILO|Dust settles.|YARD|Hens scatter.");
+      bea.undo.redo(); sync();
+      assert.equal(read(bea).slice(-2).join("|"), "DAIRY|Milk.");
+    } finally { all.close(); }
+  }
+});
+
+test("a mark that goes along with a part of its text leaves the other part to the co-writer", () => {
+  for (const together of [true, false]) {
+    const all = writers(), { jo, bea, move, sync } = all;
+    try {
+      jo.edit(() => jo.doc.format("a2", 0, 10, { bold: true }));
+      bea.undo.stopCapturing();
+      let id = "";
+      bea.edit(() => { id = bea.doc.splitParagraph("a2", 5, "sceneHeading"); });
+      move(bea, bea.doc.paragraph(id).sceneId!, "h1");
+      bea.doc.applyUpdate(jo.doc.encodeState(), "net");
+      if (!together) jo.doc.applyUpdate(bea.doc.encodeState(), "net");
+      bea.edit(() => bea.doc.format("a2", 0, 5, { bold: false }));
+      jo.doc.applyUpdate(bea.doc.encodeState(), "net"); sync();
+      assert.deepEqual([bold(jo), read(jo)[1]], [["drips"], "drips."]);
+    } finally { all.close(); }
+  }
+});
+
+test("Undo of a mark that was set and cleared again leaves a co-writer's own", () => {
+  const all = writers(), { jo, bea, move, sync } = all;
+  try {
+    for (const italic of [true, false]) jo.edit(() => jo.doc.format("a2", 0, 4, { italic }));
+    sync(); move(bea, "h2", "h1"); bea.edit(() => bea.doc.format("a2", 0, 11, { italic: true })); sync();
+    undo(jo); sync();
+    assert.deepEqual(jo.doc.paragraph("a2").runs, [{ text: "Milk drips.", italic: true }]);
+  } finally { all.close(); }
+});
+
+test("Redo of a mark leaves the words that a co-writer had cleared before Undo", () => {
+  const all = writers(), { jo, bea, move, sync } = all;
+  try {
+    jo.edit(() => jo.doc.format("a2", 0, 10, { bold: true })); sync();
+    move(bea, "h2", null); bea.edit(() => bea.doc.format("a2", 0, 4, { bold: false })); sync();
+    undo(jo); sync(); assert.deepEqual(bold(jo), []);
+    move(bea, "h2", "h1"); sync();
+    jo.undo.redo(); sync(); assert.deepEqual(bold(jo), [" drips"]);
+    undo(jo); sync(); assert.deepEqual(bold(jo), []);
+  } finally { all.close(); }
+});
+
+test("a line keeps its ID through two writers' moves after its element was changed and changed back", () => {
+  for (const joWins of [true, false]) {
+    const all = writers(SCRIPT, joWins), { jo, bea, move, sync } = all;
+    try {
+      const ids = jo.doc.paragraphs().map(p => p.id);
+      jo.edit(() => jo.doc.setType("a2", "lyrics")); sync();
+      move(bea, "h2", "h1"); sync();
+      undo(jo); sync();
+      move(jo, "h1", "h2"); sync();
+      undo(bea); sync();
+      assert.deepEqual(jo.doc.paragraphs().map(p => p.id).sort(), ids.sort());
     } finally { all.close(); }
   }
 });
@@ -659,6 +882,89 @@ test("a note at the end of a line stays there when a scene is dropped below it",
     jo.edit(() => { jo.doc.deleteText("a1", 0, 10); type(jo, "a1", 0, "Hay burns."); }); sync();
     for (const { doc } of [jo, bea]) assert.deepEqual(resolveAnchor(doc, records(doc)[0]!.anchor), { paragraphId: "a1", from: 10, to: 10 });
   } finally { all.close(); }
+});
+
+const LINE_ENDS: Record<string, { line?: string; typing: (jo: DocumentSession) => void; adding: (w: Writers) => void; result: string; undone: string }> = {
+  "a word stays in its line": {
+    typing: jo => type(jo, "a2", 11, " Slowly."), adding: ({ bea }) => after(bea.doc, "a2", 11, ["character", "ANN"], ["dialogue", "Enough."]),
+    result: "DAIRY|Milk drips. Slowly.|ANN|Enough.", undone: "DAIRY|Milk drips.|ANN|Enough.",
+  },
+  "a word stays in an empty line": {
+    line: "", typing: jo => type(jo, "a2", 0, "Rain."), adding: ({ bea }) => after(bea.doc, "a2", 0, ["sceneHeading", "LOFT"], ["action", "Owls."]),
+    result: "DAIRY|Rain.|LOFT|Owls.", undone: "DAIRY||LOFT|Owls.",
+  },
+  "the lines typed below it stay below it": {
+    typing: jo => { type(jo, "a2", 11, " Slowly."); after(jo.doc, "a2", 19, ["character", "ANN"], ["dialogue", "Enough."]); },
+    adding: ({ bea }) => after(bea.doc, "a2", 11, ["sceneHeading", "LOFT"], ["action", "Owls."]),
+    result: "DAIRY|Milk drips. Slowly.|ANN|Enough.|LOFT|Owls.", undone: "DAIRY|Milk drips.|LOFT|Owls.",
+  },
+  "a word stays in its line when the new line's writer moves the scene": {
+    typing: jo => after(jo.doc, "a2", 11, ["action", "Owls."]), adding: ({ bea, move }) => { bea.edit(() => type(bea, "a2", 11, " Slowly.")); move(bea, "h2", "h1"); },
+    result: "DAIRY|Milk drips. Slowly.|Owls.", undone: "DAIRY|Milk drips. Slowly.",
+  },
+};
+for (const [name, { line: start = "Milk drips.", typing, adding, result, undone }] of Object.entries(LINE_ENDS)) test(`when two writers type at the end of a line, ${name}`, () => {
+  for (const joWins of [false, true]) {
+    const all = writers(SCRIPT.map(p => p.id === "a2" ? line("a2", "action", start) : p), joWins), { jo, bea, sync } = all;
+    const milking = () => { const lines = read(jo), at = lines.indexOf("DAIRY"); return lines.slice(at, at + result.split("|").length).join("|"); };
+    try {
+      jo.edit(() => typing(jo)); bea.edit(() => adding(all)); sync();
+      assert.equal(milking(), result);
+      assert.equal(jo.moveConflicts.length + bea.moveConflicts.length, 0);
+      undo(jo); sync();
+      assert.ok(milking().startsWith(undone), milking());
+      jo.undo.redo(); sync();
+      assert.equal(milking(), result);
+    } finally { all.close(); }
+  }
+});
+
+test("a word goes back to its line without the line below it, where a third writer has written", () => {
+  const { jo, bea, sync, close } = writers(SCRIPT, true);
+  const cam = new DocumentSession(ScreenplayDoc.fromUpdate(jo.doc.encodeState()));
+  try {
+    jo.edit(() => { type(jo, "a2", 11, " Slowly."); after(jo.doc, "a2", 19, ["action", "Owls."]); });
+    cam.doc.applyUpdate(jo.doc.encodeState(), "net");
+    cam.edit(() => type(cam, cam.doc.paragraphs()[cam.doc.indexOf("a2") + 1]!.id, 5, " Hoot."));
+    jo.doc.applyUpdate(cam.doc.encodeState(), "net");
+    bea.edit(() => after(bea.doc, "a2", 11, ["action", "Rain."]));
+    bea.doc.applyUpdate(cam.doc.encodeState(), "net"); sync();
+    cam.doc.applyUpdate(jo.doc.encodeState(), "net");
+    for (const writer of [jo, bea, cam]) assert.equal(read(writer).slice(4, 7).join("|"), "Milk drips. Slowly.|Rain.|Owls. Hoot.");
+  } finally { cam.destroy(); cam.doc.ydoc.destroy(); close(); }
+});
+
+test("a word typed in a co-writer's new line stays in it when a third writer moves the scene", () => {
+  for (const seen of [true, false]) {
+    const { jo, bea, deliver, sync, close } = writers(), cam = new DocumentSession(ScreenplayDoc.fromUpdate(jo.doc.encodeState()));
+    try {
+      cam.edit(() => { moveScene(cam.doc, "h2", "h1"); });
+      jo.edit(() => after(jo.doc, "h2", 5, ["action", "Owls."])); deliver(bea);
+      const { id } = bea.doc.paragraphs()[4]!;
+      bea.edit(() => { type(bea, id, 5, " Hoot."); after(bea.doc, id, 11, ["action", "Rain."]); });
+      if (seen) deliver(jo);
+      const move = cam.doc.encodeState();
+      for (const writer of [bea, jo]) writer.doc.applyUpdate(move, "net");
+      sync();
+      assert.equal(read(jo).join("|"), "One|DAIRY|Owls. Hoot.|Rain.|Milk drips.|BARN|Hay falls.|Two|SILO|Dust settles.|YARD|Hens scatter.");
+      undo(bea); sync();
+      assert.equal(read(jo).slice(0, 4).join("|"), "One|DAIRY|Owls.|Milk drips.");
+    } finally { cam.destroy(); cam.doc.ydoc.destroy(); close(); }
+  }
+});
+
+test("a cue and its speech below a co-writer's new line keep their elements when both arrive with a move", () => {
+  const { jo, bea, deliver, sync, close } = writers(), cam = new DocumentSession(ScreenplayDoc.fromUpdate(jo.doc.encodeState()));
+  try {
+    jo.edit(() => after(jo.doc, "h2", 5, ["action", "Owls."])); deliver(bea);
+    const { id } = bea.doc.paragraphs()[4]!;
+    bea.edit(() => { type(bea, id, 2, "XX"); after(bea.doc, id, 7, ["character", "ANNA"], ["dialogue", "Rain."]); });
+    cam.edit(() => { moveScene(cam.doc, "h2", "h1"); });
+    cam.doc.applyUpdate(bea.doc.encodeState(), "net");
+    jo.doc.applyUpdate(cam.doc.encodeState(), "net"); bea.doc.applyUpdate(cam.doc.encodeState(), "net"); sync();
+    assert.deepEqual(jo.doc.paragraphs().slice(1, 6).map((p) => [p.type, plainText(p.runs)]),
+      [["sceneHeading", "DAIRY"], ["action", "OwXXls."], ["character", "ANNA"], ["dialogue", "Rain."], ["action", "Milk drips."]]);
+  } finally { cam.destroy(); cam.doc.ydoc.destroy(); close(); }
 });
 
 test("Undo of a new line leaves the next line's element, with a co-writer there", () => {

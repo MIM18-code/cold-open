@@ -6,7 +6,6 @@ import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useS
 
 import { app } from "../../core/app.ts";
 import { fileName, type DocumentSession } from "../../core/session.ts";
-import type { Selection } from "../../core/editor-bridge.ts";
 import { useApp, useDocVersion, useEditor, useSession, useSessionState, useSetting, useScript } from "../../core/hooks.ts";
 import { takeReveal } from "../../core/reveal.ts";
 import { PageRoomContext } from "../../shell/PageRoomContext.ts";
@@ -15,6 +14,7 @@ import { formatAccelerator } from "../../shell/Shell.tsx";
 import { SETTINGS, printOptions, readPrintSettings } from "../print/options.ts";
 import { EditorController } from "./controller.ts";
 import { find } from "./find.ts";
+import type { Held } from "./positions.ts";
 import type { SearchScope } from "./search-scope.ts";
 import { ELEMENT_LABELS, ELEMENT_SHORTCUTS, typedText, writingTip } from "./rules.ts";
 
@@ -85,7 +85,7 @@ function useScriptLayout(): Layout {
   return useMemo(() => resolveLayout(printOptions({ titlePage: [], paragraphs: [], ...(fdx ? { fdx } : {}) }, readPrintSettings({ [SETTINGS.paper]: paper }))), [fdx, paper]);
 }
 
-const viewPositions = new WeakMap<DocumentSession, { selection: Selection | null; scrollTop: number }>();
+const viewPositions = new WeakMap<DocumentSession, { selection: Held | null; scrollTop: number }>();
 
 export function ScriptView() {
   const mount = useRef<HTMLDivElement>(null);
@@ -113,9 +113,7 @@ export function ScriptView() {
     setController(editor);
     app.setEditor(editor);
     const saved = viewPositions.get(editor.session);
-    if (saved?.selection && editor.session.doc.has(saved.selection.anchor.paragraphId) && editor.session.doc.has(saved.selection.head.paragraphId)) {
-      editor.setSelection(saved.selection.anchor, saved.selection.head);
-    }
+    editor.restore(saved?.selection);
     // A jump from another view (revealScene) replaces the place the writer left.
     const target = takeReveal(editor.session);
     if (target) editor.revealParagraph(target.paragraphId, { select: true, ...(target.offset === undefined ? {} : { offset: target.offset }) });
@@ -126,7 +124,7 @@ export function ScriptView() {
     });
     return () => {
       cancelAnimationFrame(restore);
-      viewPositions.set(editor.session, { selection: editor.getSelection(), scrollTop: leftAt.current });
+      viewPositions.set(editor.session, { selection: editor.hold(), scrollTop: leftAt.current });
       if (app.editor === editor) app.setEditor(null);
       editor.destroy();
     };

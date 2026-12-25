@@ -22,6 +22,12 @@ export function pronounce(text: string, values: unknown): string {
   return spoken;
 }
 export function pronunciationLines(value: unknown): string { return parsePronunciations(value).map((r)=>`${r.from} = ${r.to}`).join("\n"); }
+/** What to save after the writer changed the list that was `opened`: that change, and what a co-writer has changed since. */
+export function mergePronunciations(opened: Pronunciation[], typed: Pronunciation[], now: Pronunciation[]): Pronunciation[] {
+  const has = (list: Pronunciation[], rule: Pronunciation) => list.some((r) => r.from === rule.from && r.to === rule.to);
+  // The first of two rules for one word counts.
+  return parsePronunciations([...typed.filter((rule) => !has(opened, rule) || has(now, rule)), ...now.filter((rule) => !has(opened, rule))]);
+}
 export function parsePronunciationLines(text: string): Pronunciation[] {
   const lines=text.split(/\r?\n/).map((s)=>s.trim()).filter(Boolean);
   if(lines.length>100)throw new Error("Keep at most 100 pronunciation rules per project.");

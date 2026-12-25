@@ -1,7 +1,8 @@
-import { BACKLOT_BASELINE, backlotBaseline, newId, type BacklotBaseline } from "@screenplay/engine";
+import { BACKLOT_BASELINE, backlotBaseline, newId, pageLocks, type BacklotBaseline, type Pagination, type Script } from "@screenplay/engine";
 import { PRODUCTION_BASELINE, type SavedProductionBaseline } from "../../../shared/channels/production-baseline.ts";
 import { desktop, isDesktop } from "../../core/platform.ts";
 import type { DocumentSession, SourceFormat } from "../../core/session.ts";
+import { readPrintSettings, sharedPagination } from "../print/options.ts";
 
 const baselines = new WeakMap<DocumentSession, BacklotBaseline | null>();
 const baselineCache = new WeakMap<DocumentSession, { byProject: Map<string | undefined, BacklotBaseline | null> }>();
@@ -10,6 +11,11 @@ const identities = new WeakMap<DocumentSession, NonNullable<SavedProductionBasel
 const listeners = new Set<() => void>();
 export const subscribeBaseline = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 const compareHandoffs = (a: BacklotBaseline, b: BacklotBaseline) => (a.revision ?? -1) - (b.revision ?? -1) || a.sentAt.localeCompare(b.sentAt);
+
+/** The pages for scene lengths in Backlot: from the script alone, as its live link measures them, without this Mac's paper size. */
+export function backlotPagination(session: DocumentSession, script: Script): Pagination {
+  return sharedPagination(script, readPrintSettings({}), pageLocks(session.doc));
+}
 
 function invalidateBaselineCache(session: DocumentSession): void {
   baselineCache.delete(session);

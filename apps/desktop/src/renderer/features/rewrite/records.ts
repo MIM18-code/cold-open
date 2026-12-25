@@ -14,6 +14,14 @@ export const DRAFT_TEXT_PREFIX = "workbench.dialogueText.";
  * with another anchor (an edit, a reattach, an older build), the record's own anchor is.
  */
 export const RECORD_ANCHOR_PREFIX = "workbench.anchor.";
+/**
+ * Of two writers' changes to a record at the same moment, only one record is kept. So a change to one of FIELDS also
+ * goes into an entry of its own, `{ value, id }`, and the record names the entries it was written with. One it doesn't
+ * name is a change it lost, which keepFields puts into it.
+ */
+const RECORD_FIELD_PREFIX = "workbench.field.";
+const FIELDS = ["title", "text", "resolved"] as const;
+type Field = typeof FIELDS[number];
 export type RecordKind = "note" | "bookmark" | "cut" | "alternative" | "beat";
 export interface Anchor { paragraphId: string; from: number; to: number; quote: string; start: number[]; end: number[]; }
 export interface ProjectRecord {
@@ -25,6 +33,8 @@ export interface ProjectRecord {
   anchor?: Anchor; author?: string; resolved?: boolean; parentId?: string; paragraphs?: Paragraph[];
   /** On a beat: the Brainstorm note it was made from. */
   noteId?: string;
+  /** The IDs of its entries under RECORD_FIELD_PREFIX. */
+  fields?: { [field in Field]?: string };
 }
 const kinds = new Set<RecordKind>(["note", "bookmark", "cut", "alternative", "beat"]);
 const isAnchor = (value: unknown): value is Anchor => {
@@ -37,6 +47,21 @@ const anchorDigest = (anchor: Anchor | undefined) => textDigest(JSON.stringify(a
 function currentAnchor(doc: ScreenplayDoc, record: ProjectRecord): Anchor | undefined {
   const entry = doc.meta.get(RECORD_ANCHOR_PREFIX + record.id) as { anchor?: unknown; base?: unknown } | undefined;
   return entry && isAnchor(entry.anchor) && entry.base === anchorDigest(record.anchor) ? entry.anchor : record.anchor;
+}
+const fieldKey = (id: string, field: Field | "deleted") => `${RECORD_FIELD_PREFIX}${id}.${field}`;
+function keepFields(doc: ScreenplayDoc, id: string): void {
+  const record = doc.meta.get(RECORD_PREFIX + id) as ProjectRecord | undefined, deleted = doc.meta.get(fieldKey(id, "deleted"));
+  if (!record || typeof record !== "object") return;
+  if (typeof deleted === "string" && deleted.startsWith(record.revision)) return void doc.meta.delete(RECORD_PREFIX + id);
+  const next = { ...record, fields: { ...record.fields } };
+  for (const field of FIELDS) {
+    const entry = doc.meta.get(fieldKey(id, field)) as { value?: unknown; id?: unknown } | undefined;
+    if (typeof entry?.id !== "string" || entry.id === next.fields[field] || typeof entry.value !== (field === "resolved" ? "boolean" : "string")) continue;
+    // Every writer's app does this, so all of them have to come to the same revision.
+    Object.assign(next, { [field]: entry.value, revision: `${next.revision}:${entry.id}` });
+    next.fields[field] = entry.id;
+  }
+  if (next.revision !== record.revision) doc.meta.set(RECORD_PREFIX + id, next);
 }
 function recordText(doc: ScreenplayDoc, stored: ProjectRecord): ProjectRecord {
   if (!stored || typeof stored !== "object") return stored;
@@ -82,6 +107,12 @@ function checkRecord(record: ProjectRecord): void {
     throw new Error("This item is too large or couldn't be saved. Shorten it and try again.");
   }
 }
+export function deleteRecord(doc: ScreenplayDoc, id: string): void {
+  const { revision } = doc.meta.get(RECORD_PREFIX + id) as ProjectRecord;
+  // Another writer's app can be writing what keepFields wrote here. That one has to go too, but not a change of theirs.
+  if (revision.includes(":")) doc.meta.set(fieldKey(id, "deleted"), revision);
+  for (const key of [RECORD_PREFIX + id, RECORD_ANCHOR_PREFIX + id, ...FIELDS.map((field) => fieldKey(id, field))]) doc.meta.delete(key);
+}
 export function putRecord(doc: ScreenplayDoc, record: ProjectRecord, expectedRevision?: string): void {
   checkRecord(record);
   const current = doc.meta.get(RECORD_PREFIX + record.id) as ProjectRecord | undefined;
@@ -98,11 +129,18 @@ export function putRecord(doc: ScreenplayDoc, record: ProjectRecord, expectedRev
     if (text !== existing) doc.meta.set(key, text);
     editDraftText(text, record.text);
   }
-  doc.meta.set(RECORD_PREFIX + record.id, structuredClone({
+  const next: ProjectRecord = structuredClone({
     ...record, text: record.dialogueDraft?.textKey ? "" : record.text,
     anchor: newerAnchor(doc, current && currentAnchor(doc, current), record.anchor),
     revision: crypto.randomUUID(), updated: new Date().toISOString(),
-  }));
+  });
+  for (const field of FIELDS) {
+    const key = fieldKey(record.id, field);
+    if (current && next[field] !== current[field]) doc.meta.set(key, { value: next[field] ?? false, id: crypto.randomUUID() });
+    const entry = doc.meta.get(key) as { id: string } | undefined;
+    if (entry) next.fields = { ...next.fields, [field]: entry.id };
+  }
+  doc.meta.set(RECORD_PREFIX + record.id, next);
   doc.meta.delete(RECORD_ANCHOR_PREFIX + record.id);
 }
 /**
@@ -164,7 +202,8 @@ export function reanchorRecords(source: ScreenplayDoc, doc: ScreenplayDoc): void
 const FOLLOW_UNDO = Symbol("note-anchors-follow-undo");
 /**
  * Undo brings deleted text back as new characters, and only this window knows which ones. After each Undo or Redo,
- * record that for the notes on such text, so co-writers and the saved file find the same words.
+ * record that for the notes on such text, so co-writers and the saved file find the same words. Also keeps what two
+ * writers change in one record at the same moment.
  */
 export function followUndo(session: DocumentSession): () => void {
   const { doc } = session;
@@ -179,8 +218,13 @@ export function followUndo(session: DocumentSession): () => void {
       }
     }, FOLLOW_UNDO);
   };
+  const observeMeta = ({ keysChanged }: Y.YMapEvent<unknown>) => {
+    const ids = new Set([...keysChanged].flatMap((key) => /^workbench\.(?:record|field)\.([^.]+)/.exec(key)?.[1] ?? []));
+    if (ids.size && !session.readOnly) doc.ydoc.transact(() => ids.forEach((id) => keepFields(doc, id)), FOLLOW_UNDO);
+  };
   doc.body.observe(observe);
-  return () => doc.body.unobserve(observe);
+  doc.meta.observe(observeMeta);
+  return () => { doc.body.unobserve(observe); doc.meta.unobserve(observeMeta); };
 }
 /** The paragraph an alternative swaps into: where its anchor resolves now, not the paragraph its record names. */
 export function swapSource(doc: ScreenplayDoc, record: ProjectRecord): Paragraph {

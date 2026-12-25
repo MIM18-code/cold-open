@@ -9,7 +9,6 @@ export const TABLE_READ = {
   modelsChanged: "table-read:models-changed",
   install: "table-read:install",
   remove: "table-read:remove",
-  activity: "table-read:activity",
   design: "table-read:design-voice",
   readSidecar: "table-read:read-sidecar",
   writeSidecar: "table-read:write-sidecar",
@@ -67,19 +66,12 @@ export interface ReaderStatus {
   memoryGB?: number;
   models?: VoicePackState[];
   activeEngine?: ReadEngine | null;
-  prefetchPaused?: boolean;
 }
-export interface GenerationSettings { temperature?: number; seed?: number; speed?: number; }
 export interface SynthesisRequest {
   id: string;
   engine: ReadEngine;
   voice: string;
   text: string;
-  priority?: "foreground" | "prefetch";
-  direction?: string;
-  pronunciations?: Record<string, string>;
-  contextFingerprint?: string;
-  generationSettings?: GenerationSettings;
 }
 export interface SynthesisResult { audio: Uint8Array; cached: boolean; }
 export const MAX_SPEECH_CHARS = 1200;
@@ -92,26 +84,6 @@ export function validateSynthesis(value: unknown): SynthesisRequest {
     || typeof r.voice !== "string" || !r.voice || r.voice.length > 120 || /[\x00-\x1f]/.test(r.voice)
     || typeof r.text !== "string" || !r.text.trim() || r.text.length > MAX_SPEECH_CHARS || r.text.includes("\0")) {
     throw new Error("Invalid table-read request.");
-  }
-  if (r.priority !== undefined && r.priority !== "foreground" && r.priority !== "prefetch"
-    || r.direction !== undefined && (typeof r.direction !== "string" || r.direction.length > 500)
-    || r.contextFingerprint !== undefined && (typeof r.contextFingerprint !== "string" || r.contextFingerprint.length > 200)) {
-    throw new Error("Invalid speech context.");
-  }
-  if (r.pronunciations !== undefined && (!r.pronunciations || typeof r.pronunciations !== "object"
-    || Array.isArray(r.pronunciations) || Object.entries(r.pronunciations).length > 100
-    || Object.entries(r.pronunciations).some(([k, v]) => !k || k.length > 100 || typeof v !== "string" || v.length > 200))) {
-    throw new Error("Invalid pronunciations.");
-  }
-  if (r.generationSettings !== undefined) {
-    const g = r.generationSettings;
-    if (!g || typeof g !== "object" || Array.isArray(g)
-      || Object.keys(g).some((k) => !["temperature", "seed", "speed"].includes(k))
-      || g.temperature !== undefined && (!Number.isFinite(g.temperature) || g.temperature < 0 || g.temperature > 1)
-      || g.seed !== undefined && (!Number.isSafeInteger(g.seed) || g.seed < 0 || g.seed > 2147483647)
-      || g.speed !== undefined && (!Number.isFinite(g.speed) || g.speed < 0.5 || g.speed > 2)) {
-      throw new Error("Invalid generation settings.");
-    }
   }
   return r as SynthesisRequest;
 }

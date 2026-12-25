@@ -10,7 +10,6 @@ import { applySceneOperation, newSceneAtSelection, newSceneTarget, type SceneOpe
 import "./scene-operations.css";
 function Operations({ close }: ModalProps) {
   const [session] = useState(app.session),
-    [version] = useState(app.session.version),
     [source] = useState(() => app.session.script()),
     [caret] = useState(() => app.editor?.getSelection()?.head),
     scenes = scenesOf(source.paragraphs);
@@ -28,6 +27,8 @@ function Operations({ close }: ModalProps) {
   const apply = () => {
     try {
       if (app.session !== session) throw new Error("The script changed. Close Edit Scene and try again.");
+      // The editor's own caret follows what a co-writer types.
+      const at = app.editor?.getSelection()?.head;
       const operation: SceneOperation =
         kind === "duplicate"
           ? { kind, sceneId: id, copyNotes }
@@ -35,9 +36,9 @@ function Operations({ close }: ModalProps) {
             ? { kind, sceneId: id, before: before || null }
             : kind === "merge"
               ? { kind, sceneId: id }
-              : { kind, sceneId: id, at: caret!, heading };
-      if (kind === "split" && !caret) throw new Error("Place the cursor at the split point before opening this dialog.");
-      const target = applySceneOperation(session, version, operation);
+              : { kind, sceneId: id, at: at!, heading };
+      if (kind === "split" && !at) throw new Error("Place the cursor at the split point before opening this dialog.");
+      const target = applySceneOperation(session, operation);
       close();
       revealScene(target);
     } catch (e) {
@@ -197,13 +198,16 @@ function NewSceneButton() {
       )
         dismiss();
     };
-    const off = editor.onSelectionChange(update);
+    const off = editor.onSelectionChange(update),
+      // A co-writer's edit further up moves the lines the button sits beside.
+      offChange = session.onChange(update);
     window.addEventListener("keydown", key, true);
     window.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", update);
     update();
     return () => {
       off();
+      offChange();
       window.removeEventListener("keydown", key, true);
       window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", update);
@@ -265,14 +269,10 @@ const feature: Feature = {
       check();
     };
     watch();
-    const offApp = a.subscribe(() => {
+    a.subscribe(() => {
       if (a.editor !== editor) ((editor = a.editor), watch());
       else check();
     });
-    return () => {
-      offSelection();
-      offApp();
-    };
   },
 };
 export default feature;

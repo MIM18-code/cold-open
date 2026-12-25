@@ -14,7 +14,7 @@ import { ChangedScenes, sceneCounts } from "../compare/changes.tsx";
 import { against, compareDraft, openComparison, type Result } from "../compare/state.ts";
 import { historyId } from "./identity.ts";
 import { snapshot } from "./index.tsx";
-import { restoreDraft, restoreScene } from "./restore.ts";
+import { keepThen, restoreDraft, restoreScene } from "./restore.ts";
 import { draftName, isAutomatic, openAsNewDraft, versionDate, versionTitle } from "./versions.ts";
 import "./history.css";
 
@@ -28,20 +28,18 @@ function scriptOf(data: Uint8Array): Script {
 
 /** Put a version, or one scene of it, into the open script as one undoable edit, after keeping the current draft. */
 async function restore(session: DocumentSession, entry: HistoryEntry, scene: string): Promise<boolean> {
-  const version = session.version;
-  const unchanged = () => app.session === session && session.version === version;
   const response = await messageBox({ type: "warning", message: scene ? "Restore this scene?" : "Restore this version?",
     detail: "Draft History keeps your current draft first. You can undo the restore.", buttons: ["Restore", "Cancel"], defaultId: 1, cancelId: 1 });
   if (response !== 0) return false;
-  if (!unchanged()) throw new Error("The script changed. Restore again to use this version.");
   const data = await readVersion(session, entry.id);
-  await snapshot(session, "Before restoring a version");
-  if (!unchanged()) throw new Error("The script changed while your current draft was being kept. Nothing was restored.");
-  const restored = decodeNative(data);
-  try {
-    if (!scene) restoreDraft(session, restored.doc);
-    else restoreScene(session, restored.doc, scene);
-  } finally { restored.doc.ydoc.destroy(); }
+  await keepThen(session, () => snapshot(session, "Before restoring a version"), () => {
+    if (app.session !== session) throw new Error("Another script is open now.");
+    const restored = decodeNative(data);
+    try {
+      if (!scene) restoreDraft(session, restored.doc);
+      else restoreScene(session, restored.doc, scene);
+    } finally { restored.doc.ydoc.destroy(); }
+  });
   app.toast(scene ? "Scene restored." : "Draft restored.", "success");
   return true;
 }

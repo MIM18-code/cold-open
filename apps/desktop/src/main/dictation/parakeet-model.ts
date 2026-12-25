@@ -61,8 +61,6 @@ export class ParakeetModelMissingError extends Error {
 export interface ParakeetModelManagerOptions {
   /** Owned folder under userData where Cold Open downloads and verifies the weights. */
   root: string;
-  /** Optional read-only pre-bundled copy inside Contents/Resources (legacy / custom builds). */
-  bundledDir?: string;
   manifest?: ParakeetManifest;
   fetchFile?: typeof fetch;
 }
@@ -77,7 +75,6 @@ interface VerifiedStat {
 
 export class ParakeetModelManager {
   readonly root: string;
-  readonly bundledDir?: string;
   readonly manifest: ParakeetManifest;
   private readonly fetchFile: typeof fetch;
   private readonly verified = new Map<string, VerifiedStat>();
@@ -87,7 +84,6 @@ export class ParakeetModelManager {
 
   constructor(options: ParakeetModelManagerOptions) {
     this.root = options.root;
-    this.bundledDir = options.bundledDir;
     this.manifest = options.manifest ?? defaultParakeetManifest();
     this.fetchFile = options.fetchFile ?? fetch;
   }
@@ -133,7 +129,7 @@ export class ParakeetModelManager {
     return true;
   }
 
-  private async verifyFolder(folder: string, writable: boolean): Promise<string> {
+  private async verifyFolder(folder: string): Promise<string> {
     await this.existingDirectory(folder, folder);
     const allowed = new Set(this.manifest.files.map((f) => f.path));
     allowed.add("NOTICE.txt");
@@ -158,7 +154,7 @@ export class ParakeetModelManager {
         throw new ParakeetModelMissingError();
       }
     }
-    if (writable) await this.writeNotice(folder);
+    await this.writeNotice(folder);
     return folder;
   }
 
@@ -178,13 +174,7 @@ export class ParakeetModelManager {
 
   verifiedDirectory(): Promise<string> {
     if (this.pendingVerify) return this.pendingVerify;
-    const run = (async () => {
-      if (this.bundledDir) {
-        const bundled = await this.verifyFolder(this.bundledDir, false).catch(() => null);
-        if (bundled) return bundled;
-      }
-      return this.verifyFolder(this.root, true);
-    })().finally(() => {
+    const run = this.verifyFolder(this.root).finally(() => {
       if (this.pendingVerify === run) this.pendingVerify = null;
     });
     this.pendingVerify = run;
@@ -229,7 +219,6 @@ export class ParakeetModelManager {
   idleStatus(): SpeechModelStatus {
     return {
       installed: false,
-      bundled: false,
       required: false,
       downloading: this.activeDownload !== null,
       totalBytes: this.manifest.totalBytes,
@@ -242,13 +231,10 @@ export class ParakeetModelManager {
   }
 
   async status(required = true): Promise<SpeechModelStatus> {
-    const installedDir = await this.verifiedDirectory().catch(() => null);
-    const installed = installedDir !== null;
-    const bundled = installed && !!this.bundledDir && installedDir === this.bundledDir;
+    const installed = await this.verifiedDirectory().then(() => true, () => false);
     const diskBytes = await this.diskUsage(this.root);
     return {
       installed,
-      bundled,
       required: required && !installed,
       downloading: this.activeDownload !== null,
       totalBytes: this.manifest.totalBytes,
@@ -281,13 +267,6 @@ export class ParakeetModelManager {
   }
 
   private async runDownload(signal: AbortSignal, report: (completedBytes: number) => void): Promise<string> {
-    if (this.bundledDir) {
-      const bundled = await this.verifyFolder(this.bundledDir, false).catch(() => null);
-      if (bundled) {
-        report(this.manifest.totalBytes);
-        return bundled;
-      }
-    }
     await this.ensureDirectory(this.root, this.root);
     await this.pruneStaleFiles(this.root);
     let remainingBytes = 0;
@@ -396,7 +375,7 @@ export class ParakeetModelManager {
       report(completedBytes);
     }
     await this.writeNotice(this.root);
-    const verified = await this.verifyFolder(this.root, true);
+    const verified = await this.verifyFolder(this.root);
     report(this.manifest.totalBytes);
     return verified;
   }

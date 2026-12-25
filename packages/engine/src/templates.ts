@@ -6,7 +6,7 @@ import type { ScreenplayDoc } from "./doc.ts";
 import { newId } from "./ids.ts";
 import { ELEMENT_LAYOUT, PAGE } from "./layout.ts";
 import { plainText, type ElementType, type Paragraph, type Script } from "./model.ts";
-import { characterName } from "./reports.ts";
+import { characterName, visibleText } from "./reports.ts";
 import { writeStyle, type DocumentStyle } from "./styles.ts";
 import { storedFdxWithNotes } from "./script-notes.ts";
 import { storedFdx } from "./shapes.ts";
@@ -179,7 +179,7 @@ export function entranceRanges(text: string, characterCues: Iterable<string> = [
 /** Underline every action sentence that brings a character on or takes one off. */
 export function underlineEntrances(doc: ScreenplayDoc): number {
   let changed = 0;
-  const names = doc.paragraphs().filter((paragraph) => paragraph.type === "character").map((paragraph) => plainText(paragraph.runs));
+  const names = doc.paragraphs().filter((paragraph) => paragraph.type === "character").map(visibleText);
   for (const paragraph of doc.paragraphs()) {
     if (paragraph.type !== "action") continue;
     const text = plainText(paragraph.runs);

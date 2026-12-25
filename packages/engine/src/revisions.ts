@@ -32,6 +32,7 @@ import type { ScreenplayDoc } from "./doc.ts";
 import { DELETION_NODE, LOCK_OFFSET_ATTR, LOCK_PARAGRAPH_ATTR, OMITTED_NATIVE_ATTR, fdxPositionLookup, paragraphsFromFdxNodes } from "./fdx.ts";
 import { newId } from "./ids.ts";
 import type { FdxDocumentExtras, Paragraph, Run, Script, XmlNode } from "./model.ts";
+import { recordOmitted } from "./move-knowledge.ts";
 import type { Line, PageLock, Pagination } from "./pagination.ts";
 import { asParagraph, readOnce, storedFdx } from "./shapes.ts";
 import { sceneBlocks, sceneNumberLockFromFdx, sceneNumbersLocked, lockedSceneNumbersOf, writeSceneNumberLock } from "./structure.ts";
@@ -851,7 +852,7 @@ export function omitScene(doc: ScreenplayDoc, sceneId: string): void {
   const heading = paragraphs[block.start]!;
   if (isOmitted(heading)) return;
   const removed = paragraphs.slice(block.start, block.end);
-  doc.ydoc.transact(() => {
+  recordOmitted(doc, () => {
     // Text before the first line break is part of the first paragraph (lead() in doc.ts), so the OMITTED copy keeps
     // it. Deleting the paragraph leaves it behind for the next one, which would duplicate it.
     if (block.start === 0 && doc.lead()) doc.body.delete(0, doc.lead());

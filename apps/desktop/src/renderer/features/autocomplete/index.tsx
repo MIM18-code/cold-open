@@ -144,9 +144,8 @@ const feature: Feature = {
       });
     };
     watch();
-    const offApp = a.subscribe(watch);
-    const offSession = a.onSession(stop);
-    return () => { offApp(); offSession(); offSelection?.(); stop(); document.removeEventListener("beforeinput", input, true); announcer?.remove(); };
+    a.subscribe(watch);
+    a.onSession(stop);
   },
 };
 export default feature;

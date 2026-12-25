@@ -16,5 +16,9 @@
     "voices:starter-bank": "node native/voice-helper/scripts/starter-bank.ts",
     "test:packaged": "node apps/desktop/scripts/test-packaged-basic.mjs",
     "release:prepare": "sh scripts/build-helpers.sh && node scripts/prepare-licenses.mjs && SCREENPLAY_RELEASE=1 SCREENPLAY_SIGN=developer-id npm run package -w @screenplay/desktop && npm run test:packaged && node scripts/release-source.mjs && node scripts/verify-release.mjs"
+  },
+  "devDependencies": {
+    "@electron/asar": "^3.4.1",
+    "@electron/get": "^5.1.0"
   }
 }

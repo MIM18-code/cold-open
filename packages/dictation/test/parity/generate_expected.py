@@ -32,8 +32,6 @@ def proposal_outputs(raw: dict, transcript: str) -> dict:
         "source_errors": v.source_errors(proposal, transcript),
         "audit": safe(lambda: diags(v.audit(proposal, transcript))),
         "shortcut_errors": safe(lambda: v.shortcut_errors(proposal, transcript)),
-        "automatic": safe(lambda: v.automatic_insertion_errors(proposal, transcript)),
-        "paste_notes": safe(lambda: v.paste_notes(proposal, transcript)),
         "dropped_speech": safe(lambda: dict(v.dropped_speech(proposal, transcript))),
         "drop_unanchored": safe(lambda: v.drop_unanchored_omissions(proposal, transcript).model_dump(mode="json")),
         "normalize": safe(lambda: v.normalize_proposal(proposal, transcript).model_dump(mode="json")),
@@ -41,9 +39,6 @@ def proposal_outputs(raw: dict, transcript: str) -> dict:
     if out["normalize"].get("ok"):
         normalized = Proposal.model_validate(out["normalize"]["ok"])
         out["normalized_audit"] = safe(lambda: diags(v.audit(normalized, transcript)))
-        out["normalized_automatic"] = safe(lambda: v.automatic_insertion_errors(normalized, transcript))
-        out["normalized_strict"] = safe(lambda: v.automatic_insertion_errors(normalized, transcript, strict=True))
-        out["normalized_paste_notes"] = safe(lambda: v.paste_notes(normalized, transcript))
     return out
 
 

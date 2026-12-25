@@ -1,3 +1,4 @@
+import type { castChanges } from "@screenplay/engine";
 import type { ImportOptions, PlanRow, ProductionReviewRow } from "../../../shared/channels/backlot.ts";
 
 const eighths = (n: number) => { const whole = Math.floor(n / 8), rest = n % 8; return whole && rest ? `${whole} ${rest}/8` : whole ? `${whole}` : `${rest}/8`; };
@@ -46,6 +47,21 @@ function describe(key: string, row: PlanRow): string {
     key === "castIgnored" ? names(row.ignoredNames) :
     key === "elementsRemoved" || key === "occurrencesChanged" ? names(row.elements) : "";
   return detail ? `${scene}: ${detail}` : scene;
+}
+
+/** Who came into a scene, left it or changed how they are in it, one line for each kind. */
+export function castLines(changes: ReturnType<typeof castChanges>): string[] {
+  const lines = new Map<string, string[]>();
+  for (const { name, from, to } of changes) {
+    const said =
+      to === "speaks" ? from === "silent" ? "Characters who now have a line" : "Characters added" :
+      to === "silent" ? from === "speaks" ? "Characters now without a line" : "Characters added without a line" :
+      to === "absent" ? "Characters marked not in the scene" :
+      from === "absent" ? "Characters no longer marked not in the scene" :
+      from === "silent" ? "Characters without a line removed" : "Characters removed";
+    lines.set(said, [...lines.get(said) ?? [], name]);
+  }
+  return [...lines].map(([said, names]) => `${said}: ${names.join(", ")}`);
 }
 
 const numbers = (list: string[]) => list.filter(Boolean).join(", ");

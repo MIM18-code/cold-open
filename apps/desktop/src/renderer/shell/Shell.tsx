@@ -12,6 +12,7 @@ import { inMenuOrder } from "../../shared/menu-order.ts";
 // macOS draws its native tab bar over the top of the page while a window shows document tabs; styles.css makes room.
 desktop.on(CHANNELS.nativeTabBar, (visible) => document.documentElement.toggleAttribute("data-native-tab-bar", visible === true));
 import { ErrorBoundary } from "./ErrorBoundary.tsx";
+import { MODAL_FOCUSABLE } from "./FocusModalBody.tsx";
 import { Chevron, MenuButton } from "./MenuButton.tsx";
 import { PanelPicker } from "./PanelPicker.tsx";
 import { PanelTabs } from "./PanelTabs.tsx";
@@ -237,9 +238,8 @@ function useDialogFocus(ref: RefObject<HTMLDivElement | null>, open: boolean, cl
     const previous = document.activeElement as HTMLElement | null;
     const frame = requestAnimationFrame(() => {
       if (ref.current?.contains(document.activeElement)) return;
-      const focusable = ':is(input,textarea,select,button):not([disabled]):not([type="hidden"])';
       // The header's Close button comes first in the DOM; landing there means Return or Space dismisses the dialog.
-      (ref.current?.querySelector<HTMLElement>(`.modal-body ${focusable}`) ?? ref.current?.querySelector<HTMLElement>(focusable))?.focus();
+      (ref.current?.querySelector<HTMLElement>(`.modal-body ${MODAL_FOCUSABLE}`) ?? ref.current?.querySelector<HTMLElement>(MODAL_FOCUSABLE))?.focus();
     });
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape") {

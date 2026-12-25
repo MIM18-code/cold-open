@@ -92,8 +92,8 @@ export interface Feature {
   status?: StatusItemDef[];
   toolbar?: ToolbarItemDef[];
   settings?: SettingsSectionDef[];
-  /** Runs once at startup, after every feature is registered. May return a cleanup function. */
-  activate?(app: App): void | (() => void);
+  /** Runs once at startup, after every feature is registered, and lasts as long as the window. */
+  activate?(app: App): void;
 }
 
 export interface ActivityEntry { id: number; message: string; at: number; count: number; }

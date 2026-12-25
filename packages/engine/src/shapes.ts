@@ -107,7 +107,7 @@ type ParagraphFields = Pick<Paragraph, "sceneId" | "sceneNumber" | "silentCast" 
 export const MAX_SECTION_DEPTH = 32;
 
 /** Far more people without a line than any scene has, and longer names, so a co-writer's copy cannot swamp the reports. */
-const MAX_SILENT_CAST = 300, MAX_NAME = 160;
+export const MAX_SILENT_CAST = 300, MAX_NAME = 160;
 
 const text = (value: unknown) => (typeof value === "string" ? value : undefined);
 const flag = (value: unknown) => (value === true ? true : undefined);

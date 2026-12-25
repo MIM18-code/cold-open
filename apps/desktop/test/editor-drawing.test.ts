@@ -31,7 +31,7 @@ test("indexed decorations are those ProseMirror finds for each paragraph", () =>
   for (const long of [false, true]) {
     const plain = make(long), indexed = indexDecorations(make(long));
     // A new ProseMirror that keeps its sets another way would turn the index off: this says so.
-    assert.equal(Object.hasOwn(indexed, "forChild"), !long);
+    assert.ok(Object.hasOwn(indexed, "forChild"));
     const inside = (set: DecorationSet, at: number, node: typeof doc) => {
       const found: unknown[] = [];
       set.forChild(at, node).forEachSet(s => found.push(...s.find().map(d => [d.from, d.to, d.spec.key])));

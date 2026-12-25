@@ -30,7 +30,7 @@ const feature: Feature = {
   settings: [{ id: "history", title: "Draft history", order: 18, component: HistorySettings }],
   activate(a) {
     const versions = new WeakMap<DocumentSession, number>(); let busy = false, lastError = "";
-    const timer = setInterval(() => {
+    setInterval(() => {
       const s = a.session;
       if (busy || !isDesktop || !s.path || s.format !== "screenplay" || s.readOnly || !a.setting("history.automatic", true)) return;
       if (!automaticSnapshotDue(versions, s)) return;
@@ -40,7 +40,6 @@ const feature: Feature = {
         if (message !== lastError) a.toast(message, "error"); lastError = message;
       }).finally(() => { busy = false; });
     }, 60_000);
-    return () => clearInterval(timer);
   },
 };
 export default feature;

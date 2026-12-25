@@ -17,7 +17,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer as createHttpsServer, get as httpsGet } from 'node:https';
 import { connect, createServer } from 'node:net';
-import { _electron as electron } from 'playwright';
+import { _electron as electron } from '@playwright/test';
 import { expect } from '@playwright/test';
 import { PDFDocument } from 'pdf-lib';
 import { fuseProblems, readFuses } from './fuses.mjs';

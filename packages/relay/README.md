@@ -24,6 +24,11 @@ const client = new RelayClient({ relay: invite.relay, room: invite.room, key: in
 await client.whenSynced();
 ```
 
+Besides `status` and `reason`, a client says two things an app should tell the writer:
+
+- `client.undelivered`: something written here has not reached the relay, as far as it knows. Ask before leaving, and mention it when the session ends by itself. It can still be read after the client is destroyed.
+- `client.forgotten`: read it when the status becomes `"connected"`. The relay restarted, or the room sat empty and expired, so what others wrote while this client was away may be missing. This client has already given the relay its own copy.
+
 The wire protocol, invite format, keys and read-only rules are in `docs/sync-protocol.md`.
 
 `@screenplay/relay/sealed` is the sealed link the paired iPhone uses on home Wi-Fi: HKDF-SHA256 keys from a secret both ends already hold, AES-256-GCM around every HTTP body and relay message, and replay rejection, with no certificate. `createRelay({ readerServer, readerSealed })` makes a reader listener accept only sealed connections, and `sealedWebSocket(keys)` is the matching `WebSocket` class for `RelayClient`. It imports no crypto library and no Node API: the caller passes a `LinkCrypto` provider (`hkdf`, `seal`, `open`, `random`, all synchronous) to `linkRoot(crypto, secret)` and `linkKeys(crypto, root)`, and everything else reads it from the keys. `@screenplay/relay/sealed-node` exports `nodeLinkCrypto`, built on `node:crypto`, for the Mac (Electron's built-in crypto) and tests; the iPhone app supplies one built on CryptoKit. The format is in `docs/sync-protocol.md` under "Sealed link".

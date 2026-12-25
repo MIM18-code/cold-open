@@ -37,7 +37,7 @@ function SceneRow({ scene, level, active, locked, preview, cast }: {
       <button className="outline-heading" onClick={() => revealScene(scene.headingId)} title={locked ? "Show in the script" : "Show in the script. Option+↑ or ↓ moves the scene."}
         aria-keyshortcuts={locked ? undefined : "Alt+ArrowUp Alt+ArrowDown"}>{scene.heading || "Untitled scene"}</button>
       <SynopsisField className="outline-synopsis" value={scene.synopsis} label={`Synopsis of scene ${number}`} rest={preview}
-        onCommit={(text) => editSynopsis({ kind: "scene", id: scene.sceneId }, text)} />
+        onCommit={(change) => editSynopsis({ kind: "scene", id: scene.sceneId }, change)} />
       <span className="outline-cast" title={[speaking.join(", "), silent.length ? `No lines: ${silent.join(", ")}` : ""].filter(Boolean).join("\n")}>
         {[...speaking, ...silent].join(", ")}
       </span>
@@ -60,9 +60,9 @@ function SectionRow({ section, level, open, count, focusId, locked, onToggle, on
         </svg>
       </button>
       <EditableText className="outline-title" value={section.title} label="Section title" placeholder="Section title" autoFocus={focusId === section.id}
-        onCommit={(title) => editSectionTitle(section.id, title)} />
+        onCommit={(change) => editSectionTitle(section.id, change)} />
       <SynopsisField className="outline-synopsis" value={section.synopsis} label={`Synopsis of ${section.title || "section"}`} rest=""
-        onCommit={(text) => editSynopsis({ kind: "section", id: section.id }, text)} />
+        onCommit={(change) => editSynopsis({ kind: "section", id: section.id }, change)} />
       <span className="outline-section-end">
         <button className="icon-button outline-action" title="Add a section inside this one" aria-label="Add subsection" disabled={locked} onClick={onAddChild}>+</button>
         <button className="icon-button outline-action" title="Remove this section title (its scenes stay)" aria-label="Remove section" disabled={locked} onClick={onRemove}>×</button>

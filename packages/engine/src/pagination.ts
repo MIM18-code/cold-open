@@ -502,6 +502,21 @@ function solidRoom(piece: Piece, ctx: Context, room: number): number {
   return Number.isSafeInteger(most) && length * (wide ? 2 : 1) > most ? most : Infinity;
 }
 
+/** Lines past the foot of a page that settle that a speech cannot fit: (MORE) moves its height by one, rounding by far less. */
+const PAST_FOOT = 2;
+
+/** A speech of so many paragraphs that it may be taller than a page of `room` lines, each being a line or more. */
+const manyParagraphs = (group: Group, ctx: Context, room: number) => ctx.orderly && group.role === "speech" && group.pieces.length > room / 2;
+
+/** Tells, given the paragraphs of a speech in order, when those so far are sure to be taller than a page of `room` lines together. */
+function togetherTooTall(ctx: Context, room: number): (piece: Piece) => boolean {
+  let height = 0;
+  return (piece) => {
+    for (const line of pieceDrafts(piece, ctx, 0)) height += line.height;
+    return height > room + PAST_FOOT;
+  };
+}
+
 const NEVER = () => false;
 
 /** Tells when the start of a piece, up to an end that only moves forward, is sure to be taller than a page of `room` lines. */
@@ -690,6 +705,7 @@ function* splitOptions(group: Group, ctx: Context, room?: number): Generator<{ f
     const pieces = group.pieces;
     // The cue leads the speech's first part only; a later part (after a break, with or without CONT'D) has none.
     const body = pieces[0] === group.cue ? 1 : 0;
+    const past = room !== undefined && manyParagraphs(group, ctx, room) ? togetherTooTall(ctx, room) : NEVER;
     for (let j = body; j < pieces.length; j++) {
       const piece = pieces[j]!;
       const as = ctx.paginateAs(piece.paragraph.type);
@@ -709,8 +725,8 @@ function* splitOptions(group: Group, ctx: Context, room?: number): Generator<{ f
           yield { first: first([...pieces.slice(0, j), head]), rest: rest([tail, ...pieces.slice(j + 1)]) };
         }
       }
-      // Every way to break the speech further down holds this paragraph whole in its first part.
-      if (whole) return;
+      // Every way to break the speech further down holds this paragraph, and those before it, whole in its first part.
+      if (whole || past(piece)) return;
     }
   }
 }
@@ -750,13 +766,13 @@ function* splitCandidates(chain: readonly Group[], ctx: Context, room?: number):
 
 /**
  * The lines a page holds, for telling what is too tall for one (solidRoom), or undefined when there is nothing to gain
- * or no way to tell: no paragraph in the chain is long enough to be taller than a page (true of nearly every chain,
- * and settled by arithmetic alone), or a group in it already has a height below zero or none at all (rows cut by
- * hand in cutRows), so that its groups do not only add to its height.
+ * or no way to tell: no paragraph in the chain is long enough to be taller than a page, and no speech has paragraphs
+ * enough (true of nearly every chain, and settled by arithmetic alone), or a group in it already has a height below
+ * zero or none at all (rows cut by hand in cutRows), so that its groups do not only add to its height.
  */
 function pageRoom(chain: readonly Group[], pager: Pager, ctx: Context): number | undefined {
   const room = pager.capacity;
-  if (!chain.some((group) => group.pieces.some((piece) => solidRoom(piece, ctx, room) !== Infinity))) return undefined;
+  if (!chain.some((group) => manyParagraphs(group, ctx, room) || group.pieces.some((piece) => solidRoom(piece, ctx, room) !== Infinity))) return undefined;
   for (const group of chain) {
     const laid = ctx.laid.get(group);
     if (laid && !(laid.height >= 0)) return undefined;
@@ -764,10 +780,11 @@ function pageRoom(chain: readonly Group[], pager: Pager, ctx: Context): number |
   return room;
 }
 
-/** True only when a chain is sure to be taller than a page of `room` lines, because one of its paragraphs alone is. */
+/** True only when a chain is sure to be taller than a page of `room` lines, because one of its paragraphs or speeches alone is. */
 function overflows(chain: readonly Group[], ctx: Context, room: number): boolean {
   // A dual-dialogue block and a group already laid out are measured the usual way.
-  return chain.some((group) => group.role !== "dual" && !ctx.laid.has(group) && group.pieces.some((piece) => tooTall(piece, ctx, room)(piece.to)));
+  return chain.some((group) => group.role !== "dual" && !ctx.laid.has(group) && (group.pieces.some((piece) => tooTall(piece, ctx, room)(piece.to))
+    || (manyParagraphs(group, ctx, room) && group.pieces.some(togetherTooTall(ctx, room)))));
 }
 
 /** A new page's printed number; `added` marks an A-page after a locked page. */

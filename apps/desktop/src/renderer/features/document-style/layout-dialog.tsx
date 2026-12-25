@@ -64,7 +64,7 @@ function PagePreview({ script, pagination, type, onPick }: { script: Script; pag
 }
 
 export function PageLayoutDialog({ close }: ModalProps) {
-  const [session] = useState(app.session), [version] = useState(app.session.version), [source] = useState(() => app.session.script());
+  const [session] = useState(app.session), [source] = useState(() => app.session.script());
   const [style, setStyle] = useState<DocumentStyle>(() => readStyle(source)), [type, setType] = useState<ElementType>("action"), [error, setError] = useState("");
   const [template, setTemplate] = useState<TemplateId | "">(source.template ?? "");
   const [underline, setUnderline] = useState(false), [parenthesize, setParenthesize] = useState(false);
@@ -92,7 +92,8 @@ export function PageLayoutDialog({ close }: ModalProps) {
   };
   const apply = () => {
     try {
-      if (app.session !== session || session.version !== version) throw new Error("The draft changed. Reopen Page Layout before applying.");
+      const now = session.script();
+      if (app.session !== session || now.template !== source.template || JSON.stringify(readStyle(now)) !== JSON.stringify(readStyle(source))) throw new Error("The page layout changed. Reopen Page Layout and try again.");
       if (pageLocks(session.doc)?.length) throw new Error("Unlock production pages before changing the page layout.");
       if (!preview.script) throw new Error(preview.error);
       session.undo.stopCapturing();

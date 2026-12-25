@@ -17,17 +17,7 @@ import {
 // VOICE is not in the list: it is the standard cue for an unseen speaker.
 export const UNRESOLVED_CUES = new Set(["UNKNOWN", "UNCLEAR", "TBD", "?"]);
 export const PRONOUN_CUES = new Set(["HE", "SHE", "THEY", "HIM", "HER", "IT", "I", "YOU", "WE", "SOMEONE", "SOMEBODY"]);
-// Checks that never stop an automatic paste; the helper shows them after pasting.
-const CHECK_AFTER_PASTE = ["correction_unapplied", "correction_scope", "correction_in_dialogue",
-  "missing_speech", "pronoun_speaker", "word_order", "cue_mismatch"];
 const CUE_EXTENSION = new RegExp(String.raw`\s*\([^)]*\)\s*` + PY_END, "u");
-// Small wording drift happens on almost every take, so a dropped or invented word
-// is only worth a note after the paste once this many of them have piled up.
-const NOTE_NEW_WORDS = 3;
-const NOTE_OMITTED_WORDS = 4;
-// A model's doubt about who speaks still stops an automatic paste. Doubt about a
-// heading, an action line, a transition or a shot is a word to fix on the page.
-const SPEECH_TYPES = new Set<ElementType>(["character", "dialogue", "parenthetical"]);
 const CORRECTION_SOURCE = B_START + String.raw`(scratch that|no,? wait|no,? make that|correction|i mean)` + B_END;
 const correctionTrigger = (flags = "") => new RegExp(CORRECTION_SOURCE, "iu" + flags);
 // "scratch that last line" names what is retracted; those words are not a replacement.
@@ -358,11 +348,6 @@ export function audit(proposal: Proposal, transcript: string): Diagnostic[] {
       + "Missing: " + missing.keys().slice(0, 16).join(", ")));
   }
   return result;
-}
-
-export function requireStructure(elements: Element[]): void {
-  const errors = structureDiagnostics(elements).filter((d) => d.severity === "error").map((d) => d.message);
-  if (errors.length) throw new ValidationError(errors.join(" "));
 }
 
 const TIME_OF_DAY = "(DAY|NIGHT|MORNING|EVENING|AFTERNOON|DAWN|DUSK|LATER|CONTINUOUS)";
@@ -909,42 +894,4 @@ export function shortcutErrors(proposal: Proposal, transcript: string, { notesBl
   const missing = droppedSpeech(proposal, transcript, { skipUnresolvedCues: !notesBlock });
   if (missing.size) errors.push("Some dictated words were omitted: " + sorted(missing.keys()).join(", "));
   return errors;
-}
-
-/** An uncertainty flag that may be about the speaker rather than a word. */
-function speechDoubt(d: Diagnostic, elements: Element[]): boolean {
-  const index = d.element_index;
-  return index === null || !(index >= 0 && index < elements.length) || SPEECH_TYPES.has(elements[index]!.type);
-}
-
-export function automaticInsertionErrors(proposal: Proposal, transcript: string, { strict = false } = {}): string[] {
-  if (strict) return shortcutErrors(proposal, transcript);
-  return audit(proposal, transcript)
-    .filter((d) => d.severity === "error" || d.code === "source_changed" || (d.code === "uncertain" && speechDoubt(d, proposal.elements)))
-    .map((d) => d.message);
-}
-
-/** What to tell the writer after an automatic paste, without having stopped it. */
-export function pasteNotes(proposal: Proposal, transcript: string): string[] {
-  const codes = new Set(CHECK_AFTER_PASTE);
-  let invented = 0;
-  for (const e of proposal.elements) {
-    if (FIDELITY_TYPES.has(e.type) && e.source_quote) invented += quoteDrift(e)[0].total();
-  }
-  if (invented >= NOTE_NEW_WORDS) codes.add("new_words");
-  const missing = droppedSpeech(proposal, transcript);
-  const count = missing.total();
-  if (count >= NOTE_OMITTED_WORDS) codes.add("omitted_words");
-  const found = audit(proposal, transcript);
-  const notes = found
-    .filter((d) => d.code === "uncertain" && !speechDoubt(d, proposal.elements))
-    .map((d) => `Check the ${proposal.elements[d.element_index!]!.type.replaceAll("_", " ")}: ${d.message}`);
-  notes.push(...found.filter((d) => codes.has(d.code)).map((d) => d.message));
-  // The threshold reads droppedSpeech and the message comes from audit. When
-  // only one of the two sees the loss, say it anyway rather than paste in silence.
-  if (count >= NOTE_OMITTED_WORDS && !found.some((d) => d.code === "omitted_words")) {
-    notes.push(`${count} spoken ${plural(count, "word")} are not in the result. Missing: `
-      + head(sorted(missing.keys()).join(", "), 300));
-  }
-  return notes.slice(0, 4);
 }

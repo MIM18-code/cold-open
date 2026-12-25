@@ -3,7 +3,6 @@ import { useSyncExternalStore } from "react";
 import { judgesWholeScript, WHOLE_SCRIPT_NEEDS } from "../../../shared/channels/ai.ts";
 import { app, type Feature } from "../../core/app.ts";
 import { useScript, useSessionState } from "../../core/hooks.ts";
-import { Boundary } from "../assistant/Boundary.tsx";
 import { providerName } from "../assistant/provider.ts";
 import { openAiSetup } from "../assistant/setup.ts";
 import { categoryClass } from "./highlights.ts";
@@ -52,11 +51,9 @@ function BreakdownPanel() {
   </div>;
 }
 
-function Panel() { return <Boundary label="Breakdown"><BreakdownPanel /></Boundary>; }
-
 const feature: Feature = {
   id: "breakdown",
-  panels: [{ id: "breakdown", title: "Breakdown", side: "right", order: 55, component: Panel }],
+  panels: [{ id: "breakdown", title: "Breakdown", side: "right", order: 55, component: BreakdownPanel }],
   commands: [
     { id: "breakdown.suggest", label: "Suggest Breakdown Tags", menu: "Tools", group: "production", run: a => { a.flushPending(); a.togglePanel("breakdown", true); } },
     { id: "breakdown.showTags", label: "Show Breakdown Tags", menu: "View", group: "production", checked: showTags, run: async a => { await a.setSetting("breakdown.showTags", !showTags()); a.refreshMenu(); } },

@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { app, type Feature, type ModalProps } from "../../core/app.ts";
 import { useScript, useSessionState } from "../../core/hooks.ts";
-import { renameOtherNames } from "../characters/names.ts";
+import { apartFrom, omittedWith, otherNames, renameMerges, renameOtherNames } from "../characters/names.ts";
 import { useOtherNames } from "../characters/use-names.ts";
 import { useCurrentPagination } from "../print/live.ts";
 import { renameStoredName } from "../table-read/cast-store.ts";
@@ -35,7 +35,10 @@ function RenameModal({ close, props }: ModalProps<{ name?: string } | undefined>
   useEffect(() => { document.querySelector('#rename-characters [aria-selected="true"]')?.scrollIntoView({ block: "nearest" }); }, [selected, filter]);
   const pick = (character: string) => { setSelected(character); requestAnimationFrame(() => input.current?.focus()); };
 
-  const plan = useMemo(() => (selected ? planRename(script, selected, name) : null), [script, selected, name]);
+  const plan = useMemo(() => (selected ? planRename(script, selected, name, names, apartFrom(app.session.doc, selected)) : null), [script, selected, name, names]);
+  const merges = useMemo(() => (selected ? renameMerges(app.session.doc, script, selected, name) : []), [script, selected, name, names]);
+  // Omitted scenes keep their text as it was, so one that is restored later has the old name again.
+  const omitted = useMemo(() => (selected ? omittedWith(script, selected) : 0), [script, selected]);
   const exists = !!name.trim() && name.trim().toUpperCase() !== selected && characters.some((c) => c.name === characterName(name));
   const shown = characters.filter((c) => c.name.includes(filter.trim().toUpperCase()));
   const readOnly = useSessionState().readOnly;
@@ -47,7 +50,7 @@ function RenameModal({ close, props }: ModalProps<{ name?: string } | undefined>
   const apply = () => {
     // Plan again against the document as it is now, in case it changed while the dialog was open.
     const session = app.session;
-    const fresh = planRename(session.script(), selected, name);
+    const fresh = planRename(session.script(), selected, name, otherNames(session.doc), apartFrom(session.doc, selected));
     if (!fresh.edits.length && !inScenes(session.script())) return;
     session.edit(() => {
       // The Table Read cast follows the rename, so the character keeps its voice even when it has other names.
@@ -98,6 +101,8 @@ function RenameModal({ close, props }: ModalProps<{ name?: string } | undefined>
           ? renames ? `${selected} will become ${plan!.upper}.` : `Nothing to change for ${selected}.`
           : `${plural(plan.cues, "cue")} and ${plural(plan.mentions, "mention")} in ${plural(plan.paragraphs, "paragraph")} will change. Names in caps become ${plan.upper}, and in normal text ${plan.proper}.`}
         {exists ? <div className="rename-warn">{name.trim().toUpperCase()} is already a character. Renaming merges the two.</div> : null}
+        {!exists && merges.length ? <div className="rename-warn">{merges.join(" and ")} will become {plan!.upper} too, so {merges.length === 1 ? "the two" : "they"} will count as one character.</div> : null}
+        {omitted && plan?.edits.length ? <div className="rename-warn">{omitted === 1 ? "An omitted scene keeps" : `${omitted} omitted scenes keep`} the name {selected}. Rename it again if you restore {omitted === 1 ? "it" : "one"}.</div> : null}
       </div>
       <div className="modal-actions">
         <button className="button" onClick={close}>Cancel</button>

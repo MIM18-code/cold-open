@@ -158,7 +158,7 @@ export class DictationPipeline {
         const { proposal, diagnostics: rawDiagnostics } = await formatTake(formatter, rest, modelContext(request.context),
           { cast: request.context.characters, introduced: request.context.introduced, signal, mergeUnresolved: false });
         // A character cue with no speaker name ("", "?", "(V.O.)") becomes a visible UNKNOWN stand-in so it formats
-        // with its unknown_speaker CHECK note instead of holding the take. A cue with no dialogue still holds via empty_speech.
+        // with an unknown_speaker finding instead of holding the take. A cue with no dialogue still holds via empty_speech.
         for (const element of proposal.elements) {
           if (element.type === "character" && !cueKey(element.text)) {
             const ext = /\s*(\([^)]*\))\s*$/u.exec(element.text)?.[1];

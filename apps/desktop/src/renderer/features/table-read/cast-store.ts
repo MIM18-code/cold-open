@@ -1,32 +1,20 @@
 // Cast fields use separate meta keys so disconnected writers can edit the same role without replacing maps.
 // Legacy rows stay live defaults, read on every call. A v3 field wins only where a writer set that exact key.
-import { normalizeCharacterName, type CastBinding, type ScreenplayDoc, type Script } from "@screenplay/engine";
-import * as Y from "yjs";
+// The engine reads them (stored-cast.ts); this writes them.
+import type * as Y from "yjs";
+import {
+  CAST_CHARACTER_PREFIX as ROW_PREFIX, CAST_FIELD_PREFIX as FIELD_PREFIX, CAST_IGNORED_PREFIX as IGNORED_PREFIX, CAST_NARRATOR_PREFIX as NARRATOR_PREFIX,
+  asIdentities, buildCharacterRegistry, cleanVoice, cueCharacter, normalizeCharacterName, readStoredCast as readCast,
+  type CastBinding, type Paragraph, type ScreenplayDoc, type Script, type StoredCast, type StoredCharacter,
+} from "@screenplay/engine";
 
 import { isReadEngine } from "../../../shared/channels/table-read.ts";
-import { castForScript, parseCast, type CastState } from "./cast-parse.ts";
+import { LOCAL_ORIGIN, type DocumentSession } from "../../core/session.ts";
+import { castForScript, type CastState } from "./cast-parse.ts";
 
-export const LEGACY_CAST_KEY = "tableRead.cast.v1";
-const FIELD_PREFIX = "tableRead.cast.v3.character.";
-const CHARACTER_PREFIX = "tableRead.cast.v2.character.";
-const NARRATOR_PREFIX = "tableRead.cast.v2.narrator.";
-const IGNORED_PREFIX = "tableRead.cast.v2.ignored.";
+export { LEGACY_CAST_KEY, type StoredCast, type StoredCharacter } from "@screenplay/engine";
 
-export interface StoredCharacter {
-  id: string;
-  name: string;
-  aliases: string[];
-  cueIds?: string[];
-  locked: boolean;
-  voices: Record<string, string>;
-}
-
-export interface StoredCast {
-  narrator: Record<string, string>;
-  characters: StoredCharacter[];
-  /** JSON-encoded `[characterId, name]` pairs the writer marked as different people. */
-  ignoredAliases: string[];
-}
+const fieldKey = (id: string, field: string) => `${FIELD_PREFIX}${JSON.stringify([id, field])}`;
 
 /** The parts of a document session a cast write needs. Read-only sessions are refused, never mutated. */
 export interface CastSession {
@@ -42,135 +30,11 @@ export interface CastWrite {
   ignoredAliases?: readonly string[];
 }
 
-const isMap = (value: unknown): value is Y.Map<unknown> => value instanceof Y.Map;
-const isArray = (value: unknown): value is Y.Array<unknown> => value instanceof Y.Array;
 export const aliasKey = (characterId: string, name: string) => JSON.stringify([characterId, name]);
 const ignoredKey = (characterId: string, name: string) => `${IGNORED_PREFIX}${aliasKey(characterId, name)}`;
 
-function cleanVoice(value: unknown): string | undefined {
-  return typeof value === "string" && value.length <= 120 && !/[\u0000-\u001f]/.test(value) ? value : undefined;
-}
-
-function readVoices(value: unknown): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (isMap(value) || value instanceof Map) for (const [engine, voice] of value.entries()) {
-    if (!isReadEngine(engine)) continue;
-    const clean = cleanVoice(voice);
-    if (clean !== undefined) out[engine] = clean;
-  }
-  return Object.fromEntries(Object.entries(out).sort(([a], [b]) => a.localeCompare(b)));
-}
-
-/** A history restore flattens nested Yjs maps to plain JSON, so a legacy row may be either shape. */
-function readCharacter(id: string, value: unknown): StoredCharacter | null {
-  const plain = !isMap(value) && !!value && typeof value === "object" && !Array.isArray(value);
-  if ((!isMap(value) && !plain) || !id || id.length > 160) return null;
-  const get = (key: string): unknown => isMap(value) ? value.get(key) : (value as Record<string, unknown>)[key];
-  const name = get("name");
-  if (typeof name !== "string" || !name || name.length > 160) return null;
-  const rawAliases = get("aliases"), rawCues = get("cueIds"), rawVoices = get("voices");
-  const aliasArray = isArray(rawAliases) ? rawAliases.toArray() : Array.isArray(rawAliases) ? rawAliases : null;
-  const cueArray = isArray(rawCues) ? rawCues.toArray() : Array.isArray(rawCues) ? rawCues : null;
-  const voiceMap = plain && rawVoices && typeof rawVoices === "object" && !Array.isArray(rawVoices)
-    ? new Map(Object.entries(rawVoices)) : rawVoices;
-  return {
-    id, name,
-    aliases: aliasArray ? aliasArray
-      .filter((v): v is string => typeof v === "string" && !!v && v.length <= 160).slice(0, 20) : [],
-    cueIds: cueArray ? cueArray
-      .filter((id): id is string => typeof id === "string" && id.length <= 160).slice(0, 10_000) : [],
-    locked: get("locked") === true,
-    voices: readVoices(voiceMap),
-  };
-}
-
-function parseIgnored(key: string): string | null {
-  if (!key.startsWith(IGNORED_PREFIX)) return null;
-  try {
-    const pair: unknown = JSON.parse(key.slice(IGNORED_PREFIX.length));
-    return Array.isArray(pair) && pair.length === 2 && pair.every((part) => typeof part === "string" && part.length <= 400)
-      ? aliasKey(pair[0] as string, pair[1] as string) : null;
-  } catch { return null; }
-}
-
-function legacyCast(value: unknown): StoredCast {
-  if (!value) return { narrator: {}, characters: [], ignoredAliases: [] };
-  const parsed = parseCast(value);
-  return {
-    narrator: parsed.narrator,
-    characters: parsed.cast.map((binding) => ({
-      ...binding, aliases: [...binding.aliases], cueIds: [...binding.cueIds], voices: { ...binding.voices },
-    })),
-    ignoredAliases: [],
-  };
-}
-
-const fieldKey = (id: string, field: string) => `${FIELD_PREFIX}${JSON.stringify([id, field])}`;
-
-function fieldPair(key: string): [string, string] | null {
-  try {
-    const pair: unknown = JSON.parse(key.slice(FIELD_PREFIX.length));
-    return Array.isArray(pair) && pair.length === 2
-      && pair.every((part) => typeof part === "string" && part.length <= 400)
-      ? pair as [string, string] : null;
-  } catch { return null; }
-}
-
-/** Read old rows as defaults and overlay only the fields writers have edited. Never writes. */
-export function readStoredCast(doc: ScreenplayDoc): StoredCast {
-  const legacy = legacyCast(doc.meta.get(LEGACY_CAST_KEY));
-  const narrator = { ...legacy.narrator };
-  const characters = new Map(legacy.characters.map((row) => [row.id, row]));
-  const ignored: string[] = [];
-  const fields = new Map<string, Map<string, unknown>>();
-  for (const [key, value] of doc.meta.entries()) {
-    if (key.startsWith(FIELD_PREFIX)) {
-      const pair = fieldPair(key);
-      if (!pair) continue;
-      const [id, field] = pair;
-      let row = fields.get(id);
-      if (!row) fields.set(id, row = new Map());
-      row.set(field, value);
-    } else if (key.startsWith(NARRATOR_PREFIX)) {
-      const engine = key.slice(NARRATOR_PREFIX.length);
-      const voice = isReadEngine(engine) ? cleanVoice(value) : undefined;
-      if (voice !== undefined) narrator[engine] = voice;
-    } else if (key.startsWith(CHARACTER_PREFIX)) {
-      const character = readCharacter(key.slice(CHARACTER_PREFIX.length), value);
-      if (character) characters.set(character.id, character);
-    } else if (key.startsWith(IGNORED_PREFIX)) {
-      const pair = parseIgnored(key);
-      if (pair && value === true) ignored.push(pair);
-    }
-  }
-  for (const [id, row] of fields) {
-    if (row.get("deleted") === true) { characters.delete(id); continue; }
-    // The base is the live v1/v2 row, so an older peer's later edit still shows through fields v3 never wrote.
-    const base = characters.get(id);
-    const name = row.get("name") ?? base?.name;
-    if (typeof name !== "string" || !name || name.length > 160 || !id || id.length > 160) continue;
-    const aliases = new Set(base?.aliases ?? []), cueIds = new Set(base?.cueIds ?? []);
-    const voices = { ...base?.voices };
-    for (const [field, value] of row) {
-      if (field.startsWith("voice.")) {
-        const engine = field.slice(6), voice = cleanVoice(value);
-        if (isReadEngine(engine) && voice !== undefined) voices[engine] = voice;
-      } else if (field.startsWith("alias.") && value === true) aliases.add(field.slice(6));
-      else if (field.startsWith("cue.") && value === true) cueIds.add(field.slice(4));
-    }
-    characters.set(id, {
-      id, name, aliases: [...aliases].filter((alias) => alias && alias !== name && alias.length <= 160).sort().slice(0, 20),
-      cueIds: [...cueIds].filter((cue) => cue && cue.length <= 160).sort().slice(0, 10_000),
-      locked: row.has("locked") ? row.get("locked") === true : base?.locked === true,
-      voices: Object.fromEntries(Object.entries(voices).sort(([a], [b]) => a.localeCompare(b))),
-    });
-  }
-  return {
-    narrator: Object.fromEntries(Object.entries(narrator).sort(([a], [b]) => a.localeCompare(b))),
-    characters: [...characters.values()].sort((a, b) => a.id.localeCompare(b.id)),
-    ignoredAliases: ignored.sort(),
-  };
-}
+/** The stored cast with the voices of engines this version has. */
+export const readStoredCast = (doc: ScreenplayDoc): StoredCast => readCast(doc, isReadEngine);
 
 /** Listen for any nested cast change. Returns the unsubscribe function. */
 export function observeCast(doc: ScreenplayDoc, notify: () => void): () => void {
@@ -194,6 +58,21 @@ function writeCharacter(doc: ScreenplayDoc, character: StoredCharacter): void {
       doc.meta.set(key(`voice.${engine}`), voice);
     }
   }
+}
+
+/** Take other names away from a saved character. Call it inside an edit. */
+export function dropNames(doc: ScreenplayDoc, id: string, names: ReadonlySet<string>): void {
+  const row = () => readStoredCast(doc).characters.find((row) => row.id === id);
+  const isGone = (alias: string) => names.has(normalizeCharacterName(alias));
+  for (const alias of row()?.aliases ?? []) if (isGone(alias)) doc.meta.delete(fieldKey(id, `alias.${alias}`));
+  // A name saved by an older version sits in the row itself.
+  const old = row();
+  if (old?.aliases.some(isGone)) doc.meta.set(ROW_PREFIX + id, { ...old, cueIds: old.cueIds ?? [], aliases: old.aliases.filter((alias) => !isGone(alias)) });
+}
+
+/** Take cues off a saved character's list. Call it inside an edit. */
+export function dropCues(doc: ScreenplayDoc, id: string, cueIds: readonly string[]): void {
+  for (const cue of cueIds) doc.meta.delete(fieldKey(id, `cue.${cue}`));
 }
 
 /**
@@ -221,9 +100,9 @@ export function writeCast(session: CastSession, write: CastWrite): boolean {
 /**
  * Rename Character is about to change every cue under `from` to `to` in `script`. The cast follows, so the lines
  * keep their voice. A saved character that has `from` gets `to` as its main name, or as an alias when `from` was
- * an alias. When `to` is already a saved character the lines join it, and that character's present name is saved
- * so it keeps its ID and voice (nothing is written when that character has no cues left: its row already has the name). Characters are read as Table Read shows them now, which covers a name the saved
- * row does not spell yet. Call it inside the edit that changes the cues, so one undo takes back both.
+ * an alias. The old main name is let go: a character given that name later is someone else. When `to` is already a saved character the lines join it, and that character's present name is saved
+ * so it keeps its ID and voice (a character with no cues left has a row with the name already). A joined name that becomes the name of someone with no saved row goes to them. A character renamed whole joins it too, with their other names. Characters are read as Table Read
+ * shows them now, which covers a name the saved row does not spell yet. Call it inside the edit that changes the cues, so one undo takes back both.
  */
 export function renameStoredName(doc: ScreenplayDoc, script: Script, from: string, to: string): void {
   const old = normalizeCharacterName(from), next = normalizeCharacterName(to);
@@ -234,19 +113,93 @@ export function renameStoredName(doc: ScreenplayDoc, script: Script, from: strin
   const characters = castForScript(script, stored).registry.characters;
   const has = (name: string) => characters.find((c) => c.displayName === name || c.aliases.includes(name));
   const source = has(old), target = has(next);
-  if (!source || source === target) return;
+  if (!source) return;
   // Only names are written; cues and voices are already stored. A name too long to read back is not written.
   const save = (id: string, name: string, aliases: string[]) => {
     if (name.length <= 160) writeCharacter(doc, { id, name, aliases, cueIds: [], locked: rows.get(id)!.locked, voices: {} });
   };
-  // A saved character with no cues left is not in the script's characters, but its row still has its name.
-  const dormant = stored.characters.some((row) => row.id !== source.id && [row.name, ...row.aliases].some((own) => normalizeCharacterName(own) === next));
-  if (target && rows.has(target.id)) save(target.id, target.displayName, target.aliases);
-  else if (dormant) return;
-  else if (rows.has(source.id)) {
-    const main = source.displayName === old;
-    save(source.id, main ? next : source.displayName, [...source.aliases, main ? old : next]);
+  // A saved character with no cues left is not in the script's characters, but its row still has its name. One who is
+  // there under another name was typed over a moment ago: they keep their row, and the freed name goes to this character.
+  const here = new Set(characters.map(({ id }) => id));
+  const other = target ? rows.get(target.id) : stored.characters.find((row) => row.id !== source.id && !here.has(row.id) && [row.name, ...row.aliases].some((own) => normalizeCharacterName(own) === next));
+  const isSaved = rows.has(source.id), isMain = source.displayName === old;
+  if (source === target) {
+    // One of the character's own names becomes the main one.
+    if (isSaved && isMain) save(source.id, next, source.aliases);
+    return;
   }
+  if (target && other) save(target.id, target.displayName, target.aliases);
+  if (isSaved && isMain) {
+    if (other) mergeStoredCharacters({ doc, readOnly: false, edit: (change) => change() }, source.id, other.id, [], source.aliases);
+    else save(source.id, next, source.aliases);
+  } else if (isSaved && !other && !target) save(source.id, source.displayName, [...source.aliases, next]);
+}
+
+/**
+ * Saved characters as this version keeps them, given the script's cues. A version up to beta 43 did not follow cues, so a
+ * row can list only lines that were typed over since, and name a character who has other lines. Both names had the voice
+ * there, and both keep it here: the row goes with the lines it lists, and the old name gets a row of its own.
+ */
+export function splitTypedOver(cues: readonly Paragraph[], rows: readonly StoredCharacter[]): StoredCharacter[] {
+  const people = buildCharacterRegistry({ titlePage: [], paragraphs: [...cues] }, asIdentities(rows)).characters, byId = new Map(people.map((person) => [person.id, person]));
+  const saved = new Set(rows.map(({ id }) => id));
+  return rows.flatMap((row) => {
+    const old = normalizeCharacterName(row.name), name = byId.get(row.id)?.displayName ?? old;
+    if (name === old) return [row];
+    const other = people.find((person) => person.displayName === old && !saved.has(person.id));
+    return [{ ...row, name }, ...other ? [{ ...row, id: other.id, name: old, aliases: [], cueIds: other.cueIds }] : []];
+  });
+}
+
+/** A .screenplay file has just been read: give each name that splitTypedOver finds a row, while Undo knows nothing of the file yet. */
+export function settleStoredCast(session: DocumentSession): void {
+  const rows = readStoredCast(session.doc).characters;
+  if (!rows.length) return;
+  const settled = splitTypedOver(session.script().paragraphs.filter((p) => p.type === "character"), rows);
+  if (settled.length > rows.length) writeCast(session, { characters: settled.filter((row) => !rows.includes(row)) });
+}
+
+/**
+ * Keep the saved cast's cue lists true to the writer's edits. A row lists the cues its character had when it was saved,
+ * and when all of those carry another name the character counts as renamed. So a character who loses a cue and still
+ * has others gets those listed instead: the lost line goes to whoever it names now, and the voice stays. The change
+ * joins the edit's undo step. Returns a function that stops.
+ */
+export function followCues(session: DocumentSession): () => void {
+  const { doc } = session;
+  const cuesNow = () => doc.paragraphs().filter((p) => p.type === "character");
+  let cues = cuesNow();
+  const observer = (_event: Y.YTextEvent, transaction: Y.Transaction) => {
+    const before = cues;
+    cues = cuesNow();
+    if (transaction.origin !== LOCAL_ORIGIN || session.isWholeDraft(transaction) || before.length === cues.length && before.every((cue, i) => cue === cues[i])) return;
+    // Rename Character has written the cast itself.
+    if ([...transaction.changed.get(doc.meta as Y.AbstractType<any>) ?? []].some((key) => key?.startsWith(FIELD_PREFIX))) return;
+    const rows = readStoredCast(doc).characters;
+    if (!rows.length) return;
+    const names = new Map(cues.map((cue) => [cue.id, cueCharacter(cue)])), old = new Set(before);
+    // A space counts as typing too: GUARD is still GUARD on the way to GUARD 2.
+    const typed = new Set(cues.filter((cue) => !old.has(cue)).map(({ id }) => id));
+    const people = buildCharacterRegistry({ titlePage: [], paragraphs: before }, asIdentities(rows)).characters;
+    const changed = rows.flatMap((row) => {
+      const person = people.find(({ id }) => id === row.id);
+      const left = person?.cueIds.filter((id) => [person.displayName, ...person.aliases].includes(names.get(id) ?? "")) ?? [];
+      if (!person || !left.length) return [];
+      // A name typed over their cues is saved once the writer goes on to another cue, so nobody else can take it. Until then
+      // it can be half typed: JOHN is JO for a moment, who may have lines.
+      const isRenamed = person.displayName !== normalizeCharacterName(row.name), listed = row.cueIds?.length ? row.cueIds : [row.id];
+      if (isRenamed && listed.some((id) => typed.has(id)) && !listed.some((id) => !typed.has(id) && names.get(id) === person.displayName)) return [];
+      return isRenamed || left.length < person.cueIds.length ? [{ row, name: person.displayName, left }] : [];
+    });
+    if (changed.length) session.followEdit(() => {
+      for (const { row, name, left } of changed) {
+        writeCharacter(doc, { ...row, name, aliases: [], voices: {}, cueIds: left.filter((id) => !row.cueIds?.includes(id)) });
+        dropCues(doc, row.id, (row.cueIds ?? []).filter((id) => !left.includes(id)));
+      }
+    });
+  };
+  doc.body.observe(observer);
+  return () => doc.body.unobserve(observer);
 }
 
 export function storedCharacters(state: CastState): StoredCharacter[] {
@@ -273,26 +226,34 @@ export function ignoreAlias(session: CastSession, characterId: string, name: str
 /**
  * The writer confirmed two names are one person. Voices move to the kept character only where it has no voice
  * for that engine; a lock on either row keeps the kept row locked. `known` supplies rows the UI has not written
- * yet, so confirming an alias before any other cast edit still works.
+ * yet, so confirming an alias before any other cast edit still works. `names` are the ones that go along: all of them,
+ * unless a rename has just let the main one go.
  */
 export function mergeStoredCharacters(
-  session: CastSession, fromId: string, intoId: string, known: readonly StoredCharacter[] = [],
+  session: CastSession, fromId: string, intoId: string, known: readonly StoredCharacter[] = [], names?: readonly string[],
 ): boolean {
   if (session.readOnly || fromId === intoId) return false;
   const current = readStoredCast(session.doc);
   const from = current.characters.find((c) => c.id === fromId) ?? known.find((c) => c.id === fromId);
   const into = current.characters.find((c) => c.id === intoId) ?? known.find((c) => c.id === intoId);
   if (!from || !into) return false;
+  const joined = names ?? [from.name, ...from.aliases];
   session.edit(() => {
     writeCharacter(session.doc, {
       ...into,
-      aliases: [...new Set([...into.aliases, from.name, ...from.aliases])],
+      aliases: [...new Set([...into.aliases, ...joined])],
       cueIds: [...new Set([...(into.cueIds ?? []), ...(from.cueIds ?? [])])],
       locked: into.locked || from.locked,
       voices: { ...from.voices, ...into.voices },
     });
+    // "Different people" stays answered for the kept character, except about a name that is now its own.
+    const own = new Set([into.name, ...into.aliases, ...joined].map(normalizeCharacterName));
+    for (const key of current.ignoredAliases) {
+      const [id, name] = JSON.parse(key) as [string, string];
+      if (id === fromId && !own.has(normalizeCharacterName(name))) session.doc.meta.set(ignoredKey(intoId, name), true);
+    }
     session.doc.meta.set(fieldKey(fromId, "deleted"), true);
-    session.doc.meta.delete(ignoredKey(intoId, from.name));
+    if (joined.includes(from.name)) session.doc.meta.delete(ignoredKey(intoId, from.name));
   });
   return true;
 }
