@@ -93,7 +93,7 @@
   },
   {
     "path": "apps/desktop/e2e/cards-summaries.spec.ts",
-    "sha256": "c2f554c92e4f368a141dd895581c844fff8a52c221b6c5caebd718d3aeb4a203"
+    "sha256": "16d50a5cb8f9bec3cc2dd198d7535d7c22ee2d29b00aaffcd30f44d262790d7d"
   },
   {
     "path": "apps/desktop/e2e/character-names.spec.ts",
@@ -309,7 +309,7 @@
   },
   {
     "path": "apps/desktop/e2e/table-read.spec.ts",
-    "sha256": "cf147ecfd8ae36583e18270c6b2094b7f8c01978de520dcd913744390850fa34"
+    "sha256": "8975068b569e6069ac7b5ce194b841093e0f62907bfda37e16c8e5dd31e0c858"
   },
   {
     "path": "apps/desktop/e2e/temp.ts",
@@ -341,7 +341,7 @@
   },
   {
     "path": "apps/desktop/package.json",
-    "sha256": "c888e21b17a999637c6770496f85b4e258f205b720ccd540fda2880d31feab7f"
+    "sha256": "c277e97a2523939e1502454cc33a9da2b2212fd926d00cc64916509505929b29"
   },
   {
     "path": "apps/desktop/playwright.config.ts",
@@ -525,7 +525,7 @@
   },
   {
     "path": "apps/desktop/src/main/dictation/pipeline.ts",
-    "sha256": "09024323ad5a6a1200d07dc9b92367cf46f3391d92edc359dbb81d82395fc338"
+    "sha256": "1ed42fce31811aad28fc27512c41b54a6cd6d33a69d71483ec8dda90a676f9a9"
   },
   {
     "path": "apps/desktop/src/main/dictation/readiness.ts",
@@ -977,7 +977,7 @@
   },
   {
     "path": "apps/desktop/src/renderer/features/assistant/provider.ts",
-    "sha256": "ffbf4169b30b99f081f83b427988a2c6195f94c7f3d449c5f150726a7227aa4f"
+    "sha256": "77bd85e0c07111e4fed1f957461033a58f3f84f287dd9ae2c23d09326010cf2e"
   },
   {
     "path": "apps/desktop/src/renderer/features/assistant/setup-state.ts",
@@ -1001,7 +1001,7 @@
   },
   {
     "path": "apps/desktop/src/renderer/features/autocomplete/index.tsx",
-    "sha256": "b7219a8d26622bf79159f7b2b681f3527c11d6ca4125f6076797985d3ed42f15"
+    "sha256": "b1f85cbe38e6593d16977b174934105038fa1a1e10bbda0d8b78c4db5d9b8f54"
   },
   {
     "path": "apps/desktop/src/renderer/features/autosave/index.tsx",
@@ -1089,7 +1089,7 @@
   },
   {
     "path": "apps/desktop/src/renderer/features/breakdown/store.ts",
-    "sha256": "9e1bce2fa5425ddb20575ed76eec23f97a248d95d26f0f1c43d38333b1250d6b"
+    "sha256": "4eb339754ece7013a46a24b4a945c4dbb7921476c9f90d973f1cc605ffedac2f"
   },
   {
     "path": "apps/desktop/src/renderer/features/cards/anchor.ts",
@@ -1109,7 +1109,7 @@
   },
   {
     "path": "apps/desktop/src/renderer/features/cards/summaries.ts",
-    "sha256": "164d90e5efe85e03e5db63e80fc4cb2f87e8b8a7e2457605a0e0356cad1b5cdc"
+    "sha256": "c1be9ff40fa5b6652e39d2af486194577c5daa1693f0c92ee691ab7d6d69449c"
   },
   {
     "path": "apps/desktop/src/renderer/features/characters/characters.css",
@@ -1249,7 +1249,7 @@
   },
   {
     "path": "apps/desktop/src/renderer/features/dictation/delivery.ts",
-    "sha256": "66e5ac4a5372e0c3137f3c854eeb0f1281abc87a2d76419c8e45c9b815e758e1"
+    "sha256": "9f9b4e32162aa272af64abef5c705c5af5344492be5b9ee51a9c14d1a81aa8d2"
   },
   {
     "path": "apps/desktop/src/renderer/features/dictation/dictation.css",
@@ -1405,7 +1405,7 @@
   },
   {
     "path": "apps/desktop/src/renderer/features/format-draft/controller.ts",
-    "sha256": "dede8f1d8218291ac8e152884d28698d82ac8157d9166564d10785b1c38e0962"
+    "sha256": "c38bebf20703323698cd752ddd44bc09645c0800083e11c9e9281568abe974da"
   },
   {
     "path": "apps/desktop/src/renderer/features/format-draft/format-draft.css",
@@ -1421,11 +1421,11 @@
   },
   {
     "path": "apps/desktop/src/renderer/features/format-draft/index.tsx",
-    "sha256": "1e0cd9d2478c5d74a1446e74eea0be3b4c265b229a50635da246fc6e7372aacf"
+    "sha256": "7e74520887c63fb60557f113f67ac02412cb2b0c3c43c8ed638716c2e4e05465"
   },
   {
     "path": "apps/desktop/src/renderer/features/format-draft/target.ts",
-    "sha256": "8c9205ddabce770c9c94cceb3b3c8885df8869a26201e921a631ec79fa149348"
+    "sha256": "ed4bbf4214c66ab3f58bceac3129b0f37474b3dd2b8c44101d7ddc3d24deaad9"
   },
   {
     "path": "apps/desktop/src/renderer/features/history/exported.ts",
@@ -1917,7 +1917,7 @@
   },
   {
     "path": "apps/desktop/src/renderer/features/table-read/panel.tsx",
-    "sha256": "457dfe6ae361594ac279acd8e844f18fd43c6f9eb77721b29b66b987652f4337"
+    "sha256": "26589d727c1adfbd6b9587b39f44788e6b81e954ec944e2e99bf218558b0402e"
   },
   {
     "path": "apps/desktop/src/renderer/features/table-read/persistence.tsx",
@@ -2225,7 +2225,7 @@
   },
   {
     "path": "apps/desktop/test/ai-local-endpoint.test.ts",
-    "sha256": "ea179009f0bca4494738a86915aa48354d35f198349d834d8962796836c61e0a"
+    "sha256": "fa30e90916c77517b2f49f2aa9e77bee1bc44d8d40274b1258cd80984595fff8"
   },
   {
     "path": "apps/desktop/test/ai-local-setup.test.ts",
@@ -2305,7 +2305,7 @@
   },
   {
     "path": "apps/desktop/test/breakdown-store.test.ts",
-    "sha256": "954033f36da8e75ff36b87381dcc293eb2a446e6363859cdf7c3a911b4749c42"
+    "sha256": "e733aa22276eae9c1d99cc23453fe1fbfd3681a885ec1caacb4622dadcbdfaf3"
   },
   {
     "path": "apps/desktop/test/breakdown.test.ts",
@@ -2341,11 +2341,11 @@
   },
   {
     "path": "apps/desktop/test/collab/backlot.test.ts",
-    "sha256": "36a944410ec81ff592185999eb826aeb41f3df1f5eca08b5796cebedf076396f"
+    "sha256": "c17583b7a87a47a9f55e99aa16d0556dd34b6cf9533e66aa5746d5c1b576a293"
   },
   {
     "path": "apps/desktop/test/collab/backlot.ts",
-    "sha256": "7628d639948b0c16f5cd0ddf342107fa949f166ddb00c568f9e0e665f201f308"
+    "sha256": "3495627b77ce7e6f907282928fd862318a9cd2ccf6757361db732c3a126a744c"
   },
   {
     "path": "apps/desktop/test/collab/connection.test.ts",
@@ -2429,7 +2429,7 @@
   },
   {
     "path": "apps/desktop/test/dictation-delivery.test.ts",
-    "sha256": "ec44c4243120c384210afa15664848ff2203cf12eb3a1c863ddac1ac42433c5f"
+    "sha256": "6351fb304b84ece5e37410b9a9ec4d05d0159f06c1291d9ca3092c8d59fa4077"
   },
   {
     "path": "apps/desktop/test/dictation-helper-path.test.ts",
@@ -2441,7 +2441,7 @@
   },
   {
     "path": "apps/desktop/test/dictation-pipeline.test.ts",
-    "sha256": "aedc7e37f4d23e5036866f6cec644c8082db876a766c347b46faa7e2ca3eea67"
+    "sha256": "5984efb07f161501688b982e5a68fce641fedf43334fdb629c0b497d5586f5f1"
   },
   {
     "path": "apps/desktop/test/dictation-script.test.ts",
@@ -2461,7 +2461,7 @@
   },
   {
     "path": "apps/desktop/test/draft-format.test.ts",
-    "sha256": "7954bd5b9c8cd7a90856aa2f6e7cc862ef42a0dcfaa5a20f2ed5c719cb55584f"
+    "sha256": "8f6b603592a4c4a3bf49d0fcb76f5ab349cb8faecbe4f17673ace67aaeaa4295"
   },
   {
     "path": "apps/desktop/test/editor-drawing.test.ts",
@@ -2537,7 +2537,7 @@
   },
   {
     "path": "apps/desktop/test/incoming-format.test.ts",
-    "sha256": "365d039fbc40369e4d0ac698016215dc9ad94333b5fafeb9fa1ebf99f4bdcb3d"
+    "sha256": "77729fa2976cae250cab0611fba87302a9adf8cd20fd2d3f4ae717658ab0be30"
   },
   {
     "path": "apps/desktop/test/launch-switches.test.ts",
@@ -3205,7 +3205,7 @@
   },
   {
     "path": "docs/OPTIONAL_DOWNLOADS.md",
-    "sha256": "50867f31fc5c18a9427020aa69669dfa4facc1754233c8cac18d9baa236fb255"
+    "sha256": "a61e6429b400e8bb17163a170e0871b62f4825d8a58360c038a5609d7b53cc06"
   },
   {
     "path": "docs/app-architecture.md",
@@ -3785,7 +3785,7 @@
   },
   {
     "path": "package-lock.json",
-    "sha256": "f09de4a012e4d163a2243180673e8c485d8c58955c0de0f68fa0db7ca08aea11"
+    "sha256": "994fb51c451a649bba655dfe5342f78a899f417a78fe99d970458952cad425e1"
   },
   {
     "path": "package.json",
@@ -3801,7 +3801,7 @@
   },
   {
     "path": "packages/dictation/src/format_scene.txt",
-    "sha256": "adf52d0b8c9958e074177419d1f32236ebfc666cfa2ebbe021962264f2941d92"
+    "sha256": "2661a6e025ea171294627bd576053fba49151cb0a4492ec85949523cb853bce5"
   },
   {
     "path": "packages/dictation/src/formatter.ts",
@@ -3817,7 +3817,7 @@
   },
   {
     "path": "packages/dictation/src/pipeline.ts",
-    "sha256": "cd35269c0e33586d4142ae563220e9cd872a389be31f856796d7dfdca6d93063"
+    "sha256": "71398ecb62d3a248e1f080e520d1ca257f178d6a460f3d0b1eb321df36f7a8d2"
   },
   {
     "path": "packages/dictation/src/pyshim.ts",
@@ -3829,11 +3829,11 @@
   },
   {
     "path": "packages/dictation/src/validation.ts",
-    "sha256": "11ca0e50a24430ef21f672063666ca9dbf18a156cd3112badde4a21ca4d1006d"
+    "sha256": "97e00c8c7922c4252b6dc68a44f9653b68c1692ad891c19ffc0dd78cbd6ab3ab"
   },
   {
     "path": "packages/dictation/test/formatter.test.ts",
-    "sha256": "13d64f1bbbaef1a058937003baed6dc9731ceed585a7d3acb3e40bcf54d841e6"
+    "sha256": "f088d6af0b55ec66cc2f99e784db7384fd7b8080b1fe5370c6cbcc4cf66fdd24"
   },
   {
     "path": "packages/dictation/test/parity/cases.json",

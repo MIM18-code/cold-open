@@ -2,18 +2,17 @@
 // typing, if chosen) asks the background provider to finish the sentence at the caret; the answer shows in grey and
 // → accepts it. Nothing reaches the script unless the writer accepts it.
 import { plainText, type Paragraph } from "@screenplay/engine";
-import { AI_CHANNELS, AI_SETTINGS, type AiStatus, type ProviderId } from "../../../shared/channels/ai.ts";
+import { AI_CHANNELS, AI_SETTINGS, type AiStatus } from "../../../shared/channels/ai.ts";
 import { app, type Feature } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import type { EditorBridge } from "../../core/editor-bridge.ts";
 import { inOtherTextField } from "../../core/keyboard.ts";
-import { desktop, messageBox } from "../../core/platform.ts";
+import { desktop } from "../../core/platform.ts";
 import { AiClientError, runAi, type AiRun } from "../assistant/client.ts";
-import { approvalKey, destinationName, preferredProvider, sendTo, staysOnMac } from "../assistant/provider.ts";
+import { preferredProvider, sendTo } from "../assistant/provider.ts";
 import { activeReady } from "../assistant/setup-state.ts";
 import { COMPLETE_SETTING, COMPLETE_TYPES, answerSentence, completionFrom, completionRequest, visibleBefore, visibleText, type CompleteMode } from "./complete.ts";
 
-const CLOUD_SETTING = "ai.complete.cloudApproved";
 const PAUSE_MS = 1200;
 let run: AiRun | undefined, token = 0, timer: ReturnType<typeof setTimeout> | undefined;
 // Local typing, as opposed to a co-writer's edit arriving over the network: only typing starts a pause completion.
@@ -41,20 +40,6 @@ function context(paragraphs: readonly Paragraph[], index: number): { before: Par
   return { before, ...(speaker ? { speaker } : {}) };
 }
 
-async function cloudApproved(provider: ProviderId, endpoint: string): Promise<boolean> {
-  if (staysOnMac(provider, endpoint)) return true;
-  const approved = app.setting<string[]>(CLOUD_SETTING, []);
-  const key = approvalKey(provider, endpoint);
-  if (approved.includes(key)) return true;
-  const name = destinationName(provider, endpoint);
-  const answer = await messageBox({ type: "question", message: `Complete sentences with ${name}?`,
-    detail: `The scene up to the cursor, about a page at most, goes to ${name} each time you ask for a completion. Script notes stay out. You won't be asked again for ${name}.`,
-    buttons: [`Use ${name}`, "Cancel"], defaultId: 0, cancelId: 1 });
-  if (answer !== 0) return false;
-  app.setSetting(CLOUD_SETTING, [...approved, key]);
-  return true;
-}
-
 async function complete(auto: boolean): Promise<void> {
   const editor = app.editor, session = app.session;
   if (!editor || session.readOnly || mode() === "off") return;
@@ -80,7 +65,6 @@ async function complete(auto: boolean): Promise<void> {
   if (!status || !current()) return;
   if (auto && !activeReady(status)) return;
   const provider = preferredProvider(status), endpoint = app.setting<string>(AI_SETTINGS.ollamaEndpoint, "");
-  if (!(await cloudApproved(provider, endpoint)) || !current()) return;
   if (!auto) editor.setGhostText({ ...at, text: "", pending: true, onDismiss: stop });
   const request = completionRequest({ ...context(paragraphs, index), type: paragraph.type, prefix });
   run = runAi({ ...sendTo(provider, endpoint), tier: "fast", json: true, maxTokens: 120, system: request.system, messages: request.messages }, undefined, { quiet: auto });

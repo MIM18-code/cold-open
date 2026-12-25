@@ -564,23 +564,96 @@ function dropEmptyCues(proposal: Proposal): void {
   setElements(proposal, kept.length ? kept : proposal.elements);
 }
 
+/** Whether `part` runs through `list` somewhere, word for word. */
+const runsIn = (list: string[], part: string[]): boolean =>
+  part.length > 0 && list.some((_, at) => part.every((word, i) => list[at + i] === word));
+// "EXT. MARINA - BEFORE DAWN" is a place and a time too.
+const DASHED_TIME = new RegExp(String.raw`^(.+)\s+-\s+[^-]*\b` + TIME_OF_DAY + "$", "u");
+const placeOf = (heading: string): string[] => words((DASHED_TIME.exec(heading.toUpperCase()) ?? SLUG_TIME.exec(heading.toUpperCase()))?.[1] ?? heading);
+const LEAD_END = /(?:[\s,;:—–-]+(?:and|um|uh|erm))*[\s,;:—–-]*$/iu;
+const ENDS_WITH_TIME = new RegExp(String.raw`[,;]\s*` + TIME_OF_DAY + "[.!]?$", "iu");
+
+/**
+ * A heading reads as it was spoken: "interior kitchen, day" is INT. KITCHEN - DAY whatever the model wrote.
+ *
+ * A model can name the place right in "Exterior garage: Nadia steps out into the winter night" and still quote the whole
+ * sentence for the heading. The heading then keeps the model's place and time, and its quote ends before the sentence.
+ * `after` is what follows, up to the next heading. When nothing there has the sentence, a colon shows where it starts
+ * and it becomes an action.
+ */
+function headingLines(heading: Element, after: Element[], transcript: string): Element[] {
+  const quote = heading.source_quote, whole = transcript ? spokenHeading(quote) : null, place = placeOf(heading.text);
+  const tokens = whole && !arraysEqual(placeOf(whole), place) ? [...straight(quote).matchAll(token())] : [];
+  for (let i = 1; i < tokens.length - 1; i++) {
+    const start = tokens[i]!.index, sentence = strip(quote.slice(start)), tail = words(sentence);
+    const lead = quote.slice(0, start).replace(LEAD_END, ""), spoken = spokenHeading(lead);
+    if (!spoken || !arraysEqual(placeOf(spoken), place)) continue;
+    const given = after.map((e) => words(e.source_quote)).some((said) => runsIn(said, tail) || (said.length > 1 && runsIn(tail, said)));
+    if (!given && (tail.length < 4 || !/:\s*$/u.test(quote.slice(0, start)) || ENDS_WITH_TIME.test(sentence))) continue;
+    const time = SLUG_TIME.exec(heading.text.toUpperCase())?.[2];
+    const kept = makeElement("scene_heading", time && !SLUG_TIME.test(spoken) ? `${spoken} - ${time}` : spoken, lead, heading.uncertainty);
+    return given ? [kept] : [kept, makeElement("action", capitalizeFirst(sentence), sentence, "")];
+  }
+  const text = spokenHeading(quote);
+  return [text ? { ...heading, text } : heading];
+}
+
+// Only a speaker opens a sentence with "I". Further in it can be a numeral or initials: "Mark I tanks", "F.B.I. agents".
+const OPENS_TALK = /^[^\p{L}\p{N}]*I(?:['’](?:m|ve|ll|d))?(?=[\s,])/u;
+const OPENS_NARRATION = new Set(["the", "a", "an", "it", "its", "he", "she", "they", "we", "his", "her", "their"]);
+// Quoted words and another person's line: "A sign reads...", "She whispers I...".
+const NARRATING = new RegExp(String.raw`["“”:]|(?<![\p{L}'])(?:says?|said|asks|asked|repl(?:ies|ied)|answers|`
+  + String.raw`(?:whisper|yell|shout|mouth)(?:s|ed)|reads?|written|sign|screen|text|title|song|sings?|plays|voice)(?![\p{L}'])`, "iu");
+
+/**
+ * "Omar says wait. Come closer. I can't hear you." can arrive with only "Wait." as the speech and the rest as action.
+ * Such an action is the rest of the speech when it follows it in the same line of the original text, keeps the words that
+ * were spoken and has a sentence that opens with "I", and none that opens like narration (a known name, "she", "the").
+ * Anything less clear stays as the model labelled it: narration can say "you" or "my" too ("Headlights sweep over you.").
+ */
+export function rejoinSpeech(elements: Element[], transcript: string, cast: string[]): Element[] {
+  const lines = transcript.split("\n").map(normalized), out: Element[] = [];
+  const names = new Set(cast.flatMap(words));
+  const narrates = (sentence: string) => {
+    const opening = /^[^\p{L}\p{N}]*([\p{L}\p{N}'’.-]+)(\s*,)?/u.exec(sentence);
+    const word = (words(opening?.[1] ?? "")[0] ?? "").replace(/'\p{L}+$/u, "");
+    return OPENS_NARRATION.has(word) || (!opening?.[2] && names.has(word));
+  };
+  const talks = ({ text, source_quote }: Element) => {
+    const sentences = text.split(SENTENCE_BREAK);
+    return arraysEqual(words(text), words(source_quote)) && sentences.some((sentence) => OPENS_TALK.test(sentence))
+      && !NARRATING.test(text) && !correctionTrigger().test(text) && !sentences.some(narrates);
+  };
+  for (const element of elements) {
+    const speech = out.at(-1);
+    const joined = speech?.type === "dialogue" ? normalized(speech.source_quote) + " " + normalized(element.source_quote) : "";
+    if (joined && element.type === "action" && talks(element) && lines.some((line) => line.includes(joined))) {
+      out[out.length - 1] = makeElement("dialogue", speech!.text + " " + element.text, joined, [speech!.uncertainty, element.uncertainty].filter(Boolean).join(" "));
+    } else out.push(element);
+  }
+  return out;
+}
+
 /** Deterministic repairs of shapes small models get wrong in known ways. */
-export function normalizeProposal(input: Proposal, transcript = "", { mergeUnresolved = true } = {}): Proposal {
+export function normalizeProposal(input: Proposal, transcript = "", { mergeUnresolved = true, known = [] as string[] } = {}): Proposal {
   const proposal = copyProposal(input);
   setElements(proposal, proposal.elements.flatMap(splitBuriedHeading));
+  setElements(proposal, proposal.elements.flatMap((e, i, all) => {
+    if (e.type !== "scene_heading") return [e];
+    const next = all.findIndex((other, at) => at > i && other.type === "scene_heading");
+    return headingLines(e, all.slice(i + 1, next < 0 ? undefined : next), transcript);
+  }));
   const cast = [...new Set(proposal.elements
     .filter((e) => e.type === "character")
     .map((e) => cueKey(e.text))
     .filter((cue) => cue && !UNRESOLVED_CUES.has(cue) && !PRONOUN_CUES.has(cue)))];
   setElements(proposal, proposal.elements.flatMap((e) => splitBuriedLine(e, cast)));
   setElements(proposal, reorderTrailingParentheticals(proposal.elements));
+  if (transcript) setElements(proposal, rejoinSpeech(proposal.elements, transcript, [...cast, ...known]));
   if (transcript) setElements(proposal, mergeSplitLines(proposal.elements, transcript, { mergeUnresolved }));
   dropEmptyCues(proposal);
   for (const element of proposal.elements) {
-    if (element.type === "scene_heading") {
-      const heading = spokenHeading(element.source_quote);
-      if (heading) element.text = heading;
-    } else if (element.type === "note") {
+    if (element.type === "note") {
       const stripped = strip(element.text.replace(/^note to self[\s,:.-]*/iu, ""));
       if (stripped) element.text = capitalizeFirst(stripped);
     }
@@ -715,6 +788,7 @@ function isNamedCueAttribution(element: Element): boolean {
 export function omittedStoryWords(proposal: Proposal, transcript: string): string[] {
   const accounted = new Counter(words(proposal.elements.filter((e) => !isUnresolvedCue(e)).map((e) => e.text).join(" ")));
   accounted.update(words(proposal.omissions.filter(omissionIsCredited).map((o) => o.source_quote).join(" ")));
+  for (const cue of mergedCues(proposal.elements)) accounted.update(words(cue));
   // "She says" under a cue that names her: that pronoun became the cue, so it is not a lost word. A quote that
   // spells a name out with "says" has its speaker already, and a "she says" in it is part of the line.
   let speakerQuotedNamed = false;

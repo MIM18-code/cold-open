@@ -61,3 +61,16 @@ test("editing a highlighted source, changing documents or becoming read-only ref
   assert.throws(() => captureDelivery(s, null), /read-only/);
   assert.throws(() => deliverElements(s, target, elements), /document changed/);
 });
+
+test("a take after a waiting cue fills it, and the next take by the same speaker gets its own cue", () => {
+  const line = (text: string) => [{ type: "character" as const, text: "MAYA", uncertainty: "" }, { type: "dialogue" as const, text, uncertainty: "" }];
+  for (const rows of [[{ ...paragraph("cue", "MAYA"), type: "character" as const }],
+    [{ ...paragraph("cue", "MAYA"), type: "character" as const }, { ...paragraph("empty", ""), type: "dialogue" as const }]]) {
+    const s = session(rows);
+    const target = captureDelivery(s, null);
+    deliverElements(s, target, line("The bus is late."));
+    deliverElements(s, target, line("It is always late."));
+    assert.deepEqual(s.script().paragraphs.map(p => [p.type, plainText(p.runs)]),
+      [["character", "MAYA"], ["dialogue", "The bus is late."], ["character", "MAYA"], ["dialogue", "It is always late."]]);
+  }
+});

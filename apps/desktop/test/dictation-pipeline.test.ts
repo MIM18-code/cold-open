@@ -853,3 +853,78 @@ test("speech-tag stripping requires attribution punctuation and credits merged '
   assert.equal(autoApplyHold(mergedAnd), null);
   assert.equal(mergedAnd.elements[2]!.text, "Come in. Take a seat.");
 });
+
+type Part = [Proposal["elements"][number]["type"], string, string?];
+/** One take whose model answer is `parts`: type, text, and the quote when it differs from the text. */
+async function takeOf(text: string, parts: Part[], context: Partial<TakeContext> = {}) {
+  const elements = parts.map(([type, line, quote]) => ({ type, text: line, source_quote: quote ?? line, uncertainty: "" }));
+  const take = await new DictationPipeline({ speech: () => fakeSpeech(text), formatter: () => fakeFormatter({ elements, omissions: [], warnings: [] }) })
+    .processText({ takeId: 1, text, context: { ...EMPTY_CONTEXT, ...context }, extractCommands: false }, config);
+  return { hold: autoApplyHold(take), rows: take.elements.map((e) => [e.type, e.text]) };
+}
+
+test("a heading keeps to its place when the model quotes the whole sentence for it", async () => {
+  const day = { currentHeading: "INT. GARAGE - DAY" };
+  const text = "Exterior garage: Nadia steps out into the freezing winter night.", action = "Nadia steps out into the freezing winter night.";
+  const heading: Part = ["scene_heading", "EXT. GARAGE - NIGHT", text];
+  const right = { hold: null, rows: [["sceneHeading", "EXT. GARAGE - NIGHT"], ["action", action]] };
+  assert.deepEqual(await takeOf(text, [heading, ["action", action]], day), right);
+  assert.deepEqual((await takeOf(text, [heading, ["action", action, text]], day)).rows, right.rows);
+  assert.deepEqual(await takeOf(text, [heading], day), right, "the model gave the sentence to the heading only");
+  assert.deepEqual((await takeOf("Exterior garage Nadia says hello.",
+    [["scene_heading", "EXT. GARAGE", "Exterior garage Nadia says hello."], ["character", "NADIA", "Nadia says hello."], ["dialogue", "Hello.", "hello."]])).rows,
+    [["sceneHeading", "EXT. GARAGE - DAY"], ["character", "NADIA"], ["dialogue", "Hello."]]);
+  const early = "Exterior marina: Luis drags a canoe down to the water before dawn.", drags = "Luis drags a canoe down to the water before dawn.";
+  assert.deepEqual(await takeOf(early, [["scene_heading", "EXT. MARINA - BEFORE DAWN", early], ["action", drags]], day),
+    { hold: null, rows: [["sceneHeading", "EXT. MARINA - DAWN"], ["action", drags]] });
+  // The time spoken before the colon.
+  const timed = "Exterior garage, night: Nadia steps out into the cold.";
+  assert.deepEqual(await takeOf(timed, [["scene_heading", "EXT. GARAGE - NIGHT", timed]], day),
+    { hold: null, rows: [["sceneHeading", "EXT. GARAGE - NIGHT"], ["action", "Nadia steps out into the cold."]] });
+  // The sentence came back in two parts, so it isn't added again.
+  const two = "Exterior garage: Nadia steps out into the cold and Paul follows her.";
+  assert.deepEqual((await takeOf(two, [["scene_heading", "EXT. GARAGE", two], ["action", "Nadia steps out into the cold", "Nadia steps out into the cold"], ["action", "and Paul follows her."]], day)).rows,
+    [["sceneHeading", "EXT. GARAGE - DAY"], ["action", "Nadia steps out into the cold"], ["action", "and Paul follows her."]]);
+});
+
+test("a heading keeps every word of its place", async () => {
+  const headingOf = async (text: string, parts: Part[]) => (await takeOf(text, parts, { currentHeading: "INT. HOUSE - DAY" })).rows.map(([, line]) => line);
+  assert.deepEqual(await headingOf("Exterior river bank. River bank grass sways.", [["scene_heading", "EXT. RIVER BANK", "Exterior river bank."], ["action", "River bank grass sways."]]),
+    ["EXT. RIVER BANK - DAY", "River bank grass sways."]);
+  assert.deepEqual(await headingOf("Interior office of Detective Ruiz. She says sit down.",
+    [["scene_heading", "INT. OFFICE OF DETECTIVE RUIZ", "Interior office of Detective Ruiz."], ["character", "DETECTIVE RUIZ", "She says sit down."], ["dialogue", "Sit down.", "sit down."]]),
+    ["INT. OFFICE OF DETECTIVE RUIZ - DAY", "DETECTIVE RUIZ", "Sit down."]);
+  assert.deepEqual(await headingOf("Interior hotel: the big rooftop bar, night. Nadia waits.",
+    [["scene_heading", "INT. HOTEL - NIGHT", "Interior hotel: the big rooftop bar, night."], ["action", "Nadia waits."]]), ["INT. HOTEL: THE BIG ROOFTOP BAR - NIGHT", "Nadia waits."]);
+  // A quote of two sentences was never read as a heading, so the model's own words stand.
+  const both = "Exterior garage night and Nadia steps out. Paul follows.";
+  assert.deepEqual(await headingOf(both, [["scene_heading", "EXT. GARAGE - NIGHT", both], ["action", "Nadia steps out. Paul follows."]]),
+    ["EXT. GARAGE - NIGHT", "Nadia steps out. Paul follows."]);
+});
+
+test("the rest of a speech that the model took for action goes back to the speaker", async () => {
+  assert.deepEqual(await takeOf("Ruth says wait. Come closer to me. I want to see this. Ruth kneels. Paul says it's late. I told you. Paul says go.", [
+    ["character", "RUTH", "Ruth says wait."], ["dialogue", "Wait.", "wait."], ["action", "Come closer to me. I want to see this."], ["action", "Ruth kneels."],
+    ["character", "PAUL", "Paul says it's late."], ["dialogue", "It's late.", "it's late."], ["action", "I told you."], ["character", "PAUL", "Paul says go."], ["dialogue", "Go.", "go."],
+  ]), { hold: null, rows: [["character", "RUTH"], ["dialogue", "Wait. Come closer to me. I want to see this."], ["action", "RUTH kneels."],
+    ["character", "PAUL"], ["dialogue", "It's late. I told you. Go."]] });
+});
+
+test("narration after a speech stays action, even when it holds a word like 'you' or 'I'", async () => {
+  const context = { characters: ["RUTH", "PAUL", "MAYA CHEN"], introduced: ["RUTH", "PAUL", "MAYA CHEN"] };
+  for (const action of [
+    "Ruth looks at you and smiles.", "We see a boat drift past.", "You can hear a pin drop.", "It's so quiet you could hear a pin drop.", "A sign reads keep out of my yard.",
+    "The dog runs to the gate I mean the fence.", "The lamp goes out.", "The mine entrance collapses.", "He steps on a land mine.", "Two F.B.I. agents burst in.",
+    "He flashes his I.D.", "Trucks barrel down I-95.", "She slides him a thank you card.", "Paul leans in and whispers, I know what you did.", "She walks up and asks, are you okay?",
+    "We see you waiting by the door.", "We follow you inside.", "His hand covers my mouth.", "She takes my hand.", "He's right behind you.", "They follow you out.", "Paul's hand covers my mouth.",
+    "Paul turns. He has the kind of face you forget.", "Chen has the kind of face you forget.", "The lights cut out. Did you hear that?",
+    "Its headlights sweep over you.", "Headlights sweep over you.", "Rain hits your face.", "World War I planes roar overhead.", "Mark I tanks roll past.", "I-95 is jammed.", "I.D. cards spill out.", "The lights cut out. I can't see.",
+  ]) {
+    const take = await takeOf(`Ruth says wait. ${action}`, [["character", "RUTH", "Ruth says wait."], ["dialogue", "Wait.", "wait."], ["action", action]], context);
+    assert.deepEqual(take.rows, [["character", "RUTH"], ["dialogue", "Wait."], ["action", action]], action);
+  }
+  const speech: Part[] = [["character", "RUTH", "Ruth says wait."], ["dialogue", "Wait.", "wait."]];
+  // Words were left out of the action, or it is on a line of its own.
+  assert.deepEqual((await takeOf("Ruth says wait. Um, I can't hear you.", [...speech, ["action", "I can't hear you.", "Um, I can't hear you."]])).rows[2], ["action", "I can't hear you."]);
+  assert.deepEqual((await takeOf("Ruth says wait.\nI can't hear you.", [...speech, ["action", "I can't hear you."]])).rows[2], ["action", "I can't hear you."]);
+});

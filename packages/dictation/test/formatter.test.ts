@@ -6,9 +6,11 @@ import { LocalFormatter, ProviderError, buildMessages, contextWindow, localEndpo
 
 const fixture = JSON.parse(readFileSync(new URL("./parity/messages.json", import.meta.url), "utf8"));
 
-test("prompt messages are byte-identical to Writers Block's", () => {
+// Writers Block's instructions are the start of ours, which add rules for longer speeches, pronouns and headings.
+test("the take's message is byte-identical to Writers Block's", () => {
   const messages = buildMessages(fixture.transcript, fixture.context);
-  assert.deepEqual(messages, fixture.messages);
+  assert.deepEqual(messages.map((m) => m.role), ["system", "user"]);
+  assert.deepEqual(messages[1], fixture.messages[1]);
   assert.equal(contextWindow(messages, 6000), fixture.window);
 });
 
@@ -77,7 +79,7 @@ test("warm prefills the system prompt with a 30m keep_alive and matching context
   assert.equal(calls[0]!.body.options.num_ctx, 16384);
   assert.equal(calls[0]!.body.options.num_predict, 1);
   assert.equal(calls[0]!.body.messages[0].role, "system");
-  assert.equal(calls[0]!.body.messages[0].content, fixture.messages[0].content);
+  assert.equal(calls[0]!.body.messages[0].content, buildMessages("", {})[0]!.content);
   assert.deepEqual(calls[0]!.body.messages[1], { role: "user", content: "" });
 });
 

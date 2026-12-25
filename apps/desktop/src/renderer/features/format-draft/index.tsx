@@ -10,7 +10,7 @@ import { DICTATION, formattedByText, type FormatterFix, type FormatterReadiness 
 import { formatAccelerator } from "../../shell/Shell.tsx";
 import { FormatWithSetting } from "../dictation/Settings.tsx";
 import { DraftFormatController } from "./controller.ts";
-import { hasSelection } from "./target.ts";
+import { hasSelection, linesFor } from "./target.ts";
 import { AUTO_INCOMING, AUTO_INCOMING_DEFAULT, IncomingFormatter } from "./incoming.ts";
 import { FormatterGate, type FormatterProblem } from "./gate.ts";
 import "./format-draft.css";
@@ -97,7 +97,7 @@ function Review({ close }: ModalProps) {
     {!!state.warnings?.length && <div className="draft-format-warnings" role="status"><strong>Check these before applying</strong><ul>{state.warnings.map((w) => <li key={w}>{w}</li>)}</ul></div>}
     <div className="draft-format-columns">
       <section><h3>Original draft</h3><pre>{state.target.text}</pre></section>
-      <section><h3>Formatted screenplay</h3>{state.take.elements.map((e, i) => <div className={`draft-format-element draft-format-${e.type}`} key={i}><span>{ELEMENT_LABELS[e.type]}</span><p>{e.text}</p></div>)}</section>
+      <section><h3>Formatted screenplay</h3>{linesFor(app.session, state.target.from, state.take.elements).map((e, i) => <div className={`draft-format-element draft-format-${e.type}`} key={i}><span>{ELEMENT_LABELS[e.type]}</span><p>{e.text}</p></div>)}</section>
     </div>
     <div className="modal-actions"><button className="button" onClick={close}>Keep original</button><button className="button primary" disabled={readOnly} onClick={() => { if (draftFormatter.apply()) close(); }}>Apply formatting</button></div>
   </div>;

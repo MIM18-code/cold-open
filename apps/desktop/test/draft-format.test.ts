@@ -161,3 +161,70 @@ test("rough text typed into a new document's default heading can become dialogue
   applyDraftFormatting(s, target, formatted);
   assert.deepEqual(source(s), [["character", "MAYA"], ["dialogue", "No."]]);
 });
+
+test("a line formatted right under its speaker's cue doesn't repeat the cue", () => {
+  const under = (cue: string, elements: ProposedElement[]) => {
+    const s = session([paragraph("cue", cue, "character"), paragraph("rough", "maya says no", "dialogue"), paragraph("after", "Later.")]);
+    const before = structuredClone(s.script());
+    applyDraftFormatting(s, captureDraftTarget(s, null, "rough"), elements);
+    const result = source(s).slice(0, -1);
+    s.undo.undo();
+    assert.deepEqual(s.script(), before);
+    return result;
+  };
+  const line = formatted[1]!, as = (text: string) => [{ type: "character" as const, text, uncertainty: "" }, line];
+  assert.deepEqual(under("MAYA", formatted), [["character", "MAYA"], ["dialogue", "No."]]);
+  assert.deepEqual(under("MAYA (CONT'D)", formatted), [["character", "MAYA (CONT'D)"], ["dialogue", "No."]]);
+  // The cue on the page says who speaks when the formatter can't tell.
+  assert.deepEqual(under("MAYA", as("UNKNOWN")), [["character", "MAYA"], ["dialogue", "No."]]);
+  // Another speaker, or a (V.O.) that the page doesn't have, stays.
+  assert.deepEqual(under("MAYA", as("JUNE")), [["character", "MAYA"], ["character", "JUNE"], ["dialogue", "No."]]);
+  assert.deepEqual(under("MAYA", as("MAYA (V.O.)")), [["character", "MAYA"], ["character", "MAYA (V.O.)"], ["dialogue", "No."]]);
+
+  const aside = session([paragraph("cue", "MAYA", "character"), paragraph("aside", "(quietly)", "parenthetical"), paragraph("rough", "maya says no")]);
+  applyDraftFormatting(aside, captureDraftTarget(aside, null, "rough"), formatted);
+  assert.deepEqual(source(aside), [["character", "MAYA"], ["parenthetical", "(quietly)"], ["dialogue", "No."]]);
+  // A selection that starts inside the cue deletes the end of the name, so the formatter's cue stays.
+  const partial = session([paragraph("cue", "MAYA", "character"), paragraph("rough", "maya says no")]);
+  applyDraftFormatting(partial, captureDraftTarget(partial, { anchor: { paragraphId: "cue", offset: 2 }, head: { paragraphId: "rough", offset: 12 } }, null), formatted);
+  assert.deepEqual(source(partial), [["character", "MA"], ["character", "MAYA"], ["dialogue", "No."]]);
+});
+test("Format Draft doesn't stop for a speaker that the cue above settles", async () => {
+  const run = async (above: Paragraph) => {
+    const s = session([above, paragraph("rough", "no")]);
+    let reviews = 0;
+    const elements: ProposedElement[] = [{ type: "character", text: "UNKNOWN", uncertainty: "Nobody is named." }, { type: "dialogue", text: "No.", uncertainty: "" }];
+    const controller = new DraftFormatController({
+      session: () => s, editor: () => ({ getSelection: () => null, currentParagraphId: () => "rough", setSelection() {}, focus() {} }) as unknown as EditorBridge,
+      context: () => EMPTY_CONTEXT, alwaysReview: () => false, review: () => { reviews++; }, offerFormatterSetup() {}, notify() {},
+      invoke: (async () => ({ takeId: 1, source: "text", transcript: "no", elements, warnings: [], autoApplyErrors: [], commands: [],
+        diagnostics: [{ code: "unknown_speaker", severity: "error", message: "This line has no speaker.", elementIndex: 0 }],
+        timings: { transcribeMs: 0, formatMs: 0, totalMs: 0 } }) satisfies TakeResult) as unknown as DesktopBridge["invoke"],
+    });
+    await controller.format();
+    return { reviews, rows: source(s) };
+  };
+  assert.deepEqual(await run(paragraph("cue", "MAYA", "character")), { reviews: 0, rows: [["character", "MAYA"], ["dialogue", "No."]] });
+  assert.equal((await run(paragraph("before", "Maya waits."))).reviews, 1);
+});
+
+test("a cue that a co-writer changes during the review doesn't get the line", async () => {
+  const s = session([paragraph("cue", "MAYA", "character"), paragraph("rough", "maya says no")]);
+  const notices: string[] = [];
+  const controller = new DraftFormatController({
+    session: () => s, editor: () => ({ getSelection: () => null, currentParagraphId: () => "rough", setSelection() {}, focus() {} }) as unknown as EditorBridge,
+    context: () => EMPTY_CONTEXT, alwaysReview: () => true, review() {}, offerFormatterSetup() {}, notify: (message) => notices.push(message),
+    invoke: (async () => ({ takeId: 1, source: "text", transcript: "maya says no", elements: formatted, warnings: [], autoApplyErrors: [], commands: [], diagnostics: [],
+      timings: { transcribeMs: 0, formatMs: 0, totalMs: 0 } }) satisfies TakeResult) as unknown as DesktopBridge["invoke"],
+  });
+  await controller.format();
+  s.edit(() => { s.doc.deleteRange({ paragraphId: "cue", offset: 0 }, { paragraphId: "cue", offset: 4 }); s.doc.insertText("cue", 0, "JUNE"); });
+  assert.equal(controller.apply(), true);
+  assert.deepEqual(source(s), [["character", "JUNE"], ["character", "MAYA"], ["dialogue", "No."]]);
+  s.undo.undo();
+  s.edit(() => { s.doc.deleteRange({ paragraphId: "cue", offset: 0 }, { paragraphId: "cue", offset: 4 }); s.doc.insertText("cue", 0, "MAYA"); });
+  await controller.format();
+  controller.apply();
+  assert.deepEqual(source(s), [["character", "MAYA"], ["dialogue", "No."]]);
+  assert.deepEqual(notices, ["Formatted 2 screenplay elements. Undo restores the rough draft.", "Formatted 1 screenplay element. Undo restores the rough draft."]);
+});

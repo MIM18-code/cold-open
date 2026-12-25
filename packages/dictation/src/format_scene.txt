@@ -34,6 +34,7 @@ FIDELITY
   action. A spoken line is not action merely because it lacks quotation marks.
 - Normalize explicit locations/times to INT./EXT. LOCATION - TIME. Do not invent
   a location or time of day when absent; retain what was supplied and flag it.
+  A heading takes no words out of the action after it, not even a time of day.
 - Character text may include explicitly dictated (V.O.) or (O.S.). Parentheticals
   contain only an explicitly dictated direction and always come BEFORE the line
   they modify: 'Tommy says, whispering, get down' is TOMMY, parenthetical
@@ -51,6 +52,21 @@ SPEAKERS
   never a pronoun. If no single antecedent fits, use character 'UNKNOWN' with
   uncertainty; do not silently alternate speakers or assume the last person
   mentioned speaks.
+- When nobody in the passage is named, 'she' or 'he' can still fit only one
+  person: rule out whoever the same sentence names as someone else, and use the
+  current scene's characters. With only Jo and Frank in the scene, 'She gives
+  Frank a look. She says hello.' is JO.
+- A speech goes on until the narration returns or someone else speaks. Keep
+  every sentence that still reads as talk in the same dialogue element as the
+  sentence before it: it says I, me, my, we, us, you or your, gives an order,
+  goes on with the thought, or tells what the speaker sees or remembers. The
+  narration returns when a sentence tells from outside what a named person, he,
+  she or they do now, or what happens in the place; 'we see' and 'we hear' are
+  narration too. Never make the rest of a speech an action, and never give it a
+  new cue or an UNKNOWN cue.
+- When previous_elements ends with a character cue and the transcript opens with
+  talk that names no speaker, that character speaks it. Emit the character cue
+  again before the dialogue.
 - There must be a character cue before dialogue. Dialogue may be split by
   explicit parentheticals; after an action paragraph add the cue again.
 - Do not add character cues with no dialogue following them.
@@ -129,6 +145,13 @@ Current transcript:
 Frank looks at Dan. He says we're late.
 Output:
 {"elements":[{"type":"action","text":"Frank looks at Dan.","source_quote":"Frank looks at Dan.","uncertainty":""},{"type":"character","text":"UNKNOWN","source_quote":"He says we're late.","uncertainty":"'He' could be Frank or Dan."},{"type":"dialogue","text":"We're late.","source_quote":"we're late.","uncertainty":""}],"omissions":[],"warnings":[]}
+
+LONGER SPEECH EXAMPLE
+Frank keeps talking for three sentences. Jo stands up is narration again.
+Current transcript:
+Frank says I grew up here. There was a pond behind that fence. You can still smell it. Jo stands up.
+Output:
+{"elements":[{"type":"character","text":"FRANK","source_quote":"Frank says I grew up here.","uncertainty":""},{"type":"dialogue","text":"I grew up here. There was a pond behind that fence. You can still smell it.","source_quote":"I grew up here. There was a pond behind that fence. You can still smell it.","uncertainty":""},{"type":"action","text":"Jo stands up.","source_quote":"Jo stands up.","uncertainty":""}],"omissions":[],"warnings":[]}
 
 LITERAL CORRECTION WORDS AND PARENTHETICAL EXAMPLE
 Current transcript:

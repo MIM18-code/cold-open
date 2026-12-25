@@ -2,7 +2,7 @@
 // Needs a built Backlot checkout, so `npm test` skips it. Run it before a release, and after any change to what is stored
 // in the document or sent to the relay:
 //   BACKLOT=~/backlot npm run test:backlot -w @screenplay/desktop
-import { begin, chance } from "./world.ts";
+import { advance, begin, chance } from "./world.ts";
 
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
@@ -31,7 +31,15 @@ for (const mix of Object.keys(MIXES) as MixName[]) test(`Backlot reads what the 
   for (let seed = 0; seed < 25; seed++) {
     begin(seed);
     const room = new Room(SCRIPT, { writers: 2 + (seed % 2), pick: chance(seed) }), session = new Session(room), followers = [new Backlot(room)];
-    const settle = () => { do room.settle(); while (followers.reduce((moved, { wire }) => moved + wire.carry("up") + wire.carry("down"), 0)); };
+    const settle = () => {
+      for (let round = 0; ; round++) {
+        assert.ok(round < 400, "Backlot never catches up");
+        room.settle();
+        if (followers.reduce((moved, { wire }) => moved + wire.carry("up") + wire.carry("down"), 0)) continue;
+        if (followers.every(({ caughtUp }) => caughtUp)) return;
+        advance(1000);
+      }
+    };
     try {
       settle();
       for (const [what, who, a, b, c] of plan(seed, MIXES[mix], 100)) {

@@ -454,3 +454,19 @@ test("Format Draft from the untouched continuation paragraph opens the held take
     assert.equal(h.draft.snapshot().phase, "idle");
   }
 });
+
+test("two takes in a row into the empty line under a typed cue keep one cue and one line for each speaker", async () => {
+  const h = harness();
+  h.s.edit(() => { h.s.doc.insertParagraph(1, { id: "cue", type: "character", runs: [{ text: "MAYA" }] }); h.s.doc.insertParagraph(2, { id: "line", type: "dialogue", runs: [] }); });
+  const at = { paragraphId: "line", offset: 0 };
+  h.select({ anchor: at, head: at });
+  h.controller.accept("the bus is late");
+  h.controller.accept("June says it always is");
+  await until(() => h.requests.length === 1);
+  h.requests[0]!.finish({ elements: [{ type: "character", text: "MAYA", uncertainty: "" }, { type: "dialogue", text: "The bus is late.", uncertainty: "" }] });
+  await until(() => h.requests.length === 2);
+  h.requests[1]!.finish({ elements: [{ type: "character", text: "JUNE", uncertainty: "" }, { type: "dialogue", text: "It always is.", uncertainty: "" }] });
+  await until(() => h.controller.snapshot() === 0);
+  assert.deepEqual(rows(h.s), [["action", "Keep this."], ["character", "MAYA"], ["dialogue", "The bus is late."],
+    ["character", "JUNE"], ["dialogue", "It always is."], ["action", ""]]);
+});

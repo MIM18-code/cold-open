@@ -9,10 +9,9 @@
 // - Land on another scene. It is written after the scene's heading, found by ID, and only while the scene's text is
 //   still mostly what was sent (a split or a rewrite of the scene drops it). A co-writer's move, delete or omit that arrives later is
 //   repaired (anchor.ts), as an Undo step of its own.
-// - Go anywhere the writer didn't approve: text goes to a cloud provider, or to Ollama off this Mac, only after a
-//   one-time question, asked once however many cards are waiting. The provider and Ollama address are read again
-//   for each scene just before it is sent, so a change in Settings while cards wait asks again. The request carries
-//   the approved address, and the main process refuses it if Settings names another one by then.
+// - Go anywhere but the provider in Settings. The provider and Ollama address are read again for each scene just
+//   before it is sent. The request carries that address, and the main process refuses it if Settings names another
+//   one by then.
 // All requests, from cards and from Summarize all, share one limit of two at a time.
 import type { Transaction, YTextEvent } from "yjs";
 import { isOmitted, sceneBlocks, sceneSynopsis, scenesOf, type Scene } from "@screenplay/engine";
@@ -21,14 +20,13 @@ import { useSyncExternalStore } from "react";
 import { AI_CHANNELS, AI_SETTINGS, type AiErrorCode, type AiStatus, type ProviderId } from "../../../shared/channels/ai.ts";
 import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
-import { desktop, messageBox } from "../../core/platform.ts";
+import { desktop } from "../../core/platform.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import { AiClientError, runAi, type AiRun } from "../assistant/client.ts";
-import { approvalKey, destinationName, preferredProvider, sendTo, staysOnMac } from "../assistant/provider.ts";
+import { preferredProvider, sendTo } from "../assistant/provider.ts";
 import { followHeading, writeSummary, type WrittenSummary } from "./anchor.ts";
 import { SUMMARY_SYSTEM, cardTexts, cleanSummary, hasSceneText, sameScene, sceneText } from "./preview.ts";
 
-const CLOUD_SETTING = "cards.summary.cloudApproved";
 /** Requests open at once, from cards and Summarize all together. */
 const PARALLEL = 2;
 /** Written summaries kept in view for a co-writer's late move. */
@@ -70,7 +68,6 @@ class Summaries {
   private jobs = new Map<string, Job>();
   private open = 0;
   private waiting: { job: Job; resolve: (go: boolean) => void }[] = [];
-  private approvals = new Map<string, Promise<boolean>>();
   private statusToken = 0;
   private batchToken = 0;
   private watches: Watch[] = [];
@@ -118,8 +115,9 @@ class Summaries {
       const baseline = sceneSynopsis(session.script(), sceneId);
       if (!rewrite && baseline) return;
       job = this.add(session, scene, baseline, false);
-      // Asked before the card waits its turn; process() checks again just before sending.
-      if (!(await this.provider()) || job.cancelled || app.session !== session) return;
+      // Checked before the card waits its turn; process() checks again just before sending.
+      await this.provider();
+      if (job.cancelled || app.session !== session) return;
       const outcome = await this.process(job);
       if (outcome === "kept") {
         app.toast(rewrite ? "The synopsis changed while the summary was being written, so the existing synopsis was kept."
@@ -153,9 +151,10 @@ class Summaries {
         app.toast("Every card with scene text already has a synopsis.");
         return;
       }
-      // Ask for provider approval before flipping cards to Waiting or showing batch progress.
-      if (!(await this.provider()) || app.session !== session || token !== this.batchToken) return;
-      // Re-evaluate after approval in case the writer started an individual summary or typed a synopsis meanwhile.
+      // Check that AI is set up before flipping cards to Waiting or showing batch progress.
+      await this.provider();
+      if (app.session !== session || token !== this.batchToken) return;
+      // Re-evaluate in case the writer started an individual summary or typed a synopsis meanwhile.
       const current = session.script();
       const currentTexts = cardTexts(current);
       const readyTargets = scenesOf(current.paragraphs).filter((scene) => currentTexts.get(scene.sceneId)?.summarizable
@@ -270,11 +269,8 @@ class Summaries {
     return scene;
   }
 
-  /**
-   * The ready provider and Ollama address, once the writer has approved where scene text goes; null if they didn't.
-   * For a job, nothing is asked once it is cancelled: a no from the card before it stops the batch.
-   */
-  private async provider(job?: Job): Promise<Target | null> {
+  /** The ready provider and its Ollama address. Throws when no provider is set up. */
+  private async provider(job?: Job): Promise<Target> {
     const status = await desktop.invoke<AiStatus>(AI_CHANNELS.status);
     if (job?.cancelled) throw cancelled();
     const provider = preferredProvider(status);
@@ -283,29 +279,7 @@ class Summaries {
       throw new AiClientError("not-configured", "Set up AI in Settings > AI to summarize scenes.");
     }
     const endpoint = app.setting<string>(AI_SETTINGS.ollamaEndpoint, "");
-    const target = { id: provider, chars: provider === status.active.provider ? status.active.contextChars : 36_000, endpoint };
-    return (await this.approve(provider, endpoint)) ? target : null;
-  }
-
-  /** The one-time question before scene text leaves this Mac. Cards waiting at once share one question per place. */
-  private approve(provider: ProviderId, endpoint: string): Promise<boolean> {
-    if (staysOnMac(provider, endpoint)) return Promise.resolve(true);
-    const key = approvalKey(provider, endpoint);
-    if (app.setting<string[]>(CLOUD_SETTING, []).includes(key)) return Promise.resolve(true);
-    let pending = this.approvals.get(key);
-    if (!pending) {
-      const name = destinationName(provider, endpoint);
-      pending = (async () => {
-        const answer = await messageBox({ type: "question", message: `Summarize scenes with ${name}?`,
-          detail: `Each scene's text goes to ${name}. Script notes stay out. You won't be asked again for ${name}.`,
-          buttons: [`Use ${name}`, "Cancel"], defaultId: 0, cancelId: 1 });
-        if (answer !== 0) return false;
-        await app.setSetting(CLOUD_SETTING, [...app.setting<string[]>(CLOUD_SETTING, []), key]);
-        return true;
-      })().finally(() => this.approvals.delete(key));
-      this.approvals.set(key, pending);
-    }
-    return pending;
+    return { id: provider, chars: provider === status.active.provider ? status.active.contextChars : 36_000, endpoint };
   }
 
   /** The text sent for a scene, found by ID; null when the scene is gone or has no text. */
@@ -322,12 +296,8 @@ class Summaries {
     if (!(await this.acquire(job))) throw cancelled();
     try {
       // Where the text goes is read again now: the provider or the Ollama address may have changed while the card
-      // waited. A new place asks first; saying no there stops Summarize all.
+      // waited.
       const provider = await this.provider(job);
-      if (!provider) {
-        if (job.batch) this.cancel();
-        throw cancelled();
-      }
       // Checked again just before the scene's text leaves: the script may have closed or become read-only.
       if (job.cancelled || app.session !== session) throw cancelled();
       app.flushPending();

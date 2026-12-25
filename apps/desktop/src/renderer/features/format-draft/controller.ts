@@ -3,7 +3,7 @@ import type { DesktopBridge } from "../../../shared/api.ts";
 import type { EditorBridge, Selection } from "../../core/editor-bridge.ts";
 import { errorMessage } from "../../core/errors.ts";
 import type { DocumentSession } from "../../core/session.ts";
-import { applyDraftFormatting, captureDraftTarget, targetIsCurrent, type DraftTarget } from "./target.ts";
+import { applyDraftFormatting, captureDraftTarget, linesFor, targetIsCurrent, type DraftTarget } from "./target.ts";
 
 export interface DraftFormatState {
   phase: "idle" | "working" | "review";
@@ -106,10 +106,12 @@ export class DraftFormatController {
       if (take.error) throw new Error(take.error);
       if (!take.elements.length) throw new Error("The formatter returned no screenplay elements. Your draft was left untouched.");
       const hold = cached && take.autoApplyErrors ? autoApplyHold(take) : null;
+      // A first cue that isn't inserted, because the cue above already names the speaker, has nothing to check.
+      const lines = linesFor(session, target.from, take.elements), skipped = take.elements.length - lines.length;
       const warnings = [...new Set([...target.warnings, ...(take.autoApplyErrors ?? ["Review these changes before applying them to the script."]),
         ...(hold ? [hold] : []),
-        ...take.warnings, ...take.elements.filter((e) => e.uncertainty).map((e) => e.uncertainty),
-        ...take.diagnostics.filter((d) => d.severity === "error").map((d) => d.message)])];
+        ...take.warnings, ...lines.filter((e) => e.uncertainty).map((e) => e.uncertainty),
+        ...take.diagnostics.filter((d) => d.severity === "error" && (d.elementIndex === null || d.elementIndex >= skipped)).map((d) => d.message)])];
       this.set({ phase: "review", target, take, warnings });
       if (cached || warnings.length || this.deps.alwaysReview()) this.deps.review();
       else this.apply();
@@ -124,13 +126,14 @@ export class DraftFormatController {
     const { target, take } = this.state;
     if (!target || !take) return false;
     try {
+      const { length } = linesFor(this.deps.session(), target.from, take.elements);
       const caret = applyDraftFormatting(this.deps.session(), target, take.elements);
       this.deps.clearHeld?.(target);
       this.deps.editor()?.setSelection(caret);
       this.deps.editor()?.focus();
       this.set({ phase: "idle" });
       const by = take.formattedBy ? ` (${formattedByText(take.formattedBy).replace(/^Formatted /, "")})` : "";
-      this.deps.notify(`Formatted ${take.elements.length} screenplay ${take.elements.length === 1 ? "element" : "elements"}${by}. Undo restores the rough draft.`);
+      this.deps.notify(`Formatted ${length} screenplay ${length === 1 ? "element" : "elements"}${by}. Undo restores the rough draft.`);
       return true;
     } catch (error) {
       this.deps.notify(errorMessage(error), true);

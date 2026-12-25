@@ -328,11 +328,11 @@ test("engine picker uses a deterministic local adapter without changing screenpl
   } finally { await close(run.electronApp, run.page); }
 });
 
-test("ChatGPT settings expose plan status and casting asks once before sending bounded packets to ChatGPT", async () => {
+test("ChatGPT settings expose plan status and casting sends bounded packets to ChatGPT without asking again", async () => {
   const run = await launch();
   try {
     await run.electronApp.evaluate(({ ipcMain }) => {
-      const state = { signedIn: false, planUsageGranted: false, paused: false, approved: false, starts: 0, disclosures: [] as string[], welcomes: 0 };
+      const state = { signedIn: false, planUsageGranted: false, paused: false, starts: 0, questions: [] as string[], welcomes: 0 };
       (globalThis as any).__chatgptFixture = state;
       for (const channel of ["ai:status", "ai:models", "ai:chatgpt-login", "ai:chatgpt-logout", "ai:chatgpt-resume", "ai:start",
         "table-read:status", "table-read:synthesize", "shell:message-box"]) ipcMain.removeHandler(channel);
@@ -356,10 +356,10 @@ test("ChatGPT settings expose plan status and casting asks once before sending b
         return { audio: new Uint8Array(bytes), cached: false };
       });
       ipcMain.handle("shell:message-box", (_event, options) => {
-        // The first-sign-in welcome is OpenAI's required notice, not a casting disclosure.
+        // The first-sign-in welcome is OpenAI's required notice.
         if (/usage limit was reached/.test(options.message)) { state.limits = [...(state.limits ?? []), options.buttons]; return { response: 1 }; }
         if (/using your ChatGPT plan/.test(options.message)) { state.welcomes = (state.welcomes ?? 0) + 1; return { response: 0 }; }
-        state.disclosures.push(options.detail); return { response: state.approved ? 0 : 1 };
+        state.questions.push(options.message); return { response: 1 };
       });
       ipcMain.handle("ai:start", (event, request) => {
         state.starts++; (globalThis as any).__castingProvider = request.provider;
@@ -402,25 +402,16 @@ test("ChatGPT settings expose plan status and casting asks once before sending b
     await runCommand(run.page, "tableRead.open");
     const scriptBefore = await run.page.evaluate(() => JSON.stringify((window as any).__app.session.script().paragraphs));
     const assign = run.page.getByRole("button", { name: "Assign distinct voices", exact: true });
-    const disclosures = () => run.electronApp.evaluate(() => (globalThis as any).__chatgptFixture.disclosures.length);
-    // Declining ChatGPT still casts, by name and pronoun matching, and sends nothing.
-    await assign.click();
-    await expect.poll(disclosures).toBe(1);
-    await expect(run.page.getByLabel("Voice for SAM", { exact: true })).not.toHaveValue("");
-    expect(await run.electronApp.evaluate(() => (globalThis as any).__chatgptFixture.starts)).toBe(0);
-    await run.electronApp.evaluate(() => { (globalThis as any).__chatgptFixture.approved = true; });
     await assign.click();
     await expect(run.page.getByText("Cast by ChatGPT.", { exact: true })).toBeVisible();
     await expect(run.page.getByLabel("Voice for SAM", { exact: true })).toHaveValue("other");
-    const sent = await run.electronApp.evaluate(() => ({ packet: (globalThis as any).__castingPacket, provider: (globalThis as any).__castingProvider, disclosure: (globalThis as any).__chatgptFixture.disclosures[1] }));
+    const sent = await run.electronApp.evaluate(() => ({ packet: (globalThis as any).__castingPacket, provider: (globalThis as any).__castingProvider }));
     expect(sent.provider).toBe("chatgpt");
-    expect(sent.disclosure).toContain("lines and descriptions"); expect(sent.disclosure).toContain("Script notes stay out");
     expect(JSON.stringify(sent.packet)).not.toContain("PRIVATE NOTE");
     expect(JSON.stringify(sent.packet)).not.toContain("PRIVATE INLINE NOTE");
-    // Approval is remembered for this provider.
     await assign.click();
     await expect.poll(() => run.electronApp.evaluate(() => (globalThis as any).__chatgptFixture.starts)).toBe(2);
-    expect(await disclosures()).toBe(2);
+    expect(await run.electronApp.evaluate(() => (globalThis as any).__chatgptFixture.questions)).toEqual([]);
 
     // A plan limit offers Manage usage first, as OpenAI's guidelines ask, and casting falls back to name matching.
     await run.electronApp.evaluate(() => { (globalThis as any).__chatgptFixture.limited = true; });

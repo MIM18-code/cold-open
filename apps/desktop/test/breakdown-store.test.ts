@@ -12,7 +12,7 @@ let javascript: string;
 before(async () => {
   const mocks: Record<string, string> = {
     "app.ts": "export const app = globalThis.fixture.app;",
-    "platform.ts": "export const desktop = globalThis.fixture.desktop; export const messageBox = globalThis.fixture.messageBox;",
+    "platform.ts": "export const desktop = globalThis.fixture.desktop;",
     "client.ts": `export const runAi = globalThis.fixture.runAi;
       export class AiClientError extends Error { constructor(code, message) { super(message); this.code = code; } }`,
     "setup.ts": `export const cancelAiRetry = (owner) => globalThis.fixture.retries.delete(owner);
@@ -32,7 +32,7 @@ function fixture(provider: ProviderId = "ollama") {
   const session = new DocumentSession(engine.ScreenplayDoc.fromScript(engine.parseFountain("INT. ROOM - DAY\n\nMaya holds a revolver.\n\nMAYA\nGo.\n\nEXT. ROAD - NIGHT\n\nA car waits.")));
   const listeners = new Set<() => void>(), sessionListeners = new Set<(s: DocumentSession) => void>(), selectionListeners = new Set<() => void>();
   const settings: Record<string, unknown> = {}, requests: any[] = [], decorations: any[] = [], progress: string[] = [];
-  let caret = session.script().paragraphs[0]!.id, chosen = provider, consents = 0, allow = true, cancellations = 0;
+  let caret = session.script().paragraphs[0]!.id, cancellations = 0;
   const answers: (string | Promise<string>)[] = [];
   const retries = new Map<object, () => void>();
   const app = {
@@ -53,8 +53,7 @@ function fixture(provider: ProviderId = "ollama") {
   const services = {
     app,
     retries,
-    desktop: { invoke: async () => ({ active: { provider: chosen }, providers: [{ provider: chosen, ready: true }] }) },
-    messageBox: async () => { consents++; return allow ? 0 : 1; },
+    desktop: { invoke: async () => ({ active: { provider }, providers: [{ provider, ready: true }] }) },
     runAi: (request: unknown) => {
       requests.push(request);
       const answer = answers.shift() ?? '{"elements":[]}';
@@ -70,9 +69,7 @@ function fixture(provider: ProviderId = "ollama") {
   store.subscribe(() => progress.push(store.progress));
   return { app, session, store, answers, requests, decorations, progress,
     ready: () => { const pending = [...retries.values()]; retries.clear(); pending.forEach(retry => retry()); },
-    consents: () => consents, cancellations: () => cancellations,
-    allow: (value: boolean) => { allow = value; },
-    provider: (value: ProviderId) => { chosen = value; },
+    cancellations: () => cancellations,
     close: () => { stop(); app.session.destroy(); if (app.session !== session) session.destroy(); },
     swap: (next: DocumentSession) => { app.session = next; sessionListeners.forEach(fn => fn(next)); listeners.forEach(fn => fn()); },
     panel: (value: string | null) => { app.ui.rightPanel = value; listeners.forEach(fn => fn()); },
@@ -135,7 +132,6 @@ test("whole-script local work is gated, and cloud work runs scenes in order for 
   try {
     f.answers.push('{"elements":[{"category":"Props","label":"Revolver","text":"revolver"}]}', '{"elements":[{"category":"Vehicles","label":"Car","text":"car"}]}');
     await f.store.suggest(true);
-    assert.equal(f.consents(), 1);
     assert.equal(f.requests.length, 2);
     assert.match(f.requests[0].messages[0].content, /INT\. ROOM/);
     assert.match(f.requests[1].messages[0].content, /EXT\. ROAD/);
@@ -146,22 +142,12 @@ test("whole-script local work is gated, and cloud work runs scenes in order for 
     assert.equal(engine.tagDefinitions(f.session.script()).length, 3);
     f.session.undo.undo();
     assert.equal(engine.tagDefinitions(f.session.script()).length, 0);
-    await f.store.suggest(false);
-    assert.equal(f.consents(), 1, "consent is remembered for the provider");
-    f.provider("google");
-    await f.store.suggest(false);
-    assert.equal(f.consents(), 2, "each cloud provider needs its own consent");
   } finally { f.close(); }
 });
 
-test("declining cloud consent sends nothing; cancelling a batch keeps completed results", async () => {
+test("cancelling a batch keeps completed results", async () => {
   const f = fixture("chatgpt");
   try {
-    f.allow(false);
-    await f.store.suggest(false);
-    assert.equal(f.requests.length, 0);
-    assert.equal(f.store.busy, false);
-    f.allow(true);
     f.answers.push('{"elements":[{"category":"Props","label":"Revolver","text":"revolver"}]}', new Promise(() => undefined));
     const pending = f.store.suggest(true);
     while (f.requests.length < 2) await new Promise(resolve => setImmediate(resolve));

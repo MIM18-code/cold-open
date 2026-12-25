@@ -15,4 +15,4 @@ Writing, saving and ordinary exports work with no extra downloads. Speech recogn
   it are separate software under their own licenses.
 - **Cloud AI**: ChatGPT (through OpenAI's Sign in with ChatGPT for open-source apps) and the writer's own Anthropic,
   OpenAI or Google API keys are services under their providers' terms. Cold Open sends script text to them only when
-  the writer has set one up, and asks once before casting or sentence completion first use one.
+  the writer has set one up.

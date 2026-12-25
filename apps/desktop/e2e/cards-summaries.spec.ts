@@ -302,46 +302,7 @@ test("summaries share two request slots, keep a synopsis typed while a card wait
   }
 });
 
-test("scene text leaves this Mac only after one question, also for Ollama on another computer", async () => {
-  const { electronApp, page } = await launch();
-  try {
-    await stubAi(electronApp);
-    await electronApp.evaluate(() => {
-      (globalThis as any).asked = [];
-      (globalThis as any).e2eMessageBox = (options: { message: string }) => ((globalThis as any).asked.push(options.message), 0);
-    });
-    const asked = () => electronApp.evaluate(() => (globalThis as any).asked as string[]);
-    await loadScript(page);
-    await page.evaluate(() => (window as any).__app.setView("cards"));
-    await setAi(electronApp, { provider: "anthropic" });
-    await expect(page.getByRole("button", { name: "Summarize scene 2" })).toBeVisible();
-    // Two cards asked at once share one question.
-    await page.evaluate(() => {
-      for (const n of [2, 3]) document.querySelector<HTMLButtonElement>(`[aria-label="Summarize scene ${n}"]`)!.click();
-    });
-    await expect.poll(async () => (await seen(electronApp)).requests.length).toBe(2);
-    expect(await asked()).toEqual(["Summarize scenes with Claude?"]);
-
-    // Ollama at another address is not this Mac.
-    await page.evaluate(() => (window as any).__app.setSetting("ai.ollama.endpoint", "http://192.168.1.20:11434"));
-    await setAi(electronApp, { provider: "ollama" });
-    await page.getByRole("button", { name: "Summarize scene 5" }).click();
-    await expect.poll(async () => (await seen(electronApp)).requests.length).toBe(3);
-    expect(await asked()).toEqual(["Summarize scenes with Claude?", "Summarize scenes with Ollama at 192.168.1.20?"]);
-
-    // Ollama on this Mac sends without asking.
-    await page.evaluate(() => (window as any).__app.setSetting("ai.ollama.endpoint", "http://localhost:11434"));
-    await page.getByRole("button", { name: "Summarize scene 6" }).click();
-    await expect.poll(async () => (await seen(electronApp)).requests.length).toBe(4);
-    expect(await asked()).toHaveLength(2);
-  } finally {
-    // Answering 0 everywhere would also choose Save when the window closes.
-    await electronApp.evaluate(() => { delete (globalThis as any).e2eMessageBox; }).catch(() => undefined);
-    await close(electronApp, page);
-  }
-});
-
-test("cards waiting their turn ask again when the Ollama address changes, and say no stops Summarize all", async () => {
+test("summaries go to the provider in Settings without asking, and follow a new Ollama address", async () => {
   const { electronApp, page } = await launch();
   try {
     await stubAi(electronApp);
@@ -349,27 +310,25 @@ test("cards waiting their turn ask again when the Ollama address changes, and sa
       (globalThis as any).asked = [];
       (globalThis as any).e2eMessageBox = (options: { message: string }) => ((globalThis as any).asked.push(options.message), 1);
     });
-    const asked = () => electronApp.evaluate(() => (globalThis as any).asked as string[]);
     const requests = async () => (await seen(electronApp)).requests;
-    await page.evaluate(() => (window as any).__app.setSetting("ai.ollama.endpoint", "http://localhost:11434"));
     await loadScript(page);
     await page.evaluate(() => (window as any).__app.setView("cards"));
-    await setAi(electronApp, { hold: true });
+    await setAi(electronApp, { provider: "anthropic" });
+    await page.getByRole("button", { name: "Summarize scene 2" }).click();
+    await expect.poll(async () => (await requests()).length).toBe(1);
+    expect((await requests())[0].provider).toBe("anthropic");
+    await expect.poll(() => synopsisAfter(page, HEADINGS[1]!)).toBe(`${HEADINGS[1]} in brief.`);
 
-    // Ollama on this Mac: two scenes go out at once, each naming the address, and two wait.
+    // Two scenes go out and the rest wait. Those use the address in Settings when their turn comes.
+    await page.evaluate(() => (window as any).__app.setSetting("ai.ollama.endpoint", "http://localhost:11434"));
+    await setAi(electronApp, { provider: "ollama", hold: true });
     await page.getByRole("button", { name: "Summarize all cards" }).click();
-    await expect.poll(async () => (await requests()).length).toBe(2);
-    expect((await requests()).map((r) => r.ollamaEndpoint)).toEqual(["http://localhost:11434", "http://localhost:11434"]);
-    expect(await asked()).toEqual([]);
-
-    // The address moves to another computer while two cards wait. Their turn asks first, once, and No stops the batch.
+    await expect.poll(async () => (await requests()).length).toBe(3);
     await page.evaluate(() => (window as any).__app.setSetting("ai.ollama.endpoint", "http://192.168.1.20:11434"));
     await release(electronApp);
-    await expect.poll(asked).toEqual(["Summarize scenes with Ollama at 192.168.1.20?"]);
-    await expect(page.locator(".cards-batch")).toHaveCount(0);
-    await page.waitForTimeout(300);
-    expect(await requests()).toHaveLength(2);
-    expect(await asked()).toHaveLength(1);
+    await expect.poll(async () => (await requests()).length).toBeGreaterThan(3);
+    expect((await requests()).slice(1).map((r) => r.ollamaEndpoint).slice(0, 3)).toEqual(["http://localhost:11434", "http://localhost:11434", "http://192.168.1.20:11434"]);
+    expect(await electronApp.evaluate(() => (globalThis as any).asked)).toEqual([]);
   } finally {
     await electronApp.evaluate(() => { delete (globalThis as any).e2eMessageBox; }).catch(() => undefined);
     await close(electronApp, page);

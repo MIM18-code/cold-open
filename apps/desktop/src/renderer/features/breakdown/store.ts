@@ -3,10 +3,10 @@ import { AI_CHANNELS, AI_SETTINGS, judgesWholeScript, WHOLE_SCRIPT_NEEDS, type A
 import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import type { EditorBridge } from "../../core/editor-bridge.ts";
-import { desktop, messageBox } from "../../core/platform.ts";
+import { desktop } from "../../core/platform.ts";
 import { whenStill } from "../../core/when-still.ts";
 import { AiClientError, runAi, type AiRun } from "../assistant/client.ts";
-import { approvalKey, destinationName, preferredProvider, sendTo, staysOnMac } from "../assistant/provider.ts";
+import { preferredProvider, sendTo } from "../assistant/provider.ts";
 import { cancelAiRetry, retryWhenAiReady } from "../assistant/setup.ts";
 import { needsAiSetup } from "../assistant/setup-state.ts";
 import { breakdownHighlights } from "./highlights.ts";
@@ -137,18 +137,7 @@ export class BreakdownStore {
       this.providerReady = Boolean(status.providers.find(p => p.provider === provider)?.ready);
       this.emit();
       if (all && !judgesWholeScript(provider)) throw new Error(WHOLE_SCRIPT_NEEDS);
-      const approved = app.setting<string[]>("breakdown.cloudApproved", []);
       const endpoint = app.setting<string>(AI_SETTINGS.ollamaEndpoint, "");
-      const key = approvalKey(provider, endpoint);
-      if (!staysOnMac(provider, endpoint) && !approved.includes(key)) {
-        const name = destinationName(provider, endpoint);
-        const answer = await messageBox({ type: "question", message: `Suggest breakdown tags with ${name}?`,
-          detail: `Each scene's text goes to ${name}. Script notes stay out. You won't be asked again for ${name}.`,
-          buttons: [`Use ${name}`, "Cancel"], defaultId: 0, cancelId: 1 });
-        if (!current() || answer !== 0) return;
-        await app.setSetting("breakdown.cloudApproved", [...approved, key]);
-        if (!current()) return;
-      }
       const script = session.script(), scenes = scenesOf(script.paragraphs);
       const indices = all ? scenes.map((_, index) => index) : [this.sceneIndex];
       this.all = all; this.resultProvider = undefined;

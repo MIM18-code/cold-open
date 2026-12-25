@@ -2,6 +2,7 @@ import { isElementType, isOmitted, pageLocks, plainText, sceneNumbersLocked, typ
 import type { ProposedElement } from "../../../shared/channels/dictation.ts";
 import type { Position, Selection } from "../../core/editor-bridge.ts";
 import type { DocumentSession } from "../../core/session.ts";
+import { cueName } from "../dictation/context.ts";
 
 /** Kept equal to @screenplay/dictation's MAX_TRANSCRIPT; covered by the pipeline tests. */
 export const MAX_DRAFT_CHARS = 16_000;
@@ -84,6 +85,25 @@ export function targetIsCurrent(session: DocumentSession, target: DraftTarget): 
   return start >= 0 && JSON.stringify(all.slice(start, start + target.paragraphIds.length)) === target.fingerprint;
 }
 
+/**
+ * The lines to insert at `at`. A character cue above still waits for its line, with or without a parenthetical under it,
+ * and the formatter names the speaker of every line, so its first cue would put the same name on the page twice. An
+ * UNKNOWN there goes too: the cue above says who speaks. In dual dialogue the new lines go below both columns, so they
+ * keep their cue.
+ */
+export function linesFor(session: DocumentSession, at: Position | null, elements: readonly ProposedElement[]): readonly ProposedElement[] {
+  const [cue, line] = elements;
+  if (!at || cue?.type !== "character" || (line?.type !== "dialogue" && line?.type !== "parenthetical")) return elements;
+  const all = session.script().paragraphs, index = all.findIndex((p) => p.id === at.paragraphId);
+  let i = at.offset > 0 ? index : index - 1;
+  while (all[i]?.type === "parenthetical") i--;
+  const above = all[i];
+  if (above?.type !== "character" || above.dual) return elements;
+  // A selection that starts inside the cue takes the rest of the name with it.
+  const waiting = plainText(above.runs).slice(0, i === index ? at.offset : undefined).trim().toUpperCase();
+  return waiting && [waiting, cueName(waiting), "UNKNOWN"].includes(cue.text.trim().toUpperCase()) ? elements.slice(1) : elements;
+}
+
 export function applyDraftFormatting(session: DocumentSession, target: DraftTarget, elements: readonly ProposedElement[]): Position {
   if (!targetIsCurrent(session, target)) throw new Error("The passage changed while formatting. Nothing was replaced. Select it and try again.");
   if (!elements.length || elements.length > 1000 || elements.some((e) => !isElementType(e.type) || typeof e.text !== "string")) {
@@ -93,7 +113,7 @@ export function applyDraftFormatting(session: DocumentSession, target: DraftTarg
   const original = session.doc.paragraph(target.from.paragraphId);
   if (original.type === "sceneHeading" && elements[0]!.type !== "sceneHeading" &&
       ((original.sceneId && original.sceneId !== original.id) || /^\s*(?:INT\b|EXT\b|I\/E\b|INTERIOR\b|EXTERIOR\b)/i.test(plainText(original.runs)))) throw new Error("The formatter removed the scene heading. Keep it outside the selection and try again.");
-  const list: Paragraph[] = elements.map((e) => ({ id: "", type: e.type, runs: [{ text: e.text }] }));
+  const list: Paragraph[] = linesFor(session, target.from, elements).map((e) => ({ id: "", type: e.type, runs: [{ text: e.text }] }));
   let ids: string[] = [];
   session.undo.stopCapturing();
   try {

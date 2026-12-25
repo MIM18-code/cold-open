@@ -261,8 +261,11 @@ function inferMissingHeadingTimes(
       return;
     }
     if (spoken && !spoken.includes(" - ")) {
-      const inferred = lastTime ?? inferTimeFromText(sceneTextForHeading(proposal.elements, index, transcript));
-      const existing = extractHeadingTime(element.text);
+      const existing = extractHeadingTime(element.text), next = proposal.elements[index + 1];
+      // A time the model took from the action right below ("into the winter night") counts before the last scene's time.
+      // "Day" is too common a word to count.
+      const said = existing && existing !== "DAY" && next?.type === "action" && new RegExp(`\\b${existing}\\b`, "i").test(next.text) ? existing : null;
+      const inferred = said ?? lastTime ?? inferTimeFromText(sceneTextForHeading(proposal.elements, index, transcript));
       const base = (existing ? element.text.trim().replace(HEADING_TIME_RE, "") : element.text.trim()).replace(/[\s,;:-]+$/u, "");
       if (base && !base.includes(" - ")) {
         element.text = `${base} - ${inferred}`;

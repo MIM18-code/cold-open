@@ -29,6 +29,11 @@ export class Backlot {
     this.client = new RelayClient({ relay: "ws://relay.test", room, key: readKey, doc: ydoc, awareness, readOnly: true, WebSocket: this.wire.WebSocket });
   }
 
+  /** Whether it has the whole script. It hasn't while it reconnects, which it does after 30 seconds of silence. */
+  get caughtUp(): boolean {
+    return this.client.status === "connected" && this.client.synced;
+  }
+
   leave(): void {
     this.client.destroy();
     this.doc.ydoc.destroy();

@@ -16,7 +16,7 @@ export async function formatTake(
   signal?.throwIfAborted();
   let proposal = await formatter.format(transcript, context, signal);
   signal?.throwIfAborted();
-  proposal = normalizeProposal(proposal, transcript, { mergeUnresolved });
+  proposal = normalizeProposal(proposal, transcript, { mergeUnresolved, known: cast });
   proposal = capitalizeIntroductions(proposal, cast, introduced);
   return { proposal, diagnostics: audit(proposal, transcript) };
 }

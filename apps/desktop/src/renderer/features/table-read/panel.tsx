@@ -10,7 +10,7 @@ import { desktop, messageBox } from "../../core/platform.ts";
 import { AiClientError, runAi, type AiRun } from "../assistant/client.ts";
 import { openAiSetup } from "../assistant/setup.ts";
 import { AI_SETUP_MESSAGE, needsAiSetup } from "../assistant/setup-state.ts";
-import { approvalKey, destinationName, preferredProvider as castingProvider, providerName as castingLabel, sendTo, staysOnMac } from "../assistant/provider.ts";
+import { destinationName, preferredProvider as castingProvider, providerName as castingLabel, sendTo } from "../assistant/provider.ts";
 import { AliasList, CastRow } from "./cast-panel.tsx";
 import { accentName, assignEnsemble, castAccent, recastCharacter, subjectFromPacket, voiceInfos } from "./cast-ensemble.ts";
 import { castable, castForScript, castGenders, CastingProposalError, currentCast, fillCast, mergeAiCast, requestCastProposal, voiceMap, type CastSuggestion, type ModelRequest, type ProposalContext } from "./casting.ts";
@@ -64,7 +64,6 @@ export function ReaderPanel() {
   const [exporting, setExporting] = useState(false);
   const [aiProvider, setAiProvider] = useState<ProviderId>("ollama"), [aiReady, setAiReady] = useState(false), [castNote, setCastNote] = useState("");
   const [aiSetup, setAiSetup] = useState(false);
-  const [approvedCloud, setApprovedCloud] = useSetting<string[]>("tableRead.cloudCasting", []);
   const [chosenProvider] = useSetting<string>(AI_SETTINGS.provider, "ollama");
   const [query, setQuery] = useState("");
   const showError = (message: string, isEngine = false) => { setError(message); setEngineError(Boolean(message) && isEngine); };
@@ -132,22 +131,14 @@ export function ReaderPanel() {
     return english.length ? english : pool;
   };
   const automaticVoices = () => voiceInfos(automaticPool(), engine);
-  /** The model's picks for the open roles, or undefined when the writer chose name matching or it failed. */
+  /** The model's picks for the open roles, without suggestions when it failed; null when cancelled. */
   const aiCast = async (open: CastBinding[], op: number): Promise<AiPick | null> => {
     setAiSetup(false);
     const ai = await desktop.invoke<AiStatus>(AI_CHANNELS.status);
     const provider = castingProvider(ai), endpoint = app.setting<string>(AI_SETTINGS.ollamaEndpoint, "");
-    const label = destinationName(provider, endpoint), key = approvalKey(provider, endpoint);
+    const label = destinationName(provider, endpoint);
     setAiProvider(provider);
     setAiReady(Boolean(ai.providers.find((p) => p.provider === provider)?.ready));
-    if (!staysOnMac(provider, endpoint) && !approvedCloud.includes(key)) {
-      const answer = await messageBox({ type: "question", message: `Cast with ${label}?`,
-        detail: `Each speaking character's lines and descriptions, up to a size limit, and the installed voice list go to ${label}. Script notes stay out. Speech is still generated on this Mac. You won't be asked again for ${label}.`,
-        buttons: [`Cast with ${label}`, "Match by Name and Pronouns", "Cancel"], defaultId: 0, cancelId: 2 });
-      if (answer === 2) return null;
-      if (answer === 1) return { note: "" };
-      setApprovedCloud([...approvedCloud, key]);
-    }
     const original = session;
     const identities = registry.characters.filter((identity) => open.some((binding) => binding.id === identity.id));
     const source = original.script(), packets = identities.map((identity) => characterEvidence(source, identity));
