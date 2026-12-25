@@ -554,6 +554,42 @@ test("an opened script shows its proofreading marks before any edit, and keeps t
   }
 });
 
+test("a blank script's sidebar lists recent scripts under their own heading, and the tabs come back with writing", async () => {
+  test.setTimeout(120_000);
+  const script = join(mkdtempSync(join(tmpdir(), "screenplay-file-")), "Chosen.fountain");
+  writeFileSync(script, "INT. ROOM - DAY\n\nMaya waits.\n");
+  const first = await launch();
+  const tabs = (page: import("@playwright/test").Page) => page.getByRole("tablist", { name: "left panels" });
+  const recent = (page: import("@playwright/test").Page) => page.getByRole("region", { name: "Recent scripts" });
+  try {
+    // Nothing opened yet: only the buttons, with no heading over an empty list.
+    await expect(first.page.locator(".start-actions")).toBeVisible();
+    await expect(recent(first.page)).toHaveCount(0);
+    await expect(tabs(first.page)).toHaveCount(0);
+    await first.electronApp.evaluate(({ dialog }, file) => {
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [file] })) as any;
+    }, script);
+    await first.page.evaluate(() => (window as any).__app.runCommand("file.open"));
+    await expect(first.page.locator(".titlebar-name")).toHaveText("Chosen");
+    await expect(tabs(first.page).getByRole("tab")).toHaveText(["Scenes", "Characters"]);
+  } finally { await close(first.electronApp, first.page); }
+
+  const { electronApp, page } = await launch([], first.userData);
+  try {
+    await page.evaluate(() => (window as any).__app.runCommand("file.new"));
+    await expect(recent(page).getByRole("button")).toContainText(["Chosen"]);
+    await expect(tabs(page)).toHaveCount(0);
+    // View > Left Sidebar > Characters still opens that panel, tabs and all.
+    await page.evaluate(() => (window as any).__app.togglePanel("characters", true));
+    await tabs(page).getByRole("tab", { name: "Scenes" }).click();
+    await expect(recent(page)).toBeVisible();
+    await page.locator(".editor-pm").click();
+    await page.keyboard.type("int. kitchen - day");
+    await expect(tabs(page).getByRole("tab")).toHaveText(["Scenes", "Characters"]);
+    await expect(recent(page)).toHaveCount(0);
+  } finally { await close(electronApp, page); }
+});
+
 test("Open Recent reaches a chosen script after a restart, and a page cannot add a file it was never given", async () => {
   // Two launches of the app in one test: on a loaded Mac they alone can pass the default minute.
   test.setTimeout(120_000);

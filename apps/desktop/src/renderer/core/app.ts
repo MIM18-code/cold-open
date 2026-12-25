@@ -35,6 +35,8 @@ export interface PanelDef {
   /** Ids of panels this one replaced. Saved workspaces and other callers still open it by them. */
   aliases?: readonly string[];
   component: ComponentType;
+  /** While true, the panel fills its sidebar and brings its own heading: no tabs or title above it. */
+  standsAlone?(session: DocumentSession): boolean;
 }
 
 /** A main area view: the script page, index cards, outline. */

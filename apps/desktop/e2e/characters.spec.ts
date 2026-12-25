@@ -337,7 +337,7 @@ test("a row's actions open the existing dialogs on that character", async () => 
   await page.evaluate(() => (window as any).__app.session.setReadOnly(false));
 });
 
-test("typing in a long script with the panel open and highlights on stays fast", async () => {
+test("typing in a long script with the panel open and highlights on stays fast", { tag: "@alone" }, async () => {
   const types = ["sceneHeading", "action", "character", "dialogue", "character", "parenthetical", "dialogue", "action"];
   await load(Array.from({ length: 3000 }, (_, i): Spec => {
     const type = types[i % types.length]!;

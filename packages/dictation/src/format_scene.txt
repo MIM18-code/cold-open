@@ -69,6 +69,7 @@ SPEAKERS
   again before the dialogue.
 - There must be a character cue before dialogue. Dialogue may be split by
   explicit parentheticals; after an action paragraph add the cue again.
+- Keep the subject of an action in the action. Never turn it into a character cue.
 - Do not add character cues with no dialogue following them.
 
 CORRECTIONS AND CONTROLS
@@ -152,6 +153,13 @@ Current transcript:
 Frank says I grew up here. There was a pond behind that fence. You can still smell it. Jo stands up.
 Output:
 {"elements":[{"type":"character","text":"FRANK","source_quote":"Frank says I grew up here.","uncertainty":""},{"type":"dialogue","text":"I grew up here. There was a pond behind that fence. You can still smell it.","source_quote":"I grew up here. There was a pond behind that fence. You can still smell it.","uncertainty":""},{"type":"action","text":"Jo stands up.","source_quote":"Jo stands up.","uncertainty":""}],"omissions":[],"warnings":[]}
+
+ORDERS WITHIN A SPEECH
+Sam gives two orders. Neither describes an action. Then Sam moves.
+Current transcript:
+Sam says we're leaving. Get up and get dressed. Bring your coat. He opens the door.
+Output:
+{"elements":[{"type":"character","text":"SAM","source_quote":"Sam says we're leaving.","uncertainty":""},{"type":"dialogue","text":"We're leaving. Get up and get dressed. Bring your coat.","source_quote":"we're leaving. Get up and get dressed. Bring your coat.","uncertainty":""},{"type":"action","text":"He opens the door.","source_quote":"He opens the door.","uncertainty":""}],"omissions":[],"warnings":[]}
 
 LITERAL CORRECTION WORDS AND PARENTHETICAL EXAMPLE
 Current transcript:

@@ -4,12 +4,12 @@ import { formatEighths, numberScenes, removeSceneNumbers, type OtherNames, type 
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 
 import { app, type Feature, type ModalProps } from "../../core/app.ts";
-import { useApp, useSession, useSessionState } from "../../core/hooks.ts";
+import { useSession, useSessionState, useSessionValue } from "../../core/hooks.ts";
 import { isDesktop } from "../../core/platform.ts";
 import { MenuButton } from "../../shell/MenuButton.tsx";
 import { formatAccelerator } from "../../shell/Shell.tsx";
 import { rewriteHeading } from "../scene-rewrite/model.ts";
-import { StartList } from "../workspace-memory/recent.tsx";
+import { atStart, StartList } from "../workspace-memory/recent.tsx";
 import { reorderClass, useReorderItem, useReorderListEnd, useReorderMonitor } from "./reorder.ts";
 import {
   flattenOutline, moveByDrop, moveSceneBy, revealScene, useCaretScene, useStructure, type FlatItem, type Structure,
@@ -64,7 +64,7 @@ function Navigator() {
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const caret = useCaretScene(structure);
   const { readOnly } = useSessionState();
-  const pristine = useApp((a) => a.session.pristine);
+  const starting = useSessionValue(atStart);
   const canRewrite = isDesktop && !readOnly && caret && rewriteHeading(app.session.doc, app.editor?.currentParagraphId() ?? null);
   const filtering = query.trim() !== "";
   const listEnd = useReorderListEnd<HTMLDivElement>("navigator", !filtering && !readOnly);
@@ -82,7 +82,7 @@ function Navigator() {
   };
   const focusedIndex = structure.summaries.findIndex((s) => s.sceneId === tabStop);
 
-  if (pristine && structure.summaries.every((scene) => !scene.heading)) return <div className="navigator"><StartList /></div>;
+  if (starting) return <div className="navigator"><StartList /></div>;
   return (
     <div className="navigator">
       <div className="navigator-filter">
@@ -214,7 +214,7 @@ function report(count: number, done: string, none: string): void {
 
 const feature: Feature = {
   id: "navigator",
-  panels: [{ id: "navigator", title: "Scenes", side: "left", order: 0, component: Navigator }],
+  panels: [{ id: "navigator", title: "Scenes", side: "left", order: 0, component: Navigator, standsAlone: atStart }],
   modals: [{ id: "structure.goToScene", title: "Go to Scene", width: 560, component: GoToScene }],
   commands: [
     { id: "structure.goToScene", label: "Go to Scene…", menu: "Script", group: "navigate", accelerator: "CmdOrCtrl+Shift+J",

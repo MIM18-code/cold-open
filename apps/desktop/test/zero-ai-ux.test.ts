@@ -59,6 +59,7 @@ const mockModules: Record<string, string> = {
     export const useSession = () => globalThis.fixture.session;
     export const useScript = () => globalThis.fixture.session.script();
     export const useSessionState = () => globalThis.fixture.session;
+    export const useSessionValue = (select) => select(globalThis.fixture.session);
     export const useDocVersion = () => globalThis.fixture.session.version;
     export const useSetting = (key, fallback) => [
       key in globalThis.fixture.settings ? globalThis.fixture.settings[key] : fallback,

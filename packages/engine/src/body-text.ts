@@ -272,6 +272,55 @@ class Writer {
   }
 }
 
+/**
+ * Two writers can both be first to edit text whose line break was deleted. Give that one repair the same Yjs
+ * identity on both Macs. The seven items below depend only on the first character, never on this writer's ID,
+ * the nearby formatting, or which other updates have arrived. Later typing and field changes remain ordinary edits.
+ *
+ * Yjs assigns writers unsigned 32-bit IDs. Pack the character's clock above those bits, reserving the low range
+ * for writers. If the pair cannot fit losslessly, or that repair was already used and undone, leave it to the
+ * ordinary, non-deleting duplicate repair. Never reuse an ID to write different content.
+ */
+export function mendBreak(body: Y.Text, transaction: Y.Transaction): boolean {
+  let first = body._start;
+  while (first && (!isText(first) || !(first.content instanceof Y.ContentString))) first = first.right;
+  if (!first) return false;
+  const { client, clock } = first.id, width = 2 ** 32, author = (clock + 1) * width + client;
+  const { store } = transaction.doc;
+  if (client >= width || !Number.isSafeInteger(author) || author === transaction.doc.clientID || store.clients.has(author)) return false;
+
+  // Anchor before the original chain, including any opening run marks. Its origin links are immutable, unlike
+  // first.left, which can include a concurrent edit. Do not change the local client ID even inside a transaction.
+  let right = first;
+  while (right.origin) right = Y.getItem(store, right.origin);
+  const id = `y${client}-${clock}`;
+  let left: Y.Item | null = null;
+  const write = (content: Y.Item["content"]) => {
+    const item = new Y.Item(Y.createID(author, Y.getState(store, author)), left, left?.lastId ?? null, right, right.id, body, null, content);
+    item.integrate(transaction, 0);
+    left = item;
+  };
+  const attributes: Attributes = { id, type: "general", mend: id };
+  const mark = (key: string, value: unknown) => write(new Y.ContentFormat(key, value as object));
+  for (const [key, value] of Object.entries(attributes)) mark(key, value);
+  write(new Y.ContentString("\n"));
+  for (const key of Object.keys(attributes)) mark(key, null);
+  return true;
+}
+
+/** A scene ID assigned to a single existing heading has two consecutive markers, one pointing
+ * right to the heading's break, the other left to it. A new line between them isn't that heading. */
+export function sceneIdForAnotherLine(doc: Y.Doc, at: Y.ID): boolean {
+  const line = Y.getItem(doc.store, at);
+  const marker = markerBefore(line, "sceneId");
+  if (!marker?.rightOrigin || Y.compareIDs(marker.rightOrigin, at)) return false;
+  // Undo restores the intended break immediately before its original.
+  if (Y.compareIDs(marker.rightOrigin, line.rightOrigin)) return false;
+  const structs = doc.store.clients.get(marker.id.client)!;
+  const end = structs[Y.findIndexSS(structs, marker.id.clock) + 1];
+  return isMarker(end) && end.content.key === "sceneId" && end.content.value === null && Y.compareIDs(end.origin, marker.rightOrigin);
+}
+
 /** The inserts and deletes of a change, as in YTextEvent.delta, which would delete markers that look redundant. */
 export function deltaOf(event: Y.YTextEvent): Op[] {
   const delta: Op[] = [], current = new Map<string, unknown>();

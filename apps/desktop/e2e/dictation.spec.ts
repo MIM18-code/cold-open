@@ -315,7 +315,7 @@ test("Settings chooses the formatting model, checks its server and prepares the 
   await finish(electronApp, page);
 });
 
-test("the microphone records, meters and sends a 16 kHz mono WAV (fake device)", async () => {
+test("the microphone records, meters and sends a 16 kHz mono WAV (fake device)", { tag: "@alone" }, async () => {
   const { electronApp, page } = await launch(["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"]);
   await configure(electronApp, page);
   await writeLine(page, "INT. HALL - DAY");
@@ -481,7 +481,7 @@ test("only the writer's pick in the Choose dialog sets the speech helper; a page
   await finish(electronApp, page);
 });
 
-test("the permission handlers decide the microphone and still let the page use the clipboard", async () => {
+test("the permission handlers decide the microphone and still let the page use the clipboard", { tag: "@alone" }, async () => {
   const { electronApp, page } = await launch();
   const result = await page.evaluate(async () => {
     const state = async (name: string) => (await navigator.permissions.query({ name: name as PermissionName })).state;

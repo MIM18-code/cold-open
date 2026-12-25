@@ -21,7 +21,7 @@ async function draft(page: Page) {
 }
 const words = (page: Page, id: string) => page.evaluate(id => (window as any).__app.session.doc.paragraph(id).runs.map((r: any) => r.text).join(""), id);
 const script = (page: Page) => page.evaluate(() => (window as any).__app.session.script());
-test("Smart Paste shows removable PDF furniture, keeps unchecked lines, and Undo restores selected source", async () => { const r = await launch(); try {
+test("Smart Paste shows removable PDF furniture, keeps unchecked lines, and Undo restores selected source", { tag: "@alone" }, async () => { const r = await launch(); try {
     await draft(r.page);
     const before = await script(r.page);
     await r.electronApp.evaluate(async ({ clipboard }) => { await clipboard.writeText("23.\nMARA\nOpen the door.\n(MORE)"); });

@@ -516,6 +516,22 @@ test("a paragraph that lost its type gets it back from a copy of itself or from 
   assert.equal(follower.paragraph("sec").type, "section");
 });
 
+test("a replacement type wins even when its deletion arrives first", () => {
+  for (const writer of [1, 3]) {
+    const a = new ScreenplayDoc(), b = new ScreenplayDoc();
+    a.ydoc.clientID = writer;
+    b.ydoc.clientID = 2;
+    a.load({ titlePage: [], paragraphs: [{ id: "p", type: "action", runs: [{ text: "Wait." }] }] });
+    b.applyUpdate(a.encodeState());
+    b.setType("p", "dialogue");
+    a.applyUpdate(Y.encodeStateAsUpdate(b.ydoc, Y.encodeStateVector(b.ydoc)));
+    a.applyUpdate(b.encodeState());
+    b.applyUpdate(a.encodeState());
+    assert.equal(a.paragraph("p").type, "dialogue");
+    assert.deepEqual(a.toScript(), b.toScript());
+  }
+});
+
 test("peers that give a lost type back at the same time agree", () => {
   const { a, b, sync } = pair();
   const heading = a.toScript().paragraphs[4]!;

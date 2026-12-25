@@ -1,6 +1,6 @@
 {
   "name": "@screenplay/desktop",
-  "version": "0.1.0-beta.45",
+  "version": "0.1.0-beta.46",
   "description": "The screenwriting app: Electron, React and the shared screenplay engine",
   "license": "GPL-3.0-only",
   "private": true,
@@ -11,7 +11,7 @@
     "build": "node scripts/build.mjs",
     "start": "npm run build && electron .",
     "test": "node --test --test-timeout=120000 'test/**/*.test.ts'",
-    "test:e2e": "npm run build && playwright test",
+    "test:e2e": "npm run build && node scripts/e2e.mjs",
     "soak:collab": "node test/collab/soak.ts",
     "test:backlot": "node --test test/collab/backlot.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json --incremental --tsBuildInfoFile node_modules/.cache/tsc/app.tsbuildinfo && tsc --noEmit -p tsconfig.node.json --incremental --tsBuildInfoFile node_modules/.cache/tsc/node.tsbuildinfo",

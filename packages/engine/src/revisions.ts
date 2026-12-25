@@ -962,7 +962,8 @@ export function keepOmittedScenes(doc: ScreenplayDoc, before: readonly Paragraph
 export function restoreOmittedScenes(doc: ScreenplayDoc): number {
   const paragraphs = doc.paragraphs();
   const live = new Set(paragraphs.filter((p) => p.type === "sceneHeading" && p.sceneNumber && !isOmitted(p)).map((p) => p.sceneNumber!));
-  const stale = paragraphs.filter((p) => isOmitted(p) && p.sceneNumber && live.has(p.sceneNumber));
+  // A writer may have typed into the placeholder or split it. Those words belong to the script.
+  const stale = paragraphs.filter((p) => isOmitted(p) && p.sceneNumber && live.has(p.sceneNumber) && plainTextOf(p).trim().toUpperCase() === OMITTED);
   if (!stale.length) return 0;
   doc.ydoc.transact(() => {
     for (const paragraph of stale) doc.deleteParagraph(paragraph.id);

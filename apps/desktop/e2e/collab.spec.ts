@@ -153,7 +153,7 @@ test("a clicked relay invite opens a separate preview and joins only after confi
 });
 
 for (const lan of [true, false]) {
-  test(`sharing offers a Tailscale invite ${lan ? "alongside the local-network invite" : "when no LAN address exists"}`, async () => {
+  test(`sharing offers a Tailscale invite ${lan ? "alongside the local-network invite" : "when no LAN address exists"}`, { tag: "@alone" }, async () => {
     const host = await launch();
     try {
       const info: HostInfo = await host.page.evaluate(() => (window as any).desktop.invoke("sync:host-start"));
@@ -443,7 +443,7 @@ test("a guest receives an FDX script whole, with its kept Final Draft data", asy
   }
 });
 
-test("a 3,000-paragraph script: joining and live edits stay quick", async () => {
+test("a 3,000-paragraph script: joining and live edits stay quick", { tag: "@alone" }, async () => {
   const host = await launch();
   const guest = await launch();
   try {

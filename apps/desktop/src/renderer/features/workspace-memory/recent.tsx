@@ -1,9 +1,11 @@
 // The scripts opened lately, pinned ones first: the Open Recent dialog, and the list a blank new script starts with.
+import { paragraphText } from "@screenplay/engine";
 import { useEffect, useState } from "react";
 import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useSetting } from "../../core/hooks.ts";
 import { desktop } from "../../core/platform.ts";
+import type { DocumentSession } from "../../core/session.ts";
 import { CHANNELS } from "../../../shared/api.ts";
 import { openFailed, openPath } from "../file/index.tsx";
 import "./recent.css";
@@ -63,13 +65,17 @@ export function RecentScripts() {
 }
 
 const SHOWN = 8;
-/** What the Scenes sidebar holds before there are any scenes: the way back to work already begun. */
+/** A new script nobody has written in. A template that brings its own scenes is past this. */
+export const atStart = (session: DocumentSession) => session.pristine
+  && !session.script().paragraphs.some((paragraph) => paragraph.type === "sceneHeading" && paragraphText(paragraph).trim());
+
+/** What stands in for the left sidebar's tabs before there are any scenes: the way back to work already begun. */
 export function StartList() {
   const { paths, loading } = useRecent();
   if (loading) return null;
   return <div className="start-list">
-    {paths.length ? <section aria-label="Recent scripts">
-      <h3>Recent</h3>
+    {paths.length ? <section aria-labelledby="start-recent">
+      <h3 id="start-recent">Recent scripts</h3>
       {paths.slice(0, SHOWN).map((path) => <button type="button" key={path} title={path}
         onClick={() => void openPath(path).catch((reason) => app.toast(openFailed(path, reason), "error"))}>
         <strong>{nameOf(path)}</strong><small>{folderOf(path)}</small></button>)}

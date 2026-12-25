@@ -1,4 +1,4 @@
-// Backlot follows the live script with its own, older copy of our engine and relay client. Random sessions here, read there.
+// Backlot follows the live script with its own copy of our engine and relay client. Random sessions here, read there.
 // Needs a built Backlot checkout, so `npm test` skips it. Run it before a release, and after any change to what is stored
 // in the document or sent to the relay:
 //   BACKLOT=~/backlot npm run test:backlot -w @screenplay/desktop
@@ -15,8 +15,7 @@ import { relay, Room } from "./room.ts";
 
 after(() => relay.close());
 
-const words = (doc: ScreenplayDoc) => doc.paragraphs().map(({ runs }) => ours.plainText(runs));
-/** All but the script notes, which Backlot doesn't use: its engine can't follow those of a scene that has moved. */
+/** All but the script notes, which Backlot doesn't use. */
 const printed = ({ titlePage, paragraphs }: Script) => ({ titlePage, paragraphs });
 /** The lines of a Final Draft file, without the IDs that reading it makes up. */
 const imported = (from: typeof engine, fdx: string) => from.parseFdx(fdx).paragraphs.map(({ id: _, ...rest }) => rest);
@@ -27,33 +26,63 @@ function measure(from: typeof engine, doc: ScreenplayDoc) {
   return { pages: pagination.pages.map(({ number }) => number), eighths: [...from.sceneEighths(script, pagination)] };
 }
 
+function settle(room: Room, followers: readonly Backlot[]) {
+  for (let round = 0; ; round++) {
+    assert.ok(round < 400, "Backlot never catches up");
+    room.settle();
+    if (followers.reduce((moved, { wire }) => moved + wire.carry("up") + wire.carry("down"), 0)) continue;
+    if (followers.every(({ caughtUp }) => caughtUp)) return;
+    advance(1000);
+  }
+}
+
+test("Backlot sees one line when both writers restore its break and change it", { skip: !root && "BACKLOT is not set" }, () => {
+  begin(346);
+  const room = new Room({ titlePage: [], paragraphs: [{ id: "p", type: "action", runs: [{ text: "Hello" }] }] },
+    { writers: 2, pick: chance(2) });
+  const live = new Backlot(room), a = room.writers[0]!, b = room.writers[1]!;
+  try {
+    settle(room, [live]);
+    a.session.edit(() => a.doc.deleteParagraph("p"));
+    b.session.edit(() => b.doc.insertText("p", 5, " world"));
+    settle(room, [live]);
+    const id = a.doc.paragraphs()[0]!.id;
+    b.session.undo.stopCapturing();
+    a.session.edit(() => {
+      a.doc.setType(id, "dialogue");
+      a.doc.insertText(id, 0, "Hello");
+    });
+    b.session.edit(() => b.doc.insertText(id, 6, "!"));
+    for (const step of ["edit", "undo", "redo"] as const) {
+      if (step !== "edit") b.session.undo[step]();
+      settle(room, [live]);
+      const text = step === "undo" ? "Hello world" : "Hello world!";
+      assert.deepEqual(live.doc.paragraphs(), [{ id, type: "dialogue", runs: [{ text }] }]);
+      assert.deepEqual(live.doc.paragraphs(), a.doc.paragraphs());
+    }
+  } finally {
+    live.leave();
+    room.close();
+  }
+});
+
 for (const mix of Object.keys(MIXES) as MixName[]) test(`Backlot reads what the writers have: ${mix}`, { skip: !root && "BACKLOT is not set" }, () => {
   for (let seed = 0; seed < 25; seed++) {
     begin(seed);
     const room = new Room(SCRIPT, { writers: 2 + (seed % 2), pick: chance(seed) }), session = new Session(room), followers = [new Backlot(room)];
-    const settle = () => {
-      for (let round = 0; ; round++) {
-        assert.ok(round < 400, "Backlot never catches up");
-        room.settle();
-        if (followers.reduce((moved, { wire }) => moved + wire.carry("up") + wire.carry("down"), 0)) continue;
-        if (followers.every(({ caughtUp }) => caughtUp)) return;
-        advance(1000);
-      }
-    };
     try {
-      settle();
+      settle(room, followers);
       for (const [what, who, a, b, c] of plan(seed, MIXES[mix], 100)) {
         const { peers } = room, peer = peers[who % peers.length]!;
         if (what === "restart" || !peer.doc.paragraphs().length) continue;
         STEPS[what as "type"](session, peer, a, b, c);
         if (a % 3 === 0) followers[0]!.wire.carry("down");
       }
-      settle();
+      settle(room, followers);
       const { doc } = room.peers[0]!;
-      // Only the words: a rare race costs a line its element there, until Backlot opens the script again.
-      assert.deepEqual(words(followers[0]!.doc), words(doc), "linked since the start");
+      assert.deepEqual(printed(followers[0]!.doc.toScript()), printed(doc.toScript()), "linked since the start");
       followers.push(new Backlot(room));
-      settle();
+      settle(room, followers);
       const read = followers[1]!.doc;
       assert.deepEqual(printed(read.toScript()), printed(doc.toScript()), "linked now");
       assert.deepEqual(measure(engine, read), measure(ours, doc), "pages and lengths");

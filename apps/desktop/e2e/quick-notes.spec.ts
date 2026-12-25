@@ -39,6 +39,15 @@ const notes = (page: Page) => page.evaluate(() => {
 const box = (page: Page) => page.getByRole("dialog", { name: "Quick note" });
 const tray = (page: Page) => page.getByRole("complementary", { name: "Notes Since Last Time" });
 
+// The fake microphone beeps periodically. Device startup can take most of a
+// short take, so wait for two seconds of captured audio before stopping it.
+async function recordBeep(page: Page): Promise<void> {
+  const mic = box(page).locator(".quick-note-mic");
+  await mic.click();
+  await expect(mic).toHaveAttribute("aria-pressed", "true");
+  await expect(mic).toContainText(/Stop 0:0[2-9]/);
+}
+
 async function shot(page: Page, name: string): Promise<void> {
   if (!OUT) return;
   mkdirSync(OUT, { recursive: true });
@@ -179,10 +188,7 @@ test("the microphone writes what was said into the note, not into the script", a
     const text = box(page).getByRole("textbox", { name: "Quick note text" });
     await text.fill("Remember:");
     const mic = box(page).locator(".quick-note-mic");
-    await mic.click();
-    await expect(mic).toHaveAttribute("aria-pressed", "true");
-    await expect(mic).toContainText("Stop");
-    await page.waitForTimeout(1300);
+    await recordBeep(page);
     await shot(page, "quick-note-recording-light");
     await mic.click();
     await expect(text).toHaveValue(`Remember: ${SPOKEN}`, { timeout: 20_000 });
@@ -197,9 +203,7 @@ test("the microphone writes what was said into the note, not into the script", a
     await chooseHelper(run.electronApp, page, fakeSpeechHelper(mkdtempSync(join(tmpdir(), "quick-note-slow-")), SPOKEN, 4000));
     await page.keyboard.press(`${KEY}+Shift+M`);
     await text.fill("Second take:");
-    await mic.click();
-    await expect(mic).toContainText("Stop");
-    await page.waitForTimeout(1300);
+    await recordBeep(page);
     await box(page).getByRole("button", { name: "Done" }).click();
     await expect(box(page)).toHaveCount(0, { timeout: 1000 });
     await page.keyboard.press(`${KEY}+Shift+M`);
@@ -211,9 +215,7 @@ test("the microphone writes what was said into the note, not into the script", a
     // A voice-only note whose script closes before its words arrive shows them instead of writing them nowhere.
     await page.keyboard.press("Escape");
     await page.keyboard.press(`${KEY}+Shift+M`);
-    await mic.click();
-    await expect(mic).toContainText("Stop");
-    await page.waitForTimeout(1300);
+    await recordBeep(page);
     await box(page).getByRole("button", { name: "Done" }).click();
     await page.evaluate(() => { const a = (window as any).__app; a.setSession(a.session.constructor.untitled()); });
     await expect(page.getByText(`The script closed before your words joined the note: “${SPOKEN}”`)).toBeVisible({ timeout: 20_000 });
@@ -232,8 +234,7 @@ test("without a working speech helper the box says what to do and still takes ty
     const { page } = run;
     await page.keyboard.press(`${KEY}+Shift+M`);
     const mic = box(page).locator(".quick-note-mic");
-    await mic.click();
-    await page.waitForTimeout(1200);
+    await recordBeep(page);
     await mic.click();
     await expect(box(page).getByRole("status")).toContainText("Dictation isn't set up", { timeout: 20_000 });
     await expect(box(page).getByRole("status")).toContainText("Settings > Dictation & Voices");

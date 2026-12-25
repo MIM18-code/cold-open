@@ -354,7 +354,7 @@ test("the outline edits section titles and synopses, adds sections, collapses an
   });
 });
 
-test("the views stay responsive on a 3,000-paragraph script", async () => {
+test("the views stay responsive on a 3,000-paragraph script", { tag: "@alone" }, async () => {
   await withApp(async (page) => {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));

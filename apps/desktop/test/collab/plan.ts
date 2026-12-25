@@ -5,9 +5,9 @@ import { advance, begin, chance } from "./world.ts";
 
 import assert from "node:assert/strict";
 import {
-  addSection, applyTag, changeScriptNote, isOmitted, lockPages, moveParagraphs, moveScene, moveSection, newRevisionSet, numberScenes, omitScene, paginate,
+  addSection, applyTag, changeScriptNote, follow, isOmitted, lockPages, moveParagraphs, moveScene, moveSection, newRevisionSet, numberScenes, omitScene, paginate,
   plainText, removeSceneNumbers, removeSection, removeTag, revisionState, sceneBlocks, sceneNumbersLocked, scriptNotes, setSceneColor, setSceneNumbersLocked,
-  setSceneSynopsis, unlockPages, unomitScene, updateRevisionState, type ElementType, type Paragraph, type ScreenplayDoc, type Script,
+  setSceneSynopsis, textAt, unlockPages, unomitScene, updateRevisionState, type ElementType, type MoveSpan, type Paragraph, type ScreenplayDoc, type Script,
 } from "@screenplay/engine";
 import * as Y from "yjs";
 
@@ -33,6 +33,8 @@ export class Session {
   readonly restorers = new Set<Peer>();
   /** Every type, scene ID, color and the like that a line was ever given, as "ID key value". */
   private readonly given = new Set<string>();
+  /** A copy can regain its original ID when another move arrives. Follow the edited break, not every copy of its text. */
+  private readonly onCopies: { doc: ScreenplayDoc; at: MoveSpan; field: string }[] = [];
   private next = FIRST_LETTER;
 
   constructor(room: Room) {
@@ -53,7 +55,14 @@ export class Session {
     const before = peer.text, had = givesFields ? fields(peer.doc) : undefined;
     change(peer.session);
     // Undo and Redo only bring back what was there.
-    if (had) for (const field of fields(peer.doc)) if (!had.has(field)) this.given.add(field);
+    if (had) for (const field of fields(peer.doc)) if (!had.has(field)) {
+      this.given.add(field);
+      const id = field.split(" ", 1)[0]!;
+      if (/^y\d+-/.test(id)) {
+        const at = lineBreak(peer.doc, id);
+        if (at) this.onCopies.push({ doc: peer.doc, at, field: field.slice(id.length) });
+      }
+    }
     const after = peer.text;
     if (after === before) return;
     const there = count(after), was = count(before);
@@ -68,7 +77,13 @@ export class Session {
   checkFormatting(): void {
     const { doc } = this.room.peers[0]!, known = new Set([...this.given].map((field) => field.split(" ", 1)[0]!));
     // The second copy of a line or scene gets an ID of its own when the rest arrives, and a scene between numbered ones a number.
-    const strange = [...fields(doc)].filter((field) => known.has(field.split(" ", 1)[0]!) && !this.given.has(field) && !/^y\d+-|^(\S+) sceneId "\1"$| sceneNumber /.test(field));
+    const strange = [...fields(doc)].filter((field) => {
+      const id = field.split(" ", 1)[0]!;
+      if (!known.has(id) || this.given.has(field) || /^y\d+-|^(\S+) sceneId "\1"$| sceneNumber /.test(field)) return false;
+      const here = lineBreak(doc, id);
+      return !this.onCopies.some((edit) => edit.field === field.slice(id.length) && follow(edit.doc, [edit.at]).some(({ live, to }) =>
+        live && here && to[0] === here[0] && to[1] === here[1]));
+    });
     assert.deepEqual(strange, [], "a line has a type or field that nobody gave it");
     // Bold and the like cover what others put in between. They must not go on after that, so whoever starts one also ends it.
     const open = new Set<string>();
@@ -85,6 +100,10 @@ function count(text: string): Map<string, number> {
   const found = new Map<string, number>();
   for (const letter of text) found.set(letter, (found.get(letter) ?? 0) + 1);
   return found;
+}
+function lineBreak(doc: ScreenplayDoc, id: string): MoveSpan | undefined {
+  const { start } = doc.range(id);
+  return start > doc.lead() ? textAt(doc, start - 1, 1)[0] : undefined;
 }
 function fields(doc: ScreenplayDoc): Set<string> {
   return new Set(doc.paragraphs().flatMap(({ id, runs: _, ...rest }) => Object.entries(rest).map(([key, value]) => `${id} ${key} ${JSON.stringify(value)}`)));

@@ -3,8 +3,8 @@ import { advance, begin, chance } from "./world.ts";
 
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { changeScriptNote, moveScene, scriptNotes } from "@screenplay/engine";
-import { play, SCRIPT } from "./plan.ts";
+import { changeScriptNote, isOmitted, moveScene, moveSection, omitScene, plainText, scriptNotes, unomitScene } from "@screenplay/engine";
+import { play, SCRIPT, Session } from "./plan.ts";
 import { checkAgreement, checkPresence, lines, relay, Room, type Peer } from "./room.ts";
 
 after(() => relay.close());
@@ -76,6 +76,88 @@ test("a stray copy that a writer deletes does not take the letters out of the li
   assert.ok(lines(ana.doc).some((line) => line.startsWith("action:xyzMilk drips.")));
   assert.equal(lines(ana.doc).filter((line) => line.includes("xy")).length, 1);
   checkAgreement(room);
+}));
+
+test("two writers restore one break and keep typing on that line when new lines arrive above and below", () => {
+  for (const reverse of [false, true]) {
+    begin(346);
+    const room = new Room({ titlePage: [], paragraphs: [{ id: "p", type: "action", runs: [{ text: "Hello" }] }] },
+      { writers: 2, readers: 1, pick: chance(2) });
+    try {
+      const a = room.writers[reverse ? 1 : 0]!, b = room.writers[reverse ? 0 : 1]!;
+      a.session.edit(() => a.doc.deleteParagraph("p"));
+      b.session.edit(() => b.doc.insertText("p", 5, " world"));
+      room.settle();
+      assert.equal(a.doc.body.toString(), " world");
+      const id = a.doc.paragraphs()[0]!.id;
+      b.session.undo.stopCapturing();
+      a.session.edit(() => {
+        a.doc.setType(id, "sceneHeading");
+        a.doc.insertParagraph(0, { type: "action", runs: [{ text: "Before." }] });
+        a.doc.insertParagraph(2, { type: "action", runs: [{ text: "After." }] });
+        a.doc.insertText(id, 0, "Hello");
+      });
+      b.session.edit(() => b.doc.insertText(id, 6, "!"));
+      const check = (suffix: string) => {
+        room.settle();
+        assert.deepEqual(lines(a.doc), ["action:Before.", "sceneHeading:Hello world" + suffix, "action:After."]);
+        assert.equal(a.doc.paragraphs()[1]!.id, id);
+        checkAgreement(room);
+      };
+      check("!");
+      b.session.undo.undo(); check("");
+      b.session.undo.redo(); check("!");
+    } finally { room.close(); }
+  }
+});
+
+test("undoing changes to adjacent omitted scenes keeps each scene's paragraph ID", () => {
+  for (const seed of [1, 3]) {
+    begin(seed);
+    const room = new Room(SCRIPT, { writers: 3, pick: chance(seed ^ 0x2545f491) });
+    try {
+      const [ana, ben, cleo] = room.writers as [Peer, Peer, Peer];
+      ben.session.edit(() => omitScene(ben.doc, "h1"));
+      cleo.session.edit(() => omitScene(cleo.doc, "h2"));
+      ben.wire.carry("up");
+      cleo.session.undo.undo();
+      ana.wire.carry("down");
+      const omitted = ana.doc.paragraphs().find(isOmitted)!;
+      ana.session.edit(() => unomitScene(ana.doc, omitted.id));
+      ana.session.undo.undo();
+      room.settle();
+      assert.deepEqual(ana.doc.paragraphs().slice(1, 3), [omitted, SCRIPT.paragraphs.find(p => p.id === "h2")]);
+      checkAgreement(room, false);
+    } finally { room.close(); }
+  }
+});
+
+test("a type change follows just the edited copy when a section move gives it back its original ID", () => meet(2, (room, a, b) => {
+  const [ana, ben] = a.doc.ydoc.clientID > b.doc.ydoc.clientID ? [a, b] : [b, a];
+  const session = new Session(room);
+  ana.session.edit(() => moveScene(ana.doc, "h2", null));
+  ben.session.edit(() => moveSection(ben.doc, "one", null));
+  ben.session.undo.stopCapturing();
+  ana.wire.carry("up");
+  ben.wire.carry("down");
+  const copies = () => ben.doc.paragraphs().filter(p => plainText(p.runs).startsWith("Milk drips."));
+  const copy = copies()[1]!;
+  assert.match(copy.id, /^y\d+-/);
+  ana.session.edit(() => moveSection(ana.doc, "two", "one"));
+  session.edit(ben, s => s.edit(() => s.doc.setType(copy.id, "dialogue")));
+  room.settle();
+  const check = (type: string) => {
+    assert.equal(copies()[0]!.id, "a2");
+    assert.deepEqual(copies().map(p => p.type), [type, "action"]);
+    session.checkFormatting();
+    checkAgreement(room, false);
+  };
+  check("dialogue");
+  ben.session.undo.undo(); room.settle(); check("action");
+  ben.session.undo.redo(); room.settle(); check("dialogue");
+  // Simulate a leak without giving this field to the session. The same type on another line must still fail.
+  room.peers[0]!.doc.setType("a1", "dialogue");
+  assert.throws(() => session.checkFormatting(), /a line has a type or field/);
 }));
 
 test("of several copies of a scene, two apps don't each keep one that the other takes out", () => play(6059, [

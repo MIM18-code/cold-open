@@ -551,11 +551,22 @@ export function splitBuriedLine(element: Element, cast: string[]): Element[] {
 }
 
 /** A bare cue with no line under it is a stray the model left behind. */
-function dropEmptyCues(proposal: Proposal): void {
+function dropEmptyCues(proposal: Proposal, transcript: string): void {
   const kept: Element[] = [];
   proposal.elements.forEach((element, i) => {
-    const following = proposal.elements[i + 1]?.type;
-    if (element.type === "character" && following !== "dialogue" && following !== "parenthetical" && !element.uncertainty) {
+    const next = proposal.elements[i + 1];
+    if (element.type === "character" && next?.type !== "dialogue" && next?.type !== "parenthetical" && !element.uncertainty) {
+      // Sometimes the cue quotes "He slides her a plate." and the action quotes only "slides her a plate."
+      // Put back just a missing subject, never a guessed one or words from elsewhere in the scene.
+      const quote = element.source_quote;
+      if (next?.type === "action" && next.source_quote && quote.endsWith(" " + next.source_quote)
+        && transcript.includes(quote) && arraysEqual(words(next.text), words(next.source_quote))) {
+        const subject = quote.slice(0, -next.source_quote.length - 1);
+        if (/^(he|she|they)$/iu.test(subject) || subject.toUpperCase() === cueKey(element.text)) {
+          next.text = capitalizeFirst(quote);
+          next.source_quote = quote;
+        }
+      }
       proposal.warnings.push(`Removed a ${element.text} cue that had no line after it.`);
       return;
     }
@@ -600,6 +611,8 @@ function headingLines(heading: Element, after: Element[], transcript: string): E
 
 // Only a speaker opens a sentence with "I". Further in it can be a numeral or initials: "Mark I tanks", "F.B.I. agents".
 const OPENS_TALK = /^[^\p{L}\p{N}]*I(?:['’](?:m|ve|ll|d))?(?=[\s,])/u;
+// Require the whole sentence. "Close the door" can continue a speech, "Close on the door" is a shot.
+const ORDER = /^(?:please )?(?:sit down|stand (?:up|by the window)|come (?:here|closer|in)|go (?:home|away|back)|get (?:up|down|out)|(?:open|close|shut|lock) the (?:door|window)|don't (?:move|go|leave|look))(?: and (?:eat|listen|wait|stay|hide|run))?$/u;
 const OPENS_NARRATION = new Set(["the", "a", "an", "it", "its", "he", "she", "they", "we", "his", "her", "their"]);
 // Quoted words and another person's line: "A sign reads...", "She whispers I...".
 const NARRATING = new RegExp(String.raw`["“”:]|(?<![\p{L}'])(?:says?|said|asks|asked|repl(?:ies|ied)|answers|`
@@ -608,7 +621,7 @@ const NARRATING = new RegExp(String.raw`["“”:]|(?<![\p{L}'])(?:says?|said|as
 /**
  * "Omar says wait. Come closer. I can't hear you." can arrive with only "Wait." as the speech and the rest as action.
  * Such an action is the rest of the speech when it follows it in the same line of the original text, keeps the words that
- * were spoken and has a sentence that opens with "I", and none that opens like narration (a known name, "she", "the").
+ * were spoken and has a sentence that opens with "I" or consists entirely of orders. None can open like narration.
  * Anything less clear stays as the model labelled it: narration can say "you" or "my" too ("Headlights sweep over you.").
  */
 export function rejoinSpeech(elements: Element[], transcript: string, cast: string[]): Element[] {
@@ -621,7 +634,8 @@ export function rejoinSpeech(elements: Element[], transcript: string, cast: stri
   };
   const talks = ({ text, source_quote }: Element) => {
     const sentences = text.split(SENTENCE_BREAK);
-    return arraysEqual(words(text), words(source_quote)) && sentences.some((sentence) => OPENS_TALK.test(sentence))
+    const spoken = sentences.some(sentence => OPENS_TALK.test(sentence)) || sentences.every(sentence => ORDER.test(words(sentence).join(" ")));
+    return spoken && arraysEqual(words(text), words(source_quote))
       && !NARRATING.test(text) && !correctionTrigger().test(text) && !sentences.some(narrates);
   };
   for (const element of elements) {
@@ -651,8 +665,11 @@ export function normalizeProposal(input: Proposal, transcript = "", { mergeUnres
   setElements(proposal, reorderTrailingParentheticals(proposal.elements));
   if (transcript) setElements(proposal, rejoinSpeech(proposal.elements, transcript, [...cast, ...known]));
   if (transcript) setElements(proposal, mergeSplitLines(proposal.elements, transcript, { mergeUnresolved }));
-  dropEmptyCues(proposal);
+  dropEmptyCues(proposal, transcript);
   for (const element of proposal.elements) {
+    if (element.type === "transition" && /^we (?:see|hear)\s/iu.test(element.text) && arraysEqual(words(element.text), words(element.source_quote))) {
+      element.type = "action";
+    }
     if (element.type === "note") {
       const stripped = strip(element.text.replace(/^note to self[\s,:.-]*/iu, ""));
       if (stripped) element.text = capitalizeFirst(stripped);

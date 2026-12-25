@@ -32,7 +32,7 @@ export * from "./styles.ts";
 export * from "./template-rules.ts";
 export * from "./templates.ts";
 
-export { recordTextAnchorMoves, resolveTextAnchor, textBetween, type TextAnchorRef, type ResolvedRange } from "./anchors.ts";
+export { currentAnchor, recordTextAnchorMoves, resolveTextAnchor, textBetween, type TextAnchorRef, type ResolvedRange } from "./anchors.ts";
 export { captureScriptNotes, followUndoneScriptNotes, planParagraphSplit, prepareScriptNoteAnchors, hasScriptNoteAnchors, scriptNotes, changeScriptNote, SCRIPT_NOTE_ANCHORS, SCRIPT_NOTE_ANCHOR_MAP, ORPHAN_NOTE_ATTR, type ScriptNoteInfo, type NoteEdit } from "./script-notes.ts";
 export * from "./tags.ts";
 export * from "./breakdown-suggest.ts";

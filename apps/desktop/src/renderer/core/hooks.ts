@@ -76,6 +76,16 @@ export function useScript(delay = 250): Script {
   return script;
 }
 
+/** A value read from the open document, again after each change to its text or saved state. Keep `select` cheap. */
+export function useSessionValue<T extends string | number | boolean | null>(select: (session: DocumentSession) => T): T {
+  const session = useSession();
+  const subscribe = useCallback((onChange: () => void) => {
+    const offs = [session.onChange(onChange), session.onState(onChange)];
+    return () => offs.forEach((off) => off());
+  }, [session]);
+  return useSyncExternalStore(subscribe, () => select(session));
+}
+
 /** Session path, name, format, dirty flag, read-only flag and the file a new window is still opening. */
 export function useSessionState(): { path: string | null; name: string; format: SourceFormat; dirty: boolean; readOnly: boolean; opening: string | null } {
   const session = useSession();

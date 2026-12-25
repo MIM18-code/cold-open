@@ -285,7 +285,7 @@ test("sides: choose scenes and export them as Final Draft and as Fountain", asyn
   expect(await texts(page)).toEqual(SCRIPT.map(([, text]) => text));
 });
 
-test("rename: a 3,000 paragraph script renames in one fast, undoable edit, and a titled name is one character", async () => {
+test("rename: a 3,000 paragraph script renames in one fast, undoable edit, and a titled name is one character", { tag: "@alone" }, async () => {
   const { page } = await launch();
   const rows: Row[] = [];
   for (let i = 0; i < 750; i++) {

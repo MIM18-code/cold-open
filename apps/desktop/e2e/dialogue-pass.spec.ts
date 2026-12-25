@@ -204,7 +204,7 @@ test("the word list counts this speaker's words, and choosing one steps through 
   await expect(speech("m2")).toHaveAttribute("aria-current", "true");
 });
 
-test("400 speeches in a 120-page script open and type without a wait", async () => {
+test("400 speeches in a 120-page script open and type without a wait", { tag: "@alone" }, async () => {
   test.setTimeout(90_000);
   const long: Spec[] = [];
   for (let i = 0; i < 400; i++) {

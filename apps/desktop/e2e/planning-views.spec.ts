@@ -224,7 +224,7 @@ test("the character chart shows where each character speaks, by pointer and by k
   });
 });
 
-test("the planning views stay quick on a feature with thirty characters", async () => {
+test("the planning views stay quick on a feature with thirty characters", { tag: "@alone" }, async () => {
   await withApp(async (page) => {
     await loadScript(page, feature());
     await setView(page, "storyMap");

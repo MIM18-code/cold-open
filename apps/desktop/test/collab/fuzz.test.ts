@@ -14,7 +14,11 @@ import { relay } from "./room.ts";
 const { COLLAB_MIX, COLLAB_SEED, COLLAB_FROM = "0", COLLAB_SEEDS = "25", COLLAB_STEPS = "120" } = process.env;
 after(() => relay.close());
 // Seeds of longer runs that failed once.
-const FOUND: Partial<Record<MixName, number[]>> = { structure: [970030] };
+const FOUND: Partial<Record<MixName, number[]>> = {
+  structure: [970030, 701191, 702706, 709241, 711101, 711329, 713122, 717926, 718658],
+  production: [702746, 708535, 711295, 712404, 714966],
+  review: [704275, 705044, 707225, 710479, 712254, 713015, 713066, 714292, 715113],
+};
 
 for (const mix of Object.keys(MIXES) as MixName[]) test(`random sessions end in one script with nothing lost: ${mix}`, { skip: !!COLLAB_MIX && COLLAB_MIX !== mix }, () => {
   const from = Number(COLLAB_SEED ?? COLLAB_FROM), count = COLLAB_SEED ? 1 : Number(COLLAB_SEEDS);

@@ -10,7 +10,7 @@
     ],
     "ios": {
       "bundleIdentifier": "com.mindinmotion.inklot.remote",
-      "buildNumber": "17",
+      "buildNumber": "18",
       "supportsTablet": false,
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,

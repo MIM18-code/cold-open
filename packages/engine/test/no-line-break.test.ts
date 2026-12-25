@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as Y from "yjs";
 
-import { ScreenplayDoc, applyTextEdits, changeScriptNote, omitScene, plainText, planRename, scriptNotes, unomitScene, type ElementType, type Paragraph } from "../src/index.ts";
+import { ScreenplayDoc, applyTextEdits, changeScriptNote, omitScene, plainText, planRename, scriptNotes, unomitScene, type ElementType } from "../src/index.ts";
 
 const LOCAL = "local";
 
@@ -98,18 +98,17 @@ for (const clients of [[1, 2], [2, 1]]) test(`two peers that both give the text 
   assert.deepEqual(a.validate(), []);
   assert.deepEqual(b.validate(), []);
   assert.equal([...texts(a).join("")].sort().join(""), [..."A worldB"].sort().join(""));
-  // Each added a line break with the same ID: two paragraphs. The second holds the text that was there, and keeps
-  // the ID both were using; the first has a new one.
-  assert.equal(a.paragraphs().length, 2);
-  assert.equal(a.paragraphs()[1]!.id, id);
-  assert.ok(plainText(a.paragraphs()[1]!.runs).includes("world"));
-  assert.match(a.paragraphs()[0]!.id, /^y\d+-\d+$/);
-  assert.notEqual(a.paragraphs()[0]!.id, id);
+  // The prefix and suffix are both on the one line, in either client order.
+  assert.deepEqual(texts(a), ["A worldB"]);
+  assert.equal(a.paragraphs()[0]!.id, id);
+  assert.equal(a.body.toString(), "\nA worldB");
   consistent(a);
   consistent(b);
-  // Both go on editing by the IDs they now read.
-  for (const paragraph of a.paragraphs()) a.insertText(paragraph.id, 0, "!");
+  // Both go on editing by the same ID.
+  a.insertText(id, 0, "!");
+  b.insertText(id, 8, "?");
   exchange(a, b);
+  assert.deepEqual(texts(a), ["!A worldB?"]);
   assert.deepEqual(b.toScript(), a.toScript());
   assert.deepEqual(b.validate(), []);
 });
@@ -283,19 +282,18 @@ test("two pairs of peers that each settled the text's line break apart, then mee
     exchange(a, b);
     exchange(c, d);
     for (const doc of docs) {
-      assert.equal(doc.paragraphs().length, 2, message);
-      assert.equal(doc.paragraphs()[1]!.id, id, message);
+      assert.equal(doc.paragraphs().length, 1, message);
+      assert.equal(doc.paragraphs()[0]!.id, id, message);
     }
     meet(docs);
     exchange(...docs);
     for (const doc of docs) {
       assert.deepEqual(doc.toScript(), a.toScript(), message);
       assert.deepEqual(doc.validate(), [], message);
-      assert.equal(doc.paragraphs().length, 4, message);
-      const holder = doc.paragraphs()[3]!;
+      assert.equal(doc.paragraphs().length, 1, message);
+      const holder = doc.paragraphs()[0]!;
       assert.equal(holder.id, id, message);
-      assert.ok(plainText(holder.runs).startsWith(" world"), message);
-      assert.deepEqual(texts(doc).slice(0, 3), ["", "", ""], message);
+      assert.equal(plainText(holder.runs), clients[1]! < clients[3]! ? " worldBD" : " worldDB", message);
       assert.equal(scriptNotes(doc)[0]!.state, "anchored", message);
       unmarked(doc, message);
     }
@@ -303,7 +301,7 @@ test("two pairs of peers that each settled the text's line break apart, then mee
 });
 
 for (const clients of [[1, 2], [2, 1]]) for (const live of [false, true]) for (const type of ["dialogue", "sceneHeading"] as const) {
-  test(`two peers give the text its line break at once, one making it ${type}: the text keeps the ID and its note, and the type stays on that writer's line break (client IDs ${clients}, ${live ? "one update at a time" : "all at once"})`, () => {
+  test(`two peers give the text its line break at once, one making it ${type}: the text keeps the ID and its note, and the type stays on the text (client IDs ${clients}, ${live ? "one update at a time" : "all at once"})`, () => {
     const [a, b] = broken(clients) as [ScreenplayDoc, ScreenplayDoc];
     const id = a.paragraphs()[0]!.id;
     const sent: [ScreenplayDoc, Uint8Array][] = [];
@@ -314,7 +312,7 @@ for (const clients of [[1, 2], [2, 1]]) for (const live of [false, true]) for (c
     note(a, id);
     b.mend();
     b.insertText(id, 6, "B");
-    // Live, each hears the other's line break before the edit that followed it, and repairs in between.
+    // Live, the mend arrives separately from the changed type and the typing.
     for (let i = 0; i < sent.length; i++) {
       const [from, update] = sent[i]!;
       (from === a ? b : a).applyUpdate(update, "remote");
@@ -322,14 +320,10 @@ for (const clients of [[1, 2], [2, 1]]) for (const live of [false, true]) for (c
     exchange(a, b);
     assert.deepEqual(b.toScript(), a.toScript());
     assert.deepEqual(a.validate(), []);
-    assert.equal(a.paragraphs().length, 2);
-    const [first, holder] = a.paragraphs() as [Paragraph, Paragraph];
-    // The text is in the second paragraph, with the ID both were using, so the note is still on it.
-    assert.deepEqual(texts(a), ["", " worldB"]);
-    assert.equal(holder.id, id);
+    assert.deepEqual(texts(a), [" worldB"]);
+    assert.equal(a.paragraphs()[0]!.id, id);
+    assert.equal(a.paragraph(id).type, type);
     for (const doc of [a, b]) assert.equal(scriptNotes(doc)[0]!.state, "anchored");
-    // The type is on one paragraph only: the line break of the writer who set it. Nothing copies it to the other.
-    assert.deepEqual([first.type, holder.type].sort(), ["general", type].sort());
     assert.equal(a.paragraphs().filter((paragraph) => paragraph.type === "sceneHeading").length, type === "sceneHeading" ? 1 : 0);
     assert.equal(a.paragraphs().filter((paragraph) => paragraph.sceneId !== undefined).length, type === "sceneHeading" ? 1 : 0);
     assert.equal(a.scenes().filter((scene) => scene.headingId).length, type === "sceneHeading" ? 1 : 0);
@@ -340,10 +334,11 @@ for (const clients of [[1, 2], [2, 1]]) for (const live of [false, true]) for (c
 }
 
 for (const clients of [[1, 2], [2, 1]]) for (const reopened of [false, true]) {
-  test(`after two peers gave the text its line break and synced, an edit to either paragraph changes only that one (client IDs ${clients}${reopened ? ", file reopened" : ""})`, () => {
+  test(`two older copies with separate repairs still let the writer edit each paragraph independently (client IDs ${clients}${reopened ? ", file reopened" : ""})`, () => {
     let [a, b] = broken(clients) as [ScreenplayDoc, ScreenplayDoc];
     const id = a.paragraphs()[0]!.id;
-    // Both only type.
+    // Through beta 45 each writer inserted a separate break. Never remove one an older copy may still edit.
+    for (const doc of [a, b]) doc.body.applyDelta([{ insert: "\n", attributes: { id, type: "general", mend: id } }]);
     a.insertText(id, 3, "A");
     b.insertText(id, 6, "B");
     exchange(a, b);
@@ -386,9 +381,10 @@ test("a third peer's line break that arrives after two were settled still leaves
     for (const doc of [a, b, c]) {
       assert.deepEqual(doc.toScript(), a.toScript(), `${clients}`);
       assert.deepEqual(doc.validate(), [], `${clients}`);
-      assert.equal(doc.paragraphs().length, 3, `${clients}`);
-      assert.equal(doc.paragraphs()[2]!.id, id, `${clients}`);
-      assert.ok(plainText(doc.paragraphs()[2]!.runs).startsWith(" world"), `${clients}`);
+      assert.equal(doc.paragraphs().length, 1, `${clients}`);
+      assert.equal(doc.paragraphs()[0]!.id, id, `${clients}`);
+      const letters = clients.toSorted().map(client => "ABC"[clients.indexOf(client)]);
+      assert.deepEqual(texts(doc), [" world" + letters.join("")], `${clients}`);
       unmarked(doc, `${clients}`);
     }
   }
@@ -659,15 +655,7 @@ test("seeded fuzz: three writers' first edits, undo, scene headings and mixed de
   for (let seed = 1; seed <= 120; seed++) runSeed(seed, (["pairwise", "fifo", "inbox"] as const)[seed % 3]!);
 });
 
-// G20: deleting an empty mended duplicate in repairDuplicates() converges in Yjs, but is unsafe under live and
-// out-of-order delivery: (1) deleting a line break before its creator's follow-up setType/setField arrives drops that
-// type or field (even when restricted to plain general paragraphs, since session.edit() sends mend() first); (2) when
-// that creator makes two field changes (e.g. alignment or depth) or another peer repairs sceneId before hearing the
-// delete, Yjs's cleanupYTextFormatting removes the closing null format marker and leaks the old attribute onto every
-// subsequent paragraph; (3) deleting an empty mended line break below an inserted paragraph moves the creator's later
-// offset-0 typing into the paragraph above; (4) a slow third peer that only saw the initial mend() can delete a line
-// break that two other peers already renamed and promoted to a heading.
-test("G20 reproduction: two writers mending text with no line break concurrently leave no empty paragraph above the text", { todo: "G20: deleting empty mended duplicates moves text and leaks attributes on live/late sync; repair stays non-deleting" }, () => {
+test("G20: two writers mending text concurrently leave no empty paragraph above it", () => {
   const [a, b] = broken([1, 2]) as [ScreenplayDoc, ScreenplayDoc];
   const id = a.paragraphs()[0]!.id;
   a.insertText(id, 6, "A");
@@ -675,10 +663,80 @@ test("G20 reproduction: two writers mending text with no line break concurrently
   exchange(a, b);
   assert.deepEqual(b.toScript(), a.toScript());
   assert.deepEqual(a.validate(), []);
-  // Currently fails: repairDuplicates renames the first mended line break instead of removing it, leaving ["", " worldAB"].
   assert.equal(a.paragraphs().length, 1);
   assert.equal(a.paragraphs()[0]!.id, id);
   assert.equal(plainText(a.paragraphs()[0]!.runs), " worldAB");
+});
+
+test("a late repair cannot take the new heading, its typing or its fields away", () => {
+  const [a, b, late] = broken([1, 2, 3]) as [ScreenplayDoc, ScreenplayDoc, ScreenplayDoc];
+  const id = a.paragraphs()[0]!.id;
+  const updates: Uint8Array[] = [];
+  a.ydoc.on("update", (update: Uint8Array) => updates.push(update));
+  a.mend();
+  b.mend();
+  // The slow writer has only the repair. The other edits arrive with the newest one first.
+  late.applyUpdate(updates[0]!, "remote");
+  a.setField(id, "alignment", "right");
+  a.setField(id, "alignment", "center");
+  a.setType(id, "sceneHeading");
+  a.insertParagraph(0, { id: "above", type: "action", runs: [{ text: "Before." }] });
+  a.insertParagraph(2, { id: "below", type: "action", runs: [{ text: "After." }] });
+  a.insertText(id, 0, "Hello");
+  b.insertText(id, 1, "wide ");
+  for (const update of updates.toReversed()) late.applyUpdate(update, "remote");
+  exchange(a, b, late);
+  for (const doc of [a, b, late, reread(late)]) {
+    assert.deepEqual(doc.paragraphs().map(p => [p.id, p.type, p.sceneId, p.alignment, plainText(p.runs)]), [
+      ["above", "action", undefined, undefined, "Before."],
+      [id, "sceneHeading", id, "center", "Hello wide world"],
+      ["below", "action", undefined, undefined, "After."],
+    ]);
+    assert.deepEqual(doc.validate(), []);
+    consistent(doc);
+  }
+});
+
+test("two repairs are the same update even after reopening, with a soft return and styled text", () => {
+  const a = new ScreenplayDoc();
+  a.ydoc.clientID = 0xffffffff;
+  a.body.applyDelta([{ insert: "\n", attributes: { soft: true } }, { insert: "Word", attributes: { bold: true } }]);
+  const b = ScreenplayDoc.fromUpdate(a.encodeState());
+  const before = Y.encodeStateVector(a.ydoc), id = a.paragraphs()[0]!.id;
+  const updates = [a, b].map(doc => {
+    const writer = doc.ydoc.clientID;
+    assert.ok(doc.mend());
+    assert.equal(doc.ydoc.clientID, writer);
+    return Y.encodeStateAsUpdate(doc.ydoc, before);
+  });
+  assert.deepEqual(updates[0], updates[1]);
+  a.insertText(id, 0, "Start");
+  b.insertText(id, 5, "!");
+  exchange(a, b);
+  const copy = new ScreenplayDoc();
+  Y.applyUpdateV2(copy.ydoc, Y.encodeStateAsUpdateV2(a.ydoc));
+  for (const doc of [a, b, copy]) {
+    assert.deepEqual(doc.paragraphs(), [{ id, type: "general", runs: [{ text: "Start\n" }, { text: "Word!", bold: true }] }]);
+    assert.deepEqual(doc.positionAt(doc.bodyIndex({ paragraphId: id, offset: 6 })), { paragraphId: id, offset: 6 });
+    consistent(doc);
+  }
+});
+
+test("a writer undoing the first edit leaves the other writer's type and text on the shared break", () => {
+  const [a, b] = broken() as [ScreenplayDoc, ScreenplayDoc];
+  const id = a.paragraphs()[0]!.id;
+  const undo = new Y.UndoManager(a.body, { trackedOrigins: new Set([LOCAL]) });
+  a.mend();
+  a.ydoc.transact(() => a.insertText(id, 0, "Hello"), LOCAL);
+  b.setType(id, "dialogue");
+  b.insertText(id, 6, "!");
+  exchange(a, b);
+  for (const [step, expected] of [["undo", " world!"], ["redo", "Hello world!"]] as const) {
+    undo[step]();
+    exchange(a, b);
+    assert.deepEqual(a.paragraphs(), [{ id, type: "dialogue", runs: [{ text: expected }] }]);
+    assert.deepEqual(b.toScript(), a.toScript());
+  }
 });
 
 test("Rename Character bulk edit works on a paragraph that has no line break yet", () => {
@@ -724,8 +782,8 @@ for (const clients of [[1, 2], [2, 1]]) {
 
     assert.deepEqual(b.toScript(), a.toScript());
     assert.deepEqual(a.validate(), []);
-    assert.deepEqual(texts(a), ["", "Mara waves. Again."]);
-    assert.equal(a.paragraphs()[1]!.id, id);
+    assert.deepEqual(texts(a), ["Mara waves. Again."]);
+    assert.equal(a.paragraphs()[0]!.id, id);
     consistent(a);
     consistent(b);
   });

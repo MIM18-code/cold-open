@@ -9,7 +9,7 @@
 .recent-scripts li:not(:hover) .recent-pin:not(.on, :focus-visible) { opacity: 0.35; }
 
 .start-list { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; padding: 4px 8px 12px; }
-.start-list h3 { margin: 4px 6px 4px; color: var(--ink-3); font-size: var(--text-xs); font-weight: 500; }
+.start-list h3 { margin: 8px 6px 6px; font-size: var(--text-m); font-weight: 600; }
 .start-list section button { display: grid; gap: 1px; width: 100%; padding: 6px; border: 0; border-radius: var(--radius); background: transparent; text-align: left; }
 .start-list section button:hover { background: var(--bg-hover); }
 .start-list section strong { font-size: var(--text-s); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -15,7 +15,7 @@
 // Remote edits, undo and redo are left alone: they carry their own marks. After undo and redo, locked pages
 // anchored to text the undo brought back are moved onto it (reanchorPageLocks).
 import {
-  DELETION_NODE, addDeletionMark, anchorFdxLocks, currentRevisionSet, deletionMarks, fdxLocksNeedAnchors, hasSceneNumbers, isOmitted,
+  DELETION_NODE, OMITTED, addDeletionMark, anchorFdxLocks, currentRevisionSet, deletionMarks, fdxLocksNeedAnchors, hasSceneNumbers, isOmitted,
   keepOmittedScenes, markInserted, numberAddedScenes, plainText, reanchorPageLocks, restoreOmittedScenes, revisionState, sceneNumbersLocked,
   type Paragraph, type ScreenplayDoc,
 } from "@screenplay/engine";
@@ -188,7 +188,7 @@ function hasDeletionMarks(paragraphs: readonly Paragraph[]): boolean {
 
 /** An OMITTED placeholder whose number a live heading carries again. */
 function returned(paragraphs: readonly Paragraph[]): boolean {
-  const omitted = new Set(paragraphs.filter((p) => p.sceneNumber && isOmitted(p)).map((p) => p.sceneNumber));
+  const omitted = new Set(paragraphs.filter((p) => p.sceneNumber && isOmitted(p) && text(p).toUpperCase() === OMITTED).map((p) => p.sceneNumber));
   return omitted.size > 0 && paragraphs.some((p) => p.type === "sceneHeading" && p.sceneNumber && omitted.has(p.sceneNumber) && !isOmitted(p));
 }
 

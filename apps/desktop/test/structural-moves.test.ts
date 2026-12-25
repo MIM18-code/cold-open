@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import * as Y from "yjs";
 import { ScreenplayDoc, isOmitted, moveScenes, moveSection, omitScene, plainText, strandedMoveRange, structuralMoveScene } from "@screenplay/engine";
 import { DocumentSession } from "../src/renderer/core/session.ts";
 import { decodeNative, encodeNative } from "../src/renderer/core/fileformat.ts";
@@ -26,6 +27,33 @@ function pair() {
   };
   return { a, b, sync, strand, close: () => { for (const s of [a, b]) { s.destroy(); s.doc.ydoc.destroy(); } } };
 }
+
+test("a cut affects only those letters when the moved copy arrives after the deletion", () => {
+  for (const offset of [0, 2, 4]) {
+    const { a, b, sync, close } = pair();
+    try {
+      a.edit(() => moveScenes(a.doc, ["b"], null));
+      a.undo.undo();
+      sync();
+      a.undo.stopCapturing();
+      a.edit(() => a.doc.deleteText("b-text", offset, 2));
+      b.edit(() => moveScenes(b.doc, ["b"], null));
+      // A reconnect can bring the delete set first. Yjs now has one deleted span for both cuts.
+      a.doc.applyUpdate(Y.encodeStateAsUpdate(b.doc.ydoc, Y.encodeStateVector(b.doc.ydoc)), "net");
+      const check = (text: string) => {
+        sync();
+        assert.equal(plainText(a.doc.paragraph("b-text").runs), text);
+        assert.equal(a.doc.paragraphs().at(-1)!.id, "b-text");
+      };
+      const cut = "b text".slice(0, offset) + "b text".slice(offset + 2);
+      check(cut);
+      a.undo.undo();
+      check("b text");
+      a.undo.redo();
+      check(cut);
+    } finally { close(); }
+  }
+});
 
 test("only the typist's running session holds a notice; native saves and followers do not", () => {
   const { a, b, strand, close } = pair();

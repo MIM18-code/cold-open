@@ -1,7 +1,7 @@
 // One record per proposed edit. The draft always contains the new wording. Only the review record holds
 // deleted text, including formatting and any paragraph breaks needed to put it back.
 import {
-  asParagraph, asRun, cutRuns, follow, indexAfter, isOmitted, joinSpans, newId, OMITTED, pair, partOf, plainText, recordedMoves, recordRestored, ScreenplayDoc, type BodyFragment, type MoveKnowledge, type Paragraph, type Unwanted,
+  asParagraph, asRun, currentAnchor, cutRuns, follow, indexAfter, isOmitted, joinSpans, newId, OMITTED, pair, partOf, plainText, recordedMoves, recordRestored, ScreenplayDoc, type BodyFragment, type MoveKnowledge, type Paragraph, type Unwanted,
 } from "@screenplay/engine";
 import * as Y from "yjs";
 
@@ -224,7 +224,10 @@ export function anchor(doc: ScreenplayDoc, index: number, assoc: number): number
 /** `many` finds it in the layout of the script, so that many anchors take one walk through it. */
 export function position(doc: ScreenplayDoc, key: number[], many = false): number | undefined {
   try {
-    const anchor = Y.decodeRelativePosition(Uint8Array.from(key));
+    // If the moved copy was itself deleted, a writer receiving both updates at once has no local
+    // link to it. Use the same recorded move as a writer who saw the copy, including after a reopen.
+    let anchor = Y.decodeRelativePosition(Uint8Array.from(key));
+    if (anchor.item && !follow(doc, [[anchor.item.client, anchor.item.clock, 1]])[0]?.live) anchor = currentAnchor(doc, anchor);
     if (many && anchor.item) {
       const [client, clock] = follow(doc, [[anchor.item.client, anchor.item.clock, 1]])[0]!.to;
       const item = Y.getItem(doc.ydoc.store, Y.createID(client, clock)), inBody = item instanceof Y.Item && item.parent === doc.body;

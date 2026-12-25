@@ -101,7 +101,7 @@
   },
   {
     "path": "apps/desktop/e2e/characters.spec.ts",
-    "sha256": "ec6b5904d8144009c0b3a259941afe5c3056b99dab97d427f791c42318310360"
+    "sha256": "3c872a9709257ad4b5098c528a4c95f178eac5d519f4651f77fcae2b58ad4803"
   },
   {
     "path": "apps/desktop/e2e/cli.spec.ts",
@@ -109,7 +109,7 @@
   },
   {
     "path": "apps/desktop/e2e/collab.spec.ts",
-    "sha256": "9e90769215a0c3e69e941f9182f15986ef9b2f9dff43a433ffb94464f83017ca"
+    "sha256": "efbf704e0966816c040c52f60cd6e1325c4ddd92812c2a9c83a667457f119b14"
   },
   {
     "path": "apps/desktop/e2e/cowriting.spec.ts",
@@ -117,7 +117,7 @@
   },
   {
     "path": "apps/desktop/e2e/dialogue-pass.spec.ts",
-    "sha256": "dba3c284689bfc4c18e92c74b5d1e862ffd449430ae8342bb611c32a262ee151"
+    "sha256": "1fbaa2c358adf09c3e1c7d676db7bfc1f6155d07ad05b40d91f92439ede9d02a"
   },
   {
     "path": "apps/desktop/e2e/dictation-continuation.spec.ts",
@@ -125,7 +125,7 @@
   },
   {
     "path": "apps/desktop/e2e/dictation.spec.ts",
-    "sha256": "1e2ff3b5ca8e5896a0266d851b5e83cd68c903493a137528d629a4d0a32c2052"
+    "sha256": "20968868cec1ddb1e92c9a4f59bcd1a186725afcb429d9ff78bde14c60ec3ce0"
   },
   {
     "path": "apps/desktop/e2e/draft-history.spec.ts",
@@ -133,7 +133,7 @@
   },
   {
     "path": "apps/desktop/e2e/editor.spec.ts",
-    "sha256": "9b9301a6abb3e6722c28bb23c00bba25dc0019ba2d3225b4f483f8cd16ef34c9"
+    "sha256": "4c0f62f74d33a0c9bf84894cbb33b9105d442b20de133477d464d1ea0e5c593b"
   },
   {
     "path": "apps/desktop/e2e/exchange-warning.spec.ts",
@@ -149,7 +149,7 @@
   },
   {
     "path": "apps/desktop/e2e/file.spec.ts",
-    "sha256": "c9d3692cf0f5b4fade93c68276dcb51c60abde6b054912b41d72406eed1c7c77"
+    "sha256": "fcb18d62bd54f6922694c5628503eb043f1462f60333a9a84ad8175d2cd707c1"
   },
   {
     "path": "apps/desktop/e2e/format-check.spec.ts",
@@ -197,7 +197,7 @@
   },
   {
     "path": "apps/desktop/e2e/phone-remote.spec.ts",
-    "sha256": "ed4822060104a449610c2fc462f18a4e69df9ae56e24ba3b6a95bf68c8354c08"
+    "sha256": "4423749c2a3c4ff34a13bef67b9545646ac12db5dc0ed3f7fb2601968f015d88"
   },
   {
     "path": "apps/desktop/e2e/planning-flow.spec.ts",
@@ -205,7 +205,7 @@
   },
   {
     "path": "apps/desktop/e2e/planning-views.spec.ts",
-    "sha256": "4b82a1e14981b5bd482c0728b1426cde6560fcf27ff65b9a7c26a373ba4462f0"
+    "sha256": "21c19eef1da9d4dc28c2e1f6f040f7f2a2ed23bc47fe3b60e40a6907010af95f"
   },
   {
     "path": "apps/desktop/e2e/print.spec.ts",
@@ -221,7 +221,7 @@
   },
   {
     "path": "apps/desktop/e2e/quick-notes.spec.ts",
-    "sha256": "a88e341123e4b670565dd89a6d74c3a692632101badd6bc7ac6c3dd9a4ac3152"
+    "sha256": "8d6f7f0e8d700bc9576367527ab937134d27ebd32b316287070a1a8a67c6715d"
   },
   {
     "path": "apps/desktop/e2e/reference.spec.ts",
@@ -229,7 +229,7 @@
   },
   {
     "path": "apps/desktop/e2e/reports.spec.ts",
-    "sha256": "718536006392277a4e0fad4f9f1dc279f4daa17bd12bd731ea7dd9cf46ee8bf1"
+    "sha256": "36e309246dfa89667abf183b7cd712e44b35e3d9ce22009e840c32b43f81b2d4"
   },
   {
     "path": "apps/desktop/e2e/revisions.spec.ts",
@@ -249,7 +249,7 @@
   },
   {
     "path": "apps/desktop/e2e/roadmap.spec.ts",
-    "sha256": "6cf566063f18a50f4141f3d6931cdb83f00af8c058ecb0983f6b9bf4fe5eadca"
+    "sha256": "0d476b2276b8992fbf7d66fee118a67a121f59a22b526f7723b8cfd72ff3e90a"
   },
   {
     "path": "apps/desktop/e2e/save-merge.spec.ts",
@@ -301,7 +301,7 @@
   },
   {
     "path": "apps/desktop/e2e/structure.spec.ts",
-    "sha256": "542d826cd0cc0e70fcbc4f9596c0488439b7e2f848db041289b55981366ac17a"
+    "sha256": "0627625d307b6ca766a55d434f3ca516ea6d7d54f562899f6d765d0ad0d56a52"
   },
   {
     "path": "apps/desktop/e2e/table-read-setup.spec.ts",
@@ -341,11 +341,11 @@
   },
   {
     "path": "apps/desktop/package.json",
-    "sha256": "c277e97a2523939e1502454cc33a9da2b2212fd926d00cc64916509505929b29"
+    "sha256": "1da415daf7a47bc0b3933041316f76be3b348f6817da7ec363c27f19c6e85e43"
   },
   {
     "path": "apps/desktop/playwright.config.ts",
-    "sha256": "b052327835da595a5321d18989a4ad1b32ac60d9c3a4d4208f1000477f01f5e0"
+    "sha256": "aeab27f9666b347cbdcdddaec83cd10408a0dc0ff6dccdcbe497ed29c2a87186"
   },
   {
     "path": "apps/desktop/scripts/build.mjs",
@@ -366,6 +366,10 @@
   {
     "path": "apps/desktop/scripts/dev.mjs",
     "sha256": "3d1a6884f33bd32dbf159e240a51c71e811a600988cfebbfe9dee442f3e9c302"
+  },
+  {
+    "path": "apps/desktop/scripts/e2e.mjs",
+    "sha256": "94f41e024c20fd7987ea55ad9c0fbfb669f3a1025a22d6a6a1d3aa9c7f8292f5"
   },
   {
     "path": "apps/desktop/scripts/fixtures/basic/SOURCE.txt",
@@ -501,7 +505,7 @@
   },
   {
     "path": "apps/desktop/src/main/context.ts",
-    "sha256": "90e39ce4dd8f35e561e8a67ec092902e518148ae84fd8696b51e9e356f7cee32"
+    "sha256": "361b2a8085771549703ff1ddfea067eb4c7b9fb8dd1f144af64c17daf4238f69"
   },
   {
     "path": "apps/desktop/src/main/dictation/ai-formatter.ts",
@@ -845,7 +849,7 @@
   },
   {
     "path": "apps/desktop/src/renderer/core/app.ts",
-    "sha256": "50d23612954afc4d14901ebbf79a0c95533dd243aeb299d43c37b5042d55d6dd"
+    "sha256": "23ff3bc35ab3768b23f8f39cb4dbc594a56832c4ad6347693ec26c8895a182ad"
   },
   {
     "path": "apps/desktop/src/renderer/core/editor-bridge.ts",
@@ -869,7 +873,7 @@
   },
   {
     "path": "apps/desktop/src/renderer/core/hooks.ts",
-    "sha256": "fa27000bba60b457c0cf748635aee608a36d0ded5ea91c47563803105c215f35"
+    "sha256": "f9e3205aa8ca94bfce007d4f4514ba9fddee938b8183f7d36240c927bbd17c7d"
   },
   {
     "path": "apps/desktop/src/renderer/core/keyboard.ts",
@@ -1481,7 +1485,7 @@
   },
   {
     "path": "apps/desktop/src/renderer/features/navigator/index.tsx",
-    "sha256": "d06d0154c9f30c3e2f4c3dae2b1b4a3927f499b0909ea7b39109cad7492a4ca5"
+    "sha256": "bf46a8b4a10b1d0c8a0657eb3ab468bad8f9b6d08c1205936cafa1fa6181a743"
   },
   {
     "path": "apps/desktop/src/renderer/features/navigator/navigator.css",
@@ -1749,7 +1753,7 @@
   },
   {
     "path": "apps/desktop/src/renderer/features/revisions/tracking.ts",
-    "sha256": "0387acfbc19d5610e8919a2cfb1185260d6fd366ebf172b2eac5c6e9a0d8ad26"
+    "sha256": "9bbf92c37681083490a48277a4f7d6ec04e78eeb1d1c56d15c585ed982bf33d4"
   },
   {
     "path": "apps/desktop/src/renderer/features/rewrite/drafts.ts",
@@ -1993,7 +1997,7 @@
   },
   {
     "path": "apps/desktop/src/renderer/features/track-changes/model.ts",
-    "sha256": "335c9d23155381ef7f9add06e80839df4f1ca0d1e2fd8d4859f46ba8b19e6d02"
+    "sha256": "3aca85f9f9bc7d253025774a3f326c18e270717d6bba1195be82f42d31fca035"
   },
   {
     "path": "apps/desktop/src/renderer/features/track-changes/moves.ts",
@@ -2029,11 +2033,11 @@
   },
   {
     "path": "apps/desktop/src/renderer/features/workspace-memory/recent.css",
-    "sha256": "a437259557de9bb9934c3642710f96a449370ae8bc5869a36243c876aba1d86d"
+    "sha256": "6d8328318bc5a9e7d5264596626f63ffeb5cfa6c3cc07ee5f2a1cb27b39e7e6f"
   },
   {
     "path": "apps/desktop/src/renderer/features/workspace-memory/recent.tsx",
-    "sha256": "b51393da3bda34a490d3c81b6f52ef9e5f48c36800a590ea426f4e1d99f99d7d"
+    "sha256": "f5b5f2ae61aac9b16d2a7e6b187dd4aab9f2892d5220da4c7c5d411f39f45701"
   },
   {
     "path": "apps/desktop/src/renderer/features/writer-preferences/index.tsx",
@@ -2097,7 +2101,7 @@
   },
   {
     "path": "apps/desktop/src/renderer/shell/Shell.tsx",
-    "sha256": "e847f01e94d68d16b41320fca077794cf5770c4dd8ef701b1eaa6682be933ee1"
+    "sha256": "6a575ed1ce297147e43e1753eafda50d71115f1c4382efc2efe36c9698abe5bc"
   },
   {
     "path": "apps/desktop/src/renderer/shell/page-room.ts",
@@ -2341,7 +2345,7 @@
   },
   {
     "path": "apps/desktop/test/collab/backlot.test.ts",
-    "sha256": "c17583b7a87a47a9f55e99aa16d0556dd34b6cf9533e66aa5746d5c1b576a293"
+    "sha256": "f840990edcdc54e62894739ddaaa3d11513c132d6c08fa0a6978d1bea4e88c72"
   },
   {
     "path": "apps/desktop/test/collab/backlot.ts",
@@ -2361,7 +2365,7 @@
   },
   {
     "path": "apps/desktop/test/collab/fuzz.test.ts",
-    "sha256": "d9ed5895e8f38865fed7dd406af1c9d560a86ba3da5d5aaf8aac1f0fc7af8b5e"
+    "sha256": "01251c839d887bcf767ab705d71596ccc8c53135ace4a92b093aaaa1e305c9aa"
   },
   {
     "path": "apps/desktop/test/collab/page.ts",
@@ -2369,11 +2373,11 @@
   },
   {
     "path": "apps/desktop/test/collab/plan.ts",
-    "sha256": "a3f9cf5263c881aa5b19549017d376822dac4da922d094af8cc21588cf152e94"
+    "sha256": "98a7961ba615614e45148280413ce55aef7d4b0574c3c8f802eaad8ba78afb01"
   },
   {
     "path": "apps/desktop/test/collab/races.test.ts",
-    "sha256": "7d7dbd6cb54e10372a3fbab41c25a04bd09f95b36b4f4828f35bfa2cd122c06a"
+    "sha256": "4c92897954cceb0a9bba46f2e31278277b6eb461bed721e04707fae03b8c4b2a"
   },
   {
     "path": "apps/desktop/test/collab/room.ts",
@@ -2441,7 +2445,7 @@
   },
   {
     "path": "apps/desktop/test/dictation-pipeline.test.ts",
-    "sha256": "5984efb07f161501688b982e5a68fce641fedf43334fdb629c0b497d5586f5f1"
+    "sha256": "4ff0756e128179d7df5545a23e88644db344f9a8ebd8f2d6f8b7ff2e18c7b5e1"
   },
   {
     "path": "apps/desktop/test/dictation-script.test.ts",
@@ -2805,7 +2809,7 @@
   },
   {
     "path": "apps/desktop/test/structural-moves.test.ts",
-    "sha256": "66ac8335650ccefdc777bd3a493d9dd16687bb78fc867dc0dfed681385b69398"
+    "sha256": "8a146f80d7598bb51b074c146477fd5b44fdbf07d3933c6cbb05f038883c7730"
   },
   {
     "path": "apps/desktop/test/structure.test.ts",
@@ -2925,7 +2929,7 @@
   },
   {
     "path": "apps/desktop/test/zero-ai-ux.test.ts",
-    "sha256": "c71104d5296322e80970589edaee64599ebad5c8b83176f33034a786d75adbcc"
+    "sha256": "d4a035ac5c56c00b4d412c7c855329fbf26200aeb8fe8179189984e9e4b4f0d7"
   },
   {
     "path": "apps/desktop/tsconfig.json",
@@ -2953,7 +2957,7 @@
   },
   {
     "path": "apps/mobile/app.json",
-    "sha256": "d6746e5aeae7dd4dce11a402294e046f5fea5ddb9e066a19db3895aa356992e3"
+    "sha256": "89577e9f1f5562bf7a51b5d9626b5b48381b3784d7fbed150f5390ea843d5674"
   },
   {
     "path": "apps/mobile/assets/icon.png",
@@ -3209,7 +3213,7 @@
   },
   {
     "path": "docs/app-architecture.md",
-    "sha256": "28dd33db6ccbbcc03e017bae7e53309f35b2adbf120ec7553c283134acd58eae"
+    "sha256": "b492acb21230907ef9e4997c857456ab327b70bf12da325709056c89a441c2d3"
   },
   {
     "path": "docs/guide/sample/Night-Ferry-tagged.fdx",
@@ -3785,7 +3789,7 @@
   },
   {
     "path": "package-lock.json",
-    "sha256": "994fb51c451a649bba655dfe5342f78a899f417a78fe99d970458952cad425e1"
+    "sha256": "9cdacb4acb970934164004ba18ff978d7bf924ea0c229b6f1503bedd4b6a3862"
   },
   {
     "path": "package.json",
@@ -3801,7 +3805,7 @@
   },
   {
     "path": "packages/dictation/src/format_scene.txt",
-    "sha256": "2661a6e025ea171294627bd576053fba49151cb0a4492ec85949523cb853bce5"
+    "sha256": "c3019cd089ab5d9fb8bb311d00b9a471f990ea8de4105e75de599d5b27bacc23"
   },
   {
     "path": "packages/dictation/src/formatter.ts",
@@ -3829,7 +3833,7 @@
   },
   {
     "path": "packages/dictation/src/validation.ts",
-    "sha256": "97e00c8c7922c4252b6dc68a44f9653b68c1692ad891c19ffc0dd78cbd6ab3ab"
+    "sha256": "d913a72bc3cb2b7dfd97649c0a6a11c123196a7a7f2a9f2ad5ce3da345ba1d96"
   },
   {
     "path": "packages/dictation/test/formatter.test.ts",
@@ -3881,11 +3885,11 @@
   },
   {
     "path": "packages/engine/src/anchors.ts",
-    "sha256": "7392ae9b779d27765f85a2ae95276c1162068d9cbe82e3d730d43baec5871e8d"
+    "sha256": "0fa719a32b349276df033467c686f1a8e55f9c13aef23067508bacc441a07a30"
   },
   {
     "path": "packages/engine/src/body-text.ts",
-    "sha256": "491f511dc943d7541d6c1bb985217af769069f5400545543f5412d3967a06c54"
+    "sha256": "c03520aca7231f5b681ddf0bcbc1df9668bec20e3afcca98addf4f00f4501a94"
   },
   {
     "path": "packages/engine/src/breakdown-suggest.ts",
@@ -3909,7 +3913,7 @@
   },
   {
     "path": "packages/engine/src/doc.ts",
-    "sha256": "f9ce17efab9721e4c7f607abf892a2f0327ac2226c7c59859952d0a7f2867eff"
+    "sha256": "3b09fc9d85237b6d5ecb585ed201ed6d07a05acf0087be5d555e25a88dfba4ad"
   },
   {
     "path": "packages/engine/src/fdx.ts",
@@ -3925,7 +3929,7 @@
   },
   {
     "path": "packages/engine/src/index.ts",
-    "sha256": "bb1c214488cf41b7b526d5a6f8f677455ab8a0e4e640918184047b892507aed3"
+    "sha256": "aa5c92fd05eb0a77849416f2ef4b5d55397e946a5092146c777b8f2085a4e337"
   },
   {
     "path": "packages/engine/src/inline.ts",
@@ -3945,7 +3949,7 @@
   },
   {
     "path": "packages/engine/src/move-knowledge.ts",
-    "sha256": "42d1ce711f10bd95dd354844b96fbeaa81e08695038b5ae4046490ee4666cae8"
+    "sha256": "80206fccc7e4313165451e480359469785d131b447d9f056bd284cdd67ffe3ff"
   },
   {
     "path": "packages/engine/src/moved-marks.ts",
@@ -3985,7 +3989,7 @@
   },
   {
     "path": "packages/engine/src/revisions.ts",
-    "sha256": "ae29a265dcdd94a9c717157f7ac1ea78bbcfb173118af7f41652535f89b55a15"
+    "sha256": "b45c0cbc3efcda8c763fd198524ba73a38705cb76f73194a4ad53cfb57a580ad"
   },
   {
     "path": "packages/engine/src/run-slices.ts",
@@ -4001,7 +4005,7 @@
   },
   {
     "path": "packages/engine/src/script-undo.ts",
-    "sha256": "46a7e21b90d93d70f76ab49d1751cd3155f3514d4c04104bb732d59cecf5fca9"
+    "sha256": "6b119b2d79ab7cc0f8a6520183cf6aa95c873c33c1a187f591bb96b4869e12d6"
   },
   {
     "path": "packages/engine/src/sentence-ends.ts",
@@ -4037,7 +4041,7 @@
   },
   {
     "path": "packages/engine/src/structural-move-conflicts.ts",
-    "sha256": "c2eeb3f7936ed146c014bd8b88849533f85807363457a36a36e402d72ffc97e6"
+    "sha256": "e291bfb5b97e9b6c0711e505e43f67aa9868668968fadfbd96508305f265e1c6"
   },
   {
     "path": "packages/engine/src/structure.ts",
@@ -4113,7 +4117,7 @@
   },
   {
     "path": "packages/engine/test/doc.test.ts",
-    "sha256": "72196185515f2747909a172c208f2ce88e647d9621522a878d2c78602f9d9d39"
+    "sha256": "21d1cb547f69ec28f6758098544dca7c0aa97b8565d4c816da7b915d887eb4de"
   },
   {
     "path": "packages/engine/test/editing.test.ts",
@@ -4173,7 +4177,7 @@
   },
   {
     "path": "packages/engine/test/no-line-break.test.ts",
-    "sha256": "0d6bb702db0297f88605d84dc3699beff23a2a042ef9d3eeabb432a18de5af4f"
+    "sha256": "ccbeaf62009eff7b33f329a02210b8e29818094a1e987204b8ec60141f88fd10"
   },
   {
     "path": "packages/engine/test/no-segmenter.test.ts",
@@ -4249,7 +4253,7 @@
   },
   {
     "path": "packages/engine/test/revisions.test.ts",
-    "sha256": "0a2802db0078857f719150c93d11cc6dd1174333fd38504ab761757106e91c63"
+    "sha256": "44e0ebf8da9020e992aa5c82ce7bdee71454554fdda1546c722cc98a5b0d3d94"
   },
   {
     "path": "packages/engine/test/roadmap-interchange.test.ts",

@@ -172,6 +172,40 @@ export function lead(transaction: Y.Transaction, from: MoveSpan, to?: MoveSpan):
   });
 }
 
+// Reconnecting can deliver an Undo together with the text it restored, ahead of the original deletion.
+// Both copies are live until the deletion arrives. Only then can the old characters lead to the new ones.
+const waitingForDelete = new WeakMap<ScreenplayDoc, Pair[]>();
+function linkDelayedRestores(doc: ScreenplayDoc, transaction: Y.Transaction): void {
+  const waiting = waitingForDelete.get(doc);
+  if (!waiting?.length || !transaction.deleteSet.clients.size) return;
+  const pending: Pair[] = [];
+  for (const [from, to] of waiting) for (const old of follow(doc, [from])) {
+    if (String(old.from) !== String(old.to)) continue;
+    const target = partOf(to, from, old.from);
+    if (old.live) pending.push([old.from, target]);
+    else for (const now of follow(doc, [target])) if (now.live) lead(transaction, partOf(old.from, target, now.from), now.to);
+  }
+  waitingForDelete.set(doc, pending);
+}
+
+/** A local cut can cover just part of a span. Yjs can have joined it with adjacent text deleted by a move. */
+function cutParts(cuts: DeleteSet | undefined, [client, start, length]: MoveSpan): MoveSpan[] {
+  const ranges = cuts?.clients.get(client);
+  if (!ranges) return [];
+  let low = 0, high = ranges.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1, range = ranges[middle]!;
+    if (range.clock + range.len <= start) low = middle + 1;
+    else high = middle;
+  }
+  const parts: MoveSpan[] = [], end = start + length;
+  for (let i = low; i < ranges.length && ranges[i]!.clock < end; i++) {
+    const { clock, len } = ranges[i]!, at = Math.max(start, clock);
+    parts.push([client, at, Math.min(end, clock + len) - at]);
+  }
+  return parts;
+}
+
 /**
  * Lead from what moves deleted to its copy, so that carets, anchors and Undo steps go along. Only to characters in
  * the script and from ones that lead to none, so that it never goes in circles. Returns the copies of text that this
@@ -179,10 +213,15 @@ export function lead(transaction: Y.Transaction, from: MoveSpan, to?: MoveSpan):
  * and another one brought back at the same moment, it is the copy that comes later in the script. `lost` gets the text
  * that a co-writer took out in favor of a copy that this writer, who saw both, had just deleted, and where that was.
  */
-export function linkMoves(doc: ScreenplayDoc, transaction: Y.Transaction, moves: readonly RecordedMove[], wasDeleted = (_char: MoveSpan) => false, lost: Pair[] = []): Unwanted[] {
+export function linkMoves(doc: ScreenplayDoc, transaction: Y.Transaction, moves: readonly RecordedMove[], cuts?: DeleteSet, lost: Pair[] = []): Unwanted[] {
+  linkDelayedRestores(doc, transaction);
+  const surviving: MoveSpan[] = [];
   const unwanted: Unwanted[] = [], sum = ({ known }: RecordedMove) => [...known.values()].reduce((a, b) => a + b, 0);
   const recorded = moves.length ? recordedMoves(doc) : [], { clientID } = doc.ydoc;
-  const typed = deleteSetOf(recorded.flatMap(({ typing, mover, chars }) => typing && mover === clientID ? chars : []));
+  // A record that chose an existing copy after simultaneous Undos didn't place this writer's typing.
+  // Claiming it here can make a third writer delete the copy both of its authors agreed to keep.
+  const typed = deleteSetOf(recorded.flatMap(({ typing, mover, chars, copy, known }) =>
+    typing && mover === clientID && copy?.some(([client, clock]) => client === mover && clock >= (known.get(mover) ?? 0)) ? chars : []));
   const made = deleteSetOf(recorded.flatMap(({ typing, copy = [] }) => typing ? [] : copy));
   // A competing move can turn up long after our own copy left the recent list. Treating that copy
   // as an Undo would discard the incoming scene before the two versions could be compared.
@@ -201,11 +240,24 @@ export function linkMoves(doc: ScreenplayDoc, transaction: Y.Transaction, moves:
       if (!now.live) {
         // Two writers can each have taken out the other one's copy.
         const known = old.to[1] < (transaction.beforeState.get(old.to[0]) ?? 0), other = String(target) === String(old.to) ? partOf(to, from, old.from) : target;
-        if (known && isIn(transaction.deleteSet, old.to) && wasDeleted(other)) lost.push([old.to, target]);
+        if (known && isIn(transaction.deleteSet, old.to)) for (const part of cutParts(cuts, other)) {
+          lost.push([partOf(old.to, other, part), partOf(target, other, part)]);
+        }
       } else if (!old.live) {
         lead(transaction, old.from, target);
+        // Two copies were visible here. The other writer withdrew one in favour of the other and
+        // then moved the survivor. A cut in only one copy must not take both out in the same update.
+        if (typing && old.from[1] < (transaction.beforeState.get(old.from[0]) ?? 0) && isIn(transaction.deleteSet, old.from)
+          && now.from[1] < (transaction.beforeState.get(now.from[0]) ?? 0)) surviving.push(target);
         // One that was here already stayed when this writer deleted the other.
-        if (!restored && target[1] >= (transaction.beforeState.get(target[0]) ?? 0) && wasDeleted(old.to)) unwanted.push([target]);
+        if (!restored && target[1] >= (transaction.beforeState.get(target[0]) ?? 0)) {
+          for (const part of cutParts(cuts, old.to)) unwanted.push([partOf(target, old.to, part)]);
+        }
+      }
+      else if (restored && !transaction.local && String(old.from) === String(old.to) && String(target) !== String(old.to)) {
+        const waiting = waitingForDelete.get(doc) ?? [];
+        waiting.push([old.from, target]);
+        waitingForDelete.set(doc, waiting);
       }
       // What no move put there came back with this writer's own Undo or Redo.
       else if (String(old.to) !== String(target) && (!restored && isIn(typed, old.from) || old.to[0] === clientID && !movedHere(old.to))) {
@@ -215,7 +267,19 @@ export function linkMoves(doc: ScreenplayDoc, transaction: Y.Transaction, moves:
         lead(transaction, copy, kept);
       }
     }
-  return unwanted;
+  if (!surviving.length || !unwanted.length) return unwanted;
+  const keep = deleteSetOf(surviving);
+  return unwanted.flatMap(([span, kept]): Unwanted[] => {
+    if (kept) return [[span, kept]];
+    const [client, start, length] = span, parts: Unwanted[] = [];
+    let at = start;
+    for (const [, clock, size] of cutParts(keep, span)) {
+      if (clock > at) parts.push([[client, at, clock - at]]);
+      at = clock + size;
+    }
+    if (at < start + length) parts.push([[client, at, start + length - at]]);
+    return parts;
+  });
 }
 
 function isLater(doc: ScreenplayDoc, a: MoveSpan, b: MoveSpan): boolean {

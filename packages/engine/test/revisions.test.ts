@@ -402,6 +402,17 @@ test("two deletion marks of a set at one place are one", () => {
   assert.deepEqual(deletionMarks(doc.paragraph("a1")), [{ offset: 10, setId: "1" }, { offset: 40, setId: "1" }], "the same place once");
 });
 
+test("a scene that comes back leaves text a writer put on its OMITTED line", () => {
+  const doc = docOf(scenes(3)), before = doc.paragraphs();
+  doc.setType("h2", "action");
+  keepOmittedScenes(doc, before);
+  const line = doc.paragraphs().find(isOmitted)!;
+  doc.insertText(line.id, 7, " Until Monday");
+  doc.setType("h2", "sceneHeading");
+  assert.equal(restoreOmittedScenes(doc), 0);
+  assert.equal(plainText(doc.paragraph(line.id).runs), "OMITTED Until Monday");
+});
+
 test("a scene that comes back takes its OMITTED placeholder away; empty headings and numbers given out today leave none", () => {
   const doc = docOf(scenes(3));
   const before = doc.paragraphs();

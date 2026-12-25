@@ -92,7 +92,7 @@ export class ScriptUndoManager extends Y.UndoManager {
     if (this.trackedOrigins.has(transaction.origin)) this.marks.push(...formatted.get(transaction) ?? []);
     const moves = newMoves(this.script, transaction), moved = moves.filter(({ restored }) => !restored);
     if (moved.length) this.learn(moved);
-    const lost: Pair[] = [], unwanted = linkMoves(this.script, transaction, moves, char => !transaction.local && isIn(this.deleted, char), lost);
+    const lost: Pair[] = [], unwanted = linkMoves(this.script, transaction, moves, transaction.local ? undefined : this.deleted, lost);
     if (lost.length) this.lost.push(...lostText(this.script, transaction, lost));
     if (moves.length) this.pendingMarks.push(...transferredMarks(this.script, this.marks, moves));
     if (unwanted.length) this.dropped = Y.mergeDeleteSets([this.dropped, deleteSetOf(unwanted.map(([copy]) => copy))]);

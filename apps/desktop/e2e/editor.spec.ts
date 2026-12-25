@@ -510,7 +510,7 @@ test("a page break deleted with its text comes back when Undo restores the text"
 // passes and a change that makes typing scale with script length still fails.
 const TYPING_LIMIT_MS = 50;
 
-test("typing in a 3,000-paragraph script stays fast per keystroke", async () => {
+test("typing in a 3,000-paragraph script stays fast per keystroke", { tag: "@alone" }, async () => {
   const types = ["sceneHeading", "action", "character", "dialogue", "character", "parenthetical", "dialogue", "action"];
   const list = await load(page, Array.from({ length: 3000 }, (_, i): Row => [types[i % types.length]!, `Line ${i} of a long script, with enough words to wrap across the page like real action does.`]));
   await select(page, [list[2501]!, 4]);
@@ -855,7 +855,7 @@ test("a paste with malformed screenplay JSON inserts only what is valid", async 
   expect(await rows(page)).toEqual([["action", "Hi."], ["shot", "ON THE DOOR"], ["action", "Still."]]);
 });
 
-test("typing with the find bar open on a 3,000-paragraph script stays fast, and Find Next sees the edit", async () => {
+test("typing with the find bar open on a 3,000-paragraph script stays fast, and Find Next sees the edit", { tag: "@alone" }, async () => {
   const types = ["sceneHeading", "action", "character", "dialogue", "character", "parenthetical", "dialogue", "action"];
   const list = await load(page, Array.from({ length: 3000 }, (_, i): Row => [types[i % types.length]!, `Line ${i} by the door, with enough words to wrap like real action.`]));
   await command(page, "editor.find");
@@ -883,7 +883,7 @@ test("typing with the find bar open on a 3,000-paragraph script stays fast, and 
   await expect(page.locator(".editor-find-count")).toHaveText("2501 of 3001");
 });
 
-test("typing on 3,000 paragraphs with the proofread and scenes panels open stays fast, with no long task after", async () => {
+test("typing on 3,000 paragraphs with the proofread and scenes panels open stays fast, with no long task after", { tag: "@alone" }, async () => {
   // Long, varied lines with a typo every 40 paragraphs or so, like a real draft.
   const words = ["crosses", "the", "kitchen,", "kettle", "screams", "Bob's", "coat", "hangs", "by", "door", "rain", "beats", "on", "glass", "somewhere", "a", "dog", "barks", "twice"];
   const line = (i: number) => ["Nell", ...Array.from({ length: 36 }, (_, k) => (i % 40 === 1 && k === 5 ? "teh" : words[(i * 7 + k * 3) % words.length]))].join(" ");

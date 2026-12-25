@@ -910,10 +910,33 @@ test("the rest of a speech that the model took for action goes back to the speak
     ["character", "PAUL"], ["dialogue", "It's late. I told you. Go."]] });
 });
 
+test("orders continue a speech, but a character performing the action stays in the action", async () => {
+  const speech: Part[] = [["character", "FRANK", "Frank says you're late."], ["dialogue", "You're late.", "you're late."]];
+  const start = "Frank says you're late. ";
+  for (const orders of [["Sit down and eat."], ["Close the door.", "Sit down and eat."], ["Stand by the window. Don't move."]]) {
+    const said = orders.join(" ");
+    const take = await takeOf(start + said + " He slides her a plate.", [
+      ...speech, ...orders.map((line): Part => ["action", line]),
+      ["character", "FRANK", "He slides her a plate."], ["action", "Slides her a plate.", "slides her a plate."],
+    ]);
+    assert.deepEqual(take, { hold: null, rows: [["character", "FRANK"], ["dialogue", "You're late. " + said], ["action", "He slides her a plate."]] });
+  }
+  const named = await takeOf(start + "Maya sets the table.", [...speech, ["character", "MAYA", "Maya sets the table."], ["action", "Sets the table.", "sets the table."]]);
+  assert.deepEqual(named.rows.at(-1), ["action", "Maya sets the table."]);
+  const order: Part = ["action", "Sit down and eat."];
+  assert.deepEqual((await takeOf(start.trim() + "\nSit down and eat.", [...speech, order])).rows.at(-1), order);
+  assert.deepEqual((await takeOf(start + "Sit down and eat now.", [...speech, ["action", "Sit down and eat.", "Sit down and eat now."]])).rows.at(-1), order);
+  assert.deepEqual((await takeOf("Sit down and eat.", [order])).rows, [order]);
+  assert.deepEqual((await takeOf(start + "We see a boat drift past.", [...speech, ["transition", "We see a boat drift past."]])).rows.at(-1),
+    ["action", "We see a boat drift past."]);
+});
+
 test("narration after a speech stays action, even when it holds a word like 'you' or 'I'", async () => {
   const context = { characters: ["RUTH", "PAUL", "MAYA CHEN"], introduced: ["RUTH", "PAUL", "MAYA CHEN"] };
   for (const action of [
     "Ruth looks at you and smiles.", "We see a boat drift past.", "You can hear a pin drop.", "It's so quiet you could hear a pin drop.", "A sign reads keep out of my yard.",
+    "Close on the door.", "Open on a diner.", "Hold on the empty room.", "Cut to the kitchen.", "Sit down. Headlights sweep over you.",
+    "Sit down and Paul walks in.", "Get out is written on the door.", "Stand by the window. The curtain moves.",
     "The dog runs to the gate I mean the fence.", "The lamp goes out.", "The mine entrance collapses.", "He steps on a land mine.", "Two F.B.I. agents burst in.",
     "He flashes his I.D.", "Trucks barrel down I-95.", "She slides him a thank you card.", "Paul leans in and whispers, I know what you did.", "She walks up and asks, are you okay?",
     "We see you waiting by the door.", "We follow you inside.", "His hand covers my mouth.", "She takes my hand.", "He's right behind you.", "They follow you out.", "Paul's hand covers my mouth.",

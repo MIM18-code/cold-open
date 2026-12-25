@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
 import { app, type Command } from "../core/app.ts";
 import { takeEscape } from "../core/escape.ts";
-import { useApp, useSessionState, useSetting } from "../core/hooks.ts";
+import { useApp, useSessionState, useSessionValue, useSetting } from "../core/hooks.ts";
 import { desktop } from "../core/platform.ts";
 import { fileName } from "../core/session.ts";
 import { CHANNELS } from "../../shared/api.ts";
@@ -204,6 +204,7 @@ function SidePanel({ side, collapsed = false, onWidthChange }: {
   useEffect(() => { setWidth(Math.max(180, Math.min(460, Number(stored) || 240))); }, [stored]);
   const resize = (value: number, save = false) => { const next = Math.max(180, Math.min(460, value)); setWidth(next); if (save) setStored(next); };
   const panel = panels.find((p) => p.id === current);
+  const alone = useSessionValue((session) => panel?.standsAlone?.(session) ?? false);
   if (!panel) return null;
   const Panel = panel.component;
   return <aside hidden={collapsed} className={`sidepanel sidepanel-${side}`} aria-label={`${side} sidebar`} style={{ width: `min(${width}px, 34vw)` }}>
@@ -214,10 +215,10 @@ function SidePanel({ side, collapsed = false, onWidthChange }: {
       onPointerMove={(e) => { if (drag.current) resize(drag.current.width + (e.clientX - drag.current.x) * (side === "left" ? 1 : -1)); }}
       onPointerUp={(e) => { if (!drag.current) return; drag.current = null; setStored(width); e.currentTarget.releasePointerCapture(e.pointerId); }}
       onPointerCancel={() => { drag.current = null; setWidth(stored); }} />
-    {side === "right" ? <PanelPicker panels={panels} current={panel} />
+    {alone ? null : side === "right" ? <PanelPicker panels={panels} current={panel} />
       : panels.length > 1 ? <PanelTabs panels={panels} current={panel.id} side={side} />
         : <div className="sidepanel-title">{panel.title}</div>}
-    <div className="sidepanel-body" id={`panel-${side}`} role="tabpanel" aria-label={panel.title}><ErrorBoundary key={panel.id} name={panel.title}><Panel /></ErrorBoundary></div>
+    <div className="sidepanel-body" id={`panel-${side}`} role={alone ? undefined : "tabpanel"} aria-label={alone ? undefined : panel.title}><ErrorBoundary key={panel.id} name={panel.title}><Panel /></ErrorBoundary></div>
   </aside>;
 }
 

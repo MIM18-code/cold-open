@@ -161,8 +161,10 @@ The desktop format check in `features/proofread/format-check.ts` runs the engine
 
 ## End-to-end tests
 
-`apps/desktop/e2e`, run with `npx playwright test` in `apps/desktop` after a build.
+`apps/desktop/e2e`. `npm run test:e2e -w @screenplay/desktop` builds, then runs the whole suite in two passes (`scripts/e2e.mjs`): most spec files four at a time, then the tests tagged `@alone` one by one. `E2E_WORKERS=2` runs fewer at once on a busy Mac. `npx playwright test` in `apps/desktop` still runs everything on one worker, and is the way to run a single file.
 
+- Tag a test `{ tag: "@alone" }` if it reads or writes the Mac's real clipboard, or fails when something takes too long. Better still, stub the clipboard.
+- Tests in one file never overlap, but files do. Listen on port 0, and write only under `os.tmpdir()`. Remembered iPhone pairings use the fixed port 4456, so tests that make one belong in `phone-remote.spec.ts`.
 - Every window stays hidden: `launch()` in `e2e/helpers.ts` sets `SCREENPLAY_E2E=1`, which keeps windows off screen and the Dock icon away, and answers message boxes without showing them. Tests stub `dialog.showOpenDialog` and `dialog.showSaveDialog` in the main process with `electronApp.evaluate`.
 - Close with `close(electronApp, page)`, which marks the document saved so quitting does not wait on a "Save changes?" box nobody can see.
 - Drive the app through `window.__app` (commands, views, panels, the session) and the real UI. Prefer the real editor over a stand-in; a stand-in editor must implement the whole `EditorBridge` (including `activeMarks`), and other features (proofreading, revisions) also draw through it, so filter recorded calls by source.

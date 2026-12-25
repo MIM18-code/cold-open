@@ -55,7 +55,10 @@ export function createContext(isTrusted: (sender: WebContents, frame: WebFrameMa
     },
     windowOf: (sender) => BrowserWindow.fromWebContents(sender),
     send(window, channel, ...args) {
-      if (!window.isDestroyed()) window.webContents.send(channel, ...args);
+      // A closing window stays in getAllWindows() while its renderer is already gone.
+      if (window.isDestroyed()) return;
+      const contents = window.webContents;
+      if (!contents.isDestroyed()) contents.send(channel, ...args);
     },
     broadcast(channel, ...args) {
       for (const window of BrowserWindow.getAllWindows()) ctx.send(window, channel, ...args);

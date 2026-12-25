@@ -50,7 +50,7 @@ const onCharacter = (position: Y.RelativePosition, { client, clock }: { client: 
  * An anchor as the character it stands for now, through every writer's moves and Undos. It goes by the records in the
  * shared document and not by Yjs's own links (Item.redone), which depend on the order in which the changes came here.
  */
-function currentAnchor(doc: ScreenplayDoc, position: Y.RelativePosition): Y.RelativePosition {
+export function currentAnchor(doc: ScreenplayDoc, position: Y.RelativePosition): Y.RelativePosition {
   const waiting = [position], seen = new Set<string>();
   let gone: Y.RelativePosition | undefined;
   while (waiting.length) {

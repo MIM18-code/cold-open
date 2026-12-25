@@ -134,7 +134,11 @@ export function straysOf(doc: ScreenplayDoc, transaction: Y.Transaction, carried
           if (next.content.str.includes("\n")) break;
           char = [next.id.client, next.id.clock + next.length - 1, 1];
         }
-      collect(cause.place ?? follow(doc, [char]).find(({ live }) => live)?.to, earlier);
+      // A relay can deliver the deletion of an old type before its replacement. If the replacement arrived
+      // with the move, the earlier snapshot has a momentary gap. Keep the fields on that very same line.
+      const typed = !earlier.type && attributes.type && earlier.id && earlier.id === attributes.id && content.str.includes("\n")
+        ? attributes : earlier;
+      collect(cause.place ?? follow(doc, [char]).find(({ live }) => live)?.to, typed);
       continue;
     }
     stray = theirs = undefined;
@@ -262,6 +266,22 @@ export function putInPlace(doc: ScreenplayDoc, transaction: Y.Transaction, stray
   for (const [from, to] of pair(chars, copy)) lead(transaction, from, to);
 }
 
+/** A co-writer can have typed the proposed anchor into these very lines. Following it would make each writer
+ * move their text after the other's on every update. Check the original insertion point even after a move or Undo. */
+function anchoredInSelf(doc: ScreenplayDoc, { place, spans }: Stray): boolean {
+  const { store } = doc.ydoc;
+  let { origin } = Y.getItem(store, Y.createID(place![0], place![1]));
+  while (origin) {
+    const previous = Y.getItem(store, origin);
+    if (!(previous.content instanceof Y.ContentFormat)) {
+      const at = follow(doc, [[origin.client, origin.clock, 1]])[0];
+      return !!at?.live && isIn(deleteSetOf(spans), at.to);
+    }
+    origin = previous.origin;
+  }
+  return false;
+}
+
 /**
  * Put text that a move left behind after the character it was typed after. Only the writer who typed it does this. If
  * someone moved that text along with another scene at the same moment, or text that this writer deleted, that copy goes.
@@ -271,7 +291,7 @@ export function placeTyping(doc: ScreenplayDoc, conflicts: readonly StructuralMo
   const kept = unwanted.length ? recordMove(doc, () => deleteCharacters(doc, unwanted.map(([copy]) => copy)), true,
     () => unwanted.flatMap(([copy, kept]): Pair[] => kept ? [[copy, kept]] : [])) : undefined;
   const ranges = doc.ydoc.transact(transaction => locateRanges(doc, transaction, conflicts));
-  const placed = [...ranges.keys()].filter(({ place }) => place && follow(doc, [place])[0]!.live);
+  const placed = [...ranges.keys()].filter(stray => stray.place && follow(doc, [stray.place])[0]!.live && !anchoredInSelf(doc, stray));
   const put = placed.length ? recordMove(doc, transaction => putInPlace(doc, transaction, placed), true) : undefined;
   return [kept, put].filter(move => !!move);
 }
@@ -293,8 +313,11 @@ export function lostText(doc: ScreenplayDoc, transaction: Y.Transaction, lost: r
 /** The IDs that a line break was written with, for as long as Undo keeps them. The second copy of a line has another one. */
 function idsOf(doc: ScreenplayDoc, [client, clock]: MoveSpan): Record<string, unknown> {
   const structs = doc.ydoc.store.clients.get(client)!, ids: Record<string, unknown> = {};
-  for (let index = Y.findIndexSS(structs, clock) - 1, item = structs[index]; item instanceof Y.Item && item.content instanceof Y.ContentFormat; item = structs[--index])
-    if (item.content.key === "id" || item.content.key === "sceneId") ids[item.content.key] ??= item.content.value;
+  for (let index = Y.findIndexSS(structs, clock) - 1, item = structs[index]; item instanceof Y.Item && item.content instanceof Y.ContentFormat; item = structs[--index]) {
+    // Null ends a heading's scene ID. Looking past it puts that ID on the action below.
+    const { key, value } = item.content;
+    if ((key === "id" || key === "sceneId") && !(key in ids)) ids[key] = value;
+  }
   return ids;
 }
 

@@ -60,19 +60,15 @@
 // which would leave the text as lead: two peers who then split it or add a paragraph above would each move it
 // (absorbLead) and double it.
 //
-// Two peers editing at the same moment each add such a line break, with the same ID. Every one went in before the
-// text that was there, so the last of them holds that text, and the others are empty unless their writer typed at the
-// very start. Each carries a "mend" attribute, and when the repair finds one among line breaks sharing an ID, the
-// last of those keeps the ID, so a note or anything else tied to that ID stays with the text. The others get new IDs
-// and lose the attribute in the same step. The one that keeps the ID keeps the attribute too: peers can settle this
-// in groups that have not met (two pairs, say), and when they meet, each group's winner must still be known for
-// what it is, or the first of them, an empty one, would take the ID. The attribute decides only that, which line
-// break keeps an ID that several share; it never makes a change to one paragraph reach another, and a line break
-// that mend() added with no race keeps it for good. Nothing else is carried over. A type or field that one writer set in that same moment,
-// before hearing of the other's line break, went on that writer's own line break, and stays there: if that is not
-// the last one, the writer sees an empty paragraph of that type above the text, which still has the type it had,
-// and can delete it. (Handing the type on to the text was tried and taken out: it retyped the text when the empty
-// paragraph was changed much later, and a change to Scene Heading left two scenes.)
+// Two peers can each need that line break before either receives the other's repair. Both write the same seven
+// Yjs items for the same first character (mendBreak in body-text.ts). The second update then adds no second
+// break. Later typing, formatting and Undo all address the same paragraph, even if a third peer receives the
+// changes out of order. No peer has to delete an empty line that someone else may already have edited.
+//
+// Older versions made separate line breaks. So does a repair inside someone else's undoable transaction, or
+// when no unused repair ID fits. They carry a "mend" attribute. Of several such breaks the last holds the
+// original text and keeps its ID. Each other one gets its own ID and loses the attribute. The winner keeps it
+// so that when two groups meet, the last of their winners keeps the ID. No typing, type or field is discarded.
 //
 // Rejected designs. Deleting all copies but the first (the first version) loses text: it deleted a copy holding
 // accepted typing when an undo put an older copy back ahead of it, and it lets a later undo or redo, which
@@ -85,9 +81,9 @@
 // (withdrawCopies in the desktop app). Edited versions remain available for comparison.
 import * as Y from "yjs";
 import { changedSpan, diffWords } from "./compare.ts";
-import { linkMoves, MOVE_KNOWLEDGE_PREFIX, moveHistory, recordedMoves, recordMove } from "./move-knowledge.ts";
+import { deleteSetOf, linkMoves, MOVE_KNOWLEDGE_PREFIX, moveHistory, newMoves, recordedMoves, recordMove, type DeleteSet } from "./move-knowledge.ts";
 
-import { deltaOf, endMarks, ownMarkers } from "./body-text.ts";
+import { deltaOf, endMarks, mendBreak, ownMarkers, sceneIdForAnotherLine } from "./body-text.ts";
 import { newId } from "./ids.ts";
 import {
   MARKS, type ElementType, type Paragraph, type Run, type Scene, type Script, isElementType, normalizeRuns, plainText, scenesOf,
@@ -389,6 +385,7 @@ export class ScreenplayDoc {
       if (!touchesIds(transaction, this.body)) return;
       if (!transaction.local) ydoc.transact((repair) => {
         endMarks(this.body, transaction, repair);
+        this.keepLineFields(transaction);
         this.takeBackIds(transaction);
       }, REPAIR_ORIGIN);
       this.repairDuplicates();
@@ -617,8 +614,7 @@ export class ScreenplayDoc {
    * this file), and say whether one was added. The paragraph list does not change; body offsets taken before it are
    * one too low after it. Call it before opening an undoable transaction, and before working out body offsets for
    * an edit: outside a transaction it is one of its own that undo leaves alone, inside one it is part of that one.
-   * Every editing method calls it first too. Only for a local edit, never on a read or by the repair: two peers
-   * would each add a line break.
+   * Every editing method calls it first too. Only for a local edit, never on a read or by the repair.
    */
   mend(): boolean {
     let first = this.entries()[0];
@@ -628,7 +624,11 @@ export class ScreenplayDoc {
     }
     if (!first?.open) return false;
     const { id, type } = first.paragraph;
-    this.ydoc.transact(() => this.body.applyDelta([{ insert: "\n", attributes: { id, type, mend: id } }]), REPAIR_ORIGIN);
+    this.ydoc.transact(transaction => {
+      // A surrounding Undo step must not own a co-writer's break.
+      if (transaction.origin === REPAIR_ORIGIN && mendBreak(this.body, transaction)) return;
+      this.body.applyDelta([{ insert: "\n", attributes: { id, type, mend: id } }]);
+    }, REPAIR_ORIGIN);
     return true;
   }
 
@@ -1264,7 +1264,28 @@ export class ScreenplayDoc {
     }
     for (const list of scenes.values()) if (list.length > 1) for (const entry of list) renamed.add(entry);
     // The characters of every line break involved, in one walk of the text.
-    const breaks = this.lineBreaks([...renamed].map((entry) => entry.start));
+    const breaks = this.lineBreaks((groups.has("") ? entries : [...renamed]).map((entry) => entry.start));
+    // Two Undos can interleave the ID markers of adjacent lines. The first reads the second's ID. The
+    // second can read none, or already have its ID back from a peer. Restore the first's own unused ID
+    // before deciding which lines are actually copies.
+    if (breaks.size) {
+      const original = (entry: Entry) => {
+        const at = breaks.get(entry.start);
+        return at && insertedWith(this.ydoc, at, "id");
+      };
+      const claimed = new Set([...renamed].map(original));
+      const restored = new Map<number, string>(), used = new Set(groups.keys());
+      for (const id of claimed) if (id) {
+        for (const holder of groups.get(id) ?? []) {
+          const own = original(holder);
+          if (own && !used.has(own)) {
+            restored.set(holder.start, own);
+            used.add(own);
+          }
+        }
+      }
+      if (restored.size) return [...restored].map(([start, id]) => ({ start, attributes: { id } }));
+    }
     const made = new Map([...breaks].map(([start, { client, clock }]) => [start, idFromItem(client, clock)]));
     // Where mend() added one of the line breaks, for text that had this ID, the last holds that text and keeps the
     // ID, and the "mend" attribute goes from the others (see the top of this file).
@@ -1333,6 +1354,41 @@ export class ScreenplayDoc {
       if (Object.keys(attributes).length) changes.push({ start: entry.start, attributes });
     }
     return changes;
+  }
+
+  /** A split or Undo can put a line between another heading and its markers, or lose its type. */
+  private keepLineFields(transaction: Y.Transaction): void {
+    const { beforeState, deleteSet } = transaction;
+    const check = this.entries().filter(({ untyped, paragraph: p }) => untyped || p.type !== "sceneHeading" && p.sceneId !== undefined);
+    const breaks = this.lineBreaks(check.map(entry => entry.start));
+    // Read all of them before writing: ending a marker on one line resumes it on the next.
+    const crossed = check.filter(({ start, paragraph }) => {
+      const at = breaks.get(start);
+      return at && paragraph.sceneId !== undefined && sceneIdForAnotherLine(this.ydoc, at);
+    });
+    for (const { start } of crossed) this.body.format(start, 1, { sceneId: null });
+    const old = (id: Y.ID) => id.clock < (beforeState.get(id.client) ?? 0);
+    let omitted: DeleteSet | undefined;
+    for (const { start, untyped } of check) {
+      const at = breaks.get(start);
+      if (!at) continue;
+      // Only the writer of a surviving break restores its previous type, and only if none remains.
+      if (!untyped || at.client !== this.ydoc.clientID || !old(at)) continue;
+      const line = Y.getItem(this.ydoc.store, at);
+      for (let item = line.left; item; item = item.left) {
+        if (!(item.content instanceof Y.ContentFormat) || item.content.key !== "type" || !old(item.id)) continue;
+        if (item.deleted && !Y.isDeleted(deleteSet, item.id)) continue;
+        // A deletion can arrive before the replacement in a deliberate type change. Restore
+        // a deleted marker only when the other writer omitted this Undo's original line.
+        if (item.deleted) {
+          omitted ??= deleteSetOf(newMoves(this, transaction).flatMap(move => move.copy ? [] : move.chars));
+          if (!line.rightOrigin || !Y.isDeleted(omitted, line.rightOrigin)) break;
+        }
+        const type: unknown = item.content.value;
+        if (isElementType(type)) this.body.format(start, 1, { type });
+        break;
+      }
+    }
   }
 
   /** Two Macs that hadn't met can each have renamed the copy that the other one kept. The line that had the ID here takes it back if no line has it now. */

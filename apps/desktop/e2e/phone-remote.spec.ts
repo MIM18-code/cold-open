@@ -8,6 +8,14 @@ import { nodeLinkCrypto } from "@screenplay/relay/sealed-node";
 import { deliver, deviceStatus, folderItem, forgetOnMac, syncReceipts, type Take } from "../../mobile/src/outbox.ts";
 import { connect, type Row } from "../../mobile/src/live.ts";
 
+test("phone sharing can stop while a script window is closing", async () => {
+  const { electronApp, page } = await launch();
+  let stderr = "";
+  electronApp.process().stderr?.on("data", chunk => { stderr += chunk; });
+  await close(electronApp, page);
+  expect(stderr).not.toContain("Object has been destroyed");
+});
+
 test("pair the iPhone reader, follow typing and review an anchored suggestion", async () => {
   const { page, electronApp } = await launch();
   let leave: (() => void) | undefined;
