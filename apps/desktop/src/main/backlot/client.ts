@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { homedir } from "node:os";
-import { realpath, mkdir, readdir, stat, writeFile } from "node:fs/promises";
+import { realpath, mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { openForRead } from "../safe-fs.ts";
 import type { BacklotContract, BacklotProductionState, ImportOptions, ProductionReviewRow } from "../../shared/channels/backlot.ts";
 import { MAX_BACKLOT_PROJECT_BYTES } from "./limits.ts";
@@ -210,10 +210,27 @@ export function validateOptions(input: unknown): ImportOptions { const o = input
     if (d.action === "match")
         matches.add(d.sceneId);
 } return { castMode: o.castMode, revisionLabel: o.revisionLabel.trim(), omitSceneIds: [...new Set(o.omitSceneIds)] as string[], sceneDecisions: o.sceneDecisions.map((d: any) => ({ incomingNumber: d.incomingNumber, action: d.action, ...(d.action === "match" ? { sceneId: d.sceneId } : {}) })) }; }
-/** Immutable source copies stay beside the project so Backlot sourcePath remains portable. Never pruned silently. */
-export async function stageDraft(project: string, xml: string): Promise<string> {
+function assertDraft(xml: string): void {
     if (typeof xml !== "string" || Buffer.byteLength(xml) > 8000000 || !/<FinalDraft[\s>]/.test(xml) || /<!DOCTYPE|<!ENTITY/i.test(xml))
         throw new Error("A handoff needs a bounded Final Draft document without external entities.");
+}
+
+/** Let Backlot inspect the draft without putting a copy into a shared project. */
+export async function withPreviewDraft<T>(userData: string, xml: string, read: (path: string) => Promise<T>): Promise<T> {
+    assertDraft(xml);
+    const folder = await mkdtemp(join(userData, "Backlot-preview-"));
+    try {
+        const path = join(folder, "preview.fdx");
+        await writeFile(path, xml, { flag: "wx", mode: 0o600 });
+        return await read(path);
+    } finally {
+        await rm(folder, { recursive: true, force: true });
+    }
+}
+
+/** Immutable source copies stay beside the project so Backlot sourcePath remains portable. Never pruned silently. */
+export async function stageDraft(project: string, xml: string): Promise<string> {
+    assertDraft(xml);
     // Existing handoff copies live in this folder, so it keeps the old app name.
     const root = await realpath(dirname(project)), folder = join(root, ".inklot-drafts");
     await mkdir(folder, { recursive: true, mode: 0o700 });

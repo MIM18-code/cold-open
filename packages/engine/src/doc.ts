@@ -18,9 +18,9 @@
 // of a long script. The list is cached and the cache is stamped with the Y.Doc's clock and the body's
 // length (every insert advances the clock and every delete of text shortens the body). Deleting only
 // formatting moves neither (undoing Bold, or a co-writer clearing a field), so a body change in a
-// transaction the cache did not record also marks it stale. A clock moved only by the metadata does not. The editing methods below patch the cache in
-// place for edits inside one paragraph, and takeOver does for a co-writer's typing; anything else, including undo,
-// rebuilds it, keeping the objects of paragraphs that did not change.
+// transaction the cache did not record also marks it stale. A clock moved only by the metadata does not.
+// Local edits inside a paragraph, splits and joins can patch the cache in place. So can a co-writer's typing
+// (takeOver). Other changes, including undo, rebuild it, keeping the objects of paragraphs that did not change.
 //
 // Repeated and missing paragraph IDs. Yjs has no move, so moving a scene (structure.ts) deletes it and inserts a
 // copy with the same IDs. Two writers moving the same scene at once leave two copies. Undo makes more: undoing a
@@ -81,7 +81,7 @@
 // (withdrawCopies in the desktop app). Edited versions remain available for comparison.
 import * as Y from "yjs";
 import { changedSpan, diffWords } from "./compare.ts";
-import { deleteSetOf, linkMoves, MOVE_KNOWLEDGE_PREFIX, moveHistory, newMoves, recordedMoves, recordMove, type DeleteSet, type Unwanted } from "./move-knowledge.ts";
+import { deleteSetOf, linkMoves, MOVE_KNOWLEDGE_PREFIX, moveHistory, newMoves, recordLead, recordedMoves, type DeleteSet, type Unwanted } from "./move-knowledge.ts";
 
 import { deltaOf, endMarks, mendBreak, ownMarkers, sceneIdForAnotherLine } from "./body-text.ts";
 import { newId } from "./ids.ts";
@@ -210,6 +210,8 @@ function cloneParagraph(paragraph: Paragraph): Paragraph {
   return copy;
 }
 
+const hasLoneSurrogate = ({ text }: Run) => /[\uD800-\uDFFF]/u.test(text);
+
 interface Entry {
   paragraph: Paragraph;
   /** Offset of the paragraph's leading line break, and one past its last character. */
@@ -243,6 +245,8 @@ interface Cache {
   clock: number;
   length: number;
   paragraphs?: Paragraph[];
+  /** In-place edits since the last published list. A structural change clears this range. */
+  patch?: { previous: readonly Paragraph[]; from: number; to: number };
 }
 
 function newEntry(attributes: Attributes, start: number): Entry & { runs: Run[] } {
@@ -345,13 +349,13 @@ export class ScreenplayDoc {
   /** Earlier local sessions and how far they wrote before closing. Never shared with a peer. */
   readonly previousWrites = new Map<number, number>();
   /** This Mac's cuts, by character ID. Like previousWrites, these are local and never sent to a peer. */
-  localCuts = Y.createDeleteSet();
+  localCuts: DeleteSet = Y.createDeleteSet();
   /** The same cuts repeated here on arriving copies, kept apart from edits to just one visible copy. */
-  carriedCuts = Y.createDeleteSet();
+  carriedCuts: DeleteSet = Y.createDeleteSet();
   /** Local style and line-type edits follow the same characters when a co-writer moves them. */
   readonly localMarks: Change[] = [];
   private cache: Cache | undefined;
-  /** Transactions whose body changes patch() recorded in the cache, with how much each had deleted by then. */
+  /** Transactions whose body changes were recorded in the cache, with how much each had deleted by then. */
   private readonly patched = new WeakMap<Y.Transaction, number>();
   /** Transactions still running, or waiting for an earlier one's observers: their body changes have marked nothing stale yet. */
   private readonly open = new Set<Y.Transaction>();
@@ -649,7 +653,7 @@ export class ScreenplayDoc {
     const entry = cache.entries[index]!;
     // The first paragraph's lead is in its runs but not between its start and end (see readEntries). And Yjs replaces
     // both halves of a letter that an edit cuts in two, such as an emoji.
-    if (index === 0 && entry.start > 0 || change.runs.some(({ text }) => /[\uD800-\uDFFF]/u.test(text))) {
+    if (index === 0 && entry.start > 0 || change.runs.some(hasLoneSurrogate)) {
       cache.clock = -1;
       return false;
     }
@@ -666,11 +670,75 @@ export class ScreenplayDoc {
         next.end += shift;
       }
     }
-    cache.paragraphs = undefined;
+    if (cache.paragraphs) {
+      cache.patch = { previous: cache.paragraphs, from: index, to: index + 1 };
+      cache.paragraphs = undefined;
+    } else if (cache.patch) {
+      cache.patch.from = Math.min(cache.patch.from, index);
+      cache.patch.to = Math.max(cache.patch.to, index + 1);
+    }
+    this.recordPatch(cache);
+    return true;
+  }
+
+  private recordPatch(cache: Cache): void {
     cache.clock = this.clock();
     cache.length = this.body.length;
     if (this.ydoc._transaction) this.patched.set(this.ydoc._transaction, deletions(this.ydoc._transaction));
-    return true;
+  }
+
+  /** Write one hard break or remove it. The caller locates both lines in the same transaction. */
+  private editBreak(index: number, at: number, attributes?: Attributes): void {
+    const cache = this.cache!;
+    if (attributes) this.body.insert(at, "\n", attributes);
+    else this.body.delete(at, 1);
+    // Leave repairs, lead text and non-string embeds to readEntries().
+    if (cache.repeats || cache.embeds || cache.entries[0]!.start || !Number.isInteger(at)) return;
+    const { entries, ids } = cache;
+    const left = entries[index]!;
+    let moved: number;
+    if (attributes) {
+      const { paragraph: tail, untyped } = newEntry(attributes, at);
+      if (untyped || !tail.id || ids.has(tail.id)) return;
+      if (tail.sceneId && entries.some(({ paragraph }) => paragraph.sceneId === tail.sceneId)) return;
+      // At the start of a nonempty line, insert an empty line above it so the text keeps its ID.
+      const above = at === left.start;
+      const end = (above ? at : left.end) + 1;
+      if (!above && at !== left.end) {
+        const offset = at - left.start - 1;
+        const runs = cutRuns(left.paragraph.runs, 0, offset);
+        tail.runs = cutRuns(left.paragraph.runs, offset);
+        // Splitting a surrogate pair replaces both halves in Yjs.
+        if (runs.some(hasLoneSurrogate) || tail.runs.some(hasLoneSurrogate)) return;
+        left.paragraph = { ...left.paragraph, runs };
+        left.end = at;
+      }
+      const added = above ? index : index + 1;
+      entries.splice(added, 0, { paragraph: tail, start: at, end });
+      ids.set(tail.id, added);
+      moved = added + 1;
+    } else {
+      const right = entries[index + 1]!;
+      // An empty preceding paragraph loses its own break. Otherwise it keeps both texts.
+      if (at !== left.start) {
+        if (right.paragraph.runs.length) left.paragraph = { ...left.paragraph, runs: normalizeRuns([...left.paragraph.runs, ...right.paragraph.runs]) };
+        left.end = right.end - 1;
+      }
+      moved = at === left.start ? index : index + 1;
+      ids.delete(entries[moved]!.paragraph.id);
+      entries.splice(moved, 1);
+    }
+    const shift = attributes ? 1 : -1;
+    for (let i = moved; i < entries.length; i++) {
+      const entry = entries[i]!;
+      entry.start += shift;
+      entry.end += shift;
+      ids.set(entry.paragraph.id, i);
+    }
+    // The IDs moved, so no in-place redraw range can describe this change.
+    cache.patch = undefined;
+    cache.paragraphs = undefined;
+    this.recordPatch(cache);
   }
 
   /** Record what a co-writer typed in the cache, if the transaction did nothing else and the cache is from before it. */
@@ -708,7 +776,19 @@ export class ScreenplayDoc {
   paragraphs(): readonly Paragraph[] {
     const entries = this.entries();
     const cache = this.cache!;
-    return (cache.paragraphs ??= entries.map((entry) => entry.paragraph));
+    if (cache.paragraphs) return cache.paragraphs;
+    const patch = cache.patch;
+    if (!patch) return cache.paragraphs = entries.map((entry) => entry.paragraph);
+    const list = patch.previous.slice();
+    for (let i = patch.from; i < patch.to; i++) list[i] = entries[i]!.paragraph;
+    return cache.paragraphs = list;
+  }
+
+  /** The half-open range edited between consecutive lists, if their paragraph IDs stayed in place.
+   * A view that missed a list, or saw a split, merge or move, must compare the lists itself. */
+  patchedRange(previous: readonly Paragraph[], next: readonly Paragraph[]): { from: number; to: number } | undefined {
+    const patch = this.cache?.patch;
+    if (patch?.previous === previous && this.cache?.paragraphs === next) return { from: patch.from, to: patch.to };
   }
 
   /** The plain script, with Final Draft's revision and locked page elements written from the production state. */
@@ -830,7 +910,7 @@ export class ScreenplayDoc {
       taken += part.length;
     }
     // The lead can be a co-writer's typing that is about to follow a move.
-    recordMove(this, () => {
+    recordLead(this, lead, () => {
       this.body.delete(0, lead);
       this.body.applyDelta([{ retain: 1 }, ...runs]);
     });
@@ -1075,16 +1155,20 @@ export class ScreenplayDoc {
    */
   formatRuns(id: string, offset: number, length: number, attributes: Record<string, string | true | null>): void {
     this.mend();
-    const entry = this.locate(id);
-    const { paragraph, index } = entry;
-    const size = this.textLength(entry, index);
-    const at = Math.min(Math.max(0, offset), size);
-    const count = Math.max(0, Math.min(length, size - at));
-    if (!count) return;
-    const change = (run: Run) => toRun(run.text, { ...runAttributes(run), ...attributes });
     this.ydoc.transact(() => {
-      for (const [from, to] of this.bodyRanges(entry, index, at, at + count)) this.body.format(from, to - from, { ...attributes });
-      const runs = [...cutRuns(paragraph.runs, 0, at), ...cutRuns(paragraph.runs, at, at + count).map(change), ...cutRuns(paragraph.runs, at + count)];
+      const entry = this.locate(id);
+      const { paragraph, index } = entry;
+      const size = this.textLength(entry, index);
+      let start = Math.max(0, offset), end = Math.min(start + length, size);
+      if (!(end > start)) return;
+      // Even a no-op format can split a Yjs string. Splitting a surrogate pair replaces both
+      // halves locally without sending a change, so include the whole character at either edge.
+      const text = plainText(paragraph.runs);
+      if (start > 0 && text.codePointAt(start - 1)! > 0xffff) start--;
+      if (text.codePointAt(end - 1)! > 0xffff) end++;
+      const change = (run: Run) => toRun(run.text, { ...runAttributes(run), ...attributes });
+      for (const [from, to] of this.bodyRanges(entry, index, start, end)) this.body.format(from, to - from, { ...attributes });
+      const runs = [...cutRuns(paragraph.runs, 0, start), ...cutRuns(paragraph.runs, start, end).map(change), ...cutRuns(paragraph.runs, end)];
       this.patch(index, { ...paragraph, runs }, 0);
     });
   }
@@ -1096,23 +1180,23 @@ export class ScreenplayDoc {
    */
   splitParagraph(id: string, offset: number, type?: ElementType): string {
     this.mend();
-    const entry = this.locate(id);
-    const { start, end, index, paragraph } = entry;
-    // At or inside the first paragraph's lead, the lead joins the text after the line break first, so the split
-    // falls where it is drawn and the text before it keeps the line break.
-    if (index === 0 && start > 0 && offset <= start) {
-      return this.ydoc.transact(() => {
+    return this.ydoc.transact(() => {
+      const entry = this.locate(id);
+      const { start, end, index, paragraph } = entry;
+      // At or inside the first paragraph's lead, the lead joins the text after the line break first, so the split
+      // falls where it is drawn and the text before it keeps the line break.
+      if (index === 0 && start > 0 && offset <= start) {
         this.absorbLead();
         return this.splitParagraph(id, offset, type);
-      });
-    }
-    const dual = paragraph.dual ? { dual: paragraph.dual } : {};
-    if (offset === 0 && end > start + 1) return this.insertParagraph(index, { type: type ?? paragraph.type, ...dual });
-    const created = newId();
-    const attributes: Attributes = { id: created, type: type ?? paragraph.type, ...structuredClone(dual) };
-    if (attributes.type === "sceneHeading") attributes.sceneId = created;
-    this.body.insert(Math.min(this.bodyAt(entry, index, Math.max(0, offset)), end), "\n", attributes);
-    return created;
+      }
+      const dual = paragraph.dual ? { dual: paragraph.dual } : {};
+      const created = newId();
+      const attributes: Attributes = { id: created, type: type ?? paragraph.type, ...structuredClone(dual) };
+      if (attributes.type === "sceneHeading") attributes.sceneId = created;
+      const at = offset === 0 && end > start + 1 ? start : this.bodyAt(entry, index, Math.max(0, offset));
+      this.editBreak(index, Math.min(at, end), attributes);
+      return created;
+    });
   }
 
   /**
@@ -1121,16 +1205,18 @@ export class ScreenplayDoc {
    * Returns the ID that remains. Only a line break is deleted, so concurrent edits survive.
    */
   mergeWithPrevious(id: string): string {
-    const { index, entries, start } = this.locate(id);
-    if (index === 0) return id;
-    const previous = entries[index - 1]!;
-    // Empty: no text after its line break, nor (the first paragraph) a lead before it.
-    if (previous.end === previous.start + 1 && !(index === 1 && previous.start > 0)) {
-      this.body.delete(previous.start, 1);
-      return id;
-    }
-    this.body.delete(start, 1);
-    return previous.paragraph.id;
+    return this.ydoc.transact(() => {
+      const { index, entries, start } = this.locate(id);
+      if (index === 0) return id;
+      const previous = entries[index - 1]!;
+      // Empty: no text after its line break, nor (the first paragraph) a lead before it.
+      if (previous.end === previous.start + 1 && !(index === 1 && previous.start > 0)) {
+        this.editBreak(index - 1, previous.start);
+        return id;
+      }
+      this.editBreak(index - 1, start);
+      return previous.paragraph.id;
+    });
   }
 
   /**

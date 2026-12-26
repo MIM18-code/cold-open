@@ -89,9 +89,10 @@ export function Shell({ titleBar }: { titleBar?: ReactNode }) {
 }
 
 function TitleBar({ leftVisible, toggleScenes }: { leftVisible: boolean; toggleScenes: () => void }) {
-  const { name, dirty, readOnly, path, opening, format } = useSessionState();
+  const { name, dirty, partialSave, readOnly, path, opening, format } = useSessionState();
   const source = format === "fdx" ? "FDX" : format === "fountain" ? "Fountain" : "";
-  const saveLabel = !path ? "Save script…" : dirty ? (source ? `Save to ${source}` : "Save changes") : (source ? `Saved · ${source}` : "Saved");
+  const saved = partialSave ? "Text saved" : "Saved";
+  const saveLabel = !path ? "Save script…" : dirty ? (source ? `Save to ${source}` : "Save changes") : (source ? `${saved} · ${source}` : saved);
   const saveHelp = !path ? "Choose a name and location for this draft" : `Save changes to ${fileName(path)}`;
   const panels = useApp((a) => a.panels);
   const right = useApp((a) => a.ui.rightPanel);

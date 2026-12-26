@@ -298,6 +298,28 @@ test("the character chart shows where each character speaks, by pointer and by k
   });
 });
 
+test("adding a point as soon as the map opens uses the new script's pages", async () => {
+  await withApp(async (page) => {
+    // Visit the map once so loading its code can't give the page worker a head start.
+    await setView(page, "storyMap");
+    await expect(page.getByRole("button", { name: "Add point" })).toBeVisible();
+    await setView(page, "script");
+    await expect(page.locator(".editor-pm")).toBeVisible();
+    await loadScript(page, feature());
+    await page.evaluate(() => {
+      const app = (window as any).__app;
+      app.editor.setSelection({ paragraphId: "a90-3", offset: 1 });
+      app.setView("storyMap");
+    });
+    await page.getByRole("button", { name: "Add point" }).click();
+    await expect(page.locator(".story-map-block.on")).toHaveAttribute("data-scene-id", "s90");
+    // Once the pages are in, the new point must still line up with the scene that was at the caret.
+    await expect.poll(async () => Number(await page.locator(".story-map").getAttribute("data-pages"))).toBeGreaterThan(100);
+    await page.locator(".story-map-scene").selectOption("s90");
+    await expect(page.locator(".story-map-actual")).toContainText("On target");
+  });
+});
+
 test("the planning views stay quick on a feature with thirty characters", { tag: "@alone" }, async () => {
   await withApp(async (page) => {
     await loadScript(page, feature());

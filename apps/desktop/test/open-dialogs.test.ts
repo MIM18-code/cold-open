@@ -541,5 +541,10 @@ test("what goes to Backlot is measured as its live link measures it, whatever pa
   try {
     const panel = new Screen(api.ProductionPanel, {});
     assert.ok(panel.find(({ props }) => props.children === "No production changes."));
+    // A saved comparison still works before Backlot has replied on this Mac.
+    session.edit(() => doc.insertText("x0", 0, "Heavy "));
+    const offline = new Screen(api.ProductionPanel, {});
+    assert.ok(offline.find(({ props }) => props.className === "production-change"));
+    assert.equal(offline.find(({ props }) => props.children === "No production changes."), undefined);
   } finally { mock.timers.reset(); }
 });

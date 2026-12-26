@@ -12,8 +12,8 @@ import { useSession, useSessionState } from "../../core/hooks.ts";
 import { baseName, fdxText, fountainText, isPdf, readSession, windowTitle } from "./formats.ts";
 import { EditorImport } from "./editor-import-modal.tsx";
 import { PdfImport } from "./pdf-import.tsx";
-import { exchangeLosses, exchangeQuestion, type ExchangeAnswer, type ExchangeFormat, type Loss } from "./preflight.ts";
-import { decodeNative, encodeNative, mergeNativeFromDisk, sharesHistory } from "../../core/fileformat.ts";
+import { exchangeLosses, exchangeQuestion, type ExchangeAnswer, type Loss } from "./preflight.ts";
+import { decodeNative, encodeForSave, encodeNative, mergeNativeFromDisk, nativeContents, sharesHistory } from "../../core/fileformat.ts";
 import { desktop, isDesktop, messageBox } from "../../core/platform.ts";
 import { assertOpened, assertStillOpen, chooseDestination } from "../../core/save-sheet.ts";
 import { currentPagination } from "../print/live.ts";
@@ -135,114 +135,131 @@ export async function openPath(path: string): Promise<void> {
   if (app.session.path !== path) await openFile(file, waitingIn);
 }
 
-/** The kinds of loss each document's writer has been told about and accepted, as "format:kind". */
-const acceptedLosses = new WeakMap<DocumentSession, Set<string>>();
 const kindsOf = (losses: readonly Loss[]) => losses.filter((loss) => !loss.minor).map((loss) => loss.kind);
-function acceptLosses(session: DocumentSession, format: ExchangeFormat, kinds: readonly string[]): void {
-  const accepted = acceptedLosses.get(session) ?? new Set<string>();
-  for (const kind of kinds) accepted.add(`${format}:${kind}`);
-  acceptedLosses.set(session, accepted);
-}
-/** Whether a file written now would leave out a kind of thing the writer hasn't been told about. */
-function losesUnnamed(session: DocumentSession, format: SourceFormat, tableReadKept = false): boolean {
-  return format !== "screenplay" && kindsOf(exchangeLosses(session.doc, format, { tableReadKept }))
-    .some((kind) => !acceptedLosses.get(session)?.has(`${format}:${kind}`));
-}
-/**
- * Asks once per kind of loss, format and document, so saving again in the same format, or adding one more tag, doesn't.
- * A co-writer can add another kind while the question is up; then it asks again.
- */
-async function confirmExchange(target: App, session: DocumentSession, format: SourceFormat, action: "save" | "export", tableReadKept = false): Promise<ExchangeAnswer> {
-  while (format !== "screenplay" && losesUnnamed(session, format, tableReadKept)) {
+
+/** Approval travels with one operation, including a switch from Fountain to a Final Draft copy. */
+async function confirmExchange(target: App, session: DocumentSession, format: SourceFormat, action: "save" | "export", approved: Set<string>, tableReadKept = false): Promise<ExchangeAnswer> {
+  while (format !== "screenplay") {
     const lost = exchangeLosses(session.doc, format, { tableReadKept });
-    const inFdx = exchangeLosses(session.doc, "fdx", { tableReadKept });
+    const kinds = kindsOf(lost);
+    if (kinds.every(kind => approved.has(kind))) break;
+    const inFdx = format === "fdx" ? lost : exchangeLosses(session.doc, "fdx", { tableReadKept });
     const native = session.format === "screenplay" && !!session.path;
     const question = exchangeQuestion(session.name, format, action, lost, inFdx, native);
     const cancel = question.buttons.length - 1;
-    const answer = question.answers[await messageBox({ type: "warning", message: question.message, detail: question.detail,
+    const detail = action === "save" && isDesktop
+      ? question.detail + "\n\nSave Anyway keeps a full copy on this Mac in File > Recover Unsaved Scripts."
+      : question.detail;
+    const answer = question.answers[await messageBox({ type: "warning", message: question.message, detail,
       buttons: question.buttons, defaultId: cancel, cancelId: cancel })] ?? "cancel";
     if (answer === "cancel") return answer;
     assertStillOpen(session, action, target);
-    if (answer === "continue") acceptLosses(session, format, kindsOf(lost));
-    // The question has already said what a Final Draft copy leaves out, unless that is something Fountain didn't lose.
-    if (answer === "fdx") acceptLosses(session, "fdx", kindsOf(inFdx).filter((kind) => kindsOf(lost).includes(kind)));
+    if (answer === "continue") for (const kind of kinds) approved.add(kind);
+    if (answer === "fdx") {
+      approved.clear();
+      for (const kind of kindsOf(inFdx)) if (kinds.includes(kind)) approved.add(kind);
+    }
     if (answer !== "continue") return answer;
   }
   return "continue";
 }
-/**
- * Write the script, asking first about anything the format leaves out. Checked at the moment of writing too: a co-writer
- * can add something while a sheet is up or an earlier save is still writing. Any answer but "continue" wrote nothing.
- */
-async function writeNamingLosses(target: App, session: DocumentSession, path: string, format: SourceFormat, tableReadKept = false): Promise<ExchangeAnswer> {
+
+/** A co-writer can add another kind of loss while this save waits for an earlier write. */
+async function writeNamingLosses(target: App, session: DocumentSession, path: string, format: SourceFormat, approved: Set<string>, tableReadKept = false): Promise<ExchangeAnswer> {
   for (;;) {
-    const answer = await confirmExchange(target, session, format, "save", tableReadKept);
+    const answer = await confirmExchange(target, session, format, "save", approved, tableReadKept);
     if (answer !== "continue") return answer;
-    if (await saveTo(session, path, format, false, () => !losesUnnamed(session, format, tableReadKept))) return answer;
+    if (await saveTo(target, session, path, format, { approved, tableReadKept })) return answer;
   }
 }
 /** Origin for disk state merged in before a save; like sync updates, it is not undoable. */
 const DISK_MERGE_ORIGIN = Symbol("disk-merge");
 const saveQueues = new WeakMap<DocumentSession, Promise<unknown>>();
-async function saveTo(session: DocumentSession, path: string, format: SourceFormat, samePathOnly = false, stillCurrent: () => boolean = () => true): Promise<boolean> {
+async function saveTo(target: App, session: DocumentSession, path: string, format: SourceFormat,
+  options: { approved: Set<string>; tableReadKept: boolean } | "autosave"): Promise<boolean> {
   const write = async () => {
-    if (!stillCurrent() || samePathOnly && (session.path !== path || session.format !== "screenplay" || session.readOnly)) return false;
-  const expectedHash = session.path === path ? session.fileHash ?? undefined : undefined;
-  const previousScript = backlotScript(session);
-  // A native file carries its local-history identity, so snapshots taken later never have to write one into a
-  // clean document and leave it looking edited.
-  if (format === "screenplay") historyId(session, true);
-  prepareProductionBaselineSave(session, format);
-  const savedHeadings = productionHeadingIdentities(session);
-  let version = session.version;
-  let hash: string;
-  try {
-    hash = await desktop.invoke<string>(CHANNELS.writeFile, path, serialize(session, format), expectedHash);
-  } catch (error) {
-    // Another Mac syncing through the same folder, or another window, saved this .screenplay since we last did.
-    // When it shares our history, merge what it has and save over it; anything else still goes to the writer.
-    if (!String(error).includes("FILE_CHANGED:") || format !== "screenplay" || session.path !== path) throw error;
-    const disk = await desktop.invoke<OpenedFile>(CHANNELS.readFile, path);
-    if (samePathOnly && !stillCurrent()) return false;
-    if (!disk.fileHash || !sharesHistory(session.doc, disk.data)) throw error;
-    // The merge brings in the other copy's deletions too, and the save then replaces the only file on disk, so
-    // keep this window's version in Draft History first. Without that copy, leave the decision to the writer.
-    const label = "Before merging another copy";
-    const before = encodeNative(session.doc, session.name, session.historyId);
-    // Under this window's ID only. The merge may leave another copy's ID in the document's metadata, but the
-    // window keeps its own and saves it into the file, so this is where the snapshot is found, now and after
-    // reopening. Filing it under the merged ID too would write into whatever history that ID names.
-    const idBefore = historyId(session, true);
-    if (!idBefore) throw error;
+    if (options === "autosave" && (target.session !== session || session.path !== path || session.format !== "screenplay" || session.readOnly)) return false;
+    assertStillOpen(session, "save", target);
+    const losses = format === "screenplay" || options === "autosave" ? [] : exchangeLosses(session.doc, format, { tableReadKept: options.tableReadKept });
+    const omitted = kindsOf(losses);
+    if (options !== "autosave" && omitted.some(kind => !options.approved.has(kind))) return false;
+    const expectedHash = session.path === path ? session.fileHash ?? undefined : undefined;
+    const previousScript = backlotScript(session);
+    // A native file carries its local-history identity, so snapshots taken later never have to write one into a
+    // clean document and leave it looking edited.
+    if (format === "screenplay") historyId(session, true);
+    prepareProductionBaselineSave(session, format);
+    const savedHeadings = productionHeadingIdentities(session);
+    let version = session.version;
+    let copy: string | undefined;
+    let hash: string;
     try {
-      await recordVersion(idBefore, label, before);
-    } catch {
-      throw error;
+      const data = format === "screenplay"
+        ? await encodeForSave(session.doc, session.name, session.historyId)
+        : serialize(session, format);
+      if (options === "autosave" && target.session !== session) return false;
+      assertStillOpen(session, "save", target);
+      if (isDesktop && losses.length) {
+        // Capture the same version as the text. A later edit gets its own crash backup.
+        const full = encodeNative(session.doc, session.name, session.historyId);
+        copy = await exchangeCopyPath();
+        assertStillOpen(session, "save", target);
+        await desktop.invoke(CHANNELS.writeFile, copy, full);
+        assertStillOpen(session, "save", target);
+      }
+      hash = await desktop.invoke<string>(CHANNELS.writeFile, path, data, expectedHash);
+    } catch (error) {
+      if (copy) await removeExchangeCopy(copy);
+      // Another Mac syncing through the same folder, or another window, saved this .screenplay since we last did.
+      // When it shares our history, merge what it has and save over it; anything else still goes to the writer.
+      if (!String(error).includes("FILE_CHANGED:") || format !== "screenplay" || session.path !== path) throw error;
+      const disk = await desktop.invoke<OpenedFile>(CHANNELS.readFile, path);
+      if (options === "autosave" && target.session !== session) return false;
+      if (!disk.fileHash || !sharesHistory(session.doc, disk.data)) throw error;
+      // The merge brings in the other copy's deletions too, and the save then replaces the only file on disk, so
+      // keep this window's version in Draft History first. Without that copy, leave the decision to the writer.
+      const label = "Before merging another copy";
+      const before = encodeNative(session.doc, session.name, session.historyId);
+      // Under this window's ID only. The merge may leave another copy's ID in the document's metadata, but the
+      // window keeps its own and saves it into the file, so this is where the snapshot is found, now and after
+      // reopening. Filing it under the merged ID too would write into whatever history that ID names.
+      const idBefore = historyId(session, true);
+      if (!idBefore) throw error;
+      try {
+        await recordVersion(idBefore, label, before);
+      } catch {
+        throw error;
+      }
+      const merged = mergeNativeFromDisk(session.doc, disk.data, DISK_MERGE_ORIGIN);
+      if (merged === "unrelated") throw error;
+      if (merged === "merged") {
+        app.toast("Merged changes from another copy of this script. Your version before the merge is in Draft History.", "info");
+      }
+      version = session.version;
+      const data = await encodeForSave(session.doc, session.name, session.historyId);
+      assertStillOpen(session, "save", target);
+      hash = await desktop.invoke<string>(CHANNELS.writeFile, path, data, disk.fileHash);
     }
-    const merged = mergeNativeFromDisk(session.doc, disk.data, DISK_MERGE_ORIGIN);
-    if (merged === "unrelated") throw error;
-    if (merged === "merged") {
-      app.toast("Merged changes from another copy of this script. Your version before the merge is in Draft History.", "info");
+    // A save represents a specific document version even if a collaborator changes the draft mid-write.
+    const productionBaseline = sessionBaseline(session);
+    const previousCopy = session.exchangeSave?.copy;
+    session.exchangeSave = losses.length ? { path, format, approved: omitted, copy } : undefined;
+    session.fileHash = hash;
+    session.markSaved(path, format, baseName(path.split("/").pop() ?? path), version);
+    const savedScript = backlotScript(session);
+    if (isDesktop && (previousScript.path !== path || previousScript.fileHash !== savedScript.fileHash)) {
+      try { await desktop.invoke("backlot:script-saved", previousScript, savedScript); }
+      catch (error) { app.toast(`Script saved. Choose the Backlot project again. ${errorMessage(error)}`, "error"); }
     }
-    version = session.version;
-    hash = await desktop.invoke<string>(CHANNELS.writeFile, path, serialize(session, format), disk.fileHash);
-  }
-  // A save represents a specific document version even if a collaborator changes the draft mid-write.
-  const productionBaseline = sessionBaseline(session);
-  session.fileHash = hash;
-  session.markSaved(path, format, baseName(path.split("/").pop() ?? path), version);
-  const savedScript = backlotScript(session);
-  if (isDesktop && (previousScript.path !== path || previousScript.fileHash !== savedScript.fileHash)) {
-    try { await desktop.invoke("backlot:script-saved", previousScript, savedScript); }
-    catch (error) { app.toast(`Script saved. Choose the Backlot project again. ${errorMessage(error)}`, "error"); }
-  }
-  try { await persistProductionBaseline(session, productionBaseline, savedHeadings); }
-  catch (error) { app.toast(`Saved the script, but not the production baseline: ${errorMessage(error)}`, "error"); }
-  await desktop.invoke(CHANNELS.addRecent, path);
-  if (!session.dirty) void clearBackup(session);
-  return true;
+    try { await persistProductionBaseline(session, productionBaseline, savedHeadings); }
+    catch (error) { app.toast(`Saved the script, but not the production baseline: ${errorMessage(error)}`, "error"); }
+    await desktop.invoke(CHANNELS.addRecent, path);
+    if (!session.dirty) void clearBackup(session);
+    if (previousCopy) await removeExchangeCopy(previousCopy);
+    return true;
   };
-  const next = (saveQueues.get(session) ?? Promise.resolve()).catch(() => undefined).then(write);
+  // The caller of a failed save sees its own error. A later Save still gets a turn.
+  const next = (saveQueues.get(session) ?? Promise.resolve()).then(write, write);
   saveQueues.set(session, next);
   try { return await next; } finally { if (saveQueues.get(session) === next) saveQueues.delete(session); }
 }
@@ -250,7 +267,7 @@ async function saveTo(session: DocumentSession, path: string, format: SourceForm
 export async function autosaveNative(target: App = app): Promise<boolean> {
   target.flushPending(); const session = target.session;
   if (!isDesktop || !session.path || session.format !== "screenplay" || session.readOnly || !session.dirty || !session.fileHash) return false;
-  return saveTo(session, session.path, "screenplay", true, () => target.session === session);
+  return saveTo(target, session, session.path, "screenplay", "autosave");
 }
 
 export async function save(target: App = app): Promise<boolean> {
@@ -263,8 +280,10 @@ export async function save(target: App = app): Promise<boolean> {
     const storage = await chooseTableReadStorage(session);
     assertStillOpen(session, "save", target);
     if (storage === "master") return saveAs(target, "screenplay");
-    const answer = await writeNamingLosses(target, session, session.path, session.format, keepsTableReadFile(session));
-    if (answer === "fdx" || answer === "screenplay") return saveAs(target, answer);
+    const last = session.exchangeSave;
+    const approved = new Set(last?.path === session.path && last.format === session.format ? last.approved : []);
+    const answer = await writeNamingLosses(target, session, session.path, session.format, approved, keepsTableReadFile(session));
+    if (answer === "fdx" || answer === "screenplay") return saveAs(target, answer, approved);
     if (answer === "cancel") return false;
     await writeTableReadAfterSave(session, target);
     return true;
@@ -311,7 +330,7 @@ export async function save(target: App = app): Promise<boolean> {
   }
 }
 
-export async function saveAs(target: App = app, format: SourceFormat = "screenplay"): Promise<boolean> {
+export async function saveAs(target: App = app, format: SourceFormat = "screenplay", approved = new Set<string>()): Promise<boolean> {
   target.flushPending();
   const session = target.session;
   assertOpened(session);
@@ -320,8 +339,8 @@ export async function saveAs(target: App = app, format: SourceFormat = "screenpl
     assertStillOpen(session, "save", target);
     if (storage === "master") return saveAs(target, "screenplay");
   }
-  const answer = await confirmExchange(target, session, format, "save");
-  if (answer === "fdx" || answer === "screenplay") return saveAs(target, answer);
+  const answer = await confirmExchange(target, session, format, "save", approved);
+  if (answer === "fdx" || answer === "screenplay") return saveAs(target, answer, approved);
   if (answer === "cancel") return false;
   const extension = format === "screenplay" ? NATIVE_EXTENSION : format;
   const path = await chooseDestination(session, {
@@ -330,27 +349,30 @@ export async function saveAs(target: App = app, format: SourceFormat = "screenpl
     filters: format === "screenplay" ? NATIVE_FILTER : [{ name: format === "fdx" ? "Final Draft" : "Fountain", extensions: [extension] }],
   }, "save", target);
   if (!path) return false;
-  const late = await writeNamingLosses(target, session, path, format);
-  if (late === "fdx" || late === "screenplay") return saveAs(target, late);
+  const late = await writeNamingLosses(target, session, path, format, approved);
+  if (late === "fdx" || late === "screenplay") return saveAs(target, late, approved);
   if (late === "cancel") return false;
   await writeTableReadAfterSave(session, target);
   return true;
 }
 
-async function exportAs(format: "fdx" | "fountain"): Promise<void> {
+async function exportAs(format: "fdx" | "fountain", approved = new Set<string>()): Promise<void> {
   app.flushPending();
   const session = app.session;
   assertOpened(session);
   resolveSceneNumbersForDelivery(session);
   assertUniqueSceneNumbers(session.script());
-  const answer = await confirmExchange(app, session, format, "export");
-  if (answer === "fdx") return exportAs("fdx");
+  const answer = await confirmExchange(app, session, format, "export", approved);
+  if (answer === "fdx") return exportAs("fdx", approved);
   if (answer === "screenplay") { await saveAs(app, "screenplay"); return; }
   if (answer === "cancel") return;
   // Deliver the exact checked version even if a co-writer edits while the save dialog is open.
   assertStillOpen(session, "export");
   assertUniqueSceneNumbers(session.script());
+  const version = session.version;
   if (!await confirmFormat(app, session.script(), "export")) return;
+  assertStillOpen(session, "export");
+  if (session.version !== version) return exportAs(format, approved);
   const data = serialize(session, format), keep = holdExportedVersion(session);
   const path = await chooseDestination(session, {
     title: `Export ${format === "fdx" ? "Final Draft" : "Fountain"}`,
@@ -358,6 +380,7 @@ async function exportAs(format: "fdx" | "fountain"): Promise<void> {
     filters: [{ name: format === "fdx" ? "Final Draft" : "Fountain", extensions: [format] }],
   });
   if (!path) return;
+  if (session.path === path) throw new Error("Choose a different name for the export. Use File > Save to update the open script.");
   await desktop.invoke(CHANNELS.writeFile, path, data);
   app.toast(`Exported ${path.split("/").pop()}`, "success");
   await keep?.(path);
@@ -435,7 +458,16 @@ export async function confirmDiscard(action = "closing", answered?: () => void):
 }
 
 // Recovery is separate from saving the original document. Keep failures visible until a successful retry.
-type RecoveryHealth = { state: "waiting" } | { state: "saved"; at: number; version: number } | { state: "error"; reason: string };
+interface SavedRecovery {
+  state: "saved";
+  at: number;
+  version: number;
+  title: string;
+  historyId: string | null;
+  bytes: number;
+  hash: string;
+}
+type RecoveryHealth = { state: "waiting" } | SavedRecovery | { state: "error"; reason: string };
 const waitingRecovery: RecoveryHealth = { state: "waiting" };
 const recoveryResults = new Map<string, RecoveryHealth>();
 const recoveryListeners = new Set<() => void>();
@@ -455,7 +487,11 @@ function RecoveryStatus() {
     (onChange) => session.onChange(onChange),
     () => health.state === "saved" && health.version === session.version ? health.at : null,
   );
-  if (!isDesktop || !dirty) return null;
+  if (!isDesktop) return null;
+  if (!dirty) return session.exchangeSave?.copy && !readOnly
+    ? <button className="recovery-health recovery-save" title="File > Recover Unsaved Scripts holds the full draft on this Mac."
+        onClick={() => void app.runCommand("file.saveAs")}>Full draft on this Mac · Save a Cold Open copy…</button>
+    : null;
   if (health.state === "error") {
     return <button className="recovery-health recovery-health-error" title={health.reason} aria-label={`Recovery backup failed: ${health.reason}. Retry now`}
       onClick={() => void runBackup(app.session)}>Recovery failed · Retry</button>;
@@ -468,30 +504,45 @@ function RecoveryStatus() {
   return <button className="recovery-health recovery-save" title={`${hint} ${copy ? "Save As keeps your original file." : "Save the script to keep your edits in a file."}`}
     onClick={() => void app.runCommand(copy ? "file.saveAs" : "file.save")}>{status} · {action}</button>;
 }
+// Keep the last successful save until both writes finish. A failed or cancelled write leaves that copy intact.
+async function exchangeCopyPath(): Promise<string> {
+  return `${await desktop.invoke<string>("files:autosave-dir")}/${crypto.randomUUID()}.exchange.${NATIVE_EXTENSION}`;
+}
+
+async function removeExchangeCopy(path: string): Promise<void> {
+  await desktop.invoke("files:remove-autosave", path).catch(() => undefined);
+}
+
 // Crash recovery: a dirty document is copied to userData/autosave every 30 seconds.
 async function backupPath(session: DocumentSession): Promise<string | null> {
   if (!isDesktop) return null;
   const dir = await desktop.invoke<string>("files:autosave-dir");
   return `${dir}/${session.id}.${NATIVE_EXTENSION}`;
 }
-async function writeBackup(session: DocumentSession): Promise<number> {
+async function writeBackup(session: DocumentSession): Promise<SavedRecovery> {
+  const last = recoveryResults.get(session.id);
+  // A dirty script can sit untouched for hours. Reuse a backup only while the exact file is still there.
+  if (last?.state === "saved" && last.version === session.version) {
+    const intact = await desktop.invoke<boolean>("files:check-autosave", session.id, last.bytes, last.hash).catch(() => false);
+    if (intact && last.version === session.version && last.title === session.name && last.historyId === session.historyId) return last;
+  }
   const path = await backupPath(session);
   if (!path) throw new Error("The recovery folder is unavailable.");
-  const version = session.version;
-  await desktop.invoke(CHANNELS.writeFile, path, encodeNative(session.doc, session.name, session.historyId));
-  return version;
+  const { version, name: title, historyId } = session;
+  const data = await encodeForSave(session.doc, title, historyId);
+  const hash = await desktop.invoke<string>(CHANNELS.writeFile, path, data);
+  return { state: "saved", at: Date.now(), version, title, historyId, bytes: data.byteLength, hash };
 }
 // The backup write in flight for each session. clearBackup waits for it, because the main process finishes a
 // write even after this window is gone, and a copy landing after the clear would come back at next launch.
-const backupWrites = new Map<string, Promise<number>>();
+const backupWrites = new Map<string, Promise<SavedRecovery>>();
 async function runBackup(session: DocumentSession): Promise<void> {
   if (!session.dirty || !isDesktop || backupWrites.has(session.id) || backupCleanups.has(session.id)) return;
   const write = writeBackup(session);
   backupWrites.set(session.id, write);
   let result: RecoveryHealth;
   try {
-    const version = await write;
-    result = { state: "saved", at: Date.now(), version };
+    result = await write;
   } catch (error) {
     result = { state: "error", reason: errorMessage(error) };
   }
@@ -548,8 +599,7 @@ async function recoverPath(path: string, mode: "recover" | "draft" = "recover"):
   }
   session.path = null;
   // A backup's file name is the session ID; the script's title is in the backup's header.
-  const { header, doc } = decodeNative(file.data);
-  doc.ydoc.destroy();
+  const { header } = nativeContents(file.data);
   session.name = mode === "draft" ? header.title || "Untitled" : `${header.title || session.name} (recovered)`;
   session.recoveredFrom = path;
   session.markDirty();
@@ -557,6 +607,25 @@ async function recoverPath(path: string, mode: "recover" | "draft" = "recover"):
 }
 
 interface RecoveryPreview { name: string; savedAt: string; preview: string; error?: string; }
+const isExchangeCopy = (path: string) => path.endsWith(".exchange.screenplay");
+async function recoveryPreview(path: string): Promise<RecoveryPreview> {
+  try {
+    const file = await desktop.invoke<OpenedFile>(CHANNELS.readFile, path);
+    const { header, doc } = decodeNative(file.data);
+    try {
+      const lines: string[] = [];
+      for (const p of doc.paragraphs()) {
+        const line = plainText(p.runs).trim();
+        if (line) lines.push(line);
+        if (lines.length === 3) break;
+      }
+      return { name: header.title || "Unnamed draft", savedAt: header.savedAt || "", preview: lines.join(" · ").slice(0, 240) };
+    } finally { doc.ydoc.destroy(); }
+  } catch (failure) {
+    return { name: "Recovery copy", savedAt: "", preview: "Preview unavailable. The file is kept.", error: errorMessage(failure) };
+  }
+}
+
 function RecoverModal({ close, props }: ModalProps<{ files: string[] }>) {
   const [left, setLeft] = useState(props.files);
   const [details, setDetails] = useState<Record<string, RecoveryPreview>>({});
@@ -564,21 +633,16 @@ function RecoverModal({ close, props }: ModalProps<{ files: string[] }>) {
   const [error, setError] = useState("");
   useEffect(() => {
     let active = true;
-    // Existing native snapshots already contain their title and savedAt in the header.
-    // A corrupt snapshot remains in the list, so the writer can retain it for support.
-    void Promise.all(left.map(async (path) => {
-      try {
-        const file = await desktop.invoke<OpenedFile>(CHANNELS.readFile, path);
-        const { header, doc } = decodeNative(file.data);
-        const preview = doc.toScript().paragraphs.map((p) => plainText(p.runs).trim()).filter(Boolean).slice(0, 3).join(" · ").slice(0, 240);
-        doc.ydoc.destroy();
-        return [path, { name: header.title || "Unnamed draft", savedAt: header.savedAt || "", preview }] as const;
-      } catch (failure) {
-        return [path, { name: "Recovery copy", savedAt: "", preview: "Preview unavailable. The file is kept.", error: errorMessage(failure) }] as const;
+    // Each file can include a whole storyboard. Read one at a time and stop when the window closes.
+    void (async () => {
+      for (const path of props.files) {
+        const preview = await recoveryPreview(path);
+        if (!active) return;
+        setDetails(previous => ({ ...previous, [path]: preview }));
       }
-    })).then((items) => { if (active) setDetails(Object.fromEntries(items)); });
+    })();
     return () => { active = false; };
-  }, [left]);
+  }, [props.files]);
   const recover = async (path: string) => {
     if (busy) return;
     setBusy(true); setError("");
@@ -594,7 +658,9 @@ function RecoverModal({ close, props }: ModalProps<{ files: string[] }>) {
     if (busy || !left.length) return;
     const choice = await messageBox({
       type: "warning", message: `Discard ${left.length} recovery ${left.length === 1 ? "copy" : "copies"}?`,
-      detail: "These unsaved drafts will be permanently deleted. Keep Copies leaves them for later.",
+      detail: left.some(isExchangeCopy)
+        ? "This will permanently delete full drafts saved on this Mac. They may be the only copies of notes and pictures left out of Final Draft or Fountain files."
+        : "These recovery copies will be permanently deleted. Keep Copies leaves them for later.",
       buttons: ["Keep Copies", "Discard Copies"], defaultId: 0, cancelId: 0,
     });
     if (choice !== 1) return;
@@ -606,12 +672,13 @@ function RecoverModal({ close, props }: ModalProps<{ files: string[] }>) {
     finally { setBusy(false); }
   };
   return <div>
-    <p>Cold Open found unsaved drafts. Choose one to recover, or keep these copies for later.</p>
+    <p>Choose a draft to recover or keep these copies for later.</p>
     {error && <p role="alert">{error}</p>}
     <div className="file-choice-list">{left.map((path) => {
       const info = details[path];
-      return <button type="button" key={path} className="list-row file-choice" disabled={busy} onClick={() => void recover(path)}>
+      return <button type="button" key={path} className="list-row file-choice" disabled={busy || !info} onClick={() => void recover(path)}>
         <strong>{info?.name ?? "Loading draft…"}</strong>
+        {isExchangeCopy(path) && <small>Full draft from a Final Draft or Fountain save</small>}
         {info?.savedAt ? <small>Recovery copy: {new Date(info.savedAt).toLocaleString()}</small> : null}
         {info?.preview ? <span>{info.preview}</span> : null}
         {info?.error ? <small>{info.error}</small> : null}
@@ -713,6 +780,14 @@ const feature: Feature = {
     desktop.on(CHANNELS.openPath, (path) => {
       const opening = rewriting ? desktop.invoke(CHANNELS.newWindow, path) : openPath(path as string);
       void opening.catch((error) => a.toast(openFailed(path as string, error), "error"));
+    });
+    desktop.on("files:exchange-copy-removed", (path) => {
+      // Recover Unsaved Scripts can discard the full copy from another window.
+      const session = a.session;
+      if (typeof path !== "string" || session.exchangeSave?.copy !== path) return;
+      session.exchangeSave = undefined;
+      session.markDirty();
+      a.toast("The full copy on this Mac was removed. Save a Cold Open copy to keep this draft.", "info");
     });
     desktop.on(CHANNELS.showError, (message) => {
       if (typeof message === "string" && message) a.toast(message, "error");

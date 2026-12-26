@@ -782,7 +782,8 @@ test("scene move review selects stranded text for manual cutting and dismisses o
       await expect.poll(() => page.evaluate(() => window.getSelection()?.toString())).toBe("LEFT BEHIND ");
       expect(await page.evaluate(() => Array.from((window as any).__app.session.doc.encodeState()))).toEqual(before);
       await notice.click();
-      await page.getByRole("button", { name: "Leave it here", exact: true }).click();
+      await page.getByRole("button", { name: "Leave it here", exact: true }).press("Enter");
+      await expect(page.getByRole("dialog", { name: "Scene Move Conflicts" }).getByRole("button", { name: "Done", exact: true })).toBeFocused();
       await expect(page.getByRole("dialog", { name: "Scene Move Conflicts" }).getByRole("status")).toHaveText("No moves to review.");
       await expect(notice).toHaveCount(0);
       expect(await page.evaluate(() => Array.from((window as any).__app.session.doc.encodeState()))).toEqual(before);

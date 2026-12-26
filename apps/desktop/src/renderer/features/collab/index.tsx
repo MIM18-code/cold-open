@@ -58,6 +58,10 @@ function run(task: () => Promise<unknown>): void {
   task().catch((error) => app.toast(errorMessage(error), "error"));
 }
 
+async function copyBacklotInvite() {
+  await copyText(await collab.backlotInvite(), "Backlot invite");
+}
+
 function InviteField({ label, value, className, note }: { label: string; value: string; className: string; note: string }) {
   return (
     <div className="collab-invite">
@@ -160,7 +164,12 @@ function HostInvites({ state }: { state: CollabState }) {
       {invites && <>
         {state.inviteRoute !== "remote" && <p className="collab-note">Send one invite privately. Your co-writer can open the link or paste it into <strong>File &gt; Join Co-writing Session…</strong></p>}
         <InviteField label="Editing invite" value={invites.invite} className="collab-invite-write" note="Anyone with this invite can change the script." />
-        <InviteField label="Read-only invite" value={invites.readOnlyInvite} className="collab-invite-read" note="For readers and Backlot. They can follow changes without editing." />
+        <InviteField label="Read-only invite" value={invites.readOnlyInvite} className="collab-invite-read" note="Readers can see the whole draft, including notes and pictures." />
+        <button className="button" onClick={() => run(copyBacklotInvite)}>Copy script invite for Backlot</button>
+        <p className="collab-note">Includes script notes, tags and cast. Storyboards and Brainstorm notes stay out of this invite.</p>
+        {state.productionReaders > 0 && <p className="collab-note" role="status">
+          {state.productionReaders === 1 ? "1 reader is following" : `${state.productionReaders} readers are following`} through the Backlot invite.
+        </p>}
         {!relay && <p className="collab-note">Keep this Mac awake with the script open while you write together.</p>}
       </>}
     </section>
@@ -373,6 +382,8 @@ const feature: Feature = {
       enabled: () => collab.state.mode === "idle", run: (a) => a.openModal("collab.join") },
     { id: "collab.copyInvite", label: "Copy Editing Invite", enabled: () => !!collab.selectedInvites,
       run: () => copyText(collab.selectedInvites!.invite, "Invite") },
+    { id: "collab.copyBacklotInvite", label: "Copy Script Invite for Backlot", enabled: () => !!collab.selectedInvites,
+      run: copyBacklotInvite },
     { id: "collab.copyReadOnlyInvite", label: "Copy Read-only Invite", enabled: () => !!collab.selectedInvites,
       run: () => copyText(collab.selectedInvites!.readOnlyInvite, "Read-only invite") },
     { id: "collab.stop", label: "Stop Sharing", menu: "File", group: "collab",

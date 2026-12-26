@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { moveScene, plainText, recordedMoves, ScreenplayDoc } from "@screenplay/engine";
 
 import { HistoryStore } from "../src/main/history/store.ts";
-import { decodeNative, encodeNative } from "../src/renderer/core/fileformat.ts";
+import { decodeNative, encodeForSave, encodeNative } from "../src/renderer/core/fileformat.ts";
 import { sceneCopies } from "../src/renderer/core/scene-copies.ts";
 import { DocumentSession } from "../src/renderer/core/session.ts";
 import { changes, decide, setTracking, watchChanges } from "../src/renderer/features/track-changes/model.ts";
@@ -194,6 +194,57 @@ test("a cut in one visible copy keeps the other copy's words when the survivor m
   }
 });
 
+test("a cut stays with its visible copy when three writers move a scene", () => {
+  for (const restart of [false, true]) for (const again of [false, true]) {
+    const { a, b, reopen, close } = pair();
+    try {
+      const c = reopen(a);
+      c.doc.ydoc.clientID = 30;
+      move(a, "a"); move(b, "d"); move(c, null);
+      a.doc.applyUpdate(c.doc.encodeState(), "net");
+      assert.equal(sceneCopies(a.doc)[0]?.identical, true);
+      cases.cut(a);
+      const writer = restart ? reopen(a) : a;
+      if (again) { move(b, null); move(c, "d"); }
+      writer.doc.applyUpdate(b.doc.encodeState(), "net");
+      c.doc.applyUpdate(b.doc.encodeState(), "net"); // Neither B nor C has heard of the cut.
+      writer.doc.applyUpdate(c.doc.encodeState(), "net");
+      const settle = (edited: string) => {
+        sync(writer, b); sync(writer, c); sync(b, c);
+        const copies = sceneCopies(writer.doc);
+        assert.equal(copies.length, 1);
+        assert.equal(plainText(copies[0]!.original[1]!.runs), edited);
+        assert.equal(plainText(copies[0]!.copy[1]!.runs), "Jo closes the door.");
+        assert.deepEqual(reopen(writer).script(), writer.script());
+      };
+      settle("Jo the door.");
+      if (!restart) {
+        writer.undo.undo();
+        settle("Jo closes the door.");
+        writer.undo.redo();
+        settle("Jo the door.");
+      }
+    } finally { close(); }
+  }
+});
+
+test("two alternatives to an edited scene stay separate if just their formatting differs", () => {
+  const { a, b, reopen, close } = pair();
+  try {
+    const c = reopen(a);
+    c.doc.ydoc.clientID = 30;
+    move(a, "a"); move(b, "d"); move(c, null);
+    a.doc.applyUpdate(c.doc.encodeState(), "net");
+    cases.cut(a);
+    c.edit(() => c.doc.format("b1", 3, 6, { bold: true }));
+    sync(a, b); sync(a, c); sync(b, c);
+    const copies = sceneCopies(a.doc);
+    assert.equal(copies.length, 2);
+    for (const { copy } of copies) assert.equal(plainText(copy[1]!.runs), "Jo closes the door.");
+    assert.equal(copies.filter(({ copy }) => copy[1]!.runs.some(run => run.bold)).length, 1);
+  } finally { close(); }
+});
+
 test("a third writer's cut can arrive after the two moves without leaving a duplicate", () => {
   const { a, b, reopen, close } = pair();
   try {
@@ -211,6 +262,26 @@ test("a third writer's cut can arrive after the two moves without leaving a dupl
     assert.equal(a.script().paragraphs.length, rows.length);
     assert.equal(plainText(a.doc.paragraph("b1").runs), "Jo the door.");
   } finally { close(); }
+});
+
+test("a save captures local cuts and styles before the next edit, including through a later scene move", async () => {
+  for (const edit of [cases.cut, cases.style]) {
+    const { a, b, storage, close } = pair();
+    try {
+      edit(b);
+      const expected = b.doc.paragraph("b1");
+      const saving = encodeForSave(b.doc, "Office", "11111111-2222-4333-8444-555555555555");
+      b.edit(() => b.doc.insertText("b1", 0, "Later, "));
+      const draft = await saving;
+      storage.delete("screenplay.localWriters");
+      const resumed = new DocumentSession(decodeNative(draft).doc);
+      try {
+        move(a, null);
+        sync(resumed, a);
+        assert.deepEqual(a.doc.paragraph("b1"), expected);
+      } finally { resumed.destroy(); resumed.doc.ydoc.destroy(); }
+    } finally { close(); }
+  }
 });
 
 test("saving other scripts and autosaves cannot evict a closed draft's cuts, style or typing", () => {

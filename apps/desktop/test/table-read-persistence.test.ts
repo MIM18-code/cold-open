@@ -170,6 +170,21 @@ const saveAndReopen = (session: DocumentSession): DocumentSession => {
 const heard = (session: DocumentSession) => Object.fromEntries(castForScript(session.script(), readStoredCast(session.doc)).state.cast.map((c) => [c.name, `${c.voices.system ?? "no voice"} x${c.cueIds.length}`]));
 const voiced = (id: string, name: string, voice: string, ...cueIds: string[]) => ({ id, name, aliases: [], cueIds: [id, ...cueIds], locked: true, voices: { system: voice } });
 
+test("voice assignments follow a cue changed to action after dialogue edits", () => {
+  const s = sessionWith(scenes([["c1", "COP"], ["c2", "COP"]]), "fdx", false);
+  writeCast(s, { characters: [voiced("c1", "COP", "Sam", "c2")] });
+  const stop = followCues(s);
+  s.edit(() => s.doc.insertText("c1d", 0, "First "));
+  s.edit(() => {
+    s.doc.insertText("c1d", 0, "Another ");
+    s.doc.setType("c2", "action");
+  });
+  assert.deepEqual(readStoredCast(s.doc).characters[0]?.cueIds, ["c1"]);
+  s.edit(() => s.doc.setType("c2", "character"));
+  assert.deepEqual(heard(s), { COP: "Sam x2" });
+  stop();
+});
+
 test("a first line given to someone else keeps both people and their voices through saves", () => {
   for (const [to, joined] of [["JO", false], ["JO", true], ["KIT", false]] as const) {
     let session = sessionWith(scenes([["b1", "BOB"], ["j1", "JO"]], [["b2", "BOB"], ["v1", "THE VOICE"]]), "fdx", false);

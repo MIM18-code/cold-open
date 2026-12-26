@@ -1,9 +1,9 @@
 // Channels for co-writing and folder sync ("sync:*"), shared by the main-process sync service and the collab feature.
 
 export const SYNC = {
-  /** renderer → main: start hosting this window's document on the embedded relay. Returns HostInfo. */
+  /** renderer → main: host this window's document, or its separate production room with argument "backlot". Returns HostInfo. */
   hostStart: "sync:host-start",
-  /** renderer → main: stop hosting; guests are told the session ended. The relay unbinds when no window hosts. */
+  /** renderer → main: stop hosting both rooms, or just the production room with argument "backlot". */
   hostStop: "sync:host-stop",
   /** The macOS user's full name, the default name shown to other writers. */
   userName: "sync:user-name",

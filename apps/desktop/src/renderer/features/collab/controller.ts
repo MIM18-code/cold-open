@@ -13,6 +13,7 @@ import type { EditorBridge } from "../../core/editor-bridge.ts";
 import { desktop, isDesktop, messageBox } from "../../core/platform.ts";
 import { DocumentSession } from "../../core/session.ts";
 import { FolderSyncClient, type FolderState } from "./folder.ts";
+import { ProductionScript } from "./production-script.ts";
 import { backlotProductionsFrom, colorFor, cursorOf, hostDocName, participantsFrom, remoteCursorsFrom, type BacklotLiveProduction, type Participant, type PresenceState } from "./presence.ts";
 
 export type Mode = "idle" | "host" | "guest";
@@ -33,11 +34,12 @@ export interface CollabState {
   folder: FolderState;
   /** Backlot's production fields in this session's presence, one per project (advisory; see presence.ts). */
   backlotProduction: BacklotLiveProduction[];
+  productionReaders: number;
 }
 
 const IDLE: Omit<CollabState, "folder"> = {
   mode: "idle", status: "idle", participants: [], invite: null, readOnlyInvite: null, address: null, lan: true, tailscale: null, inviteRoute: null, readOnly: false,
-  backlotProduction: [],
+  backlotProduction: [], productionReaders: 0,
 };
 
 /** How long Join waits to reach the session, or for its host's script, before it gives up. */
@@ -55,6 +57,8 @@ interface Live {
   /** A guest waiting for the host's script: failures go back to the Join dialog instead of a toast. */
   joining: boolean;
   cleanup: (() => void)[];
+  production?: { client: RelayClient; awareness: Awareness; room: string; readKey: string; stop(): void };
+  publishing?: Promise<void>;
 }
 
 /**
@@ -187,6 +191,99 @@ export class CollabController {
     return state.invite && state.readOnlyInvite ? { invite: state.invite, readOnlyInvite: state.readOnlyInvite } : null;
   }
 
+  /** Start a separate read-only production feed only when the host asks for the invite. */
+  async backlotInvite(): Promise<string> {
+    const live = this.live;
+    if (!live || this.state.mode !== "host" || !this.selectedInvites) throw new Error("Share this script and choose a connection first.");
+    if (!this.app.flushPending()) throw new Error("Finish the open edit before sharing the script.");
+    if (!live.production) {
+      live.publishing ??= this.publishProduction(live).finally(() => { live.publishing = undefined; });
+    }
+    await live.publishing;
+    const invites = this.selectedInvites;
+    if (this.live !== live || !invites || live.production?.client.status !== "connected")
+      throw new Error("The Backlot connection is unavailable. Check Co-writing and try again.");
+    const { room, readKey } = live.production;
+    return formatInvite({ relay: parseInvite(invites.readOnlyInvite).relay, room, key: readKey, readOnly: true });
+  }
+
+  private async publishProduction(live: Live) {
+    let relay: string, room: string, key: string, readKey: string;
+    if (live.embedded) {
+      const info = await desktop.invoke<HostInfo>(SYNC.hostStart, "backlot");
+      ({ relay, room, key } = info);
+      readKey = parseInvite(info.readOnlyInvite).key;
+    } else {
+      relay = parseInvite(this.selectedInvites!.invite).relay;
+      key = randomId();
+      room = await deriveRoom(key);
+      readKey = await deriveReadKey(key);
+    }
+    if (this.live !== live) throw new Error("Sharing stopped before the Backlot invite was ready.");
+    const production = new ProductionScript();
+    const { doc } = production;
+    try {
+      production.update(live.session.doc);
+    } catch (error) {
+      doc.ydoc.destroy();
+      if (live.embedded) await desktop.invoke(SYNC.hostStop, "backlot");
+      throw error;
+    }
+    const awareness = new Awareness(doc.ydoc);
+    awareness.setLocalState(this.presence(live.session, "host", false, awareness.clientID));
+    const client = new RelayClient({ relay, room, key, doc: doc.ydoc, awareness });
+    const presence = () => this.onAwareness(live, "local");
+    awareness.on("change", presence);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const off = live.session.onChange(() => {
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        try { production.update(live.session.doc); }
+        catch (error) {
+          stop();
+          this.app.toast(`Backlot stopped following. ${errorMessage(error)}`, "error");
+        }
+      }, 300);
+    });
+    const statusOff = client.onStatus(status => {
+      if (status !== "denied" && status !== "ended") return;
+      stop();
+      if (!live.publishing) this.app.toast("Backlot stopped following. Copy a new Backlot invite to reconnect.", "error");
+    });
+    const stop = () => {
+      if (live.production?.client !== client) return;
+      live.production = undefined;
+      clearTimeout(timer);
+      off();
+      statusOff();
+      awareness.off("change", presence);
+      client.destroy();
+      awareness.destroy();
+      doc.ydoc.destroy();
+      // A failed production connection must leave co-writers connected. A retry starts with a clean room.
+      if (this.live === live) {
+        if (live.embedded) void desktop.invoke(SYNC.hostStop, "backlot").catch(() => undefined);
+        presence();
+      }
+    };
+    live.production = { client, awareness, room, readKey, stop };
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        client.whenSynced(),
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(() => reject(new Error("Backlot couldn’t connect. Check Co-writing and copy the invite again.")), JOIN_TIMEOUT_MS);
+        }),
+      ]);
+    } catch (error) {
+      stop();
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
   /** The main process returns the same room and keys with fresh network addresses. */
   async recheckNetwork(): Promise<void> {
     const live = this.live;
@@ -272,6 +369,7 @@ export class CollabController {
     const { live, undelivered } = this;
     if (!live) return;
     this.live = null;
+    live.production?.stop();
     for (const off of live.cleanup.splice(0)) off();
     live.client.destroy();
     live.awareness.destroy();
@@ -336,14 +434,16 @@ export class CollabController {
     if (origin !== "local") this.drawCarets();
     const states = live.awareness.getStates();
     const self = live.awareness.clientID;
-    const production = backlotProductionsFrom(states);
+    const readers = live.production?.awareness.getStates();
+    const productionReaders = readers ? Math.max(0, readers.size - 1) : 0;
+    const production = backlotProductionsFrom(states, readers);
     // Carets move constantly; the production list keeps its identity until Backlot publishes a different one.
     const same = JSON.stringify(production) === JSON.stringify(this.state.backlotProduction);
     const participants = participantsFrom(states, self);
     if (!this.state.readOnly && participants.some(p => p.olderWriter) && !this.state.participants.some(p => p.olderWriter)) {
       this.app.toast("A co-writer has an older version of Cold Open. Wait to move scenes until everyone has updated.");
     }
-    this.set({ participants, ...(same ? {} : { backlotProduction: production }) });
+    this.set({ participants, productionReaders, ...(same ? {} : { backlotProduction: production }) });
     if (this.state.mode === "guest" && !this.namedFromHost && !live.session.path) {
       const name = hostDocName(states, self);
       if (name) {

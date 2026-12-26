@@ -119,8 +119,8 @@ test("ProductionPanel explains Backlot when unlinked and offers Choose Backlot p
   await new Promise((r) => setImmediate(r));
   const view = render();
   const rendered = text(view);
-  assert.match(rendered, /Connect a Backlot project to see which script edits affect your shooting schedule and call sheets\./);
-  assert.doesNotMatch(rendered, /Settings > AI/);
+  assert.match(rendered, /See which edits affect shoot days and call sheets\./);
+  assert.doesNotMatch(rendered, /Settings > AI|Review Draft in Backlot|every scene is new|Added/);
   const chooseBtn = all(view).find((el) => el.type === "button" && text(el.props.children) === "Choose Backlot project…");
   assert.ok(chooseBtn, "expected direct Choose Backlot project button");
   async function click(button: Element) {
@@ -136,6 +136,7 @@ test("ProductionPanel explains Backlot when unlinked and offers Choose Backlot p
   const linked = await click(chooseBtn);
   assert.deepEqual(invoked, ["backlot:production-state", "backlot:choose", "backlot:production-state"]);
   assert.match(text(linked), /Linked to Harbor Lights/);
+  assert.match(text(linked), /Review Draft in Backlot/);
   assert.match(text(linked), /Change project…/);
   const unlink = all(linked).find(el => el.type === "button" && text(el) === "Unlink");
   assert.ok(unlink);
@@ -189,6 +190,7 @@ test("Bridge modal pre-populates connection, preserves revisionLabel/castMode, c
   let view = await flush();
   assert.deepEqual(invoked, ["backlot:current"]);
   assert.match(text(view), /Harbor Lights/);
+  assert.match(text(view), /temporary file on this Mac.*full FDX copy.*Anyone with access/);
   // No legacy/engineering jargon.
   assert.doesNotMatch(text(view), /\.inklot-drafts|immutable FDX copy|retained, not silently pruned|Cast reconciliation/i);
 

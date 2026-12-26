@@ -1,4 +1,5 @@
 import { parseFdx, parseFountain, plainText, type Script } from "@screenplay/engine";
+import { NATIVE_DRAFT_BYTES, SEARCH_TEXT_BYTES } from "../../shared/draft-limits.ts";
 import { decodeNative, isNative } from "../../renderer/core/fileformat.ts";
 export interface ScriptHit {
     paragraphId: string;
@@ -9,17 +10,27 @@ export interface ScriptHit {
     heading: string;
 }
 export function scriptFromBytes(data: Uint8Array): Script {
-    if (data.byteLength > 8000000)
-        throw new Error("Search supports script files up to 8 MB.");
     if (isNative(data)) {
+        if (data.byteLength > NATIVE_DRAFT_BYTES) throw new Error("Search can open Cold Open drafts up to 32 MiB.");
         const { doc } = decodeNative(data);
         try {
-            return doc.toScript();
+            const script = doc.toScript();
+            // Pictures and other planning metadata never enter the text budget or the search index.
+            if (data.byteLength > SEARCH_TEXT_BYTES) {
+                const encoder = new TextEncoder();
+                let bytes = 0;
+                for (const paragraph of script.paragraphs) {
+                    bytes += encoder.encode(plainText(paragraph.runs)).length;
+                    if (bytes > SEARCH_TEXT_BYTES) throw new Error("Search supports up to 8 MB of script text.");
+                }
+            }
+            return script;
         }
         finally {
             doc.ydoc.destroy();
         }
     }
+    if (data.byteLength > SEARCH_TEXT_BYTES) throw new Error("Search supports script files up to 8 MB.");
     const text = new TextDecoder().decode(data);
     return /<FinalDraft[\s>]/.test(text.slice(0, 3000)) ? parseFdx(text) : parseFountain(text);
 }

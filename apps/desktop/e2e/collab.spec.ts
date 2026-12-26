@@ -8,6 +8,9 @@ import { join as joinPath } from "node:path";
 import { confirmNextPrompt, launch, quit, runCommand } from "./helpers.ts";
 import { encodeHeader, encodeRecords } from "../src/main/sync/folder-log.ts";
 import type { HostInfo } from "../src/shared/channels/sync.ts";
+import { ScreenplayDoc } from "@screenplay/engine";
+import { RelayClient } from "@screenplay/relay/client";
+import { parseInvite } from "@screenplay/relay/protocol";
 
 /** Tests must never put a window on the writer's screen. */
 async function expectHidden(electronApp: ElectronApplication): Promise<void> {
@@ -48,6 +51,59 @@ async function network(page: Page): Promise<(isOn: boolean) => Promise<void>> {
   });
   return (isOn) => page.evaluate((isOn) => { const w = window as any; w.__offline = !isOn; if (!isOn) for (const s of w.__sockets) s.close(); }, isOn);
 }
+
+test("a Backlot invite follows text without sending a full board, and stops with its host", async () => {
+  const host = await launch(), { page } = host;
+  const doc = new ScreenplayDoc();
+  let reader: RelayClient | undefined;
+  try {
+    await page.evaluate(() => {
+      const session = (window as any).__app.session;
+      Object.defineProperty(navigator, "clipboard", { value: { writeText: async (invite: string) => { (window as any).testInvite = invite; } } });
+      session.edit(() => {
+        session.doc.load({ titlePage: [], paragraphs: [
+          { type: "sceneHeading", id: "h", sceneId: "ferry", runs: [{ text: "EXT. FERRY - DAWN" }] },
+          { type: "action", id: "a", runs: [{ text: "The boat leaves." }] },
+        ] });
+        const picture = "data:image/jpeg;base64,/9j/".padEnd(38_699, "A");
+        for (let i = 0; i < 428; ++i) {
+          const key = "workbench.shot." + i;
+          session.doc.meta.set(key, true);
+          session.doc.meta.set(key + ".image", picture);
+        }
+        session.doc.meta.set("brainstorm", "Private idea");
+      });
+    });
+    const original = parseInvite(await share(page));
+    await page.getByRole("button", { name: "Copy script invite for Backlot" }).click();
+    const copied = () => page.evaluate(() => (window as any).testInvite as string);
+    await expect.poll(copied).toMatch(/^screenplay:/);
+    const invite = parseInvite(await copied());
+    expect(invite.readOnly).toBe(true);
+    expect(invite.room).not.toBe(original.room);
+    reader = new RelayClient({ ...invite, doc: doc.ydoc });
+    await reader.whenSynced();
+    await expect.poll(() => doc.scenes()[0]?.sceneId).toBe("ferry");
+    await expect(page.getByText("1 reader is following through the Backlot invite.")).toBeVisible();
+    await page.evaluate(() => { (window as any).testInvite = ""; });
+    await page.getByRole("button", { name: "Copy script invite for Backlot" }).click();
+    await expect.poll(copied).toMatch(/^screenplay:/);
+    expect(parseInvite(await copied()).room).toBe(invite.room);
+    expect(doc.encodeState().byteLength).toBeLessThan(8000);
+    expect(doc.meta.has("brainstorm")).toBe(false);
+    await appendParagraph(page, "action", "A gull lands.");
+    await expect.poll(() => JSON.stringify(doc.toScript())).toContain("A gull lands.");
+    expect(doc.meta.has("workbench.shot.0.image")).toBe(false);
+    await confirmNextPrompt(host.electronApp);
+    await runCommand(page, "collab.stop");
+    await expect.poll(() => reader?.status).toBe("ended");
+    await expectHidden(host.electronApp);
+  } finally {
+    reader?.destroy();
+    doc.ydoc.destroy();
+    await quit(host.electronApp);
+  }
+});
 
 test("two instances share, join, edit in both and converge", async () => {
   const host = await launch();

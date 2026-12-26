@@ -3,6 +3,7 @@
 import { expect, test, type ElectronApplication, type Page } from "@playwright/test";
 
 import { launch } from "./helpers.ts";
+import { measureTyping } from "./typing.ts";
 
 type Row = [string, string];
 
@@ -77,6 +78,28 @@ test.afterEach(async () => {
   } finally {
     await quit(electronApp);
   }
+});
+
+test("Return follows the document's FDX rule without reading a complete script", async () => {
+  const [id] = await load(page, [["action", "She stops."]]);
+  await page.evaluate(() => {
+    const doc = (window as any).__app.session.doc;
+    const behavior = { name: "Behavior", attrs: [["ReturnKey", "Character"]], children: [] };
+    const settings = { name: "ElementSettings", attrs: [["Type", "Action"]], children: [behavior] };
+    doc.meta.set("fdx", { rootAttrs: [], contentAttrs: [], before: [], after: [settings] });
+  });
+  await select(page, [id!, 10]);
+  const reads = await page.evaluate(() => {
+    const session = (window as any).__app.session, script = session.script;
+    let count = 0;
+    session.script = () => { count++; return script.call(session); };
+    try {
+      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      return count;
+    } finally { session.script = script; }
+  });
+  expect(await rows(page)).toEqual([["action", "She stops."], ["character", ""]]);
+  expect(reads).toBe(0);
 });
 
 test("typing a short scene with Enter and Tab gives Final Draft's elements", async () => {
@@ -506,56 +529,36 @@ test("a page break deleted with its text comes back when Undo restores the text"
   expect(counts).toEqual([1, 0, 1]);
 });
 
-// A keystroke here takes 2 to 6 ms on an idle Mac. The limit is a frame budget times three, so a busy Mac
-// passes and a change that makes typing scale with script length still fails.
-const TYPING_LIMIT_MS = 50;
-
 test("typing in a 3,000-paragraph script stays fast per keystroke", { tag: "@alone" }, async () => {
   const types = ["sceneHeading", "action", "character", "dialogue", "character", "parenthetical", "dialogue", "action"];
   const list = await load(page, Array.from({ length: 3000 }, (_, i): Row => [types[i % types.length]!, `Line ${i} of a long script, with enough words to wrap across the page like real action does.`]));
   await select(page, [list[2501]!, 4]);
-  // Measure actual keydown-to-input handling and keep post-message event-loop delay as a diagnostic.
-  // The old test used a *single mutable* start value for all MessageChannel callbacks: when callbacks
-  // were delayed, it measured them all against the final keydown, producing meaningless identical spikes.
-  await page.evaluate(() => {
-    const w = window as any;
-    w.keyTimes = [];
-    w.schedulingTimes = [];
-    const channel = new MessageChannel();
-    let start = 0;
-    channel.port1.onmessage = (event: MessageEvent<number>) => w.schedulingTimes.push(performance.now() - event.data);
-    window.addEventListener("keydown", () => (start = performance.now()), true);
-    window.addEventListener("input", () => {
-      w.keyTimes.push(performance.now() - start);
-      channel.port2.postMessage(start); // a timestamp tied to this input, not a global last-keydown clock
-    }, true);
-  });
-  await page.keyboard.type("abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz");
-  await expect.poll(() => page.evaluate(() => (window as any).keyTimes.length)).toBeGreaterThan(40);
-  const times: number[] = await page.evaluate(() => (window as any).keyTimes);
-  // The handler alone, called the way ProseMirror calls it.
-  const handler: number[] = await page.evaluate(() => {
-    const editor = (window as any).__app.editor;
-    const out: number[] = [];
-    for (let i = 0; i < 40; i++) {
-      const { from, to } = editor.view.state.selection;
-      const start = performance.now();
-      editor.textInput(from, to, "x");
-      out.push(performance.now() - start);
-    }
-    return out;
-  });
-  const stats = (values: number[]) => {
-    const sorted = [...values].sort((a, b) => a - b);
-    return { median: sorted[Math.floor(sorted.length / 2)]!, p90: sorted[Math.floor(sorted.length * 0.9)]!, max: sorted.at(-1)! };
-  };
-  const keys = stats(times.slice(2)), direct = stats(handler.slice(2));
-  console.log(`3,000 paragraphs, per keystroke: keydown to input median ${keys.median.toFixed(2)} ms, p90 ${keys.p90.toFixed(2)} ms, max ${keys.max.toFixed(2)} ms (${times.length} keys); handler median ${direct.median.toFixed(2)} ms, max ${direct.max.toFixed(2)} ms; queued task samples ${(await page.evaluate(() => (window as any).schedulingTimes)).length}`);
-  expect(times.length).toBeGreaterThan(40);
-  expect(keys.median).toBeLessThan(TYPING_LIMIT_MS);
-  expect(direct.median).toBeLessThan(TYPING_LIMIT_MS);
-  const text = (await rows(page))[2501]![1];
-  expect(text.startsWith("Lineabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzx")).toBe(true);
+  const text = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz";
+  await measureTyping(page, "3,000 paragraphs", text);
+  expect((await rows(page))[2501]![1].startsWith("Line" + text)).toBe(true);
+});
+
+test("Return, Backspace and Tab in a 3,000-paragraph production draft", { tag: "@alone" }, async () => {
+  const list = await load(page, Array.from({ length: 3000 }, (_, i): Row => i % 24 === 0
+    ? ["sceneHeading", `INT. ROOM ${i} - NIGHT`] : ["action", `Line ${i}. Jim hears the ferry docking across the river.`]));
+  await command(page, "revisions.lockScenes");
+  await command(page, "revisions.lockPages");
+  await command(page, "revisions.mode");
+  await expect(page.locator(".revisions-status")).toContainText("Rev");
+  expect(await page.evaluate(() => {
+    const meta = (window as any).__app.session.doc.meta;
+    return Boolean(meta.get("sceneNumbersLocked") && meta.get("pageLocks"));
+  })).toBe(true);
+  await select(page, [list[2501]!, 4]);
+  await page.waitForTimeout(1000);
+  await measureTyping(page, "Revisions and locks", "abcdefghijklmnopqrstuvwxyz");
+  await measureTyping(page, "Split and rejoin", Array.from({ length: 24 }, () => ["Enter", "Backspace"]).flat());
+  const script = await rows(page);
+  expect(script).toHaveLength(3000);
+  expect(script[2501]![1]).toBe("Lineabcdefghijklmnopqrstuvwxyz 2501. Jim hears the ferry docking across the river.");
+  await select(page, [list[2501]!, script[2501]![1].length]);
+  await page.keyboard.press("Enter");
+  await measureTyping(page, "Cycle line type", Array(24).fill("Tab"));
 });
 
 test("an opened document replaces the one in the editor", async () => {
@@ -862,20 +865,7 @@ test("typing with the find bar open on a 3,000-paragraph script stays fast, and 
   await page.getByLabel("Find", { exact: true }).fill("door");
   await expect(page.locator(".editor-find-count")).toHaveText("3000 matches");
   await select(page, [list[2500]!, 0]);
-  const handler: number[] = await page.evaluate(() => {
-    const editor = (window as any).__app.editor;
-    const out: number[] = [];
-    for (let i = 0; i < 30; i++) {
-      const { from, to } = editor.view.state.selection;
-      const start = performance.now();
-      editor.textInput(from, to, "x");
-      out.push(performance.now() - start);
-    }
-    return out.sort((a, b) => a - b);
-  });
-  const median = handler[Math.floor(handler.length / 2)]!;
-  console.log(`3,000 paragraphs with find open: handler median ${median.toFixed(2)} ms, max ${handler.at(-1)!.toFixed(2)} ms`);
-  expect(median).toBeLessThan(TYPING_LIMIT_MS);
+  await measureTyping(page, "3,000 matches with Find open", "x".repeat(30));
   // Type a new match and go straight to Find Previous: the search catches up first, so it finds the new one.
   await page.keyboard.type(" door");
   await command(page, "editor.findPrevious");
@@ -903,26 +893,7 @@ test("typing on 3,000 paragraphs with the proofread and scenes panels open stays
   await page.keyboard.press("Meta+z");
   await select(page, [list[2497]!, 4]);
   await page.waitForTimeout(1100);
-  await page.evaluate(() => {
-    const w = window as any;
-    w.keyTimes = [];
-    w.longTasks = [];
-    new PerformanceObserver((entries) => { for (const entry of entries.getEntries()) w.longTasks.push(Math.round(entry.duration)); }).observe({ type: "longtask" });
-    const channel = new MessageChannel();
-    let start = 0;
-    channel.port1.onmessage = () => w.keyTimes.push(performance.now() - start);
-    window.addEventListener("keydown", () => (start = performance.now()), true);
-    window.addEventListener("input", () => channel.port2.postMessage(0), true);
-  });
-  await page.keyboard.type("abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz");
-  // Proofreading and the scenes panel catch up after the typing stops.
-  await page.waitForTimeout(1500);
-  const { times, longTasks } = await page.evaluate(() => ({ times: (window as any).keyTimes as number[], longTasks: (window as any).longTasks as number[] }));
-  const sorted = times.slice(2).sort((a, b) => a - b);
-  const median = sorted[Math.floor(sorted.length / 2)]!;
-  console.log(`3,000 paragraphs, proofread and scenes open: keydown to idle median ${median.toFixed(2)} ms, max ${sorted.at(-1)!.toFixed(2)} ms; long tasks ${JSON.stringify(longTasks)}`);
-  expect(median).toBeLessThan(TYPING_LIMIT_MS);
-  expect(longTasks.filter((duration) => duration > 50)).toEqual([]);
+  await measureTyping(page, "Proofreading and scenes open", "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz", 1500);
 });
 
 test("a composition that commits after a co-writer's edit replaces the text it was typed over", async () => {

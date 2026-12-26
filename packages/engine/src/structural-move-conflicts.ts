@@ -2,7 +2,7 @@ import * as Y from "yjs";
 import { touchesIds, type ScreenplayDoc } from "./doc.ts";
 import { plainText } from "./model.ts";
 import {
-  deleteSetOf, follow, isIn, lead, movedBy, newMoves, pair, partOf, recordedMoves, recordMove, retiredCopies, textAt,
+  deleteSetOf, follow, isIn, lead, leadLine, movedBy, newMoves, pair, partOf, recordedMoves, recordMove, retiredCopies, textAt,
   type DeleteSet, type MoveKnowledge, type MoveSpan, type Pair, type Unwanted,
 } from "./move-knowledge.ts";
 import { omittedParagraphs } from "./revisions.ts";
@@ -102,6 +102,15 @@ export function straysOf(doc: ScreenplayDoc, transaction: Y.Transaction, carried
       collect(place, attributes);
       continue;
     }
+    // Typing just after the break can now follow the lead we put there. If the line moved,
+    // keep the original anchor even while its former lead still sits between them.
+    if (!deleted && before?.movedBy.length && !stray) {
+      const line = leadLine(doc, before.char);
+      if (line && typedAfter(doc, item, line)) {
+        const movedBy = carried.filter(({ chars }) => isIn(chars, line));
+        if (movedBy.length) before = { ...before, char: line, movedBy };
+      }
+    }
     // Typing that was out of place can have landed before this text by chance.
     const cause = deleted || transaction.local && !isOld ? undefined : [...before?.movedBy ?? [], ...between ? [between] : [], ...placed].find(({ stays, typing }) =>
       !stays(id, content.str.includes("\n") && attributes.id) && (!typing || !!stray || typedAfter(doc, item!, before!.char)));
@@ -109,7 +118,10 @@ export function straysOf(doc: ScreenplayDoc, transaction: Y.Transaction, carried
     // Restorations can interleave the heading's break and letters. The text of a
     // discarded copy, or another writer's copy, is still an anchor for later typing.
     const returning = !!cause && cause === between && !transaction.local && (item.redone || !isMine(doc, item));
-    const wasMoved = !!cause && copies.some(copy => Y.isDeleted(copy, id) && (returning || !isIn(copy, before!.char)));
+    // An edit above the first line can put a writer's own typing after the first break.
+    // That typing still goes with the line. Its retired neighbors already lead to their copies.
+    const wasMoved = !!cause && copies.some(copy => Y.isDeleted(copy, id) && (returning || !isIn(copy, before!.char)))
+      && (!!item.redone || !leadLine(doc, [id.client, id.clock, length]));
     if (cause && (transaction.local || !wasMoved)) {
       // Whether a co-writer had seen the move that is undone now, and typed here on purpose, only they know.
       if (!isMine(doc, item) && (!transaction.local || cause === between && !wasMoved)) {

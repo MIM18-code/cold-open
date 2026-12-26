@@ -3,12 +3,13 @@ import { productionState, readProductionState } from "../ai/backlot.ts";
 import { fileStamp } from "../file-stamp.ts";
 import { BacklotLinks, type ProjectLink } from "../backlot/links.ts";
 import { dialog, type IpcMainInvokeEvent } from "electron";
-import { randomUUID, createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { dirname, basename, join } from "node:path";
 import { lstat, realpath, stat } from "node:fs/promises";
 import type { ServiceContext } from "../context.ts";
 import { readChosenFile, realOrNull, UnsafeFileError } from "../safe-fs.ts";
-import { connectProject, runningProjects, singleProjectFolder, stageDraft, readBounded, validateOptions, runningService, servesProductionState, productionReviewOf, NEWER_BACKLOT } from "../backlot/client.ts";
+import { connectProject, runningProjects, singleProjectFolder, stageDraft, withPreviewDraft, readBounded, validateOptions, runningService, servesProductionState, productionReviewOf, NEWER_BACKLOT } from "../backlot/client.ts";
 import { MAX_BACKLOT_PROJECT_BYTES } from "../backlot/limits.ts";
 import { reviewForChange, type BacklotPlan, type BacklotScript, type PlanRow, type BacklotProductionState, type ImportOptions, type ProductionStateResult } from "../../shared/channels/backlot.ts";
 type Connection = Awaited<ReturnType<typeof connectProject>> & { sessionId: string };
@@ -27,12 +28,11 @@ const CAST_MODE_LABELS: Record<ImportOptions["castMode"], string> = {
 };
 interface Pending {
     id: string;
-    token?: string;
-    path: string;
-    hash: string;
+    ready: boolean;
+    xml: string;
     options: ImportOptions;
     result: any;
-    /** Its token went to Backlot in an apply; kept only so the next preview can check the writer's choices. */
+    /** A failed apply keeps the scene choices for the next preview. */
     spent?: boolean;
     snapshot: ProductionSnapshot;
     changes: ProductionChanges;
@@ -45,11 +45,33 @@ function checkProjectLocation(project: string): void {
         throw new Error("The Backlot project moved. Choose its folder again.");
 }
 
+async function reviewDraft(client: Connection["client"], path: string, options: ImportOptions, changes: ProductionChanges) {
+    // Without an omission list Backlot identifies every active missing scene. Asking to
+    // keep them all up front fails when a new scene has taken one's number.
+    const { omitSceneIds, ...discovery } = options;
+    const first = await client.plan(path, discovery, undefined, changes);
+    const incoming = new Set<string>([...first.plan.added ?? [], ...first.plan.matched ?? []].map(row => row.number?.trim()));
+    const missing = first.plan.unresolved.length ? [] : ((first.plan.omit ?? []) as PlanRow[]).map(row => ({
+        ...row, numberReused: !!row.number && incoming.has(row.number.trim()),
+    }));
+    const blocked = missing.some(row => row.numberReused && !omitSceneIds.includes(row.sceneId!));
+    // Never offer the discovery token for a draft with missing scenes. Only a preview
+    // with the writer's exact choices can approve omissions.
+    let result = first;
+    if (!blocked && !first.plan.unresolved.length && (missing.length || omitSceneIds.length)) {
+        result = await client.plan(path, options, undefined, changes);
+        if (result.revision !== first.revision) throw new Error("Backlot changed during review. Preview again.");
+    }
+    const token = blocked || first.plan.unresolved.length ? undefined : result.planToken;
+    result.plan = { ...result.plan, removed: missing, ...(!token ? { omit: [] } : {}) };
+    return { token, result };
+}
+
 export function register(ctx: ServiceContext): void {
     const connections = new Map<number, Connection>(), pending = new Map<number, Pending>(), busy = new Set<number>(), watched = new Set<number>();
     // Per-sender opaque handles for currently running Backlot projects, so the renderer never supplies arbitrary paths.
     const runningChoices = new Map<number, Map<string, { project: string; title: string }>>();
-    const view = (c: Connection, p: Pending): BacklotPlan => { const review = productionReviewOf(p.result.productionReview); return { id: p.id, title: c.title, project: c.project, stagedPath: p.path, revision: p.result.revision, plan: p.result.plan, addedElements: p.result.addedElements ?? 0, removedElements: p.result.removedElements ?? 0, unresolved: p.result.plan.unresolved, ...(review ? { productionReview: review } : {}), ...(c.contract?.serves.scheduleLink === 1 ? { scheduleLink: true } : {}) }; };
+    const view = (c: Connection, p: Pending): BacklotPlan => { const review = productionReviewOf(p.result.productionReview); return { id: p.id, title: c.title, project: c.project, revision: p.result.revision, plan: p.result.plan, addedElements: p.result.addedElements ?? 0, removedElements: p.result.removedElements ?? 0, unresolved: p.result.plan.unresolved, ...(review ? { productionReview: review } : {}), ...(c.contract?.serves.scheduleLink === 1 ? { scheduleLink: true } : {}) }; };
     // The last title each chosen project's Backlot reported, so "isn't running" can name it without reading the file.
     const titles = new Map<string, string>();
     const links = new BacklotLinks(ctx);
@@ -253,7 +275,7 @@ export function register(ctx: ServiceContext): void {
             const answer = await dialog.showMessageBox(w, {
                 type: "question",
                 message: `Connect this script to “${entry.title}” in Backlot?`,
-                detail: "Cold Open will check which scenes are scheduled in Backlot. Nothing in Backlot changes until you review and approve an update.",
+                detail: "Cold Open will check the schedule. Preview uses a temporary file on this Mac. Approving an update saves an FDX in the project folder.",
                 buttons: ["Cancel", "Connect"],
                 defaultId: 1,
                 cancelId: 0,
@@ -349,28 +371,11 @@ export function register(ctx: ServiceContext): void {
             }
             for (const change of changes.scenes) change.review = reviewForChange(state, change, options.sceneDecisions);
             if (event.sender.isDestroyed() || !linked(id, script, c)) throw new Error("The project connection changed.");
-            const path = await stageDraft(c.project, xml);
-            // Without an omission list Backlot identifies every active missing scene. Asking to
-            // keep them all up front fails when a new scene has taken one's number.
-            const { omitSceneIds, ...discovery } = options;
-            const first = await c.client.plan(path, discovery, undefined, changes);
-            const incoming = new Set<string>([...first.plan.added ?? [], ...first.plan.matched ?? []].map(row => row.number?.trim()));
-            const missing = first.plan.unresolved.length ? [] : ((first.plan.omit ?? []) as PlanRow[]).map(row => ({
-                ...row, numberReused: !!row.number && incoming.has(row.number.trim()),
-            }));
-            const blocked = missing.some(row => row.numberReused && !omitSceneIds.includes(row.sceneId!));
-            // Never offer the discovery token for a draft with missing scenes. Only a preview
-            // with the writer's exact choices can approve omissions.
-            let result = first;
-            if (!blocked && !first.plan.unresolved.length && (missing.length || omitSceneIds.length)) {
-                result = await c.client.plan(path, options, undefined, changes);
-                if (result.revision !== first.revision) throw new Error("Backlot changed during review. Preview again.");
-            }
-            const token = blocked || first.plan.unresolved.length ? undefined : result.planToken;
-            result.plan = { ...result.plan, removed: missing, ...(!token ? { omit: [] } : {}) };
+            const { token, result } = await withPreviewDraft(ctx.paths.userData, xml,
+                path => reviewDraft(c.client, path, options, changes));
             if (event.sender.isDestroyed() || connections.get(id) !== c || !linked(id, script, c))
                 throw new Error("The project connection changed.");
-            const p: Pending = { id: randomUUID(), token, path, hash: createHash("sha256").update(xml).digest("hex"), options, result, snapshot: source.current, changes };
+            const p: Pending = { id: randomUUID(), ready: !!token, xml, options, result, snapshot: source.current, changes };
             pending.set(id, p);
             return view(c, p);
         }
@@ -384,10 +389,10 @@ export function register(ctx: ServiceContext): void {
             throw new Error("Preview the changes first.");
         if (p.result.plan.unresolved.length)
             throw new Error("Match the changed scenes and preview again before updating Backlot.");
-        if (!p.token) throw new Error("Review the missing scenes and update the preview before updating Backlot.");
+        if (!p.ready) throw new Error("Review the missing scenes and update the preview before updating Backlot.");
         busy.add(id);
         try {
-            const answer = await dialog.showMessageBox(w, { type: "warning", message: `Update “${c.title}” in Backlot with this draft?`, detail: `${p.result.plan.added?.length ?? 0} new scenes, ${p.result.plan.omit?.length ?? 0} omitted scenes, and ${p.result.addedElements ?? 0} new breakdown elements. ${CAST_MODE_LABELS[p.options.castMode]}. You can undo this in Backlot.\n\nA backup copy of this draft stays in the project folder. Later edits stay in Cold Open until you send another update. No shooting days are reordered and no call sheets are sent.`, buttons: ["Cancel", "Update Backlot"], defaultId: 0, cancelId: 0 });
+            const answer = await dialog.showMessageBox(w, { type: "warning", message: `Update “${c.title}” in Backlot with this draft?`, detail: `${p.result.plan.added?.length ?? 0} new scenes, ${p.result.plan.omit?.length ?? 0} omitted scenes, and ${p.result.addedElements ?? 0} new breakdown elements. ${CAST_MODE_LABELS[p.options.castMode]}. You can undo this in Backlot.\n\nA full FDX copy stays in the project folder. Anyone with folder access can read it. Later edits stay in Cold Open until you send another update. No shooting days are reordered and no call sheets are sent.`, buttons: ["Cancel", "Update Backlot"], defaultId: 0, cancelId: 0 });
             if (answer.response !== 1)
                 return null;
             if (event.sender.isDestroyed() || connections.get(id) !== c || pending.get(id) !== p)
@@ -395,15 +400,20 @@ export function register(ctx: ServiceContext): void {
             const current = await c.client.check(c.project, c.id);
             if (current.revision !== p.result.revision)
                 throw new Error("Backlot changed since the preview. Preview again.");
-            if (createHash("sha256").update(await readBounded(p.path, 8000000)).digest("hex") !== p.hash)
-                throw new Error("The draft copy changed since the preview. Preview again.");
-            // A plan token is single-use and dies with Backlot's service, so a refused apply needs a new preview, not a retry.
-            // The plan stays, spent, so that preview can still check the writer's scene choices against it.
             if (event.sender.isDestroyed() || !linked(id, script, c)) throw new Error("The reviewed project changed.");
             p.spent = true;
-            const result = await c.client.plan(p.path, p.options, p.token, p.changes);
+            // Backlot binds its plan to the source path. Check every reviewed field again at the permanent path.
+            const path = await stageDraft(c.project, p.xml);
+            const checked = await reviewDraft(c.client, path, p.options, p.changes);
+            const { planToken: _preview, ...reviewed } = p.result;
+            const { planToken: _approved, ...verified } = checked.result;
+            if (!checked.token || !isDeepStrictEqual(reviewed, verified))
+                throw new Error("The draft or Backlot changed since the preview. Preview again.");
+            if (event.sender.isDestroyed() || connections.get(id) !== c || pending.get(id) !== p || !linked(id, script, c))
+                throw new Error("The reviewed project changed.");
+            const result = await c.client.plan(path, p.options, checked.token, p.changes);
             pending.delete(id);
-            return { revision: result.revision, project: c.title, stagedPath: p.path, baseline: { ...p.snapshot, sentAt: new Date().toISOString(), projectId: c.id, revision: result.revision } };
+            return { revision: result.revision, project: c.title, stagedPath: path, baseline: { ...p.snapshot, sentAt: new Date().toISOString(), projectId: c.id, revision: result.revision } };
         }
         finally {
             busy.delete(id);

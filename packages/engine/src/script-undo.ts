@@ -3,7 +3,7 @@ import { formatted } from "./body-text.ts";
 import type { ScreenplayDoc } from "./doc.ts";
 import { applyMarks, type Change, hasMoved, keepLooks, keepMarks, takeBackMarks, transferredMarks, turnedMarks, turnMarks } from "./moved-marks.ts";
 import {
-  cutParts, deleteSetOf, follow, isIn, lead, linkMoves, MOVE_KNOWLEDGE_PREFIX, newMoves, recordedMoves, recordMove, recordRestored,
+  cutParts, deleteSetOf, follow, isIn, lead, leadLine, linkMoves, MOVE_KNOWLEDGE_PREFIX, newMoves, recordedMoves, recordMove, recordRestored,
   type DeleteSet, type MoveSpan, type Pair, type RecordedMove, type Unwanted,
 } from "./move-knowledge.ts";
 import { deleteCharacters, lostText, putBack, putInPlace, straysOf, type Carried, type LostText } from "./structural-move-conflicts.ts";
@@ -295,7 +295,9 @@ export class ScriptUndoManager extends Y.UndoManager {
         // Yjs splits the text where the spans begin and end, so that each part has either all of it or nothing in a span.
         for (const set of [step.insertions, step.deletions]) Y.iterateDeletedStructs(transaction, set, () => {});
         for (const { from, to } of this.partsOf(step.insertions)) for (const span of [from, to]) Y.iterateDeletedStructs(transaction, deleteSetOf([span]), () => {});
-        const own = this.partsOf(step.insertions), wasMoved = (part: Part) => part.live && !isSame(part) && isIn(this.made, part.to);
+        // Undo the new paragraph without pulling the surviving words back out of the co-writer's scene.
+        const own = this.partsOf(step.insertions).filter(part => !part.live || isSame(part) || !leadLine(doc, part.from));
+        const wasMoved = (part: Part) => part.live && !isSame(part) && isIn(this.made, part.to);
         const takenOut = deleteSetOf(own.flatMap(({ from, to, live }) => live ? [to] : isIn(step.deletions, from) ? [from] : []));
         // What is in the script already, or was deleted by others where this step put it, doesn't come back.
         const put = deleteSetOf(own.map(({ to }) => to)), stays = step.meta.get(STAYS) as Carried["stays"] | undefined;

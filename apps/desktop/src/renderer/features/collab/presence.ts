@@ -128,9 +128,10 @@ function liveProductionOf(state: unknown): BacklotLiveProduction | null {
 }
 
 /** Every valid Backlot production field in the session, the highest revision for each project. */
-export function backlotProductionsFrom(states: Map<number, unknown>): BacklotLiveProduction[] {
+export function backlotProductionsFrom(states: Map<number, unknown>, production?: Map<number, unknown>): BacklotLiveProduction[] {
   const best = new Map<string, BacklotLiveProduction>();
-  for (const state of states.values()) {
+  const sources = production ? [states, production] : [states];
+  for (const source of sources) for (const state of source.values()) {
     const field = liveProductionOf(state);
     if (field && (best.get(field.projectId)?.revision ?? -1) < field.revision) best.set(field.projectId, field);
   }

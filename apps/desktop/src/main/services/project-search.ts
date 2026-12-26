@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { basename } from "node:path";
+import { basename, extname } from "node:path";
 import { dialog } from "electron";
+import { NATIVE_DRAFT_BYTES, SEARCH_TEXT_BYTES } from "../../shared/draft-limits.ts";
 import type { ServiceContext } from "../context.ts";
 import { isScreenplayFile } from "../recent-files.ts";
 import { openForRead } from "../safe-fs.ts";
@@ -47,9 +48,11 @@ export function register(ctx: ServiceContext): void {
                         throw new Error("File missing.");
                     let data: Uint8Array;
                     try {
-                        if (opened.info.size > 8000000)
-                            throw new Error("File exceeds 8 MB search limit.");
-                        data = await opened.read(8000000);
+                        const native = extname(path).toLowerCase() === ".screenplay";
+                        const limit = native ? NATIVE_DRAFT_BYTES : SEARCH_TEXT_BYTES;
+                        if (opened.info.size > limit)
+                            throw new Error(native ? "Cold Open draft exceeds the 32 MiB search limit." : "File exceeds the 8 MB search limit.");
+                        data = await opened.read(limit);
                     }
                     finally {
                         await opened.close();

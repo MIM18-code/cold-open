@@ -6,6 +6,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { app, type Feature } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useDocVersion, useSession, useSessionState } from "../../core/hooks.ts";
+import { KeepPlanningNotice } from "../navigator/shared.tsx";
 import { MicIcon } from "../dictation/Panel.tsx";
 import { closeQuickNote, flushQuickNote, openQuickNote, quickNoteId, quickNoteState, setQuickCaret, setQuickText, toggleQuickMic, useQuickNote } from "../quick-notes/box.ts";
 import { arriveAt, useArrival } from "../beat-canvas/arrive.ts";
@@ -87,9 +88,10 @@ function BrainstormView() {
   const caret = (el: HTMLTextAreaElement): [number, number] => [el.selectionStart, el.selectionEnd];
   return <section ref={page} className="brainstorm" aria-label="Brainstorm">
     <div className="brainstorm-column">
+      <KeepPlanningNotice />
       <div className="brainstorm-compose">
         <textarea ref={area} aria-label="New note" rows={6} maxLength={20000} value={box.open ? box.text : ""} disabled={readOnly || !box.open}
-          placeholder="Type or dictate an idea. It saves as you go."
+          placeholder="Type or dictate an idea."
           onChange={(e) => setQuickText(e.target.value, caret(e.currentTarget))}
           onSelect={(e) => setQuickCaret(caret(e.currentTarget))}
           onBlur={flushQuickNote}

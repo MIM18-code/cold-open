@@ -31,6 +31,6 @@ export async function backlotService(options: { client: Record<string, unknown>;
   runInNewContext(await bundle(), { module, exports: module.exports, require: createRequire(import.meta.url), Date, TextDecoder, TextEncoder, Buffer, URL,
     dialog: options.dialog ?? {}, client: { singleProjectFolder: async () => undefined, runningProjects: async () => [], ...options.client } });
   const settings = options.store ?? new Map(Object.entries(options.settings ?? {}));
-  module.exports.register({ handle: (name: string, fn: (...args: any[]) => any) => handlers.set(name, fn), settings, isAllowedPath: (path: string) => path.startsWith("/screenplays/"), windowOf: () => ({}) });
+  module.exports.register({ paths: { userData: "/private-test-profile" }, handle: (name: string, fn: (...args: any[]) => any) => handlers.set(name, fn), settings, isAllowedPath: (path: string) => path.startsWith("/screenplays/"), windowOf: () => ({}) });
   return handlers;
 }

@@ -4,10 +4,10 @@ import { CHANNELS } from "../../../shared/api.ts";
 import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useScript, useSession, useSessionState } from "../../core/hooks.ts";
-import { desktop } from "../../core/platform.ts";
+import { desktop, isDesktop } from "../../core/platform.ts";
 import { chooseDestination } from "../../core/save-sheet.ts";
 import type { DocumentSession } from "../../core/session.ts";
-import { PlanHeader, PlanningNotice, ReadOnlyNotice, SynopsisField } from "../navigator/shared.tsx";
+import { PlanHeader, KeepPlanningNotice, ReadOnlyNotice, SynopsisField } from "../navigator/shared.tsx";
 import { caretParagraph, revealScene, useCaretPlace, useCaretScene } from "../navigator/structure-data.ts";
 import { edited } from "../rewrite/drafts.ts";
 import { thumbnail } from "./art.ts";
@@ -33,7 +33,8 @@ async function exportBoard(session: DocumentSession) {
     title: "Export Storyboard", defaultPath: `${name} - Storyboard.pdf`, filters: [{ name: "PDF", extensions: ["pdf"] }],
   });
   if (!path) return;
-  const bytes = await storyboardPdf(name, scenes, frames);
+  const bytes = await storyboardPdf(name, scenes, frames,
+    isDesktop ? request => desktop.invoke<Uint8Array>("print:pdf", request) : undefined);
   await desktop.invoke(CHANNELS.writeFile, path, bytes);
   app.toast(`Exported ${path.split("/").pop()}`, "success");
 }
@@ -44,13 +45,15 @@ const Frame = memo(function Frame({ shot, number, scenes, previous, next, readOn
   const session = useSession();
   const file = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
-  const scene = scenes.find(s => s.sceneId === shot.sceneId);
+  const [choosing, setChoosing] = useState(false);
+  const index = scenes.findIndex(s => s.sceneId === shot.sceneId);
+  const scene = scenes[index];
   const id = shot.id;
   async function importPicture(file: File) {
     setLoading(true);
     try {
       const image = await thumbnail(file);
-      edit(session, doc => setArt(doc, id, image, shot.image));
+      edit(session, doc => setArt(doc, id, image, shot.image, session));
     } catch (error) { app.toast(errorMessage(error), "error"); }
     finally { setLoading(false); }
   }
@@ -92,10 +95,12 @@ const Frame = memo(function Frame({ shot, number, scenes, previous, next, readOn
       maxLength={MAX_NOTE} onCommit={change => edit(session, doc => captionShot(doc, id, change))} />
     <div className="shot-row">
       <select className="input" value={shot.sceneId} aria-label={`Scene of shot ${number}`} disabled={readOnly}
+        onFocus={() => setChoosing(true)} onPointerDown={() => setChoosing(true)} onBlur={() => setChoosing(false)}
         onChange={e => edit(session, doc => linkShot(doc, id, e.target.value))}>
-        <option value="">Unassigned</option>
+        {(choosing || !shot.sceneId) && <option value="">Unassigned</option>}
         {shot.sceneId && !scene && <option value={shot.sceneId}>Scene removed</option>}
-        {scenes.map((item, i) => <option key={item.sceneId} value={item.sceneId}>{item.number ?? i + 1} · {item.heading || "Untitled scene"}</option>)}
+        {choosing ? scenes.map((item, i) => <option key={item.sceneId} value={item.sceneId}>{item.number ?? i + 1} · {item.heading || "Untitled scene"}</option>)
+          : scene && <option value={scene.sceneId}>{scene.number ?? index + 1} · {scene.heading || "Untitled scene"}</option>}
       </select>
       {scene && <button className="icon-button" title="Go to scene" aria-label={`Go to scene for shot ${number}`}
         onClick={() => revealScene(scene.headingId)}>↗</button>}
@@ -117,17 +122,27 @@ function useBoard() {
     return () => meta.unobserve(changed);
   }, [session]);
   const scenes = useMemo(() => scenesOf(script.paragraphs), [script]);
-  const frames = useMemo(() => shots(session.doc, scenes), [session, scenes, version]);
+  const previous = useRef<Shot[]>([]);
+  const frames = useMemo(() => shots(session.doc, scenes, previous.current), [session, scenes, version]);
+  useLayoutEffect(() => { previous.current = frames; }, [frames]);
   const structure = useMemo(() => {
     const byParagraph = new Map<string, string>();
     for (const scene of scenes) for (const id of scene.paragraphIds) byParagraph.set(id, scene.sceneId);
     return { sceneOfParagraph: (id: string) => byParagraph.get(id) };
   }, [scenes]);
-  return { frames, scenes, current: useCaretScene(structure) };
+  // Script snapshots also refresh after a metadata edit. Give the cards a new list
+  // only when the scene labels, order or navigation targets changed.
+  const last = useRef(scenes);
+  const choices = last.current.length === scenes.length && last.current.every((s, i) => {
+    const next = scenes[i]!;
+    return s.sceneId === next.sceneId && s.headingId === next.headingId && s.number === next.number && s.heading === next.heading;
+  }) ? last.current : scenes;
+  useLayoutEffect(() => { last.current = choices; }, [choices]);
+  return { frames, scenes: choices, current: useCaretScene(structure) };
 }
 
 export default function Storyboard() {
-  const session = useSession(), { readOnly } = useSessionState();
+  const session = useSession(), { readOnly, format } = useSessionState();
   const { scenes, frames, current } = useBoard();
   const [pending, setPending] = useState("");
   const [exporting, setExporting] = useState(false);
@@ -156,19 +171,19 @@ export default function Storyboard() {
       <button className="button primary" disabled={readOnly} onClick={add}>New shot</button>
     </PlanHeader>
     <ReadOnlyNotice />
-    <PlanningNotice />
+    <KeepPlanningNotice />
     <div className="storyboard-scroll" ref={container}>
       {frames.length === 0 ? <div className="storyboard-intro">
         <svg width="86" height="50" viewBox="0 0 86 50" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
           <rect x="1" y="1" width="84" height="48" rx="2"/><path d="M1 39l24-18 17 12 19-6 24 13M30 32l13-19 11 16" /><circle cx="67" cy="13" r="6" />
         </svg>
         <h2>{readOnly ? "No shots yet" : "Plan your first shot"}</h2>
-        {!readOnly && <p>Choose New shot to sketch a frame or add a picture. Shots follow their scenes when you move them in the script.</p>}
+        {!readOnly && <p>Choose New shot to sketch a frame or add a picture. Move a scene and its shots move with it.</p>}
       </div> : <div className="storyboard-grid">
         {frames.map((shot, i) => <Frame shot={shot} key={shot.id} current={shot.sceneId === current} number={i + 1} scenes={scenes} readOnly={readOnly}
           previous={shot.sceneId === frames[i - 1]?.sceneId} next={shot.sceneId === frames[i + 1]?.sceneId} />)}
       </div>}
     </div>
-    {!readOnly && <div className="storyboard-hint">Pictures are saved with the Cold Open script and shared with co-writers.</div>}
+    {!readOnly && <div className="storyboard-hint">{format === "screenplay" && "Save the script to keep your pictures. "}Co-writers can see pictures you add.</div>}
   </div>;
 }

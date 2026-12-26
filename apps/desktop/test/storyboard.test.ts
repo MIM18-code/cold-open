@@ -1,14 +1,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { searchScript, scriptFromBytes } from "../src/main/workspace/search.ts";
+import { HistoryStore } from "../src/main/history/store.ts";
+import { NATIVE_DRAFT_BYTES, BOARD_ART_BYTES } from "../src/shared/draft-limits.ts";
 import { moveScene, ScreenplayDoc, writeFdx, writeFountain } from "@screenplay/engine";
 import { PDFDocument } from "pdf-lib";
-import { DocumentSession } from "../src/renderer/core/session.ts";
-import { decodeNative, encodeNative } from "../src/renderer/core/fileformat.ts";
+import { DocumentSession, HISTORY_ID_KEY } from "../src/renderer/core/session.ts";
+import { decodeNative, encodeNative, sizeWithMetadata } from "../src/renderer/core/fileformat.ts";
+import { historyId } from "../src/renderer/features/history/identity.ts";
 import { exchangeLosses } from "../src/renderer/features/file/preflight.ts";
 import { planningLoss } from "../src/renderer/features/navigator/planning-loss.ts";
 import {
   addShot, captionShot, frameShot, linkShot, moveShot, readShot, removeShot, setArt,
-  shotCount, shotScene, shots,
+  checkPictureSize, shotCount, shotScene, shots,
 } from "../src/renderer/features/storyboard/model.ts";
 import { storyboardPdf } from "../src/renderer/features/storyboard/pdf.ts";
 
@@ -108,4 +115,95 @@ test("storyboard PDFs use a separate page for the fourth shot", async () => {
   assert.equal(PDF.getTitle(), "Pilot • Storyboard");
   assert.equal(PDF.getPageCount(), 2);
   s.destroy(); doc.ydoc.destroy();
+});
+
+test("an unprintable character points to the shot and field", async () => {
+  const s = session(), doc = s.doc;
+  try {
+    addShot(doc, "a");
+    const second = addShot(doc, "b");
+    captionShot(doc, second, () => "Left \u0378");
+    await assert.rejects(storyboardPdf("Pilot", doc.scenes(), shots(doc)), /shot 2 description.*invalid character.*U\+378/);
+    captionShot(doc, second, () => "Pan left ←");
+    await assert.rejects(storyboardPdf("Pilot", doc.scenes(), shots(doc)), /shot 2 description.*←.*system fonts/);
+  } finally { s.destroy(); doc.ydoc.destroy(); }
+});
+
+test("a framing change keeps the other shot objects and a preflight never changes Undo or the shared draft", () => {
+  const s = session(), doc = s.doc;
+  try {
+    const a = addShot(doc, "a"), b = addShot(doc, "b");
+    const before = shots(doc), drawing = "data:image/jpeg;base64,/9j/AAAA";
+    const size = sizeWithMetadata(doc, `workbench.shot.${a}.image`, drawing, s.name, s.historyId);
+    assert.equal(readShot(doc, a)?.image, "");
+    assert.equal(s.undo.canUndo(), false);
+    assert.equal(s.historyId, null);
+    assert.equal(doc.meta.has(HISTORY_ID_KEY), false);
+    s.edit(() => setArt(doc, a, drawing, "", s));
+    historyId(s, true);
+    assert.equal(encodeNative(doc, s.name, s.historyId).length, size);
+    const after = shots(doc, doc.scenes(), before);
+    assert.notEqual(before[0], after[0]);
+    assert.equal(before[1], after[1]);
+    frameShot(doc, b, "Wide");
+    frameShot(doc, b, "Close-up");
+    const framed = shots(doc, doc.scenes(), after);
+    assert.equal(after[0], framed[0]);
+    assert.equal(framed[1]?.framing, "Close-up");
+    s.undo.undo();
+    assert.equal(readShot(doc, a)?.image, "");
+  } finally { s.destroy(); doc.ydoc.destroy(); }
+});
+
+test("measuring a first save keeps a co-writer's existing history identity", () => {
+  const s = session(), doc = s.doc;
+  try {
+    const other = crypto.randomUUID();
+    doc.meta.set(HISTORY_ID_KEY, other);
+    const id = addShot(doc, "a"), drawing = "data:image/jpeg;base64,/9j/AAAA";
+    const size = sizeWithMetadata(doc, `workbench.shot.${id}.image`, drawing, s.name, s.historyId);
+    assert.equal(s.historyId, null);
+    setArt(doc, id, drawing, "", s);
+    const local = historyId(s, true);
+    assert.notEqual(local, other);
+    assert.equal(doc.meta.get(HISTORY_ID_KEY), other);
+    assert.equal(encodeNative(doc, s.name, local).length, size);
+  } finally { s.destroy(); doc.ydoc.destroy(); }
+});
+
+test("allow the last byte of board art and of the whole native version, and identify the first limit crossed", () => {
+  for (const offset of [-1, 0]) {
+    checkPictureSize(BOARD_ART_BYTES + offset, NATIVE_DRAFT_BYTES + offset);
+  }
+  assert.throws(() => checkPictureSize(BOARD_ART_BYTES + 1, NATIVE_DRAFT_BYTES), /board over 16 MiB/);
+  assert.throws(() => checkPictureSize(1, NATIVE_DRAFT_BYTES + 1), /Draft History and project search/);
+});
+
+test("428 thumbnails can be searched, recorded, and restored with every picture intact", async () => {
+  const s = session(), doc = s.doc, root = await mkdtemp(join(tmpdir(), "board-history-"));
+  try {
+    const store = new HistoryStore(root), documentId = crypto.randomUUID();
+    const image = "data:image/jpeg;base64,/9j/".padEnd(38_699, "A");
+    doc.ydoc.transact(() => {
+      for (let i = 0; i < 428; ++i) {
+        const key = "workbench.shot." + i;
+        doc.meta.set(key, true);
+        doc.meta.set(key + ".place", { sceneId: "a", position: i });
+        doc.meta.set(key + ".image", image);
+      }
+      doc.meta.set("workbench.notes", "n".repeat(220_000));
+    });
+    const data = encodeNative(doc, "Field", documentId);
+    assert.ok(data.length > 16 * 1024 * 1024);
+    const script = scriptFromBytes(data);
+    assert.equal(searchScript(script, "FIELD").length, 2);
+    assert.equal(searchScript(script, "base64").length, 0);
+    const entry = await store.record({ documentId, label: "Board", named: true, data });
+    const copy = decodeNative(await store.read(documentId, entry.id));
+    try {
+      const saved = shots(copy.doc);
+      assert.equal(saved.length, 428);
+      assert.ok(saved.every(shot => shot.image === image));
+    } finally { copy.doc.ydoc.destroy(); }
+  } finally { s.destroy(); doc.ydoc.destroy(); await rm(root, { recursive: true, force: true }); }
 });

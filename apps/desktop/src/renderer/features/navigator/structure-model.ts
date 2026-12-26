@@ -19,18 +19,25 @@ export interface Structure {
 }
 
 const NO_NAMES: OtherNames = new Map();
-const cache = new WeakMap<object, Structure>();
+// During typing the navigator can see the next script with the previous pages. Using those pages
+// alone as the key would keep the next script alive, then its pages via sharedPagination, and so on.
+const cache = new WeakMap<Script, WeakMap<Pagination | Script, Structure>>();
 
 /**
- * Derived once per script object (or per pagination, when one is given), so the navigator and a view showing at the same
+ * Derived once per script and layout, so the navigator and a view showing at the same
  * time share the work. The pages can be those of an earlier script, or come before the view has its new one. Without a
  * pagination, pages follow the default layout. `names` must be the same map while the names stay the same
  * (characters/names.ts sees to that).
  */
 export function structureOf(script: Script, pagination?: Pagination, names = NO_NAMES): Structure {
+  let layouts = cache.get(script);
+  if (!layouts) {
+    layouts = new WeakMap();
+    cache.set(script, layouts);
+  }
   const key = pagination ?? script;
-  let structure = cache.get(key);
-  if (!structure || structure.script !== script || structure.names !== names) {
+  let structure = layouts.get(key);
+  if (!structure || structure.names !== names) {
     const pages = pagination ?? paginate(script);
     const summaries = sceneSummaries(script, { pagination: pages, names });
     let owner: Map<string, string> | undefined;
@@ -46,7 +53,7 @@ export function structureOf(script: Script, pagination?: Pagination, names = NO_
         return owner.get(paragraphId);
       },
     };
-    cache.set(key, structure);
+    layouts.set(key, structure);
   }
   return structure;
 }

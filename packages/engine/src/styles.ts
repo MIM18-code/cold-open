@@ -10,7 +10,7 @@ export interface DocumentStyle {
     returns: Partial<Record<ElementType, ElementType>>;
 }
 const children = (n: XmlNode, name: string) => n.children.find((c): c is XmlNode => typeof c !== "string" && c.name === name);
-export function returnKeyFlow(script: Script): Partial<Record<ElementType, ElementType>> {
+export function returnKeyFlow(script: Pick<Script, "fdx">): Partial<Record<ElementType, ElementType>> {
     const result: Partial<Record<ElementType, ElementType>> = {};
     for (const n of [...(script.fdx?.before ?? []), ...(script.fdx?.after ?? [])]) {
         if (n.name !== "ElementSettings")

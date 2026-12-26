@@ -1,7 +1,8 @@
+import CoreML
 import FluidAudio
 import Foundation
 
-/// Parakeet TDT 0.6B v3 through FluidAudio's Core ML conversion (Neural Engine by default).
+/// Parakeet TDT 0.6B v3 through FluidAudio's Core ML conversion.
 ///
 /// `precision` picks the encoder file. FluidAudio's default (`int8`) is a 6-bit
 /// palettized encoder with a known token-corruption bug (FluidAudio #760);
@@ -21,23 +22,28 @@ actor ParakeetEngine: SpeechEngine {
 
     func prepare(allowDownload: Bool) async throws {
         if manager != nil { return }
+        // Compiling the encoder for the Neural Engine can outlast the helper timeout on a Mac.
+        let encoder: MLComputeUnits = .cpuAndGPU
         let models: AsrModels
         if let modelDirectory {
             guard FileManager.default.fileExists(atPath: modelDirectory.path) else {
                 throw SpeechError.unavailable(
                     "Parakeet Core ML weights are not downloaded. Download the offline speech engine in Cold Open first.")
             }
-            models = try AsrModels.loadLocal(from: modelDirectory, version: .v3, encoderPrecision: precision)
+            models = try AsrModels.loadLocal(from: modelDirectory, version: .v3,
+                encoderPrecision: precision, encoderComputeUnits: encoder)
         } else {
             if allowDownload {
-                models = try await AsrModels.downloadAndLoad(version: .v3, encoderPrecision: precision)
+                models = try await AsrModels.downloadAndLoad(version: .v3,
+                    encoderPrecision: precision, encoderComputeUnits: encoder)
             } else {
                 let directory = AsrModels.defaultCacheDirectory(for: .v3)
                 guard AsrModels.modelsExist(at: directory, version: .v3, encoderPrecision: precision) else {
                     throw SpeechError.unavailable(
                         "Parakeet Core ML weights are not downloaded. Run `speech-helper download --engine parakeet` once.")
                 }
-                models = try await AsrModels.load(from: directory, version: .v3, encoderPrecision: precision)
+                models = try await AsrModels.load(from: directory, version: .v3,
+                    encoderPrecision: precision, encoderComputeUnits: encoder)
             }
         }
         let manager = AsrManager(config: .default)

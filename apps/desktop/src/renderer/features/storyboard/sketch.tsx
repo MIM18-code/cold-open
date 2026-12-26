@@ -73,7 +73,7 @@ export function Sketch({ props: { session, shot }, close }: ModalProps<SketchPro
     try {
       if (app.session !== session) throw new Error("The open script changed. This drawing was not applied.");
       const image = count ? picture(canvas.current!) : "";
-      edited(session, () => setArt(session.doc, shot.id, image, shot.image));
+      edited(session, () => setArt(session.doc, shot.id, image, shot.image, session));
       close();
     } catch (error) { setProblem(errorMessage(error)); }
   }

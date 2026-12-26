@@ -96,3 +96,87 @@ test("draw, add an image from disk, reorder, export and return to the linked sce
       images.every(image => (image as HTMLImageElement).naturalWidth > 0))).toBe(true);
   } finally { await close(reopened.electronApp, reopened.page); }
 });
+
+test("only the active picker loads all scenes, including beside the script", async () => {
+  const { electronApp, page } = await launch();
+  try {
+    await page.evaluate(() => {
+      const { session } = (window as any).__app;
+      session.edit(() => {
+        session.doc.load({ titlePage: [], paragraphs: Array.from({ length: 98 }, (_, i) => ({
+          type: "sceneHeading", sceneId: "s" + i, id: "p" + i, runs: [{ text: "INT. SET " + i + " - DAY" }],
+        })) });
+        for (let i = 0; i < 400; i++) {
+          const field = "workbench.shot." + i;
+          session.doc.meta.set(field, true);
+          session.doc.meta.set(field + ".place", { sceneId: i === 399 ? "lost" : "s0", position: i });
+        }
+      });
+    });
+    await runCommand(page, "view.storyboard");
+    const options = page.locator('select[aria-label^="Scene of shot"] option');
+    await expect(options).toHaveCount(400);
+    const first = page.getByLabel("Scene of shot 1", { exact: true });
+    await first.focus();
+    await expect(options).toHaveCount(498);
+    // A Mac select opens its menu on Down. Type-ahead chooses a scene without a native popup.
+    await first.press("2");
+    await page.keyboard.press("Tab");
+    await expect.poll(() => page.evaluate(() =>
+      (window as any).__app.session.doc.meta.get("workbench.shot.0.place").sceneId)).toBe("s1");
+    await page.getByRole("button", { name: "Show beside script" }).click();
+    const lost = page.getByLabel("Scene of shot 400", { exact: true });
+    await expect(lost.locator("option:checked")).toHaveText("Scene removed");
+    await lost.focus();
+    await expect(lost.locator("option")).toHaveCount(100);
+    await lost.selectOption("s97");
+    await lost.blur();
+    await expect(options).toHaveCount(400);
+    await expect(lost.locator("option:checked")).toContainText("SET 97");
+  } finally { await close(electronApp, page); }
+});
+
+test("the storyboard PDF keeps Polish titles, Japanese headings, camera arrows and the next page", async ({}, info) => {
+  const { electronApp, page } = await launch();
+  try {
+    await page.evaluate(() => {
+      const { session } = (window as any).__app;
+      session.name = "Łódź & the ferry";
+      session.edit(() => {
+        session.doc.load({ titlePage: [], paragraphs: [
+          { id: "a", sceneId: "a", type: "sceneHeading", runs: [{ text: "EXT. 東京 - NIGHT" }] },
+        ] });
+        const canvas = document.createElement("canvas");
+        canvas.width = 320; canvas.height = 180;
+        const ctx = canvas.getContext("2d")!;
+        ctx.fillStyle = "#476972"; ctx.fillRect(0, 0, 320, 180);
+        ctx.fillStyle = "#fed"; ctx.fillRect(42, 70, 34, 40);
+        for (let i = 0; i < 4; i++) {
+          const key = "workbench.shot." + i;
+          session.doc.meta.set(key, true);
+          session.doc.meta.set(key + ".place", { sceneId: "a", position: i });
+          session.doc.meta.set(key + ".note", ["Pan left ←", "Pan left", "<wide> & wait", "Finish at the dock."][i]);
+          if (!i) session.doc.meta.set(key + ".image", canvas.toDataURL("image/jpeg"));
+        }
+      });
+    });
+    await runCommand(page, "view.storyboard");
+    const path = info.outputPath("Board.pdf");
+    await electronApp.evaluate(({ dialog }, path) => {
+      dialog.showSaveDialog = (async () => ({ canceled: false, filePath: path })) as unknown as typeof dialog.showSaveDialog;
+    }, path);
+    await page.getByRole("button", { name: "Export storyboard PDF…" }).click();
+    await expect.poll(() => existsSync(path)).toBe(true);
+    const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const task = getDocument({ data: new Uint8Array(readFileSync(path)), verbosity: 0 });
+    try {
+      const pdf = await task.promise;
+      expect(pdf.numPages).toBe(2);
+      const text = async (n: number) => (await (await pdf.getPage(n)).getTextContent()).items
+        .map(item => "str" in item ? item.str : "").join("").replace(/\s+/g, "");
+      const first = await text(1);
+      for (const value of ["Łódź&theferry", "東京", "Panleft←", "<wide>&wait"]) expect(first).toContain(value);
+      expect(await text(2)).toContain("Finishatthedock.");
+    } finally { await task.destroy(); }
+  } finally { await close(electronApp, page); }
+});

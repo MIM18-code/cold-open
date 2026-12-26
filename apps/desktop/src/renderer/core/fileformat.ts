@@ -2,9 +2,12 @@
 // Yjs document state. The state carries the whole collaborative document, so co-writing and sync history
 // survive saving and reopening. The header is this Mac's own: nothing in it is synced to co-writers.
 import { ScreenplayDoc, SCHEMA_VERSION } from "@screenplay/engine";
+import { toBase64 } from "lib0/buffer";
 import * as Y from "yjs";
 
-import { restoreOfflineEdits, saveOfflineEdits } from "./offline-edits.ts";
+import { compactState, packDraft, type CapturedDraft } from "./native-state.ts";
+import { pendingOfflineEdits, restoreOfflineEdits, sealOfflineEdits } from "./offline-edits.ts";
+import { packInWorker } from "./save-worker.ts";
 import { HISTORY_ID_KEY, validHistoryId } from "./session.ts";
 
 const MAGIC = new TextEncoder().encode("SCRNPLY1");
@@ -54,19 +57,32 @@ export interface FileHeader {
  * merges, so two windows with their own IDs would overwrite the shared value, and grow the document, on each save.
  */
 export function encodeNative(doc: ScreenplayDoc, title?: string, historyId?: string | null): Uint8Array {
+  return nativeBytes(packDraft(capture(doc)), title, historyId);
+}
+
+function capture(doc: ScreenplayDoc): CapturedDraft {
   localWriters(doc, true);
-  // Local Undo retains every replaced proposal, including rejected wording. A fresh replica drops
-  // those payloads while keeping the IDs and deletion history needed to merge with other writers.
-  const copy = new Y.Doc();
-  Y.applyUpdate(copy, doc.encodeState());
-  const state = Y.encodeStateAsUpdate(copy);
-  copy.destroy();
-  const localEdits = saveOfflineEdits(doc, state);
-  const header: FileHeader = {
-    format: 1, schema: SCHEMA_VERSION, savedAt: new Date().toISOString(), app: "screenplay-desktop 0.1",
-    ...(localEdits ? { localEdits } : {}), ...(title ? { title } : {}), ...(historyId !== undefined ? { historyId } : {}),
-  };
-  const json = new TextEncoder().encode(JSON.stringify(header));
+  return { update: doc.encodeState(), edits: pendingOfflineEdits(doc, Y.getState(doc.ydoc.store, doc.ydoc.clientID)) };
+}
+
+/** Capture before yielding, including the local edits that belong to this exact document version. */
+export async function encodeForSave(doc: ScreenplayDoc, title?: string, historyId?: string | null): Promise<Uint8Array> {
+  const draft = capture(doc);
+  let packed: ReturnType<typeof packDraft>;
+  if (typeof Worker === "undefined") packed = packDraft(draft);
+  else {
+    try {
+      packed = await packInWorker(draft);
+    } catch {
+      // An unavailable worker must not prevent saving or include edits made since Save was pressed.
+      packed = packDraft(draft);
+    }
+  }
+  return nativeBytes(packed, title, historyId);
+}
+
+function nativeBytes({ state, localEdits }: ReturnType<typeof packDraft>, title?: string, historyId?: string | null) {
+  const json = headerBytes(localEdits, title, historyId);
   const out = new Uint8Array(MAGIC.length + 4 + json.length + state.length);
   out.set(MAGIC, 0);
   new DataView(out.buffer).setUint32(MAGIC.length, json.length, false);
@@ -75,15 +91,40 @@ export function encodeNative(doc: ScreenplayDoc, title?: string, historyId?: str
   return out;
 }
 
+/** Measure a proposed change on the compacted copy, without touching the live document, Undo or co-writers. */
+export function sizeWithMetadata(doc: ScreenplayDoc, key: string, value: string, title?: string, historyId?: string | null) {
+  let clock = 0;
+  const state = compactState(doc.encodeState(), copy => {
+    // This replica never syncs. Measure the next operation by the same writer as the real edit.
+    copy.clientID = doc.ydoc.clientID;
+    const meta = copy.getMap("meta");
+    meta.set(key, value);
+    // A first native save also gives the script a history ID, unless a co-writer already did.
+    if (historyId === null) {
+      historyId = crypto.randomUUID();
+      if (!validHistoryId(meta.get(HISTORY_ID_KEY))) meta.set(HISTORY_ID_KEY, historyId);
+    }
+    clock = Y.getState(copy.store, doc.ydoc.clientID);
+  });
+  const localEdits = sealOfflineEdits(pendingOfflineEdits(doc, clock), state);
+  const json = headerBytes(localEdits, title, historyId);
+  return MAGIC.length + 4 + json.length + state.byteLength;
+}
+
+function headerBytes(localEdits?: Uint8Array, title?: string, historyId?: string | null) {
+  const header: FileHeader = {
+    format: 1, schema: SCHEMA_VERSION, savedAt: new Date().toISOString(), app: "screenplay-desktop 0.1",
+    ...(localEdits ? { localEdits: toBase64(localEdits) } : {}), ...(title ? { title } : {}), ...(historyId !== undefined ? { historyId } : {}),
+  };
+  return new TextEncoder().encode(JSON.stringify(header));
+}
+
 export function isNative(data: Uint8Array): boolean {
   return data.length >= MAGIC.length + 4 && MAGIC.every((byte, i) => data[i] === byte);
 }
 
-/**
- * `historyId` is the Draft History ID a window opening this file starts with: the header's, or for a file saved
- * before the header carried one, the ID in the document's metadata (so existing histories stay reachable).
- */
-export function decodeNative(data: Uint8Array): { header: FileHeader; doc: ScreenplayDoc; historyId: string | null } {
+/** The saved title and date are useful even when we don't need to open a second copy of the document. */
+export function nativeContents(data: Uint8Array): { header: FileHeader; state: Uint8Array } {
   if (!isNative(data)) throw new Error("This is not a screenplay file.");
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const length = view.getUint32(MAGIC.length, false);
@@ -91,7 +132,15 @@ export function decodeNative(data: Uint8Array): { header: FileHeader; doc: Scree
   if (headerEnd > data.length) throw new Error("This file is damaged and can't be opened.");
   const header = JSON.parse(new TextDecoder().decode(data.subarray(MAGIC.length + 4, headerEnd))) as FileHeader;
   if (header.schema > SCHEMA_VERSION) throw new Error("This file was saved by a newer version of Cold Open. Update Cold Open to open it.");
-  const state = data.subarray(headerEnd);
+  return { header, state: data.subarray(headerEnd) };
+}
+
+/**
+ * `historyId` is the Draft History ID a window opening this file starts with: the header's, or for a file saved
+ * before the header carried one, the ID in the document's metadata (so existing histories stay reachable).
+ */
+export function decodeNative(data: Uint8Array): { header: FileHeader; doc: ScreenplayDoc; historyId: string | null } {
+  const { header, state } = nativeContents(data);
   const doc = ScreenplayDoc.fromUpdate(state);
   localWriters(doc, false);
   restoreOfflineEdits(doc, header.localEdits, state);

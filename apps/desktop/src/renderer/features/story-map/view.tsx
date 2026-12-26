@@ -13,7 +13,11 @@ import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useDocVersion, useSession, useSessionState } from "../../core/hooks.ts";
 import { EditableText, PlanHeader, PlanningNotice, ReadOnlyNotice } from "../navigator/shared.tsx";
-import { revealScene, useCaretScene, useStructure } from "../navigator/structure-data.ts";
+import { useOtherNames } from "../characters/use-names.ts";
+import { revealScene, useCaretScene } from "../navigator/structure-data.ts";
+import { structureOf } from "../navigator/structure-model.ts";
+import type { PaginatedScript } from "../print/latest.ts";
+import { usePaginatedScript } from "../print/live.ts";
 import { PRESENCE_ROW, PresenceChart } from "./presence.tsx";
 import "./story-map.css";
 
@@ -265,8 +269,21 @@ function PointRow({ point, map, selected, readOnly, focus, onSelect, onRemoved }
 }
 
 export function StoryMapView() {
-  const structure = useStructure(120);
   const session = useSession();
+  // Wait for the edit that opened the map, not for every collaborator to stop typing.
+  const openingVersion = useMemo(() => session.version, [session]);
+  const layout = usePaginatedScript();
+  if (!layout || layout.sessionId !== session.id || layout.version < openingVersion) {
+    return <div className="story-map"><PlanHeader count={<span role="status">Counting pages…</span>} /></div>;
+  }
+  return <Timeline key={session.id} layout={layout} />;
+}
+
+function Timeline({ layout }: { layout: PaginatedScript }) {
+  const session = useSession();
+  const { script, pagination } = layout;
+  const names = useOtherNames(script);
+  const structure = useMemo(() => structureOf(script, pagination, names), [script, pagination, names]);
   const version = useDocVersion();
   const { readOnly } = useSessionState();
   const caretScene = useCaretScene(structure);

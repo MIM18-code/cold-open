@@ -9,6 +9,7 @@ import { after, test } from "node:test";
 import * as ours from "@screenplay/engine";
 import type { ScreenplayDoc, Script } from "@screenplay/engine";
 
+import { ProductionScript } from "../../src/renderer/features/collab/production-script.ts";
 import { Backlot, engine, root } from "./backlot.ts";
 import { MIXES, plan, SCRIPT, Session, STEPS, type MixName } from "./plan.ts";
 import { relay, Room } from "./room.ts";
@@ -70,13 +71,18 @@ for (const mix of Object.keys(MIXES) as MixName[]) test(`Backlot reads what the 
   for (let seed = 0; seed < 25; seed++) {
     begin(seed);
     const room = new Room(SCRIPT, { writers: 2 + (seed % 2), pick: chance(seed) }), session = new Session(room), followers = [new Backlot(room)];
+    const production = new ProductionScript();
     try {
       settle(room, followers);
+      production.update(room.peers[0]!.doc);
       for (const [what, who, a, b, c] of plan(seed, MIXES[mix], 100)) {
         const { peers } = room, peer = peers[who % peers.length]!;
         if (what === "restart" || !peer.doc.paragraphs().length) continue;
         STEPS[what as "type"](session, peer, a, b, c);
-        if (a % 3 === 0) followers[0]!.wire.carry("down");
+        if (a % 3 === 0) {
+          followers[0]!.wire.carry("down");
+          production.update(room.peers[0]!.doc);
+        }
       }
       settle(room, followers);
       const { doc } = room.peers[0]!;
@@ -86,12 +92,19 @@ for (const mix of Object.keys(MIXES) as MixName[]) test(`Backlot reads what the 
       const read = followers[1]!.doc;
       assert.deepEqual(printed(read.toScript()), printed(doc.toScript()), "linked now");
       assert.deepEqual(measure(engine, read), measure(ours, doc), "pages and lengths");
+      production.update(doc);
+      const scriptOnly = engine.ScreenplayDoc.fromUpdate(production.doc.encodeState());
+      try {
+        assert.deepEqual(printed(scriptOnly.toScript()), printed(doc.toScript()), "Backlot script invite");
+        assert.deepEqual(measure(engine, scriptOnly), measure(ours, doc), "script invite pages and lengths");
+      } finally { scriptOnly.ydoc.destroy(); }
       const fdx = ours.writeFdx(doc.toScript());
       assert.deepEqual(imported(engine, fdx), imported(ours, fdx), "the Final Draft file");
     } catch (error) {
       (error as Error).message = `seed ${seed}: ${(error as Error).message}`;
       throw error;
     } finally {
+      production.doc.ydoc.destroy();
       for (const follower of followers) follower.leave();
       room.close();
     }

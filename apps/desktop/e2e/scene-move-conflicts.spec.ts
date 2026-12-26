@@ -42,11 +42,47 @@ test("a saved move conflict shows both versions, opens the right copy for editin
     await compare.click();
     await modal.getByRole("button", { name: "Keep both" }).click();
     await expect(modal).toContainText("No moves to review");
+    await expect(modal.getByRole("button", { name: "Done" })).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(compare).toHaveCount(0);
     await runCommand(page, "editor.undo");
     await expect(compare).toBeVisible();
     await expect(page.locator(".editor-t-sceneHeading", { hasText: "PIER" })).toHaveCount(2);
+  } finally { await close(electronApp, page); }
+});
+
+test("three different versions open as two separate comparisons", async () => {
+  const a = ScreenplayDoc.fromScript({ titlePage: [], paragraphs: [
+    { id: "h1", type: "sceneHeading", sceneId: "h1", runs: [{ text: "INT. HALL - DAY" }] },
+    { id: "h2", type: "sceneHeading", sceneId: "h2", runs: [{ text: "EXT. PIER - DAY" }] },
+    { id: "line", type: "action", runs: [{ text: "The boat drifts." }] },
+    { id: "h3", type: "sceneHeading", sceneId: "h3", runs: [{ text: "INT. OFFICE - NIGHT" }] },
+    { id: "h4", type: "sceneHeading", sceneId: "h4", runs: [{ text: "EXT. ROAD - NIGHT" }] },
+  ] });
+  const b = ScreenplayDoc.fromUpdate(a.encodeState()), c = ScreenplayDoc.fromUpdate(a.encodeState());
+  moveScene(a, "h2", "h1"); moveScene(b, "h2", "h4"); moveScene(c, "h2", null);
+  b.insertText("line", 15, " north");
+  c.insertText("line", 15, " south");
+  a.applyUpdate(b.encodeState(), "net");
+  a.applyUpdate(c.encodeState(), "net");
+  const file = test.info().outputPath("Three.screenplay");
+  writeFileSync(file, encodeNative(a));
+  for (const doc of [a, b, c]) doc.ydoc.destroy();
+  const { electronApp, page } = await launch([file]);
+  try {
+    await page.getByRole("button", { name: "Compare scene copies" }).click();
+    const modal = page.getByRole("dialog", { name: "Scene Move Conflicts" });
+    const first = modal.getByRole("group", { name: /PIER.*1 of 2/ });
+    const second = modal.getByRole("group", { name: /PIER.*2 of 2/ });
+    await expect(first).toContainText("The boat drifts north.");
+    await expect(second).toContainText("The boat drifts south.");
+    await first.getByRole("button", { name: "Keep both" }).press("Enter");
+    await expect(modal.getByRole("group")).toHaveCount(1);
+    await expect(modal.getByRole("region", { name: "First copy" })).toBeFocused();
+    await expect(modal).toContainText("The boat drifts south.");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("button", { name: /Two copies of a scene/ })).toBeVisible();
+    await expect(page.locator(".editor-t-sceneHeading", { hasText: "PIER" })).toHaveCount(3);
   } finally { await close(electronApp, page); }
 });
 

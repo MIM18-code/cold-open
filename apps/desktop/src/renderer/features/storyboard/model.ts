@@ -1,4 +1,7 @@
 import type { Scene, ScreenplayDoc } from "@screenplay/engine";
+import { BOARD_ART_BYTES, NATIVE_DRAFT_BYTES } from "../../../shared/draft-limits.ts";
+import { sizeWithMetadata } from "../../core/fileformat.ts";
+import type { DocumentSession } from "../../core/session.ts";
 
 // One identity per shot, separate keys for placement, caption, framing and art. For example a co-writer
 // moving the shot never writes back an old drawing. The identity alone decides whether a shot still exists.
@@ -8,7 +11,7 @@ export const FRAMINGS = ["Wide", "Medium", "Close-up", "Extreme close-up", "Two-
 export type Framing = typeof FRAMINGS[number];
 export const MAX_NOTE = 500;
 export const MAX_ART = 160 * 1024;
-export const MAX_BOARD_ART = 16 * 1024 * 1024;
+export const MAX_BOARD_ART = BOARD_ART_BYTES;
 export interface Shot {
   id: string;
   sceneId: string;
@@ -31,27 +34,30 @@ export function shotCount(doc: ScreenplayDoc): number {
   return count;
 }
 
-export function readShot(doc: ScreenplayDoc, id: string): Shot | undefined {
+export function readShot(doc: ScreenplayDoc, id: string, previous?: Shot): Shot | undefined {
   const stem = key(id);
   if (!validId(id) || doc.meta.get(stem) !== true) return;
   const place = doc.meta.get(stem + ".place") as Partial<Shot> | undefined;
   const framing = doc.meta.get(stem + ".framing") as Framing;
   const image = doc.meta.get(stem + ".image"), note = doc.meta.get(stem + ".note");
-  return {
-    id, sceneId: typeof place?.sceneId === "string" ? place.sceneId : "",
-    position: typeof place?.position === "number" && Number.isFinite(place.position) ? place.position : 0,
-    framing: FRAMINGS.includes(framing) ? framing : FRAMINGS[0],
-    note: typeof note === "string" ? note.slice(0, MAX_NOTE) : "",
-    image: validImage(image) ? image : "",
-  };
+  const sceneId = typeof place?.sceneId === "string" ? place.sceneId : "";
+  const position = typeof place?.position === "number" && Number.isFinite(place.position) ? place.position : 0;
+  const size = FRAMINGS.includes(framing) ? framing : FRAMINGS[0];
+  const caption = typeof note === "string" ? note.slice(0, MAX_NOTE) : "";
+  const picture = previous && previous.image === image ? previous.image : validImage(image) ? image : "";
+  if (previous && previous.sceneId === sceneId && previous.position === position && previous.framing === size
+    && previous.note === caption && previous.image === picture) return previous;
+  return { id, sceneId, position, framing: size, note: caption, image: picture };
 }
 
-export function shots(doc: ScreenplayDoc, scenes: readonly Scene[] = doc.scenes()): Shot[] {
+export function shots(doc: ScreenplayDoc, scenes: readonly Scene[] = doc.scenes(), previous?: readonly Shot[]): Shot[] {
+  const byId = previous && new Map(previous.map(shot => [shot.id, shot]));
   const byScene = new Map(scenes.map((scene, index) => [scene.sceneId, index]));
   const result: Shot[] = [];
   for (const name of doc.meta.keys()) {
     if (!name.startsWith(SHOT_PREFIX)) continue;
-    const shot = readShot(doc, name.slice(SHOT_PREFIX.length));
+    const id = name.slice(SHOT_PREFIX.length);
+    const shot = readShot(doc, id, byId?.get(id));
     if (shot) result.push(shot);
   }
   // Keep each removed scene and the unassigned shots in separate groups at the end.
@@ -110,15 +116,25 @@ export function frameShot(doc: ScreenplayDoc, id: string, framing: Framing) {
   if (existing(doc, id).framing !== framing) doc.meta.set(key(id) + ".framing", framing);
 }
 
-export function setArt(doc: ScreenplayDoc, id: string, image: string, original: string) {
+export function checkPictureSize(artBytes: number, draftBytes: number) {
+  if (artBytes > MAX_BOARD_ART) throw new Error("This picture would put the board over 16 MiB. Remove a picture or use a smaller one.");
+  if (draftBytes > NATIVE_DRAFT_BYTES)
+    throw new Error("This picture would put the draft over 32 MiB for Draft History and project search. Use a smaller picture or remove one first.");
+}
+
+export function setArt(doc: ScreenplayDoc, id: string, image: string, original: string, file?: Pick<DocumentSession, "name" | "historyId">) {
   const shot = existing(doc, id);
   if (shot.image !== original) throw new Error("That picture changed while you were editing. Check it before replacing it.");
   if (shot.image === image) return;
   if (!image) { doc.meta.delete(key(id) + ".image"); return; }
   if (!validImage(image)) throw new Error("Try a smaller picture.");
-  const total = shots(doc).reduce((sum, s) => sum + (s.id === id ? 0 : s.image.length), image.length);
-  if (total > MAX_BOARD_ART) throw new Error("The storyboard has 16 MB of pictures. Remove a picture before adding more.");
-  doc.meta.set(key(id) + ".image", image);
+  const field = key(id) + ".image";
+  let total = image.length;
+  for (const [name, value] of doc.meta) {
+    if (name !== field && name.startsWith(SHOT_PREFIX) && name.endsWith(".image") && typeof value === "string") total += value.length;
+  }
+  checkPictureSize(total, sizeWithMetadata(doc, field, image, file?.name, file?.historyId));
+  doc.meta.set(field, image);
 }
 
 export function removeShot(doc: ScreenplayDoc, id: string) {

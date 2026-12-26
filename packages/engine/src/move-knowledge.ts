@@ -100,13 +100,33 @@ export function recordedMoves(doc: ScreenplayDoc, all = false): RecordedMove[] {
   return all ? recent.concat(archived(doc, moveHistory(doc).keys())) : recent;
 }
 
+// A local edit above the first line can put text left by a cut on the other side of its
+// line break (absorbLead). Keep the IDs of that copy and its break on this Mac only.
+const leads = new WeakMap<ScreenplayDoc, { line: MoveSpan; copy: MoveSpan[] }[]>();
+export function recordLead(doc: ScreenplayDoc, offset: number, change: () => void): void {
+  const [line] = textAt(doc, offset, 1);
+  const moved = recordMove(doc, change);
+  if (!line || !moved?.copy) return;
+  const list = leads.get(doc) ?? [];
+  list.push({ line, copy: moved.copy });
+  leads.set(doc, list);
+}
+
 const taken = new WeakMap<RecordedMove, DeleteSet>();
+function took(move: RecordedMove, char: MoveSpan): boolean {
+  if (!taken.has(move)) taken.set(move, deleteSetOf(move.copy ? move.chars : []));
+  return isIn(taken.get(move)!, char);
+}
+
+/** The line break this Mac put the lead after, if these are the characters it copied there. */
+export function leadLine(doc: ScreenplayDoc, [client, clock, length]: MoveSpan): MoveSpan | undefined {
+  return leads.get(doc)?.find(({ copy }) => copy.some(([writer, start, n]) =>
+    writer === client && start <= clock && clock + length <= start + n))?.line;
+}
+
 /** The characters that moves put in the place of this one, in the same order for everyone. */
 export function copiesOf(doc: ScreenplayDoc, char: MoveSpan): MoveSpan[] {
-  const moves = [...recentMoves(doc), ...pastMoves(doc, moveHistory(doc).keys())].filter(move => {
-    if (!taken.has(move)) taken.set(move, deleteSetOf(move.copy ? move.chars : []));
-    return isIn(taken.get(move)!, char);
-  });
+  const moves = [...recentMoves(doc), ...pastMoves(doc, moveHistory(doc).keys())].filter(move => took(move, char));
   return available(doc, moves).toSorted((a, b) => a.mover - b.mover || a.at - b.at).flatMap(({ chars, copy }) => pair(chars, copy!)
     .flatMap(([from, to]) => from[0] === char[0] && from[1] <= char[1] && char[1] < from[1] + from[2] ? [partOf(to, from, char)] : []));
 }
@@ -234,6 +254,32 @@ function outside(set: DeleteSet | undefined, span: MoveSpan): MoveSpan[] {
   return parts;
 }
 
+// A writer can cut one of two visible copies just before a third move
+// replaces the untouched one. Find the original characters that still had
+// a live copy before the update, including any withdrawn in that update.
+function otherVersions(doc: ScreenplayDoc, transaction: Y.Transaction): DeleteSet {
+  const placed: Pair[] = [], visible: MoveSpan[] = [];
+  const before = (writer: number) => transaction.beforeState.get(writer) ?? 0;
+  for (const { restored, typing, chars, copy, mover, at, known } of recordedMoves(doc, true)) {
+    if (!copy || restored || at >= before(mover)) continue;
+    for (const [source, dest] of pair(chars, copy)) {
+      // A choice between existing copies doesn't make a new one.
+      if (dest[0] !== mover || dest[1] < (known.get(mover) ?? 0)) continue;
+      if (typing) placed.push([source, dest]);
+      for (const part of follow(doc, [dest])) {
+        if ((part.live && part.to[1] < before(part.to[0])) || isIn(transaction.deleteSet, part.from)) {
+          visible.push(partOf(source, dest, part.from));
+        }
+      }
+    }
+  }
+  // Stray typing can be placed twice. A cut in that first placement
+  // must not take the letters out of their final position as well.
+  const originals = deleteSetOf(visible);
+  const typing = placed.flatMap(([source, dest]) => cutParts(originals, source).map(span => partOf(dest, source, span)));
+  return typing.length ? Y.mergeDeleteSets([originals, deleteSetOf(typing)]) : originals;
+}
+
 /**
  * Lead from what moves deleted to its copy, so that carets, anchors and Undo steps go along. Only to characters in
  * the script and from ones that lead to none, so that it never goes in circles. Returns the copies of text that this
@@ -300,6 +346,7 @@ export function linkMoves(doc: ScreenplayDoc, transaction: Y.Transaction, moves:
       : pair(chars, copy).flatMap(([source, dest]) => source[1] < (transaction.beforeState.get(source[0]) ?? 0) ? [dest] : [])));
     return isIn(knownVersions, at);
   };
+  let separate: DeleteSet | undefined;
   // If a writer cuts from one of two visible copies and the other copy is
   // withdrawn, keep the words from that other copy. The survivor may itself
   // have moved several times. A native save preserves those moves, but Yjs
@@ -335,6 +382,7 @@ export function linkMoves(doc: ScreenplayDoc, transaction: Y.Transaction, moves:
     for (const now of follow(doc, [to])) if (now.live || move.typing) for (const old of follow(doc, [partOf(from, to, now.from)])) {
       const { typing, restored } = move;
       const target = partOf(now.to, partOf(from, to, now.from), old.from);
+      const line = old.live && !transaction.local && !typing && !restored && leadLine(doc, old.to);
       if (!now.live) {
         // Two writers can each have taken out the other one's copy.
         const known = old.to[1] < (transaction.beforeState.get(old.to[0]) ?? 0);
@@ -363,7 +411,12 @@ export function linkMoves(doc: ScreenplayDoc, transaction: Y.Transaction, moves:
             }
           }
           for (const prior of local) for (const part of cutParts(restored ? localCuts() : cuts, prior)) {
-            unwanted.push([partOf(target, prior, part)]);
+            const source = partOf(old.from, prior, part);
+            const direct = !restored && isIn(doc.localCuts, part);
+            if (direct) separate ??= otherVersions(doc, transaction);
+            for (const span of outside(direct ? separate : undefined, source)) {
+              unwanted.push([partOf(target, old.from, span)]);
+            }
           }
         }
       }
@@ -371,6 +424,12 @@ export function linkMoves(doc: ScreenplayDoc, transaction: Y.Transaction, moves:
         const waiting = waitingForDelete.get(doc) ?? [];
         waiting.push([old.from, target]);
         waitingForDelete.set(doc, waiting);
+      }
+      // The other writer moved the same words together with their line break. Only this
+      // writer can retire the copy made by absorbLead, leaving the scene's text in place.
+      else if (line && String(old.to) !== String(target) && took(move, line)) {
+        unwanted.push([old.to, target]);
+        lead(transaction, old.to, target);
       }
       // Both writers may have undone a move of the same words. Consolidate only the
       // characters each restored directly to their common source. Keep competing moves.

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { close, launch, runCommand } from "./helpers.ts";
+import { measureTyping } from "./typing.ts";
 
 type Spec = [id: string, type: string, text: string, extra?: object];
 
@@ -350,21 +351,9 @@ test("typing in a long script with the panel open and highlights on stays fast",
   await page.waitForTimeout(1200);
   await page.evaluate(() => {
     const w = window as any;
-    w.renders = 0; w.longTasks = []; w.keyTimes = [];
+    w.renders = 0;
     new MutationObserver((changes) => { w.renders += changes.length; }).observe(document.querySelector(".characters .navigator-list")!, { childList: true, subtree: true, attributes: true, characterData: true });
-    new PerformanceObserver((entries) => { for (const entry of entries.getEntries()) w.longTasks.push(Math.round(entry.duration)); }).observe({ type: "longtask" });
-    const channel = new MessageChannel();
-    let start = 0;
-    channel.port1.onmessage = () => w.keyTimes.push(performance.now() - start);
-    window.addEventListener("keydown", () => (start = performance.now()), true);
-    window.addEventListener("input", () => channel.port2.postMessage(0), true);
   });
-  await page.keyboard.type("the quick brown fox jumps over the lazy dog and back");
-  await page.waitForTimeout(1200);
-  const seen = await page.evaluate(() => { const w = window as any; return { renders: w.renders, longTasks: w.longTasks, times: w.keyTimes as number[] }; });
-  const median = seen.times.sort((a, b) => a - b)[Math.floor(seen.times.length / 2)]!;
-  console.log(`3,000 paragraphs, Characters open, 3 highlighted: median ${median.toFixed(2)} ms, long tasks ${JSON.stringify(seen.longTasks)}`);
-  expect(seen.renders).toBe(0);
-  expect(median).toBeLessThan(16);
-  expect(seen.longTasks.filter((ms: number) => ms > 100)).toEqual([]);
+  await measureTyping(page, "Characters open with three highlights", "the quick brown fox jumps over the lazy dog and back", 1200);
+  expect(await page.evaluate(() => (window as any).renders)).toBe(0);
 });

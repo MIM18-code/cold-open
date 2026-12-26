@@ -232,6 +232,15 @@ export function PlanHeader({ count, children }: { count: ReactNode; children?: R
   );
 }
 
+export function KeepPlanningNotice() {
+  const { format, readOnly } = useSessionState();
+  if (readOnly || format === "screenplay") return null;
+  return <div className="structure-notice structure-loss">
+    <span>Keep notes and shots in a Cold Open file.</span>
+    <button type="button" className="button" onClick={() => void app.runCommand("file.saveAs")}>Save a Cold Open copy…</button>
+  </div>;
+}
+
 /** Documents whose writer has closed the notice below. */
 const dismissedLoss = new WeakSet<DocumentSession>();
 

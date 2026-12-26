@@ -44,12 +44,13 @@ export function fullUserName(): Promise<string> {
  */
 const HOST_LIMITS = { maxConnections: 32, maxDocBytes: 32 * 1024 * 1024, maxAwarenessBytes: 64 * 1024, maxAwarenessClients: 8 };
 
+type RoomOwner = number | `backlot:${number}`;
 export class Host {
   private relay: Relay | null = null;
   private starting: Promise<Relay> | null = null;
-  private readonly rooms = new Map<number, RoomKeys>();
+  private readonly rooms = new Map<RoomOwner, RoomKeys>();
   /** Starts waiting for the relay. Such a window has no room yet for stop() to close, so stop() marks its starts. */
-  private readonly waiting = new Set<{ owner: number; stopped: boolean }>();
+  private readonly waiting = new Set<{ owner: RoomOwner; stopped: boolean }>();
   /** "0.0.0.0" to accept other Macs; "127.0.0.1" in tests, so no firewall prompt appears. */
   private readonly bindHost: string;
   private readonly interfaces: typeof networkInterfaces;
@@ -66,11 +67,11 @@ export class Host {
     this.createRelay = options.createRelay ?? createRelay;
   }
 
-  isHosting(owner: number): boolean {
+  isHosting(owner: RoomOwner): boolean {
     return this.rooms.has(owner);
   }
 
-  async start(owner: number): Promise<HostInfo> {
+  async start(owner: RoomOwner): Promise<HostInfo> {
     const attempt = { owner, stopped: false };
     this.waiting.add(attempt);
     let relay: Relay, keys: RoomKeys;
@@ -106,7 +107,7 @@ export class Host {
     };
   }
 
-  async stop(owner: number): Promise<void> {
+  async stop(owner: RoomOwner): Promise<void> {
     for (const attempt of this.waiting) if (attempt.owner === owner) attempt.stopped = true;
     const keys = this.rooms.get(owner);
     if (!keys) return;

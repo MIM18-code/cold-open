@@ -116,18 +116,18 @@ const markKey = (mark: Mark) => `${mark.setId}@${mark.offset}`;
  * closes up to where the text was, and two marks of a set that land together become one. A paragraph the edit
  * moved keeps its marks: a scene move deletes its paragraphs and inserts them again, marks and all.
  */
-function followMarks(doc: ScreenplayDoc, before: readonly Paragraph[], delta: Y.YTextEvent["delta"]): Map<string, Mark[]> {
+function followMarks(doc: ScreenplayDoc, before: readonly Paragraph[], delta: Y.YTextEvent["delta"], start: number): Map<string, Mark[]> {
+  const after = doc.paragraphs();
   const placed = new Map<string, Mark[]>();
   // Paragraphs whose old marks were all placed again: their marks are what landed in them.
   const replaced = new Set<string>();
-  let start = 0;
   for (const paragraph of before) {
-    const length = plainText(paragraph.runs).length;
+    const length = paragraph.runs.reduce((n, run) => n + run.text.length, 0);
     const marks = deletionMarks(paragraph);
     const moved = marks.length > 0 && doc.has(paragraph.id) && deletedAt(delta, start);
     // An edit that set the paragraph's marks itself (Clear Revision Marks) has put them where they belong.
     const own = marks.length > 0 && !moved && doc.has(paragraph.id)
-      && deletionMarks(doc.paragraph(paragraph.id)).map(markKey).join() !== marks.map(markKey).join();
+      && deletionMarks(after[doc.indexOf(paragraph.id)]!).map(markKey).join() !== marks.map(markKey).join();
     if (marks.length && !moved && !own) {
       if (doc.has(paragraph.id)) replaced.add(paragraph.id);
       for (const mark of marks) {
@@ -143,7 +143,7 @@ function followMarks(doc: ScreenplayDoc, before: readonly Paragraph[], delta: Y.
   const changes = new Map<string, Mark[]>();
   for (const id of new Set([...replaced, ...placed.keys()])) {
     if (!doc.has(id)) continue;
-    const current = deletionMarks(doc.paragraph(id));
+    const current = deletionMarks(after[doc.indexOf(id)]!);
     const next: Mark[] = [];
     const seen = new Set<string>();
     for (const mark of [...(replaced.has(id) ? [] : current), ...(placed.get(id) ?? [])]) {
@@ -194,8 +194,8 @@ function returned(paragraphs: readonly Paragraph[]): boolean {
 
 const TRACKING_META_KEYS = ["revisions", "sceneNumbersLocked", "pageLocks", "fdx"] as const;
 
-/** Whether a transaction inserted any revision run attribute or deletion mark into `doc.body`, in O(edit size). */
-export function transactionAddsRevision(doc: ScreenplayDoc, transaction: Y.Transaction): boolean {
+/** Look only at items the transaction added, even when the edit is near the end of the script. */
+function addsBodyItem(doc: ScreenplayDoc, transaction: Y.Transaction, matches: (item: Y.Item) => boolean): boolean {
   for (const [client, end] of transaction.afterState) {
     const start = transaction.beforeState.get(client) ?? 0;
     if (end <= start) continue;
@@ -204,14 +204,21 @@ export function transactionAddsRevision(doc: ScreenplayDoc, transaction: Y.Trans
     for (let i = Y.findIndexSS(structs, start); i < structs.length; i++) {
       const struct = structs[i]!;
       if (struct.id.clock >= end) break;
-      if (!(struct instanceof Y.Item) || struct.parent !== doc.body || !(struct.content instanceof Y.ContentFormat)) continue;
-      const { key, value } = struct.content;
-      if (key === REVISION_ATTR && typeof value === "string" && value !== "0") return true;
-      if (key === "fdx" && value && typeof value === "object" && "after" in value && Array.isArray((value as { after?: unknown }).after)
-        && (value as { after: { name?: unknown }[] }).after.some((node) => node?.name === DELETION_NODE)) return true;
+      if (struct instanceof Y.Item && struct.parent === doc.body && matches(struct)) return true;
     }
   }
   return false;
+}
+
+/** Whether a transaction inserted a revision run attribute or deletion mark into `doc.body`. */
+export function transactionAddsRevision(doc: ScreenplayDoc, transaction: Y.Transaction): boolean {
+  return addsBodyItem(doc, transaction, ({ content }) => {
+    if (!(content instanceof Y.ContentFormat)) return false;
+    const { key, value } = content;
+    if (key === REVISION_ATTR && typeof value === "string" && value !== "0") return true;
+    if (key !== "fdx" || !value || typeof value !== "object" || !("after" in value) || !Array.isArray(value.after)) return false;
+    return value.after.some((node) => node?.name === DELETION_NODE);
+  });
 }
 
 /** Start following a session's edits. Returns a function that stops. */
@@ -256,7 +263,8 @@ export function trackSession(session: DocumentSession): () => void {
     const set = state.tracking ? currentRevisionSet(state) : undefined;
     const locked = sceneNumbersLocked(doc);
     // Pages an FDX file locked inside a paragraph get anchored to their text on the first edit.
-    const anchorLocks = !session.isFollowUp(transaction) && fdxLocksNeedAnchors(doc);
+    const followUp = session.isFollowUp(transaction);
+    const anchorLocks = !followUp && fdxLocksNeedAnchors(doc);
     const sleepIfIdle = (paragraphs: readonly Paragraph[]): void => {
       if (!set && !locked && !anchorLocks && !doc.meta.get("pageLocks") && !hasDeletionMarks(paragraphs)) {
         active = false;
@@ -264,18 +272,28 @@ export function trackSession(session: DocumentSession): () => void {
       }
     };
     // Nothing to follow (most scripts): skip the event's delta, which Yjs works out by walking the whole text.
-    if (!set && !locked && !anchorLocks && !hasDeletionMarks(before)) {
+    // An in-place edit can't move a mark across a line break. A split, join or move needs the old list.
+    const patch = doc.lead() === 0 ? doc.patchedRange(before, snapshot) : undefined;
+    const affected = patch ? before.slice(patch.from, patch.to) : before;
+    const hadMarks = hasDeletionMarks(affected);
+    if (!set && !locked && !anchorLocks && !hadMarks) {
       sleepIfIdle(snapshot);
       return;
     }
-    const edits = editsOf(event.delta);
+    // Only new text can need revision marks in a follow-up. Moving a deletion mark or styling a
+    // run adds no characters. Skip the second walk through the script for those transactions.
+    if (followUp && (!set || !addsBodyItem(doc, transaction, (item) => item.countable))) return;
+    // Scene numbering compares headings in the two lists. Only marks and page anchors need the splices.
+    const edits = set || anchorLocks || hadMarks ? editsOf(event.delta) : [];
     const inserted = set ? edits.filter((edit) => edit.insert !== undefined && edit.revision !== set.id) : [];
-    if (session.isFollowUp(transaction)) {
+    if (followUp) {
       if (inserted.length) session.followEdit(() => markAll(inserted));
       return;
     }
     // Deletion marks already in the script keep to their text.
-    const marks = edits.length && hasDeletionMarks(before) ? followMarks(doc, before, event.delta) : new Map<string, Mark[]>();
+    const marks = edits.length && hadMarks
+      ? followMarks(doc, affected, event.delta, patch ? doc.range(affected[0]!.id).start - 1 : 0)
+      : new Map<string, Mark[]>();
     const omitted = locked && lostNumbers(before, snapshot, assigned);
     // Text that replaced the deleted text carries the mark; an OMITTED placeholder stands where whole scenes went.
     const deleted = !set ? [] : [...new Set(edits.filter((edit) => edit.delete !== undefined).map((edit) => edit.index))].filter((index) =>

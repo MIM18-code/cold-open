@@ -61,10 +61,17 @@ test("the structure is computed once per script object", () => {
   assert.equal(structureOf(script), structureOf(script));
 });
 
-test("a new script with the pages of the one before it gets a structure of its own", () => {
-  const doc = make(), pages = paginate(doc.toScript()), heading = () => structureOf(doc.toScript(), pages).summaries[1]!.heading, before = heading();
+test("a new script can use the previous pages without replacing the previous script's structure", () => {
+  const doc = make(), before = doc.toScript(), pages = paginate(before);
+  const original = structureOf(before, pages);
   doc.insertText(doc.scenes()[1]!.headingId, 0, "I");
-  assert.equal(heading(), `I${before}`);
+  const after = doc.toScript(), interim = structureOf(after, pages);
+  assert.equal(interim.summaries[1]!.heading, `I${original.summaries[1]!.heading}`);
+  assert.equal(structureOf(before, pages), original);
+
+  const updated = paginate(after);
+  assert.equal(structureOf(after, updated).pagination, updated);
+  assert.equal(structureOf(after, pages), interim);
 });
 
 test("flattenOutline lists sections and scenes in reading order with levels", () => {

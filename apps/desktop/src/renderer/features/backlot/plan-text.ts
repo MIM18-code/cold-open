@@ -2,10 +2,12 @@ import type { castChanges } from "@screenplay/engine";
 import type { ImportOptions, PlanRow, ProductionReviewRow } from "../../../shared/channels/backlot.ts";
 
 const eighths = (n: number) => { const whole = Math.floor(n / 8), rest = n % 8; return whole && rest ? `${whole} ${rest}/8` : whole ? `${whole}` : `${rest}/8`; };
-const names = (value: unknown) => Array.isArray(value) ? value.filter((v): v is string => typeof v === "string").join(", ") : "";
+const list = (value: unknown): string[] => Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+const names = (value: unknown) => list(value).join(", ");
+const sceneKey = (row: PlanRow) => row.sceneId || row.number;
 
 /** Backlot's import plan in a writer's words, one group per kind of change, in the order a reviewer reads them. */
-export function planGroups(plan: Record<string, unknown>, castMode: ImportOptions["castMode"]): { key: string; title: string; rows: string[] }[] {
+export function planGroups(plan: Record<string, unknown>, castMode: ImportOptions["castMode"]): { key: string; title: string; rows: string[]; counted?: boolean }[] {
   const titles: [string, string][] = [
     ["added", "New scenes"],
     ["removed", "Scenes missing from this draft (they stay active unless you omit them)"],
@@ -29,10 +31,27 @@ export function planGroups(plan: Record<string, unknown>, castMode: ImportOption
     ["baselined", "Scenes recorded for the first time, so later sends can show text changes"],
     ["kept", "Unchanged scenes"],
   ];
+  const entries = (key: string): PlanRow[] => Array.isArray(plan[key]) ? plan[key] : [];
+  const added = new Set(entries("added").map(sceneKey));
+  const additions = new Map(entries("castAdded").map(row => [sceneKey(row), list(row.castAdded)]));
+  const removals = new Map(entries("castRemoved").map(row => [sceneKey(row), list(row.castRemoved)]));
   return titles.flatMap(([key, title]) => {
-    const rows = plan[key];
-    if (!Array.isArray(rows) || !rows.length) return [];
-    return [{ key, title, rows: (rows as PlanRow[]).map(row => describe(key, row)) }];
+    let rows = entries(key);
+    if (key === "castApplied") {
+      // The additions and removals below already show these changes. Keep any extra
+      // decisions, including cast from a mention and changes to a split scene.
+      rows = rows.filter(row => list(row.castAdded).some(name => !additions.get(sceneKey(row))?.includes(name))
+        || list(row.castRemoved).some(name => !removals.get(sceneKey(row))?.includes(name)));
+    }
+    if (!rows.length) return [];
+    if (key === "castAdded") {
+      const roles = new Set([...additions.values()].flat()), scenes = additions.size;
+      const count = `${roles.size} ${roles.size === 1 ? "role" : "roles"} across ${scenes} ${scenes === 1 ? "scene" : "scenes"}`;
+      const existing = rows.filter(row => !added.has(sceneKey(row)));
+      return [{ key, title: count + (castMode === "none" ? " (cast left unchanged)" : ""), counted: true,
+        rows: existing.length ? existing.map(row => describe(key, row)) : [[...roles].join(", ")] }];
+    }
+    return [{ key, title, rows: rows.map(row => describe(key, row)) }];
   });
 }
 
@@ -43,7 +62,10 @@ function describe(key: string, row: PlanRow): string {
     key === "headingChanged" && row.previousHeading ? `was ${row.previousHeading}` :
     key === "renumbered" && row.previousNumber ? `was ${row.previousNumber}` :
     key === "pagesChanged" && pages ? `${eighths(pages.from)} → ${eighths(pages.to)} pages` :
-    key === "castAdded" || key === "castApplied" || key === "castRemoved" ? [names(row.castAdded) && `+ ${names(row.castAdded)}`, names(row.castRemoved) && `− ${names(row.castRemoved)}`].filter(Boolean).join("; ") :
+    key === "added" ? names(row.characterNames) || names(row.castAdded) :
+    key === "castAdded" || key === "castApplied" || key === "castRemoved" ?
+      [key !== "castRemoved" && names(row.castAdded) && `+ ${names(row.castAdded)}`,
+        key !== "castAdded" && names(row.castRemoved) && `− ${names(row.castRemoved)}`].filter(Boolean).join("; ") :
     key === "castIgnored" ? names(row.ignoredNames) :
     key === "elementsRemoved" || key === "occurrencesChanged" ? names(row.elements) : "";
   return detail ? `${scene}: ${detail}` : scene;

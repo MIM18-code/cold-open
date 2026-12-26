@@ -43,7 +43,6 @@ export interface BacklotPlan {
     id: string;
     title: string;
     project: string;
-    stagedPath: string;
     revision: number;
     plan: Record<string, PlanRow[] | UnresolvedScene[] | unknown>;
     addedElements: number;

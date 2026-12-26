@@ -179,26 +179,35 @@ export function ProductionPanel() {
     });
     return () => { active = false; };
   }, [unlinked, picking, reviewing, session]);
+  const connected = !!(linkedId || shown);
+  // The last accepted draft can still be compared on this Mac while Backlot is offline.
+  const canCompare = connected || !!baseline;
   const accepted = baseline ? new Date(baseline.sentAt) : null;
+  const count = changes.scenes.length;
+  const sceneCount = `${count} ${count === 1 ? "scene" : "scenes"}`;
+  const olderDraft = !count && baseline?.scenes.some(scene => scene.bodyHash === undefined);
   return <div className="production-changes" aria-label="Production Changes">
     {linkedId && <p className="empty-note">Linked to <strong>{link?.projectTitle || "Backlot"}</strong></p>}
+    {shown && <p className="empty-note production-source">{shown.label}</p>}
     <div className="production-changes-actions">
-      <button className="button" disabled={readOnly} onClick={() => app.openModal("backlot.handoff")}>Review Draft in Backlot…</button>
+      {connected && <button className="button primary" disabled={readOnly} onClick={() => app.openModal("backlot.handoff")}>Review Draft in Backlot…</button>}
       {showChoose && running.map(project => (
         <button key={project.id} className="button" disabled={picking} onClick={() => void changeProject(false, project.id)}>Connect to “{project.title}”</button>
       ))}
       {(showChoose || linkedId) && <button className="button" disabled={picking} onClick={() => void changeProject()}>{linkedId ? "Change project…" : running.length ? "Choose folder…" : "Choose Backlot project…"}</button>}
-      {linkedId && <button className="button" disabled={picking} title="Disconnect this script on this Mac. Production data stays in Backlot." onClick={() => void changeProject(true)}>Unlink</button>}
+      {linkedId && <button className="link-button" disabled={picking} title="Disconnect this script on this Mac. Production data stays in Backlot." onClick={() => void changeProject(true)}>Unlink</button>}
     </div>
-    {unlinked && <p className="empty-note">Connect a Backlot project to see which script edits affect your shooting schedule and call sheets.</p>}
-    <p className="empty-note">{baseline ? "Changes since you last sent this script to Backlot." : "Not sent to Backlot yet, so every scene is new."}</p>
-    {accepted && Number.isFinite(accepted.getTime()) && <p className="empty-note">Last accepted {accepted.toLocaleString()}</p>}
+    {unlinked && <p className="empty-note">See which edits affect shoot days and call sheets.</p>}
     {result?.source === "none" && !unlinked && !(live && result.reason !== "newer-backlot") && <p role="status" className="empty-note">{result.message}</p>}
     {pickError?.session === session && <p role="alert" className="empty-note">{pickError.message}</p>}
-    {shown && <p className="empty-note production-source">{shown.label}</p>}
     {shown?.note && <p role="status" className="empty-note">{shown.note}</p>}
     {!matchingProject && shown && <p className="empty-note">This Backlot project isn't the one this draft was last sent to.</p>}
-    <div className="production-changes-list">{changes.scenes.map(change => {
+    {canCompare && <div className="production-summary">
+      {olderDraft ? <p>This older draft has no text comparison. Review it in Backlot to check for edits.</p>
+        : <strong>{!baseline ? `First draft · ${sceneCount}` : count ? `${sceneCount} changed` : "No production changes."}</strong>}
+      {accepted && Number.isFinite(accepted.getTime()) && <p>Last accepted {accepted.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</p>}
+    </div>}
+    {canCompare && count > 0 && <div className="production-changes-list">{changes.scenes.map(change => {
       const scene = change.after ?? change.before!;
       const review = reviewForChange(matchingProject ? shown?.value ?? null : null, change);
       return <button key={change.sceneId} className="production-change" disabled={!change.after} onClick={() => change.after && revealScene(change.after.headingId)}>
@@ -207,9 +216,6 @@ export function ProductionPanel() {
         {review.needsBacklotReview && <span className="production-review">Needs Backlot review{review.issuedCallSheet ? " · issued call sheet" : " · scheduled"}</span>}
         {!change.after && <span>Scene no longer in script.</span>}
       </button>;
-    })}</div>
-    {!changes.scenes.length && <p className="empty-note">{baseline?.scenes.some(scene => scene.bodyHash === undefined)
-      ? "This older draft has no text comparison. Review it in Backlot to check for edits."
-      : "No production changes."}</p>}
+    })}</div>}
   </div>;
 }

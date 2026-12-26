@@ -1,4 +1,3 @@
-import { returnKeyFlow } from "@screenplay/engine";
 // The script editor. ProseMirror draws the script and captures input, but the ScreenplayDoc (one Y.Text)
 // is the source of truth: every keystroke becomes engine operations inside session.edit(), so undo and
 // co-writing see them, and every change to the Y.Text, local, undo or remote, redraws only the paragraphs
@@ -7,7 +6,7 @@ import { returnKeyFlow } from "@screenplay/engine";
 // and drop) arrives as a transaction; its effect is diffed against the last drawing and replayed on the
 // engine, so nothing reaches the document any other way.
 import {
-  cutRuns, follow, MARKS, plainText, rangesOf, type ElementType, type Mark, type Marks, type Paragraph, type Run, type ScreenplayDoc, type TextPosition,
+  cutRuns, follow, MARKS, plainText, rangesOf, returnKeyFlow, storedFdx, type ElementType, type Mark, type Marks, type Paragraph, type Run, type ScreenplayDoc, type TextPosition,
 } from "@screenplay/engine";
 import { Fragment, type Node as PMNode } from "prosemirror-model";
 import { EditorState, Selection as PMSelection, TextSelection, type Transaction } from "prosemirror-state";
@@ -346,9 +345,10 @@ export class EditorController implements EditorBridge {
     // A co-writer's move leaves the caret's line at its height in the window, wherever its scene went.
     const caretTop = () => this.view.coordsAtPos(this.view.state.selection.head).top;
     const top = !this.pending && (this.session.movesArrived || this.session.isFollowingMoves) && this.showsCaret() ? caretTop() : undefined;
-    this.liftMoved(next);
+    const patch = doc.patchedRange(this.drawn, next);
+    if (!patch && this.drawn !== next) this.liftMoved(next);
     const tr = this.view.state.tr;
-    this.redraw(tr, this.drawn, next);
+    if (this.drawn !== next) this.redraw(tr, this.drawn, next, patch);
     this.drawn = next;
     this.drawnLead = doc.lead();
     // A caret this editor's own edit chose; otherwise the caret follows the text it was in (co-writing,
@@ -395,11 +395,13 @@ export class EditorController implements EditorBridge {
    * keeps them), so the common prefix and suffix are found by identity; dual-dialogue blocks are redrawn
    * whole. Within that range only the part that differs is replaced, so decorations elsewhere stay put.
    */
-  private redraw(tr: Transaction, previous: readonly Paragraph[], next: readonly Paragraph[]): void {
+  private redraw(tr: Transaction, previous: readonly Paragraph[], next: readonly Paragraph[], patch?: { from: number; to: number }): void {
     const min = Math.min(previous.length, next.length);
-    let head = 0;
-    while (head < min && sameDisplay(previous[head]!, next[head]!)) head++;
-    let tail = 0;
+    let head = patch?.from ?? 0;
+    const end = patch?.to ?? min;
+    while (head < end && sameDisplay(previous[head]!, next[head]!)) head++;
+    if (patch && head === end) return;
+    let tail = patch ? next.length - patch.to : 0;
     while (tail < min - head && sameDisplay(previous[previous.length - 1 - tail]!, next[next.length - 1 - tail]!)) tail++;
     if (head === previous.length && head === next.length) return;
     for (let moved = true; moved; ) {
@@ -623,8 +625,15 @@ export class EditorController implements EditorBridge {
   }
 
   private applySelection(tr: Transaction, target: TargetSelection): boolean {
-    const anchor = this.pmPosition(tr.doc, target.anchor);
-    const head = this.pmPosition(tr.doc, target.head);
+    // After typing, ProseMirror has usually mapped the caret into the right paragraph already.
+    const resolve = (at: Target, mapped: PMSelection["$head"]) => {
+      if (typeof at !== "number" && mapped.parent.type === schema.nodes.paragraph && mapped.parent.attrs.id === at.paragraphId) {
+        return mapped.start() + Math.max(0, Math.min(at.offset, mapped.parent.content.size));
+      }
+      return this.pmPosition(tr.doc, at);
+    };
+    const anchor = resolve(target.anchor, tr.selection.$anchor);
+    const head = target.anchor === target.head ? anchor : resolve(target.head, tr.selection.$head);
     if (anchor === null || head === null) return false;
     tr.setSelection(TextSelection.create(tr.doc, anchor, head));
     return true;
@@ -751,7 +760,7 @@ export class EditorController implements EditorBridge {
   enter(): void {
     const range = this.range();
     if (!range) return;
-    const overrides = { ...returnKeyFlow(this.session.script()), ...app.setting<Partial<Record<ElementType, ElementType>>>("editor.nextElement", {}) };
+    const overrides = { ...returnKeyFlow({ fdx: storedFdx(this.session.doc) }), ...app.setting<Partial<Record<ElementType, ElementType>>>("editor.nextElement", {}) };
     this.change((doc) => {
       if (!range.collapsed) doc.deleteRange(range.from, range.to);
       const at = range.from, id = at.paragraphId;

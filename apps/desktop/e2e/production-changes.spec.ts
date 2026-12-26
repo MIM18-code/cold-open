@@ -37,7 +37,8 @@ test("production panel navigates scenes and advances only the successfully captu
       a.togglePanel("backlot.productionChanges", true);
     });
     const panel = page.locator(".production-changes");
-    await expect(panel.getByText("Not sent to Backlot yet, so every scene is new.")).toBeVisible();
+    await expect(panel.getByText("First draft · 2 scenes")).toBeVisible();
+    await expect(panel.getByText("Added", { exact: true })).toHaveCount(2);
     await expect(panel.getByText("Needs Backlot review · issued call sheet")).toBeVisible();
     await panel.getByRole("button", { name: /EXT. ROAD/ }).click();
     await expect.poll(() => page.evaluate(() => (window as any).__app.editor.getSelection()?.head.paragraphId)).toBe("h2");
@@ -58,12 +59,13 @@ test("production panel navigates scenes and advances only the successfully captu
     await page.getByRole("button", { name: "Update Backlot…" }).click();
     await expect(page.getByRole("status").filter({ hasText: "Applied to Film" })).toBeVisible();
     await page.locator(".modal-actions").getByRole("button", { name: "Close", exact: true }).click();
+    await expect(panel.getByText("1 scene changed")).toBeVisible();
     await expect(panel.getByText("Heading: INT. ROOM - DAY → INT. KITCHEN - NIGHT")).toBeVisible();
     await expect(panel.getByRole("button", { name: /EXT. ROAD/ })).toHaveCount(0);
-    await page.screenshot({ path: "/tmp/cold-open-production-changes.png" });
+    await page.screenshot({ path: test.info().outputPath("production-changes.png") });
     // The successful baseline is production state. Script Undo must not erase it.
     await page.evaluate(() => (window as any).__app.session.undo.undo());
-    await expect(panel.getByText("Changes since you last sent this script to Backlot.")).toBeVisible();
+    await expect(panel.getByText(/Last accepted/)).toBeVisible();
   } finally { await close(electronApp, page); }
 });
 
@@ -99,9 +101,26 @@ test("a Finder-renamed FDX starts fresh in the production panel", async () => {
     await rename(original, renamed);
     instance = await launch([renamed], userData);
     await expect.poll(() => instance.page.evaluate(() => (window as any).__app.session.path)).toBe(renamed);
+    await instance.electronApp.evaluate(({ ipcMain }) => {
+      for (const channel of ["backlot:choose", "backlot:running", "backlot:production-state"]) ipcMain.removeHandler(channel);
+      let linked = false;
+      ipcMain.handle("backlot:running", () => []);
+      ipcMain.handle("backlot:choose", () => {
+        linked = true;
+        return { title: "Film", project: "/project.json", projectId: "project" };
+      });
+      ipcMain.handle("backlot:production-state", () => linked
+        ? { source: "service", linkedProjectId: "project", projectTitle: "Film", revision: 2, state: { projectId: "project", scenes: [] } }
+        : { source: "none", reason: "not-chosen" });
+    });
     await instance.page.evaluate(() => (window as any).__app.togglePanel("backlot.productionChanges", true));
     const panel = instance.page.locator(".production-changes");
-    await expect(panel.getByText("Not sent to Backlot yet, so every scene is new.")).toBeVisible();
+    const choose = panel.getByRole("button", { name: "Choose Backlot project…" });
+    await expect(choose).toBeVisible();
+    await expect(panel.locator(".production-change")).toHaveCount(0);
+    await expect(panel.getByText(/Last accepted/)).toHaveCount(0);
+    await choose.click();
+    await expect(panel.getByText("First draft · 2 scenes")).toBeVisible();
     await expect(panel.locator(".production-change")).toHaveCount(2);
     await expect(panel.getByText("Added", { exact: true })).toHaveCount(2);
   } finally {
@@ -154,7 +173,8 @@ for (const format of ["fdx", "fountain"] as const) test(`${format} handoff basel
     await expect.poll(() => instance.page.evaluate(() => (window as any).__app.session.path)).toBe(path);
     await instance.page.evaluate(() => (window as any).__app.togglePanel("backlot.productionChanges", true));
     const panel = instance.page.locator(".production-changes");
-    await expect(panel.getByText("Changes since you last sent this script to Backlot.")).toBeVisible();
+    await expect(panel.getByText(/Last accepted/)).toBeVisible();
+    await expect(panel.getByText("1 scene changed")).toBeVisible();
     await expect(panel.getByText("Heading: INT. ROOM - DAY → INT. KITCHEN - NIGHT")).toBeVisible();
     await expect(panel.getByText("Added", { exact: true })).toHaveCount(0);
     await expect(panel.getByText(/Save as .screenplay/)).toHaveCount(0);

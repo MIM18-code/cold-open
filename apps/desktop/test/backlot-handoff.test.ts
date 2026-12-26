@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile, rm, symlink } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, writeFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mkdir, realpath } from "node:fs/promises";
 import { MAX_BACKLOT_PROJECT_BYTES } from "../src/main/backlot/limits.ts";
-import { BacklotClient, connectProject, runFileFor, runningProjects, singleProjectFolder, stageDraft, validateConnection, validateOptions } from "../src/main/backlot/client.ts";
+import { BacklotClient, connectProject, runFileFor, runningProjects, singleProjectFolder, stageDraft, withPreviewDraft, validateConnection, validateOptions } from "../src/main/backlot/client.ts";
 test('Backlot connection and option validation refuse remote endpoints, duplicate matches and bad revisions', () => { assert.throws(() => validateConnection({ url: 'https://example.com', token: 'a'.repeat(32), pid: 22, project: '/x' }, '/x')); assert.match(runFileFor('/home/josh/Film/project.json', '/home/josh'), /Film-[a-f0-9]{64}\.json$/); assert.throws(() => validateOptions({ castMode: 'add', revisionLabel: 'Blue', omitSceneIds: [], sceneDecisions: [{ incomingNumber: '1', action: 'match', sceneId: 'x' }, { incomingNumber: '2', action: 'match', sceneId: 'x' }] }), /only once/); });
 test('Backlot preview and apply send the exact same captured source and options with a server plan token', async () => { const calls: any[] = []; const fetcher = (async (url: any, init: any) => { calls.push([url, init]); return new Response(JSON.stringify({ revision: 7, planToken: 'token', plan: { unresolved: [] } }), { status: 201 }); }) as typeof fetch; const c = new BacklotClient({ url: 'http://127.0.0.1:4777', token: 'secret' }, fetcher); const options = validateOptions({ castMode: 'add', revisionLabel: 'Blue', omitSceneIds: [], sceneDecisions: [] }); await c.plan('/chosen/captured.fdx', options); await c.plan('/chosen/captured.fdx', options, 'token'); const preview = JSON.parse(calls[0][1].body), apply = JSON.parse(calls[1][1].body); assert.equal(preview.plan, true); assert.equal(apply.plan, false); assert.equal(apply.planToken, 'token'); assert.equal(preview.fdxPath, apply.fdxPath); assert.equal(apply.mode, 'merge'); assert.equal(calls[0][1].headers.authorization, 'Bearer secret'); assert.equal(calls[0][1].redirect, 'error'); });
 test('immutable handoff files are reused and tampering or links are refused', async () => { const dir = await mkdtemp(join(tmpdir(), 'inklot-handoff-')); try {
@@ -364,4 +364,20 @@ test("the project picker only suggests a single verified local run record", asyn
     const fallback = await runningProjects(home, 40);
     assert.ok(Date.now() - start < 500, "title discovery must bound unresponsive services in parallel");
     assert.deepEqual(fallback.map(entry => entry.title).sort(), ["Harbor Lights", "Second"]);
+});
+
+test("preview removes the private draft after success or failure and never stages it in the project", async () => {
+    const user = await mkdtemp(join(tmpdir(), "preview-")), xml = "<FinalDraft><Content/></FinalDraft>";
+    try {
+        for (const fail of [false, true]) {
+            const preview = withPreviewDraft(user, xml, async path => {
+                assert.equal(await readFile(path, "utf8"), xml);
+                if (fail) throw new Error("Backlot disconnected");
+                return 17;
+            });
+            if (fail) await assert.rejects(preview, /disconnected/);
+            else assert.equal(await preview, 17);
+            assert.deepEqual(await readdir(user), []);
+        }
+    } finally { await rm(user, { recursive: true, force: true }); }
 });

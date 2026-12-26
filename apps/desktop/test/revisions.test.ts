@@ -73,7 +73,7 @@ test("revised typing patches the paragraph list instead of re-reading the whole 
   stop();
 });
 
-test("with nothing to track, typing never makes Yjs work out the change's delta", () => {
+test("revision tracking reads the typing delta once, and skips idle typing and the format change", () => {
   const s = session(script());
   const stop = trackSession(s);
   const computed: boolean[] = [];
@@ -82,7 +82,69 @@ test("with nothing to track, typing never makes Yjs work out the change's delta"
   s.edit(() => s.doc.insertText("a1", 0, "Then "));
   startTracking(s);
   s.edit(() => s.doc.insertText("a2", 0, "Far off, "));
-  assert.deepEqual(computed, [false, true, true]);
+  assert.deepEqual(computed, [false, true, false]);
+  assert.deepEqual(revisedRanges(s.doc.paragraph("a2")), [{ from: 0, to: 9, setId: "1" }]);
+  stop();
+});
+
+test("typing before a deletion moves its mark without scanning the text again", () => {
+  const s = session(script());
+  const stop = trackSession(s);
+  startTracking(s);
+  s.edit(() => s.doc.deleteText("a2", 4, 4));
+  s.undo.stopCapturing();
+  const computed: boolean[] = [];
+  s.doc.body.observeDeep(([event]) => computed.push((event as unknown as { _delta: unknown })._delta != null));
+  s.edit(() => s.doc.insertText("a2", 0, "A"));
+  s.edit(() => s.doc.insertText("a2", 1, "B"));
+  assert.deepEqual(computed, [true, false, true, false]);
+  assert.deepEqual(deletionMarks(s.doc.paragraph("a2")), [{ offset: 6, setId: "1" }]);
+  assert.deepEqual(revisedRanges(s.doc.paragraph("a2")), [{ from: 0, to: 2, setId: "1" }]);
+  s.undo.undo();
+  assert.deepEqual(deletionMarks(s.doc.paragraph("a2")), [{ offset: 4, setId: "1" }]);
+  assert.equal(plainText(s.doc.paragraph("a2").runs), "The barks.");
+  s.undo.redo();
+  assert.deepEqual(deletionMarks(s.doc.paragraph("a2")), [{ offset: 6, setId: "1" }]);
+  assert.equal(plainText(s.doc.paragraph("a2").runs), "ABThe barks.");
+  stop();
+});
+
+test("a follow-up that also inserts text still marks it as revised", () => {
+  const s = session(script());
+  const stop = trackSession(s);
+  startTracking(s);
+  s.followEdit(() => {
+    s.doc.setField("a1", "alignment", "center");
+    s.doc.insertText("a2", 0, "Then ");
+  });
+  assert.deepEqual(revisedRanges(s.doc.paragraph("a2")), [{ from: 0, to: 5, setId: "1" }]);
+  stop();
+});
+
+test("deletion marks elsewhere do not make typing read a delta or copy those paragraphs", () => {
+  const s = session(script());
+  const stop = trackSession(s);
+  startTracking(s);
+  s.edit(() => s.doc.deleteText("a2", 4, 4));
+  s.edit(() => updateRevisionState(s.doc, () => ({ tracking: false })));
+  const copied: string[] = [], computed: boolean[] = [];
+  const paragraph = s.doc.paragraph.bind(s.doc);
+  s.doc.paragraph = (id) => { copied.push(id); return paragraph(id); };
+  s.doc.body.observeDeep(([event]) => computed.push((event as unknown as { _delta: unknown })._delta != null));
+  s.edit(() => s.doc.insertText("a1", 0, "Then "));
+  s.edit(() => s.doc.insertText("a3", 0, "Still "));
+  assert.deepEqual(copied.filter(id => id === "a2"), []);
+  assert.deepEqual(computed, [false, false]);
+  assert.deepEqual(deletionMarks(paragraph("a2")), [{ offset: 4, setId: "1" }]);
+
+  // Edits in the marked line still move its mark, even in a transaction that changes another line too.
+  s.edit(() => {
+    s.doc.insertText("a2", 1, "ZZ");
+    s.doc.insertText("a3", 0, "Again ");
+  });
+  assert.deepEqual(deletionMarks(paragraph("a2")), [{ offset: 6, setId: "1" }]);
+  s.edit(() => s.doc.insertText("a2", 0, "Now "));
+  assert.deepEqual(deletionMarks(paragraph("a2")), [{ offset: 10, setId: "1" }]);
   stop();
 });
 
@@ -128,6 +190,18 @@ test("deleting text leaves a deletion mark; pasting paragraphs marks their text 
   const added = s.doc.paragraph(pasted!);
   assert.deepEqual(revisedRanges(added), [{ from: 0, to: 8, setId: "1" }]);
   assert.equal(s.doc.validate().length, 0);
+  stop();
+});
+
+test("locking scene numbers alone does not compute a text delta on every letter", () => {
+  const s = session(script());
+  const stop = trackSession(s);
+  s.edit(() => setSceneNumbersLocked(s.doc, true));
+  const computed: boolean[] = [];
+  s.doc.body.observeDeep(([event]) => computed.push((event as unknown as { _delta: unknown })._delta != null));
+  s.edit(() => s.doc.insertText("a1", 0, "Then "));
+  s.edit(() => s.doc.deleteText("a1", 0, 5));
+  assert.deepEqual(computed, [false, false]);
   stop();
 });
 
@@ -524,11 +598,18 @@ test("Return or a paste before an interior locked page, as the first edit after 
   }
 });
 
+// These tests render the revision status without mounting the scene comparison dialog.
+const revisionHooks = `
+  export const useMemo = (fn) => fn();
+  export const useState = (init) => [typeof init === "function" ? init() : init, () => {}];
+  export const useRef = (current) => ({ current });
+  export const useLayoutEffect = () => {};
+`;
+
 test("revision state and page lock snapshots stay referentially stable across body typing and update immediately on meta changes", async () => {
   const mocks: Record<string, string> = {
     react: `
-      export const useMemo = (fn) => fn();
-      export const useState = (init) => [typeof init === "function" ? init() : init, () => {}];
+      ${revisionHooks}
       export const useSyncExternalStore = (subscribe, getSnapshot) => globalThis.fixture.useSyncExternalStore(subscribe, getSnapshot);
     `,
     "react/jsx-runtime": `export const jsx = (type, props) => ({ type, props }); export const jsxs = jsx; export const Fragment = "fragment";`,
@@ -692,8 +773,7 @@ test("revision state and page lock snapshots stay referentially stable across bo
 test("idle revisions activation skips body scans and timers during ordinary typing, while tracking, remote marks, and imported FDX marks still redraw", async () => {
   const mocks: Record<string, string> = {
     react: `
-      export const useMemo = (fn) => fn();
-      export const useState = (init) => [typeof init === "function" ? init() : init, () => {}];
+      ${revisionHooks}
       export const useSyncExternalStore = (_subscribe, getSnapshot) => getSnapshot();
     `,
     "react/jsx-runtime": `export const jsx = (type, props) => ({ type, props }); export const jsxs = jsx; export const Fragment = "fragment";`,

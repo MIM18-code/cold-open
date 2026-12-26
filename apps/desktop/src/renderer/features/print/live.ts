@@ -11,7 +11,7 @@ import type { EditorBridge } from "../../core/editor-bridge.ts";
 import { useApp } from "../../core/hooks.ts";
 import { whenStill } from "../../core/when-still.ts";
 import { SETTINGS, paginationKey, readPrintSettings, seedSharedPagination, sharedPagination, type PrintSettings } from "./options.ts";
-import { latestPagination, onPagination, publishPagination } from "./latest.ts";
+import { latestPaginatedScript, latestPagination, onPagination, publishPagination } from "./latest.ts";
 import { pageBreaks, printMarks } from "./pages.ts";
 
 export { latestPagination };
@@ -20,6 +20,11 @@ const DELAY = 300;
 
 export function usePagination(): Pagination | null {
   return useSyncExternalStore(onPagination, latestPagination);
+}
+
+/** For views that place edits on a timeline, keep the pages paired with the script that produced them. */
+export function usePaginatedScript() {
+  return useSyncExternalStore(onPagination, latestPaginatedScript);
 }
 
 /** Everything the editor draws from the printed pages. A break inside a line follows what was typed there since they were laid out. */
@@ -58,10 +63,10 @@ export function startLivePagination(app: App): () => void {
   let worker: Worker | undefined;
   let workerFailed = false;
   let requestId = 0;
-  let pending: { id: number; script: Script; settings: PrintSettings; locks: PageLock[] | null } | undefined;
+  let pending: { id: number; version: number; script: Script; settings: PrintSettings; locks: PageLock[] | null } | undefined;
 
-  const apply = (pagination: Pagination, laidOut?: Script) => {
-    publishPagination(pagination);
+  const apply = (pagination: Pagination, laidOut = app.session.script(), version = app.session.version) => {
+    publishPagination({ sessionId: app.session.id, version, script: laidOut, pagination });
     if (app.editor) drawInEditor(app.editor, pagination, app.session.script(), laidOut);
   };
   const runSynchronous = () => {
@@ -89,7 +94,7 @@ export function startLivePagination(app: App): () => void {
           if (paginationKey(request.settings) !== paginationKey(readPrintSettings(app.settings))) return;
           seedSharedPagination(request.script, request.settings, request.locks, pagination);
           // Shown even if the script has changed meanwhile: with several people typing, it always has.
-          apply(pagination, request.script);
+          apply(pagination, request.script, request.version);
         };
         worker.onerror = (event) => {
           console.error("Pagination worker stopped", event.message);
@@ -98,7 +103,10 @@ export function startLivePagination(app: App): () => void {
           runSynchronous();
         };
       }
-      pending = { id: ++requestId, script: app.session.script(), settings: readPrintSettings(app.settings), locks: pageLocks(app.session.doc) };
+      pending = {
+        id: ++requestId, version: app.session.version, script: app.session.script(),
+        settings: readPrintSettings(app.settings), locks: pageLocks(app.session.doc),
+      };
       worker.postMessage(pending);
     } catch (error) {
       console.error("Could not start background pagination", error);
@@ -122,6 +130,8 @@ export function startLivePagination(app: App): () => void {
       editor = app.editor;
       const pagination = latestPagination();
       if (editor && pagination) drawInEditor(editor, pagination, app.session.script());
+      // A planning view can use these pages now. No reason to wait for a typing pause after leaving the editor.
+      if (!editor && !pending && schedule.cancel()) runBackground();
     }
     const next = settingsKey(app);
     if (next !== settings) { settings = next; schedule(); }

@@ -23,7 +23,8 @@ export function holdSelection(doc: ScreenplayDoc, { anchor, head }: Selection): 
   if (!doc.has(anchor.paragraphId) || !doc.has(head.paragraphId)) return null;
   const from = doc.bodyIndex(anchor), to = doc.bodyIndex(head);
   const tie = (index: number, other: number) => Y.createRelativePositionFromTypeIndex(doc.body, index, index < other ? 0 : -1);
-  return { anchor: tie(from, to), head: tie(to, from), length: to - from };
+  const start = tie(from, to);
+  return { anchor: start, head: from === to ? start : tie(to, from), length: to - from };
 }
 
 /**
@@ -60,7 +61,8 @@ export function relativeAt(body: Y.Text, state: Y.Snapshot, offset: number): Y.R
  */
 export function selectionNow(ydoc: Y.Doc, held: Held): { anchor: number; head: number } | null {
   const find = (follows: boolean) => {
-    const [anchor, head] = [held.anchor, held.head].map(at => Y.createAbsolutePositionFromRelativePosition(at, ydoc, follows));
+    const anchor = Y.createAbsolutePositionFromRelativePosition(held.anchor, ydoc, follows);
+    const head = held.head === held.anchor ? anchor : Y.createAbsolutePositionFromRelativePosition(held.head, ydoc, follows);
     return anchor && head ? { anchor: anchor.index, head: head.index, body: head.type as Y.Text } : null;
   };
   const isWhole = ({ anchor, head, body }: NonNullable<ReturnType<typeof find>>) => head - anchor === held.length

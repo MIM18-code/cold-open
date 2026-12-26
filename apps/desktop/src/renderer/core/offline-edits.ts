@@ -41,11 +41,12 @@ function rangesOf(set: ReturnType<typeof Y.createDeleteSet>): MoveSpan[] {
   return spans;
 }
 
-export function saveOfflineEdits(doc: ScreenplayDoc, state: Uint8Array): string | undefined {
+// Take these at the same instant as the Yjs update. More edits may arrive during compaction.
+export function pendingOfflineEdits(doc: ScreenplayDoc, clock: number) {
   try {
     if (typeof localStorage === "undefined") return;
     const writers = new Map(doc.previousWrites);
-    const { store, clientID } = doc.ydoc, clock = Y.getState(store, clientID);
+    const { clientID } = doc.ydoc;
     if (clock) writers.set(clientID, clock);
     const cuts = rangesOf(doc.localCuts), carried = rangesOf(doc.carriedCuts);
     // No words, comments, FDX extras or Undo contents.
@@ -53,8 +54,12 @@ export function saveOfflineEdits(doc: ScreenplayDoc, state: Uint8Array): string 
       isStyle(key, value) && chars.length ? [{ key, value, writer, clock, chars }] : []);
     if (!writers.size && !cuts.length && !carried.length && !marks.length) return;
     const data: Edits = { writers: [...writers], cuts, carried, marks };
-    return toBase64(seal(savingKey(), state).encrypt(new TextEncoder().encode(JSON.stringify(data))));
+    return { key: savingKey(), bytes: new TextEncoder().encode(JSON.stringify(data)) };
   } catch { return; } // Storage limits never prevent a normal Save.
+}
+
+export function sealOfflineEdits(edits: ReturnType<typeof pendingOfflineEdits>, state: Uint8Array): Uint8Array | undefined {
+  if (edits) return seal(edits.key, state).encrypt(edits.bytes);
 }
 
 function readEdits(record: string, state: Uint8Array): Edits | undefined {

@@ -52,6 +52,8 @@ export class DocumentSession {
   format: SourceFormat;
   name: string;
   dirty = false;
+  /** Losses accepted by the last successful Save to this file. Export never changes them. */
+  exchangeSave?: { path: string; format: SourceFormat; approved: readonly string[]; copy?: string | undefined };
   /**
    * Local edits are refused: a read-only co-writing invite, where changes could never be shared. Remote updates
    * still apply. Change it with setReadOnly so onState listeners hear about it.

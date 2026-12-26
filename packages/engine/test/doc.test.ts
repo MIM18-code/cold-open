@@ -28,6 +28,31 @@ test("loads a script and reports scenes with stable IDs", () => {
   assert.deepEqual(doc.validate(), []);
 });
 
+test("a redraw hint describes only the two snapshots it was measured between", () => {
+  const doc = ScreenplayDoc.fromScript(parseFountain(SAMPLE));
+  const before = doc.paragraphs();
+  const action = before[1]!.id;
+  doc.insertText(action, 0, "So ");
+  const after = doc.paragraphs();
+  assert.deepEqual(doc.patchedRange(before, after), { from: 1, to: 2 });
+  assert.equal(plainText(before[1]!.runs), "Nell waits.");
+  assert.equal(plainText(after[1]!.runs), "So Nell waits.");
+  assert.equal(before[2], after[2]);
+
+  doc.ydoc.transact(() => {
+    doc.insertText(before[3]!.id, 0, "Now ");
+    doc.deleteText(action, 0, 3);
+  });
+  const later = doc.paragraphs();
+  assert.deepEqual(doc.patchedRange(after, later), { from: 1, to: 4 });
+  assert.equal(doc.patchedRange(before, later), undefined);
+  assert.equal(doc.patchedRange(after, before), undefined);
+  assert.deepEqual(later, ScreenplayDoc.fromUpdate(doc.encodeState()).paragraphs());
+
+  doc.splitParagraph(action, 2);
+  assert.equal(doc.patchedRange(later, doc.paragraphs()), undefined);
+});
+
 test("concurrent edits from two writers merge and keep every ID", () => {
   const { a, b, sync } = pair();
   const before = a.toScript().paragraphs.map((p) => p.id);

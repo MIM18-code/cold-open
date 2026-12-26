@@ -33,7 +33,23 @@ export function sceneCopies(doc: ScreenplayDoc): SceneCopy[] {
  * characters the two moves copied from the very same source, down to the paragraph breaks and styles.
  */
 export function withdrawCopies(session: DocumentSession, unwanted: Unwanted[]): WithdrawnMove[] {
-  const { doc, undo } = session, copies = sceneCopies(doc).filter(pair => pair.identical);
+  const { doc, undo } = session, scenes = sceneCopies(doc);
+  const copies = scenes.filter(pair => pair.identical)
+    .map(({ original, copy }) => ({ original, copy, headingId: original[0]!.id }));
+  // Three writers can move the same scene. If the first version was edited,
+  // the other two may still match. Keep the earlier one in script order, as
+  // we would if just those two moves had arrived.
+  const others = scenes.filter(pair => !pair.identical);
+  if (others.length > 1) {
+    const first = new Map<string, Paragraph[]>();
+    const start = ({ copy }: SceneCopy) => doc.range(copy[0]!.id).start;
+    for (const { original, copy } of others.sort((a, b) => start(a) - start(b))) {
+      const headingId = original[0]!.id, key = JSON.stringify(headingId) + contents(copy);
+      const earlier = first.get(key);
+      if (earlier) copies.push({ original: earlier, copy, headingId });
+      else first.set(key, copy);
+    }
+  }
   if (!copies.length || doc.lead()) return [];
   const moves = recordedMoves(doc, true).filter(m => m.copy && !m.typing && !m.restored);
   const current = (lines: Paragraph[]) => {
@@ -84,7 +100,7 @@ export function withdrawCopies(session: DocumentSession, unwanted: Unwanted[]): 
   const beingCut = (spans: MoveSpan[]) => unwanted.some(([[writer, start, length], kept]) =>
     !kept && spans.some(([client, clock, size]) => client === writer && start < clock + size && clock < start + length));
   const retired: WithdrawnMove[] = [];
-  for (const { original, copy } of copies) {
+  for (const { original, copy, headingId } of copies) {
     const extra = current(copy), first = current(original);
     if (beingCut(first) || beingCut(extra)) continue;
     const mine = chain(extra), theirs = chain(first);
@@ -101,7 +117,7 @@ export function withdrawCopies(session: DocumentSession, unwanted: Unwanted[]): 
     if (own.mover === other.mover || (own.known.get(other.mover) ?? 0) > other.at ||
         (other.known.get(own.mover) ?? 0) > own.at || !undo.withdrawMoves(mine.slice(0, fork + 1))) continue;
     unwanted.push(...pair(extra, first));
-    for (const { mover } of mine.slice(0, fork + 1)) retired.push({ headingId: original[0]!.id, mover });
+    for (const { mover } of mine.slice(0, fork + 1)) retired.push({ headingId, mover });
     doc.sceneCopies.delete(copy[0]!.id);
   }
   return retired;

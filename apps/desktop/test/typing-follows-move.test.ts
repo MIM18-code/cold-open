@@ -366,6 +366,25 @@ for (const [name, { steps, result }] of Object.entries(UNDONE)) test(`Undo ${nam
   } finally { all.close(); }
 });
 
+test("a caret shares one anchor, while both ends of a range follow their own letters", () => {
+  const doc = ScreenplayDoc.fromScript({ titlePage: [], paragraphs: SCRIPT });
+  const at = (offset: number) => ({ paragraphId: "a1", offset });
+  const hold = (from: number, to: number) => holdSelection(doc, { anchor: at(from), head: at(to) })!;
+  const start = hold(0, 0), end = hold(10, 10), forward = hold(0, 3), backward = hold(3, 0);
+  assert.equal(start.anchor, start.head);
+  assert.equal(end.anchor, end.head);
+  assert.notEqual(forward.anchor, forward.head);
+  const peer = ScreenplayDoc.fromUpdate(doc.encodeState());
+  peer.splitParagraph("a1", 10);
+  peer.insertText("a1", 0, "Dry ");
+  doc.applyUpdate(peer.encodeState());
+  const here = (held: Held) => Object.values(selectionNow(doc.ydoc, held)!).map(index => doc.positionAt(index));
+  assert.deepEqual(here(start), [at(0), at(0)]);
+  assert.deepEqual(here(end), [at(14), at(14)]);
+  assert.deepEqual(here(forward), [at(4), at(7)]);
+  assert.deepEqual(here(backward), [at(7), at(4)]);
+});
+
 test("a caret and an accent stay in the scene that moves, and a selection doesn't grow over what is in between", () => {
   const { jo, bea, sync, move, close } = writers(), { doc } = jo, at = (paragraphId: string, offset: number) => doc.bodyIndex({ paragraphId, offset });
   try {

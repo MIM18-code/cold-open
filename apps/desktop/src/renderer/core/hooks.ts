@@ -87,7 +87,7 @@ export function useSessionValue<T extends string | number | boolean | null>(sele
 }
 
 /** Session path, name, format, dirty flag, read-only flag and the file a new window is still opening. */
-export function useSessionState(): { path: string | null; name: string; format: SourceFormat; dirty: boolean; readOnly: boolean; opening: string | null } {
+export function useSessionState(): { path: string | null; name: string; format: SourceFormat; dirty: boolean; partialSave: boolean; readOnly: boolean; opening: string | null } {
   const session = useSession();
   // A new function each render would make every store resubscribe on every render.
   const subscribe = useCallback((onChange: () => void) => session.onState(onChange), [session]);
@@ -97,7 +97,8 @@ export function useSessionState(): { path: string | null; name: string; format: 
   const dirty = useSyncExternalStore(subscribe, () => session.dirty);
   const readOnly = useSyncExternalStore(subscribe, () => session.readOnly);
   const opening = useSyncExternalStore(subscribe, () => session.opening);
-  return { path, name, format, dirty, readOnly, opening };
+  const partialSave = useSyncExternalStore(subscribe, () => !!session.exchangeSave);
+  return { path, name, format, dirty, partialSave, readOnly, opening };
 }
 
 export function useSetting<T>(key: string, fallback: T): [T, (value: T) => void] {

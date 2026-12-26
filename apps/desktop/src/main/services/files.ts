@@ -10,7 +10,7 @@ import { saveDialogName } from "../../shared/file-name.ts";
 import type { ServiceContext } from "../context.ts";
 import { registerRecentFiles } from "../recent-files.ts";
 import { fileWriter } from "../file-writer.ts";
-import { readChosenFile } from "../safe-fs.ts";
+import { openForRead, readChosenFile } from "../safe-fs.ts";
 import { checkRewriteDestination } from "../scene-rewrite.ts";
 
 const digest = (data: Uint8Array | string): string => createHash("sha256").update(data).digest("hex");
@@ -169,11 +169,21 @@ export function register(ctx: ServiceContext): void {
   ctx.handle("files:list-autosaves", async () => {
     if (offeredRecovery) return [];
     offeredRecovery = true;
-    return listAutosaves();
+    return (await listAutosaves()).filter(path => !path.endsWith(".exchange.screenplay"));
   });
   ctx.handle("files:list-all-autosaves", async () => listAutosaves());
+  ctx.handle("files:check-autosave", async (_event, id: string, bytes: number, hash: string) => {
+    if (typeof id !== "string" || !/^[a-f0-9-]{36}$/i.test(id) || !Number.isSafeInteger(bytes) || bytes < 1) return false;
+    const file = await openForRead(join(autosaveDir, `${id}.screenplay`));
+    if (!file) return false;
+    try {
+      return file.info.size === bytes && digest(await file.read(bytes)) === hash;
+    } finally { await file.close(); }
+  });
   ctx.handle("files:remove-autosave", async (_event, path: string) => {
-    if (typeof path === "string" && dirname(resolve(path)) === autosaveDir) await rm(resolve(path), { force: true });
+    if (typeof path !== "string" || dirname(resolve(path)) !== autosaveDir) return;
+    await rm(resolve(path), { force: true });
+    if (path.endsWith(".exchange.screenplay")) ctx.broadcast("files:exchange-copy-removed", resolve(path));
   });
 
   ctx.handle(CHANNELS.revealInFinder, (_event, path: string) => {

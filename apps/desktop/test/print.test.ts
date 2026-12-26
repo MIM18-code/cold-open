@@ -456,7 +456,8 @@ test("startLivePagination seeds worker results into sharedPagination without mai
     },
   });
 
-  const { startLivePagination, currentPagination, latestPagination } = moduleExports.exports as {
+  const { startLivePagination, currentPagination, latestPagination, usePaginatedScript } = moduleExports.exports as {
+    usePaginatedScript: () => import("../src/renderer/features/print/latest.ts").PaginatedScript;
     startLivePagination: (a: typeof app) => () => void;
     currentPagination: (a: typeof app, script?: Script) => Pagination;
     latestPagination: () => Pagination | null;
@@ -518,6 +519,7 @@ test("startLivePagination seeds worker results into sharedPagination without mai
     session.edit(() => session.doc.insertText("a12", 0, `${sentences(90)} `));
     flushTimers();
     const older = posted[2]!;
+    const olderVersion = session.version;
     const split = pageBreaks(paginateForPrint(older.script, older.settings, older.locks)).find((mark) => mark.paragraphId === "a12")!;
     session.edit(() => session.doc.insertText("a12", 0, "Edit 2. "));
     flushTimers();
@@ -525,6 +527,10 @@ test("startLivePagination seeds worker results into sharedPagination without mai
     paginateCalls = 0;
     replyFromWorker(older);
     const late = latestPagination()!;
+    assert.equal(usePaginatedScript().script, older.script);
+    assert.equal(usePaginatedScript().version, olderVersion);
+    assert.equal(usePaginatedScript().pagination, late);
+    assert.equal(usePaginatedScript().sessionId, session.id);
     assert.equal(currentPagination(app, older.script), late);
     assert.equal(paginateCalls, 0);
     assert.equal(appliedBreaks.at(-1)!.find((mark) => mark.paragraphId === "a12")!.offset, split.offset! + "Edit 2. ".length);

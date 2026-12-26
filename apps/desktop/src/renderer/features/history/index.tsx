@@ -2,7 +2,7 @@ import { AUTOMATIC_LABEL, HISTORY, type HistoryEntry } from "../../../shared/cha
 import { app, type Feature } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useSetting } from "../../core/hooks.ts";
-import { encodeNative } from "../../core/fileformat.ts";
+import { encodeForSave } from "../../core/fileformat.ts";
 import { desktop, isDesktop } from "../../core/platform.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import { historyId } from "./identity.ts";
@@ -14,7 +14,8 @@ export async function snapshot(session: DocumentSession, label: string, named = 
   if (!isDesktop) throw new Error("Draft History requires the desktop app.");
   if (session.readOnly) throw new Error("This script is read-only, so versions can't be saved or restored.");
   const documentId = historyId(session, true)!;
-  return recordVersion(documentId, label, encodeNative(session.doc, session.name, session.historyId), named);
+  const data = await encodeForSave(session.doc, session.name, session.historyId);
+  return recordVersion(documentId, label, data, named);
 }
 /** Store an already-encoded version under a history ID. */
 export function recordVersion(documentId: string, label: string, data: Uint8Array, named = false): Promise<HistoryEntry> {

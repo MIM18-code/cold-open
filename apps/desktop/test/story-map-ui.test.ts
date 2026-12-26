@@ -3,10 +3,11 @@ import { before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { build } from "esbuild";
+import * as Y from "yjs";
 import * as engine from "@screenplay/engine";
 
 import { DocumentSession } from "../src/renderer/core/session.ts";
-import { structureOf } from "../src/renderer/features/navigator/structure-model.ts";
+import type { PaginatedScript } from "../src/renderer/features/print/latest.ts";
 
 type Component = (props: any) => Element;
 interface Element {
@@ -33,8 +34,8 @@ before(async () => {
       export const useSessionState = useSession;
       export const useDocVersion = () => globalThis.fixture.session.version;
     `,
+    "live.ts": "export const usePaginatedScript = () => globalThis.fixture.layout;",
     "structure-data.ts": `
-      export const useStructure = () => globalThis.fixture.structure();
       export const useCaretScene = () => null;
       export const revealScene = () => {};
     `,
@@ -45,7 +46,7 @@ before(async () => {
     bundle: true, write: false, format: "cjs", platform: "node", jsx: "automatic",
     packages: "external", loader: { ".css": "empty" },
     plugins: [{ name: "component-hooks", setup(plugin) {
-      plugin.onResolve({ filter: /^react(?:\/jsx-runtime)?$|\/core\/(hooks|app)\.ts$|\/navigator\/(structure-data\.ts|shared\.tsx)$/ }, (args) => ({
+      plugin.onResolve({ filter: /^react(?:\/jsx-runtime)?$|\/core\/(hooks|app)\.ts$|\/print\/live\.ts$|\/navigator\/(structure-data\.ts|shared\.tsx)$/ }, (args) => ({
         path: args.path.startsWith("react") ? args.path : args.path.split("/").at(-1)!, namespace: "mock",
       }));
       plugin.onLoad({ filter: /.*/, namespace: "mock" }, (args) => ({ contents: mocks[args.path]! }));
@@ -64,10 +65,11 @@ function fixture(lines: (n: number) => Line[] = () => []) {
   ]) });
   const point = engine.addStructurePoint(doc, { name: "Midpoint", position: 0.5, sceneId: "s3" });
   const session = new DocumentSession(doc);
-  const fixture = {
-    session,
-    app: { session, toast() {} },
-    structure: () => structureOf(session.script(), engine.paginate(session.script(), { locks: engine.pageLocks(doc) ?? undefined })),
+  const fixture = { session, app: { session, toast() {} }, layout: null as PaginatedScript | null };
+  const paginate = (): PaginatedScript => {
+    const script = session.script();
+    const pagination = engine.paginate(script, { locks: engine.pageLocks(doc) ?? undefined });
+    return { sessionId: session.id, version: session.version, script, pagination };
   };
   let cursor = 0;
   let slots: unknown[] = [];
@@ -81,6 +83,7 @@ function fixture(lines: (n: number) => Line[] = () => []) {
       return [slots[index], (value: unknown) => { slots[index] = value; }];
     } },
     require: (name: string) => {
+      if (name === "yjs") return Y;
       assert.equal(name, "@screenplay/engine");
       return engine;
     },
@@ -91,8 +94,12 @@ function fixture(lines: (n: number) => Line[] = () => []) {
     slots = componentSlots.get(component)!;
     return component(props);
   };
-  const view = () => render(module.exports.StoryMapView);
-  return { doc, point, session, render, view, blockLabel: module.exports.blockLabel };
+  const view = (layout: PaginatedScript | null = paginate()) => {
+    fixture.layout = layout;
+    const root = render(module.exports.StoryMapView);
+    return typeof root.type === "function" ? render(root.type, root.props) : root;
+  };
+  return { doc, point, session, render, view, paginate, blockLabel: module.exports.blockLabel };
 }
 
 function elements(root: unknown): Element[] {
@@ -110,6 +117,19 @@ const row = (f: ReturnType<typeof fixture>) => {
   const element = find(f.view(), (e) => typeof e.type === "function" && e.type.name === "PointRow");
   return f.render(element.type as Component, element.props);
 };
+
+test("the map waits for pages from the current document and opening edit", () => {
+  const f = fixture();
+  const old = f.paginate();
+  f.session.edit(() => f.doc.insertText("s1", 0, "NEW "));
+  const current = f.paginate();
+  assert.ok(old.version < current.version);
+  for (const layout of [null, old, { ...current, sessionId: "another document" }]) {
+    const header = find(f.view(layout), (e) => e.props.count?.props.role === "status");
+    assert.equal(header.props.count.props.children, "Counting pages…");
+  }
+  find(f.view(current), (e) => e.props["data-point-id"] === f.point.id);
+});
 
 test("a completed drag has its own undo entry before an immediate unpin", () => {
   const f = fixture();

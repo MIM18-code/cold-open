@@ -63,7 +63,8 @@ export class HistoryStore {
   }
   async record(request: HistoryRecord): Promise<HistoryEntry> {
     if (!request || !validId(request.documentId) || typeof request.label !== "string" || request.label.length > 160 || typeof request.named !== "boolean" ||
-      (request.exported !== undefined && typeof request.exported !== "string") || !(request.data instanceof Uint8Array) || request.data.length < 13 || request.data.length > HISTORY_LIMITS.snapshotBytes) throw new Error("Invalid or oversized history version.");
+      (request.exported !== undefined && typeof request.exported !== "string") || !(request.data instanceof Uint8Array) || request.data.length < 13) throw new Error("Invalid or oversized history version.");
+    if (request.data.length > HISTORY_LIMITS.snapshotBytes) throw new Error("Draft History can keep versions up to 32 MiB. Save a separate Cold Open copy of this draft.");
     const data = new Uint8Array(request.data); // Never observe a caller mutating an in-flight snapshot.
     if (new TextDecoder().decode(data.subarray(0, 8)) !== "SCRNPLY1") throw new Error("Draft History accepts Cold Open files only.");
     const end = 12 + new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(8, false);

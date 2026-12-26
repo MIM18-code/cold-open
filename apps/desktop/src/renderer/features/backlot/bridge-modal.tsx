@@ -228,7 +228,7 @@ export function Bridge({ close }: ModalProps) {
     const showSchedule = async (day?: string) => {
         if (connection) await desktop.invoke("backlot:show-schedule", connection.projectId, day);
     };
-    const copyInvite = app.commands?.find(command => command.id === "collab.copyReadOnlyInvite");
+    const copyInvite = app.commands?.find(command => command.id === "collab.copyBacklotInvite");
     const watch = () => {
         close();
         app.setFocusMode(false);
@@ -238,13 +238,13 @@ export function Bridge({ close }: ModalProps) {
     return <div className="backlot-handoff">
         {!plan && !done && <div className="backlot-intro">
             <div><strong>Send a draft update to Backlot</strong>
-                <p>Backlot compares this draft with your schedule and shows every change before updating anything. Later edits stay in Cold Open until you send another update.</p>
+                <p>Review the scenes and shooting days this draft affects. Later edits stay in Cold Open until you send another update.</p>
             </div>
             <details>
-                <summary>Want Backlot to follow your edits live instead?</summary>
-                <p>Useful when a producer is watching from another Mac. Share a read-only Co-writing invite, then paste it into Backlot under Breakdown &gt; Watch for changes. Nothing changes in Backlot until they approve.</p>
+                <summary>Follow edits live</summary>
+                <p>Copy the script invite for Backlot from Co-writing and paste it under Breakdown &gt; Watch for changes. Production can review the script and cast without seeing your storyboard or Brainstorm notes.</p>
                 {copyInvite?.enabled?.(app)
-                    ? <button className="button" disabled={busy} onClick={() => void app.runCommand(copyInvite.id)}>Copy read-only invite</button>
+                    ? <button className="button" disabled={busy} onClick={() => void app.runCommand(copyInvite.id)}>Copy script invite for Backlot</button>
                     : <button className="button" disabled={busy} onClick={watch}>Open Co-writing</button>}
             </details>
         </div>}
@@ -273,7 +273,7 @@ export function Bridge({ close }: ModalProps) {
             <input aria-label="Backlot revision label" maxLength={120} disabled={busy} value={options.revisionLabel} onChange={e => change({ ...options, revisionLabel: e.target.value })} />
         </label>
         </div>}
-        {!plan && !done && connection && <p>Previewing does not change anything in Backlot yet. You will see every affected scene and shoot day before confirming.</p>}
+        {!plan && !done && connection && <p>Preview uses a temporary file on this Mac. Approving the update saves a full FDX copy in the Backlot project folder. Anyone with access to that folder can read it.</p>}
         {plan && <section>
             <h3>Preview from {captured?.time} · Backlot revision {plan.revision}</h3>
             {captured && version !== captured.version && <div role="status" className="backlot-actions">
@@ -331,7 +331,7 @@ export function Bridge({ close }: ModalProps) {
                 </label>;
             })}
             {undecided.size > 0 && <p role="status">Choose what to do with each missing scene above.</p>}
-            {planGroups(plan.plan, options.castMode).filter(group => group.key !== "removed").map(group => <details key={group.key}><summary>{group.title} · {group.rows.length}</summary><ul>{group.rows.map((row, i) => <li key={i}>{row}</li>)}</ul></details>)}
+            {planGroups(plan.plan, options.castMode).filter(group => group.key !== "removed").map(group => <details key={group.key}><summary>{group.title}{!group.counted && ` · ${group.rows.length}`}</summary><ul>{group.rows.map((row, i) => <li key={i}>{row}</li>)}</ul></details>)}
             {dirty && <p role="status">Choices changed. Click Update preview before updating Backlot.</p>}
             {!dirty && unresolvedCount > 0 && <p role="status">Match {unresolvedCount === 1 ? "the scene above" : `all ${unresolvedCount} scenes above`} and update the preview before updating Backlot.</p>}
         </section>}

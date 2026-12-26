@@ -55,6 +55,126 @@ function pair() {
   return { doc, other, count, replace, send: () => send(other, doc), check: () => assert.deepEqual(cache.entries(), readEntries().entries) };
 }
 
+test("a local split or join keeps the other paragraphs and their offsets without rereading the script", () => {
+  const { doc, count, check } = pair();
+  doc.insertText("p3", 2, "two\nlines", { italic: true });
+  doc.setField("p3", "dual", { block: "pair", side: 1 });
+  doc.format("p3", 0, 4, { bold: true });
+  const before = doc.paragraphs();
+  const content = structuredClone(before);
+  const last = doc.range("p19");
+  count.reads = 0;
+
+  const tail = doc.splitParagraph("p3", 7, "dialogue");
+  const split = doc.paragraphs();
+  check();
+  assert.equal(doc.patchedRange(before, split), undefined);
+  assert.equal(split[4]!.id, tail);
+  assert.deepEqual(split[4]!.dual, before[3]!.dual);
+  assert.equal(split[5], before[4]);
+  assert.equal(doc.indexOf("p19"), 20);
+  assert.deepEqual(doc.range("p19"), { start: last.start + 1, end: last.end + 1 });
+  assert.equal(doc.mergeWithPrevious(tail), "p3");
+  check();
+  const joined = doc.paragraphs();
+  assert.equal(doc.patchedRange(split, joined), undefined);
+  assert.equal(doc.has(tail), false);
+  assert.deepEqual(doc.range("p19"), last);
+  assert.equal(doc.indexOf("p19"), 19);
+  assert.equal(joined[4], before[4]);
+  assert.deepEqual(joined, content);
+  assert.deepEqual(before, content);
+  assert.equal(count.reads, 0);
+});
+
+test("a break between in-place edits discards the older redraw range and keeps both edits", () => {
+  const { doc, count, check } = pair();
+  const before = doc.paragraphs();
+  count.reads = 0;
+  doc.ydoc.transact(() => {
+    doc.insertText("p1", 2, "x");
+    const tail = doc.splitParagraph("p2", 3);
+    doc.insertText(tail, 0, "second");
+    doc.insertText("p8", 0, "third");
+    check();
+    const split = doc.paragraphs();
+    assert.equal(doc.patchedRange(before, split), undefined);
+    assert.equal(split[3]!.id, tail);
+    doc.mergeWithPrevious(tail);
+    doc.insertText("p12", 0, "last");
+    assert.equal(doc.patchedRange(split, doc.paragraphs()), undefined);
+  });
+  check();
+  assert.deepEqual(doc.paragraphs(), read(doc));
+  assert.equal(count.reads, 0);
+});
+
+test("a split or join uses offsets after the transaction's opening edits", () => {
+  const { doc, check } = pair();
+  const editEarlier = () => {
+    doc.ydoc.off("beforeTransaction", editEarlier);
+    doc.insertText("p0", 0, "A longer heading. ");
+  };
+  const before = plainText(doc.paragraph("p3").runs);
+  doc.ydoc.on("beforeTransaction", editEarlier);
+  const tail = doc.splitParagraph("p3", 4);
+  check();
+  assert.equal(plainText(doc.paragraph(tail).runs), before.slice(4));
+
+  doc.ydoc.on("beforeTransaction", editEarlier);
+  assert.equal(doc.mergeWithPrevious(tail), "p3");
+  check();
+  assert.equal(plainText(doc.paragraph("p3").runs), before);
+});
+
+test("Return at the start keeps the text and its ID below the new line", () => {
+  const { doc, count, check } = pair();
+  for (const id of ["p0", "p3", "p19"]) {
+    const before = doc.paragraphs();
+    const index = doc.indexOf(id);
+    count.reads = 0;
+    const above = doc.splitParagraph(id, 0);
+    check();
+    const split = doc.paragraphs();
+    assert.equal(split[index]!.id, above);
+    assert.deepEqual(split[index]!.runs, []);
+    assert.equal(split[index + 1], before[index]);
+    assert.equal(doc.mergeWithPrevious(id), id);
+    assert.equal(doc.has(above), false);
+    assert.deepEqual(doc.paragraphs(), before);
+    check();
+    assert.equal(count.reads, 0);
+  }
+});
+
+test("a trailing Return and a join past an empty line keep the surviving IDs", () => {
+  const { doc, count, check } = pair();
+  const before = doc.paragraphs();
+  count.reads = 0;
+  const inserted = doc.splitParagraph("p4", plainText(before[4]!.runs).length);
+  assert.equal(doc.paragraphs()[4], before[4]);
+  assert.equal(doc.mergeWithPrevious("p5"), "p5");
+  assert.equal(doc.paragraphs()[5], before[5]);
+  assert.equal(doc.has(inserted), false);
+  const end = doc.splitParagraph("p19", 1);
+  assert.equal(doc.indexOf(end), 20);
+  check();
+  doc.mergeWithPrevious(end);
+  check();
+  assert.deepEqual(doc.paragraphs(), before);
+  assert.equal(count.reads, 0);
+});
+
+test("splitting inside an emoji reads the replacement characters from the shared text", () => {
+  const { doc, check } = pair();
+  doc.insertText("p1", 0, "😀");
+  const tail = doc.splitParagraph("p1", 1);
+  check();
+  assert.deepEqual(doc.paragraphs(), read(doc));
+  doc.mergeWithPrevious(tail);
+  check();
+});
+
 test("a co-writer's typing changes only their own lines in the list, and doesn't make the script read all its text again", () => {
   const { doc, other, count, send, check } = pair();
   other.format("p2", 5, 4, { bold: true });
@@ -98,6 +218,30 @@ test("a co-writer's edit read before the transaction that brought it ends isn't 
     edit();
     doc.ydoc.transact(() => { send(); doc.paragraphs(); });
     check();
+  }
+});
+
+test("a format boundary inside an emoji never splits its text or leaves the two writers with different words", () => {
+  const { doc, other, send, check } = pair();
+  other.insertText("p2", 0, "a🙂b");
+  send();
+  const text = plainText(other.paragraph("p2").runs);
+
+  // Clearing a mark that was not set used to split the character without even sending an update.
+  other.format("p2", 2, 1, { bold: false });
+  send();
+  for (const d of [doc, other]) assert.equal(plainText(d.paragraph("p2").runs), text);
+
+  for (const [offset, length] of [[1, 1], [2, 1]] as const) {
+    other.format("p2", offset, length, { bold: true });
+    send();
+    check();
+    assert.deepEqual(doc.paragraph("p2").runs.filter((r) => r.bold), [{ text: "🙂", bold: true }]);
+    assert.deepEqual(doc.paragraphs(), other.paragraphs());
+    other.format("p2", offset, length, { bold: false });
+    send();
+    assert.equal(plainText(doc.paragraph("p2").runs), text);
+    assert.deepEqual(doc.paragraphs(), other.paragraphs());
   }
 });
 

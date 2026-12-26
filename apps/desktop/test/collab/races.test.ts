@@ -218,6 +218,37 @@ test("typing and formatting after two Undos stay at the right offsets when the h
   }
 });
 
+for (const at of ["no typing", "before the cut text", "after the cut text"]) test(`a scene inserted above a cut, ${at}, keeps the moved words once`, () => meet(2, (room, ana, ben) => {
+  ana.session.edit(() => moveSection(ana.doc, "two", "one"));
+  ana.wire.carry("up");
+  ana.session.edit(() => moveScene(ana.doc, "h3", "h1"));
+
+  // Ben cuts across two headings. The first move puts the end of the second heading before the first line break.
+  ben.session.edit(() => ben.doc.deleteRange({ paragraphId: "h2", offset: 16 }, { paragraphId: "h3", offset: 10 }));
+  ben.wire.carry("down");
+  const suffix = "- NIGHT갈";
+  assert.equal(ben.doc.body.toString().slice(0, ben.doc.lead()), suffix);
+  const prefix = at === "no typing" ? "" : "A gust. ";
+  if (prefix) ben.session.edit(() => ben.doc.insertText("a3", at === "before the cut text" ? 0 : suffix.length, prefix));
+  ben.session.undo.stopCapturing();
+  ben.session.edit(() => ben.doc.insertParagraph(0, { id: "new", type: "sceneHeading", runs: [{ text: "INT. NEW" }] }));
+  room.settle();
+  checkAgreement(room, true);
+  assert.equal(ana.text.split(suffix).length - 1, 1);
+  assert.equal(plainText(ana.doc.paragraph("new").runs), "INT. NEW");
+  assert.equal(plainText(ana.doc.paragraph("a3").runs), prefix + "Dust settles.갉");
+
+  const before = ana.doc.paragraphs();
+  ben.session.undo.undo();
+  room.settle();
+  checkAgreement(room, true);
+  assert.deepEqual(ana.doc.paragraphs(), before.slice(1));
+  ben.session.undo.redo();
+  room.settle();
+  checkAgreement(room, true);
+  assert.deepEqual(ana.doc.paragraphs(), before);
+}));
+
 test("moving the survivor and withdrawing a second copy in one update keeps the uncut passage", () => play(735008, [
   ["section", 4632, 15081, 57679, 26891], ["moveScene", 23735, 53035, 53791, 2557],
   ["section", 10919, 46664, 38310, 3230], ["type", 61859, 27396, 56681, 2834],
@@ -258,4 +289,30 @@ test("a later Undo cannot repeat a cut from one visible copy on the only one lef
 test("of several copies of a scene, two apps don't each keep one that the other takes out", () => play(6059, [
   ["cutText", 27637, 37963, 61734, 61437], ["backspace", 22204, 57607, 39731, 60952], ["moveScene", 64380, 60981, 53029, 7592], ["cut", 34665, 22397, 22647, 37295],
   ["moveLines", 23419, 61097, 55436, 19334], ["undo", 12863, 39954, 27512, 40479], ["moveScene", 32893, 48241, 44031, 46967], ["undo", 64832, 52807, 4649, 30977], ["undo", 7661, 40361, 57904, 22360],
+]));
+
+test("a cut in one visible scene leaves the other copy's words after a third simultaneous move", () => play(35297, [
+  ["paste", 21817, 14757, 24910, 34140], ["undo", 36505, 61389, 23369, 19776],
+  ["moveScene", 43137, 8562, 43250, 10644], ["moveScene", 31006, 55731, 43805, 35286],
+  ["moveScene", 16257, 10823, 60966, 18224], ["up", 59107, 14313, 65431, 4961],
+  ["up", 28491, 9203, 42333, 50129], ["moveSection", 24064, 35189, 65061, 45955],
+  ["down", 33415, 38603, 23557, 56003], ["scene", 16832, 30720, 35634, 30682],
+  ["cutText", 47076, 8028, 3155, 47108],
+]));
+
+test("typing stays in its line when another writer moves a section containing the stranded text", () => play(38632, [
+  ["enter", 58002, 17863, 51367, 63832], ["moveLines", 50387, 25575, 42763, 2914],
+  ["paste", 35256, 12312, 42430, 37031], ["enter", 32035, 4002, 47987, 41233],
+  ["enter", 63012, 58077, 10149, 60609], ["type", 18421, 52990, 26267, 45068],
+  ["paste", 43335, 26684, 63031, 5507], ["synopsis", 22777, 49558, 26725, 35287],
+  ["up", 28732, 10639, 912, 20993], ["unsection", 32122, 18105, 49528, 819],
+  ["enter", 16388, 6360, 63092, 31509], ["moveScene", 41192, 48224, 57997, 56751],
+  ["down", 43100, 9042, 43943, 10703], ["cutText", 29081, 24607, 10579, 28061],
+  ["up", 8684, 50890, 52217, 64657], ["down", 32116, 49459, 61081, 49611],
+  ["up", 55488, 1442, 31788, 44854], ["moveSection", 18935, 18604, 9620, 37909],
+  ["down", 58752, 23898, 31826, 40738], ["up", 27895, 48042, 32848, 6439],
+  ["scene", 24647, 23655, 30088, 14939], ["down", 31514, 48389, 31872, 30763],
+  ["moveScene", 29657, 48223, 39557, 62140], ["down", 42239, 32150, 12734, 55950],
+  ["cutText", 20096, 11263, 33018, 61701], ["down", 44538, 20267, 33310, 15246],
+  ["moveScene", 3789, 61065, 33974, 13768],
 ]));

@@ -406,12 +406,11 @@ export class App {
       event.preventDefault(); this.setFocusMode(false); return;
     }
     for (const command of this.commands) {
-      if (!command.accelerator || (command.enabled && !command.enabled(this))) continue;
-      if (matchesAccelerator(event, command.accelerator)) {
-        event.preventDefault();
-        void this.runCommand(command.id);
-        return;
-      }
+      if (!command.accelerator || !matchesAccelerator(event, command.accelerator)) continue;
+      if (command.enabled && !command.enabled(this)) continue;
+      event.preventDefault();
+      void this.runCommand(command.id);
+      return;
     }
   }
 }

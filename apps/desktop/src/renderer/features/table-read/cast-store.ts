@@ -167,12 +167,20 @@ export function settleStoredCast(session: DocumentSession): void {
  */
 export function followCues(session: DocumentSession): () => void {
   const { doc } = session;
-  const cuesNow = () => doc.paragraphs().filter((p) => p.type === "character");
-  let cues = cuesNow();
+  const isCue = (p: Paragraph) => p.type === "character";
+  let paragraphs = doc.paragraphs();
   const observer = (_event: Y.YTextEvent, transaction: Y.Transaction) => {
-    const before = cues;
-    cues = cuesNow();
-    if (transaction.origin !== LOCAL_ORIGIN || session.isWholeDraft(transaction) || before.length === cues.length && before.every((cue, i) => cue === cues[i])) return;
+    const previous = paragraphs;
+    paragraphs = doc.paragraphs();
+    if (transaction.origin !== LOCAL_ORIGIN || session.isWholeDraft(transaction) || previous === paragraphs) return;
+    const patch = doc.patchedRange(previous, paragraphs);
+    if (patch) {
+      let i = patch.from;
+      while (i < patch.to && !isCue(previous[i]!) && !isCue(paragraphs[i]!)) i++;
+      if (i === patch.to) return;
+    }
+    const before = previous.filter(isCue), cues = paragraphs.filter(isCue);
+    if (before.length === cues.length && before.every((cue, i) => cue === cues[i])) return;
     // Rename Character has written the cast itself.
     if ([...transaction.changed.get(doc.meta as Y.AbstractType<any>) ?? []].some((key) => key?.startsWith(FIELD_PREFIX))) return;
     const rows = readStoredCast(doc).characters;

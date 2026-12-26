@@ -49,3 +49,19 @@ test("a cast change says who, and how they are in the scene now", () => {
     "Characters now without a line: LEE", "Characters marked not in the scene: MAX", "Characters no longer marked not in the scene: NAN", "Characters without a line removed: OLA",
   ]);
 });
+
+test("the first import counts distinct roles, lists each new scene once and keeps decisions about other cast visible", () => {
+  const rows = ["LEE", "JEN", "LEE", "MAY", "JO", "LEE"].map((name, i) => ({
+    number: String(i + 1), heading: `SET ${i + 1}`, castAdded: [name], characterNames: [name],
+  }));
+  const plan = { added: rows, castAdded: rows, castApplied: rows };
+  const review = planGroups(plan, "add");
+  assert.deepEqual(review.map(group => group.title), ["New scenes", "4 roles across 6 scenes"]);
+  assert.equal(review[0]!.rows[0], "1 · SET 1: LEE");
+  assert.deepEqual(review[1]!.rows, ["LEE, JEN, MAY, JO"]);
+  assert.match(planGroups(plan, "none")[1]!.title, /unchanged/);
+  const change = { number: "2A", castAdded: ["KIM"], castRemoved: ["MAX"] };
+  const later = planGroups({ ...plan, castApplied: [...rows, change], castRemoved: [change] }, "sync");
+  assert.deepEqual(later.find(group => group.key === "castApplied")?.rows, ["2A: + KIM; − MAX"]);
+  assert.deepEqual(later.find(group => group.key === "castRemoved")?.rows, ["2A: − MAX"]);
+});

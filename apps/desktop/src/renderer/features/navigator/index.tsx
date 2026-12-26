@@ -201,7 +201,7 @@ function GoToScene({ close }: ModalProps) {
 }
 
 function hasScenes(a: typeof app): boolean {
-  return a.session.script().paragraphs.some((paragraph) => paragraph.type === "sceneHeading");
+  return a.session.doc.paragraphs().some((paragraph) => paragraph.type === "sceneHeading");
 }
 
 function canNumber(a: typeof app): boolean {

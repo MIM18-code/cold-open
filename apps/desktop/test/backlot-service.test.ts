@@ -26,6 +26,7 @@ import { backlotService, testScript } from "./backlot-service-harness.ts";
 
 /** A handoff connection to a Backlot with a contract, with the client's calls recorded. */
 async function contractHandoff(plan: (token?: string, options?: any) => unknown, stateFails = false, service: () => unknown = () => null) {
+  const confirm = { response: 1 }, staged: string[] = [];
   const calls: string[] = [], xml = "<FinalDraft><Content/></FinalDraft>";
   const fake = {
     check: async () => ({ title: "Harbor Lights", revision: 5, contract: { api: 2, projectId: "p", accepts: { breakdownImport: { productionChanges: 1 } }, serves: { productionState: 1, scheduleLink: 1 } } }),
@@ -33,9 +34,11 @@ async function contractHandoff(plan: (token?: string, options?: any) => unknown,
     plan: async (_path: string, options: unknown, token?: string) => { calls.push(token ? `apply ${token}` : "preview"); return plan(token, options); },
   };
   const handlers = await backlotService({
-    dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: ["/film/project.json"] }), showMessageBox: async () => ({ response: 1 }) },
+    dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: ["/film/project.json"] }), showMessageBox: async () => confirm },
     client: { connectProject: async (project: string) => ({ client: fake, project, id: "p", title: "Harbor Lights", contract: (await fake.check()).contract }),
-      stageDraft: async () => "/film/.inklot-drafts/draft.fdx", validateOptions: (v: unknown) => v,
+      withPreviewDraft: async (_dir: string, _xml: string, read: (path: string) => Promise<unknown>) => read("/local/preview.fdx"),
+      stageDraft: async (_project: string, data: string) => { staged.push(data); return "/film/.inklot-drafts/draft.fdx"; },
+      validateOptions: (v: unknown) => v,
       readBounded: async (path: string) => { if (path === "/film/project.json") throw new Error("the project file was read"); return xml; },
       runningService: async () => service(), servesProductionState: (c: any) => (c?.serves.productionState ?? 0) >= 1, productionReviewOf: (v: unknown) => Array.isArray(v) ? v : undefined, NEWER_BACKLOT: "" },
   });
@@ -44,8 +47,36 @@ async function contractHandoff(plan: (token?: string, options?: any) => unknown,
   const current = productionSnapshot({ titlePage: [], paragraphs: [{ id: "heading-1", sceneId: "scene-1", type: "sceneHeading", runs: [{ text: "EXT. PIER - NIGHT" }] }] });
   const preview = (sceneDecisions: unknown[] = [], omitSceneIds: string[] = []) => handlers.get("backlot:preview")!(event, xml, { castMode: "add", revisionLabel: "Blue", omitSceneIds, sceneDecisions }, { baseline: null, current }, testScript);
   const apply = (id: string, script = testScript) => handlers.get("backlot:apply")!(event, id, script);
-  return { calls, preview, apply, fake, hash: createHash("sha256").update(xml).digest("hex") };
+  return { calls, preview, apply, fake, confirm, staged, hash: createHash("sha256").update(xml).digest("hex") };
 }
+
+test("repeated previews and a cancelled update keep the project folder untouched", async () => {
+  let previews = 0;
+  const h = await contractHandoff(token => ({
+    revision: token ? 6 : 5, planToken: token ?? `review-${++previews}`, plan: { unresolved: [] }, productionReview: [],
+  }));
+  const first = await h.preview(), second = await h.preview();
+  await assert.rejects(h.apply(first.id), /Preview the changes first/);
+  h.confirm.response = 0;
+  assert.equal(await h.apply(second.id), null);
+  assert.deepEqual(h.staged, []);
+  h.confirm.response = 1;
+  assert.equal((await h.apply(second.id)).revision, 6);
+  assert.equal(h.staged.length, 1);
+  assert.equal(h.calls.at(-1), "apply review-3", "the approved copy has its own plan token");
+});
+
+test("approval never applies a different plan, even at the same project revision", async () => {
+  let changed = false;
+  const h = await contractHandoff(() => ({
+    revision: 5, planToken: "t", plan: { unresolved: [], added: [{ number: changed ? "2" : "1" }] }, productionReview: [],
+  }));
+  const plan = await h.preview();
+  changed = true;
+  await assert.rejects(h.apply(plan.id), /changed since the preview/);
+  await assert.rejects(h.apply(plan.id), /Preview the changes first/);
+  assert.ok(!h.calls.some(call => call.startsWith("apply")));
+});
 
 test("a cut that reuses a number needs explicit omission and a fresh preview before apply", async () => {
   const active = { sceneId: "cut", number: "1" }, old = { sceneId: "already-omitted", number: "3" };

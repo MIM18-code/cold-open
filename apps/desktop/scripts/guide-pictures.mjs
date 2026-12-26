@@ -64,8 +64,13 @@ async function take([name, reach, start]) {
     await page.evaluate(() => { window.__app.session.dirty = false; });
     console.log(name);
   } finally {
+    // Wait for Chromium to finish writing Session Storage before removing this profile.
+    const child = app.process();
+    const closed = child.exitCode === null && child.signalCode === null
+      ? new Promise(resolve => child.once("exit", resolve)) : Promise.resolve();
     await app.evaluate(({ app }) => app.exit(0)).catch(() => {});
-    rmSync(profile, { recursive: true, force: true });
+    await closed;
+    rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 

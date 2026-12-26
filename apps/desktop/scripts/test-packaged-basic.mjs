@@ -93,13 +93,20 @@ function verifyModelAndInference() {
   check(!existsSync(model), `Parakeet weights should be downloaded on demand, not bundled in ${model}`);
   const engines = spawnSync(helper, ['engines'], { env, encoding: 'utf8', timeout: 15000 });
   check(engines.status === 0 && /"parakeet"/.test(engines.stdout), `Bundled speech helper did not list parakeet: ${engines.stdout} ${engines.stderr}`);
-  // Swift resolves Application Support independently of HOME. Deny the real user's FluidAudio
-  // cache and all network access in this child only; no files or OS permissions are changed.
-  const cache = join(userInfo().homedir, 'Library/Application Support/FluidAudio');
+  // Core ML can cache a compiled encoder for every temporary model path. HOME alone
+  // leaves that cache in the user's Library, even after the test removes its files.
+  const inferenceEnv = { ...env, CFFIXED_USER_HOME: home };
+  const library = join(userInfo().homedir, 'Library');
+  const cache = join(library, 'Application Support/FluidAudio');
+  const helperCache = join(library, 'Caches/speech-helper');
   const paths = [...new Set([cache, existsSync(cache) ? realpathSync(cache) : cache])];
   const sbString = s => `"${s.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`;
-  const profile = `(version 1)\n(allow default)\n(deny network*)\n${paths.map(p => `(deny file-read* (subpath ${sbString(p)}))`).join('\n')}\n`;
-  const run = (exe, extraArgs = []) => spawnSync('/usr/bin/sandbox-exec', ['-p', profile, exe, 'transcribe', '--engine', 'parakeet', ...extraArgs, join(fixtures, 'jfk.flac')], { env, encoding: 'utf8', timeout: 180000, maxBuffer: 4 * 1024 * 1024 });
+  const profile = [
+    '(version 1)', '(allow default)', '(deny network*)',
+    `(deny file-write* (subpath ${sbString(helperCache)}))`,
+    ...paths.map(p => `(deny file-read* (subpath ${sbString(p)}))`),
+  ].join('\n');
+  const run = (exe, extraArgs = []) => spawnSync('/usr/bin/sandbox-exec', ['-p', profile, exe, 'transcribe', '--engine', 'parakeet', ...extraArgs, join(fixtures, 'jfk.flac')], { env: inferenceEnv, encoding: 'utf8', timeout: 180000, maxBuffer: 4 * 1024 * 1024 });
   // With no model-dir and cache denied, the helper must refuse rather than hit the network.
   const negative = run(helper);
   check(!negative.error, `No-model control could not run: ${negative.error}`);

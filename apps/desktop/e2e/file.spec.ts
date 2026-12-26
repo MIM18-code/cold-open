@@ -1,8 +1,10 @@
 import { _electron as electron, expect, test } from "@playwright/test";
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { plainText } from "@screenplay/engine";
+import { decodeNative, nativeContents } from "../src/renderer/core/fileformat.ts";
 import { close, launch } from "./helpers.ts";
 
 const write = `
@@ -50,6 +52,78 @@ test("save, reopen and export keep the script", async () => {
   expect(types).toEqual(["sceneHeading", "action"]);
   expect(await second.page.evaluate(() => (window as any).__app.session.dirty)).toBe(false);
   await second.electronApp.close();
+});
+
+for (const fail of [false, true]) test(`typing during a save stays dirty when the save worker ${fail ? "fails" : "succeeds"}`, async () => {
+  const { electronApp, page } = await launch();
+  const path = join(mkdtempSync(join(tmpdir(), "screenplay-file-")), "Kitchen.screenplay");
+  try {
+    await page.evaluate(write);
+    await electronApp.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = (async () => ({ canceled: false, filePath })) as any;
+    }, path);
+    const seen = await page.evaluate(async fail => {
+      const app = (window as any).__app, s = app.session;
+      const post = Worker.prototype.postMessage;
+      let received = false;
+      Worker.prototype.postMessage = function (data, ...args: any[]) {
+        if (!(data?.update instanceof Uint8Array) || !("edits" in data)) return Reflect.apply(post, this, [data, ...args]);
+        Worker.prototype.postMessage = post;
+        this.addEventListener("message", () => { received = true; });
+        s.edit(() => s.doc.insertText(s.doc.paragraphs()[1].id, 0, "Later, "));
+        if (fail) this.dispatchEvent(new ErrorEvent("error", { message: "Interrupted", cancelable: true }));
+        else Reflect.apply(post, this, [data, ...args]);
+      };
+      await app.runCommand("file.saveAs");
+      return { received, dirty: s.dirty, current: s.doc.paragraphs()[1].runs[0].text };
+    }, fail);
+    expect(seen).toEqual({ received: !fail, dirty: true, current: "Later, Maya stands at the sink." });
+    const bytes = new Uint8Array(readFileSync(path));
+    expect(nativeContents(bytes).header.localEdits).toBeTruthy();
+    const saved = decodeNative(bytes).doc;
+    expect(plainText(saved.paragraphs()[1]!.runs)).toBe("Maya stands at the sink.");
+    saved.ydoc.destroy();
+  } finally { await close(electronApp, page); }
+});
+
+test("an idle dirty document keeps its backup and repairs a changed or missing one", async () => {
+  const { electronApp, page, userData } = await launch();
+  try {
+    await page.clock.install();
+    await page.reload();
+    await page.waitForSelector(".editor-pm");
+    await page.evaluate(write);
+    const id = await page.evaluate(() => (window as any).__app.session.id);
+    const path = join(userData, "autosave", `${id}.screenplay`);
+    await electronApp.evaluate(({ ipcMain }) => {
+      const handlers = (ipcMain as any)._invokeHandlers as Map<string, (...args: unknown[]) => unknown>;
+      const check = handlers.get("files:check-autosave")!;
+      (globalThis as any).checks = 0;
+      handlers.set("files:check-autosave", async (...args) => {
+        const result = await check(...args);
+        (globalThis as any).checks++;
+        return result;
+      });
+    });
+    const tick = () => page.clock.fastForward(30_100);
+    const exists = () => existsSync(path);
+    const read = () => new Uint8Array(readFileSync(path));
+    await tick();
+    await expect(page.locator(".recovery-health")).toContainText("Local backup only");
+    const first = read();
+    await tick();
+    await expect.poll(() => electronApp.evaluate(() => (globalThis as any).checks)).toBe(1);
+    expect(read()).toEqual(first);
+
+    writeFileSync(path, new Uint8Array(first.length));
+    await tick();
+    await expect.poll(() => read()[0]).toBe(first[0]);
+    expect(nativeContents(read()).state).toEqual(nativeContents(first).state);
+    unlinkSync(path);
+    await tick();
+    await expect.poll(exists).toBe(true);
+    expect(nativeContents(read()).state).toEqual(nativeContents(first).state);
+  } finally { await close(electronApp, page); }
 });
 
 test("FDX export keeps a scene's synopsis and says what it leaves out", async () => {
