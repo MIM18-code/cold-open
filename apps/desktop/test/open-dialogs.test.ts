@@ -6,9 +6,7 @@ import { fileURLToPath } from "node:url";
 import * as engine from "@screenplay/engine";
 import { plainText, ScreenplayDoc, type Paragraph } from "@screenplay/engine";
 import { build } from "esbuild";
-import * as lib0array from "lib0/array";
-import * as lib0diff from "lib0/diff";
-import * as yjs from "yjs";
+import { rendererModules } from "./renderer-modules.ts";
 
 import type { Selection } from "../src/renderer/core/editor-bridge.ts";
 import { decodeNative, encodeNative } from "../src/renderer/core/fileformat.ts";
@@ -113,7 +111,7 @@ function start() {
     messageBox: () => fixture.answer(), desktop: { platform: "darwin", invoke: (channel: string, ...args: any[]) => fixture.invoke(channel, ...args), on: () => () => {} },
   };
   Object.assign(globalThis, { fixture });
-  const modules: Record<string, unknown> = { "@screenplay/engine": engine, yjs, "lib0/array": lib0array, "lib0/diff": lib0diff, "react-dom": {} }, module = { exports: {} as any };
+  const modules: Record<string, unknown> = { ...rendererModules, "react-dom": {} }, module = { exports: {} as any };
   new Function("module", "exports", "require", bundled)(module, module.exports, (name: string) => modules[name] ?? assert.fail(name));
   const api = module.exports, session: DocumentSession = app.session = new api.DocumentSession(doc);
   return {

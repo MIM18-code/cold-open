@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MIN_FIT_ZOOM, needsSceneCollapse, pageFit, readablePageRoom } from "../src/renderer/shell/page-room.ts";
+import { MIN_FIT_ZOOM, needsSceneCollapse, pageFit, planWidthLimit, readablePageRoom } from "../src/renderer/shell/page-room.ts";
 
 test("Fit Width trims empty margins before reducing type, and scrolls below the readable width", () => {
   assert.deepEqual(pageFit(832, 8.5), { zoom: 1, left: 0, right: 0 });
@@ -22,6 +22,18 @@ test("collapse threshold follows the gutters and the script's printed area", () 
   assert(!needsSceneCollapse(900, 240, 306, 0));
   assert(readablePageRoom(11.7, 48, 0.5, 11) > letter);
   assert.equal(readablePageRoom(8.5, 24), letter - 24);
+});
+
+test("Plan leaves room for the printed area, the page edges and the scrollbar at Fit Width", () => {
+  for (const paper of [8.5, 8.27]) for (const width of [900, 1000, 1001, 1100, 1280, 1920]) {
+    const page = readablePageRoom(paper, (width <= 1000 ? 16 : 48) + 10);
+    const plan = planWidthLimit(width, page);
+    assert(plan >= 280 && plan <= 760 && plan <= width * 0.45);
+    assert(width - plan >= page);
+  }
+  assert.equal(planWidthLimit(900, 0), 405); // Fixed zoom allows horizontal scrolling.
+  assert.equal(planWidthLimit(900, 820), 280); // Oversized custom paper cannot fit.
+  assert.equal(planWidthLimit(1920, 600), 760);
 });
 
 test("letter and A4 fit 900px with the right panel and scrollbar at over 13px", () => {

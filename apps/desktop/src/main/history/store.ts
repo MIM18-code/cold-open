@@ -67,9 +67,14 @@ export class HistoryStore {
     const data = new Uint8Array(request.data); // Never observe a caller mutating an in-flight snapshot.
     if (new TextDecoder().decode(data.subarray(0, 8)) !== "SCRNPLY1") throw new Error("Draft History accepts Cold Open files only.");
     const end = 12 + new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(8, false);
-    if (end >= data.length || end > 65548) throw new Error("The version header is invalid.");
+    if (end >= data.length) throw new Error("The version header is invalid.");
     const header = JSON.parse(new TextDecoder().decode(data.subarray(12, end)));
-    if (header.format !== 1 || typeof header.schema !== "number") throw new Error("The version header is invalid.");
+    // The base64 record grows with edits. Keep the metadata limit for everything else
+    // and the snapshot limit above for the whole file, including the record.
+    const edits = typeof header?.localEdits === "string" ? header.localEdits.length : 0;
+    if (end - 12 - edits > 65_536 || header?.format !== 1 || typeof header.schema !== "number") {
+      throw new Error("The version header is invalid.");
+    }
     const exported = request.exported?.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 120);
     // The state hash is for spotting an unchanged draft here; like list, the renderer gets the entry without it.
     return this.serialize(request.documentId, async (): Promise<StoredEntry> => {

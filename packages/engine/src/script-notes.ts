@@ -137,6 +137,10 @@ function effectiveAnchors(doc: ScreenplayDoc, script: Script = rawScript(doc), f
     }
     return anchors;
 }
+/** A deleted paragraph took the XML with it. Its note can still be reattached. */
+function detached(doc: ScreenplayDoc, anchor: RangeAnchor): anchor is RangeAnchor & { originalNode: XmlNode; scope: string } {
+    return !!anchor.originalNode && !!anchor.scope && anchor.scope !== "document" && !doc.has(anchor.scope);
+}
 /**
  * Copy an older build's single value into the map and mark it, once: only while the map has never been filled.
  * Every copy writes the same entries. Called before every write to the map.
@@ -145,9 +149,14 @@ function migrate(doc: ScreenplayDoc): void {
     const map = anchorMap(doc), legacy = legacyAnchors(doc);
     if (map.has(MIGRATED))
         return;
-    if (!map.size && legacy)
+    if (!map.size && legacy) {
+        // Undo can leave the single value one edit behind the note XML. Promoting
+        // that stale entry would make repairScriptNotes add the deleted note back.
+        const present = new Set(findNotes(rawScript(doc)).map(note => note.key));
         for (const [key, anchor] of Object.entries(legacy))
-            map.set(key, structuredClone(anchor));
+            if (present.has(key) || detached(doc, anchor))
+                map.set(key, structuredClone(anchor));
+    }
     map.set(MIGRATED, true);
 }
 /** Set one note's entry, writing nothing when it already holds that anchor. A note without a place keeps the entry it has, unless that says it was removed. */
@@ -456,7 +465,7 @@ export function scriptNotes(doc: ScreenplayDoc): ScriptNoteInfo[] {
     // Keep their captured contents as explicit detached notes until the writer reattaches/removes them.
     const keys = new Set(foundNotes.map((n) => n.key));
     for (const [key, anchor] of Object.entries(anchors)) {
-        if (keys.has(key) || !anchor.originalNode || !anchor.scope || anchor.scope === "document" || doc.has(anchor.scope))
+        if (keys.has(key) || !detached(doc, anchor))
             continue;
         const node = structuredClone(anchor.originalNode), paragraphs = node.children.filter((n): n is XmlNode => typeof n !== "string" && n.name === "Paragraph");
         result.push({ key, scope: anchor.scope, node, text: paragraphs.length ? paragraphs.map(textOf).join("\n") : textOf(node), author: authorOf(node), title: attr(node, "Name") ?? "", color: attr(node, "Color") ?? "", state: "orphan" });

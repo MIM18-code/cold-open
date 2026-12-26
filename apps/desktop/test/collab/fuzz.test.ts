@@ -15,9 +15,9 @@ const { COLLAB_MIX, COLLAB_SEED, COLLAB_FROM = "0", COLLAB_SEEDS = "25", COLLAB_
 after(() => relay.close());
 // Seeds of longer runs that failed once.
 const FOUND: Partial<Record<MixName, number[]>> = {
-  structure: [970030, 701191, 702706, 709241, 711101, 711329, 713122, 717926, 718658],
-  production: [702746, 708535, 711295, 712404, 714966],
-  review: [704275, 705044, 707225, 710479, 712254, 713015, 713066, 714292, 715113],
+  structure: [970030, 701191, 702706, 709241, 711101, 711329, 713122, 717926, 718658, 720034, 731566, 731839, 733095, 735008, 756277, 757960],
+  production: [702746, 708535, 711295, 712404, 714966, 732567, 738508],
+  review: [704275, 705044, 707225, 710479, 712254, 713015, 713066, 714292, 715113, 723211],
 };
 
 for (const mix of Object.keys(MIXES) as MixName[]) test(`random sessions end in one script with nothing lost: ${mix}`, { skip: !!COLLAB_MIX && COLLAB_MIX !== mix }, () => {

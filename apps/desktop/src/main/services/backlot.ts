@@ -1,5 +1,6 @@
 import { backlotBaseline, isProductionSnapshot, backlotChanges, type ProductionSnapshot, type ProductionChanges } from "@screenplay/engine";
 import { productionState, readProductionState } from "../ai/backlot.ts";
+import { fileStamp } from "../file-stamp.ts";
 import { BacklotLinks, type ProjectLink } from "../backlot/links.ts";
 import { dialog, type IpcMainInvokeEvent } from "electron";
 import { randomUUID, createHash } from "node:crypto";
@@ -16,10 +17,7 @@ type ClosedFileOutcome =
     | { kind: "newer-format" }
     | { kind: "error"; message: string };
 interface CachedClosedFile {
-    mtimeMs: number;
-    ctimeMs: number;
-    size: number;
-    ino: number;
+    stamp: string;
     outcome: ClosedFileOutcome;
 }
 const CAST_MODE_LABELS: Record<ImportOptions["castMode"], string> = {
@@ -83,8 +81,8 @@ export function register(ctx: ServiceContext): void {
             fileCache.delete(path);
             return { kind: "error", message: "That file is too large to be a Backlot project." };
         }
-        const cached = fileCache.get(path);
-        if (cached && cached.mtimeMs === info.mtimeMs && cached.ctimeMs === info.ctimeMs && cached.size === info.size && cached.ino === info.ino)
+        const stamp = fileStamp(info), cached = fileCache.get(path);
+        if (stamp && cached?.stamp === stamp)
             return cached.outcome;
         let outcome: ClosedFileOutcome;
         try {
@@ -130,7 +128,8 @@ export function register(ctx: ServiceContext): void {
         }
         if (fileCache.size >= 20 && !fileCache.has(path))
             fileCache.clear();
-        fileCache.set(path, { mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, size: info.size, ino: info.ino, outcome: outcome! });
+        if (stamp) fileCache.set(path, { stamp, outcome: outcome! });
+        else fileCache.delete(path);
         return outcome!;
     };
     // A Backlot that serves GET /production-state is asked; an api 1 Backlot, or a closed one, has its project file read

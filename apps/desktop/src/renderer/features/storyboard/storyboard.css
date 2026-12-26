@@ -1,0 +1,26 @@
+.storyboard { display: flex; flex-direction: column; min-height: 0; height: 100%; background: var(--bg); }
+.storyboard-scroll { flex: 1; overflow: auto; min-height: 0; padding: 16px; container-type: inline-size; }
+.storyboard-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 310px), 1fr)); align-items: start; gap: 14px; }
+.storyboard-intro { text-align: center; max-width: 340px; margin: 14vh auto 0; color: var(--ink-2); }
+.storyboard-intro h2 { font-size: var(--text-l); color: var(--ink); margin-block: 14px 6px; }
+.storyboard-intro p { font-size: var(--text-m); line-height: 1.5; margin: 0; }
+.storyboard-hint { font-size: var(--text-s); color: var(--ink-2); padding: 8px 14px; border-top: 1px solid var(--line); }
+.shot { min-width: 0; display: grid; gap: 8px; padding: 10px; background: var(--paper); box-shadow: var(--shadow-1); border-radius: var(--radius); }
+.plan-beside .shot[aria-current] { box-shadow: inset 2px 0 var(--accent), var(--shadow-1); }
+.shot:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
+.shot-row { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.shot-row strong { white-space: nowrap; font-size: var(--text-s); font-variant-numeric: tabular-nums; }
+.shot-row .input { flex: 1; min-width: 0; font-size: var(--text-s); }
+.shot-row .button, .storyboard .plan-controls .button { font-size: var(--text-s); min-height: var(--control-height-small); padding: 3px 7px; }
+.shot-row .icon-button { flex: none; font-size: 16px; padding: 3px; }
+.shot-frame { aspect-ratio: 16/9; background: var(--bg-sunken); display: grid; place-items: center; font-size: var(--text-s); color: var(--ink-2); }
+.shot-frame img { width: 100%; height: 100%; object-fit: contain; }
+.shot-tools .icon-button { margin-left: auto; }
+.shot-note { width: 100%; min-height: 42px; resize: none; overflow: hidden; line-height: 1.4; }
+.shot-sketch { display: grid; gap: 12px; }
+.shot-sketch canvas { width: 100%; aspect-ratio: 16/9; background: white; cursor: crosshair; touch-action: none; border-radius: 3px; box-shadow: var(--shadow-1); }
+.plan-beside .storyboard-scroll { padding: 8px; }
+@container (max-width: 320px) {
+  .shot-tools { flex-wrap: wrap; gap: 3px; }
+  .shot-row { gap: 3px; }
+}

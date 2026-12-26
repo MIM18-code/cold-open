@@ -208,7 +208,8 @@ function useFitZoom(scroller: RefObject<HTMLDivElement | null>, layout: Layout, 
     const measure = () => {
       const style = getComputedStyle(element);
       const gutters = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
-      reportPageRoom(enabled ? readablePageRoom(layout.page.width, gutters, left, right) : 0);
+      const scrollbar = element.offsetWidth - element.clientWidth;
+      reportPageRoom(enabled ? readablePageRoom(layout.page.width, gutters + scrollbar, left, right) : 0);
       setFit(pageFit(element.clientWidth - gutters, layout.page.width, left, right));
     };
     measure();

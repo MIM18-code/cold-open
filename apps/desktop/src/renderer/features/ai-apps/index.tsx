@@ -1,0 +1,148 @@
+// Explicitly share one live script with one local client. Nothing here is saved with the document or workspace.
+import { useEffect, useState } from "react";
+import type { Request } from "../../../main/ai-apps/tools.ts";
+import { AI_APPS, type LinkState, type Reply } from "../../../shared/channels/ai-apps.ts";
+import { app, type Feature } from "../../core/app.ts";
+import { errorMessage } from "../../core/errors.ts";
+import { useApp, useDocVersion, useSession, useSessionState } from "../../core/hooks.ts";
+import { desktop } from "../../core/platform.ts";
+import { revealScene } from "../../core/reveal-scene.ts";
+import { replaceInParagraph } from "../proofread/apply.ts";
+import { answer, stillMatches, type Suggestion } from "./draft.ts";
+import "./style.css";
+
+let state: LinkState = "off";
+let suggestion: Suggestion | undefined;
+let sharing: string | undefined;
+
+function showError(error: unknown) { app.toast(errorMessage(error), "error"); }
+
+async function start() {
+  if (sharing || app.session.opening) return;
+  const id = sharing = app.session.id;
+  try {
+    await desktop.invoke(AI_APPS.start, id);
+    if (sharing === id && state === "off") state = "waiting";
+  } catch (error) {
+    if (sharing === id) sharing = undefined;
+    showError(error);
+  }
+  app.emit();
+}
+
+function stop() {
+  if (!sharing) return;
+  sharing = undefined;
+  state = "off";
+  suggestion = undefined;
+  app.emit();
+  void desktop.invoke(AI_APPS.stop).catch(showError);
+}
+
+function activate() {
+  app.onSession(stop);
+  desktop.on(AI_APPS.state, (sessionId, value) => {
+    if (sessionId !== sharing || sessionId !== app.session.id) return;
+    state = value === "connected" ? "connected" : "waiting";
+    app.emit();
+  });
+  desktop.on(AI_APPS.request, (sessionId, id, request) => {
+    let reply: Reply;
+    if (sessionId !== sharing || sessionId !== app.session.id || app.session.opening || state !== "connected") {
+      reply = { error: "This script is no longer shared." };
+    } else {
+      try {
+        reply = answer(app.session.script(), request as Request, {
+          readOnly: app.session.readOnly, focus: revealScene,
+          propose(change) {
+            if (suggestion) return false;
+            suggestion = change;
+            app.togglePanel("aiApps", true);
+            return true;
+          },
+        });
+      } catch { reply = { error: "Cold Open could not read this draft. Try again." }; }
+    }
+    void desktop.invoke(AI_APPS.reply, id, reply).catch(showError);
+  });
+}
+
+function dismiss() { suggestion = undefined; app.emit(); }
+
+function apply(change: Suggestion) {
+  if (change !== suggestion || app.session.id !== sharing || app.session.readOnly || !app.flushPending() ||
+      !stillMatches(app.session.script().paragraphs.find(p => p.id === change.paragraphId), change)) {
+    app.toast("This line changed or cannot be edited. Ask for a new suggestion.", "error");
+    return;
+  }
+  try {
+    replaceInParagraph(app, change.paragraphId, 0, change.before.length, change.after);
+    dismiss();
+    revealScene(change.paragraphId);
+  } catch (error) { showError(error); }
+}
+
+function Review({ change }: { change: Suggestion }) {
+  useDocVersion();
+  const session = useSession();
+  const { readOnly } = useSessionState();
+  const current = session.doc.has(change.paragraphId) && stillMatches(session.doc.paragraph(change.paragraphId), change);
+  return <section aria-label="Suggested edit">
+    <h3>Suggested edit</h3>
+    <p>{change.reason}</p>
+    <h4>Original</h4><blockquote>{change.before || "(Empty line)"}</blockquote>
+    <h4>Suggested</h4><blockquote>{change.after}</blockquote>
+    {!current && <p role="status">The original line has changed. Ask for a new suggestion.</p>}
+    <div className="ai-apps-actions">
+      <button className="button primary" disabled={!current || readOnly} onClick={() => apply(change)}>Apply edit</button>
+      <button className="button" onClick={dismiss}>Dismiss</button>
+      {current && <button className="button" onClick={() => revealScene(change.paragraphId)}>Show line</button>}
+    </div>
+  </section>;
+}
+
+function Panel() {
+  const session = useSessionState();
+  const [link, change] = useApp(() => [state, suggestion] as const);
+  const [config, setConfig] = useState("");
+  useEffect(() => {
+    void desktop.invoke(AI_APPS.config).then(spec =>
+      setConfig(JSON.stringify({ mcpServers: { "cold-open": spec } }, null, 2))).catch(showError);
+  }, []);
+  return <div className="ai-apps">
+    <section>
+      <h3>{session.name}</h3>
+      <p role="status">{link === "off" ? "Sharing is off." : link === "waiting" ? "Waiting for an AI app on this Mac." : "An AI app is connected."}</p>
+      <p>An approved app can read unsaved screenplay text, show a line and suggest edits. Its provider may receive the text. Notes and planning material stay private.</p>
+      {link === "off"
+        ? <button className="button primary" disabled={!!session.opening} onClick={() => void start()}>Share this script</button>
+        : <button className="button" onClick={stop}>Stop sharing</button>}
+      {link !== "off" && <p>Sharing ends when you close or switch scripts.</p>}
+    </section>
+    {change && <Review change={change} />}
+    <details>
+      <summary>Connect an AI app</summary>
+      <p>Add this server to your AI app’s MCP settings. Choose Share this script, ask the app to list the scenes, then confirm the request here.</p>
+      <pre>{config}</pre>
+      <button className="button" disabled={!config} onClick={() => void navigator.clipboard.writeText(config)
+        .then(() => app.toast("Copied AI app settings.")).catch(showError)}>Copy settings</button>
+    </details>
+  </div>;
+}
+
+function Status() {
+  const [link, pending] = useApp(() => [state, !!suggestion] as const);
+  if (link === "off") return null;
+  return <button className="icon-button" onClick={() => app.togglePanel("aiApps", true)} title="Manage AI app access">
+    {pending ? "Review AI edit" : link === "connected" ? "AI app connected" : "Sharing with AI apps"}
+  </button>;
+}
+
+const feature: Feature = desktop.platform !== "darwin" ? { id: "aiApps" } : {
+  id: "aiApps",
+  panels: [{ id: "aiApps", title: "AI Apps", side: "right", order: 65, component: Panel }],
+  commands: [{ id: "aiApps.open", label: "AI Apps…", menu: "Tools", group: "ai", run: () => app.togglePanel("aiApps") }],
+  status: [{ id: "aiApps", component: Status, order: 45 }],
+  activate,
+};
+export default feature;

@@ -3,7 +3,7 @@ import { advance, begin, chance } from "./world.ts";
 
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { changeScriptNote, isOmitted, moveScene, moveSection, omitScene, plainText, scriptNotes, unomitScene } from "@screenplay/engine";
+import { changeScriptNote, isOmitted, moveParagraphs, moveScene, moveSection, omitScene, plainText, scriptNotes, setSceneColor, unomitScene } from "@screenplay/engine";
 import { play, SCRIPT, Session } from "./plan.ts";
 import { checkAgreement, checkPresence, lines, relay, Room, type Peer } from "./room.ts";
 
@@ -159,6 +159,101 @@ test("a type change follows just the edited copy when a section move gives it ba
   room.peers[0]!.doc.setType("a1", "dialogue");
   assert.throws(() => session.checkFormatting(), /a line has a type or field/);
 }));
+
+test("overlapping moves undone before syncing leave one heading with its original links and a third writer's edit", () => {
+  for (const seed of [1, 2, 21]) for (const edit of ["color", "typing", "style"]) {
+    begin(seed);
+    const room = new Room(SCRIPT, { writers: 3, pick: chance(seed ^ 0x2545f491) });
+    try {
+      const [ana, ben, cleo] = room.writers as [Peer, Peer, Peer];
+      ana.session.edit(() => moveScene(ana.doc, "h2", null));
+      ben.session.edit(() => moveParagraphs(ben.doc, "d1", "h2", "c1"));
+      cleo.session.edit(() => {
+        if (edit === "color") setSceneColor(cleo.doc, "h2", "#E5484D");
+        if (edit === "typing") cleo.doc.insertText("h2", 3, "!");
+        if (edit === "style") cleo.doc.format("h2", 1, 4, { bold: true });
+      });
+      const expected = cleo.doc.paragraphs();
+      ana.session.undo.undo();
+      ben.session.undo.undo();
+      // The first move can reach a writer before its Undo.
+      if (seed % 3 === 0) { ana.wire.carry("up"); ben.wire.carry("down"); }
+      if (seed % 3 === 1) { ben.wire.carry("up"); cleo.wire.carry("up"); ana.wire.carry("down"); }
+      room.settle();
+      checkAgreement(room, false);
+      assert.deepEqual(ana.doc.paragraphs(), expected);
+      const writer = seed % 2 ? ana : ben;
+      writer.session.undo.redo();
+      room.settle();
+      writer.session.undo.undo();
+      room.settle();
+      checkAgreement(room, false);
+      assert.deepEqual(writer.doc.paragraphs(), expected);
+    } finally { room.close(); }
+  }
+});
+
+test("typing and formatting after two Undos stay at the right offsets when the heading is reunited", () => {
+  for (const seed of [1, 3, 21]) for (const style of [true, false]) {
+    begin(seed);
+    const room = new Room(SCRIPT, { writers: 3, pick: chance(seed ^ 0x2545f491) });
+    try {
+      const [ana, ben, cleo] = room.writers as [Peer, Peer, Peer];
+      ana.session.edit(() => moveScene(ana.doc, "h2", null));
+      ben.session.edit(() => moveParagraphs(ben.doc, "h2", "h2", "c1"));
+      ana.session.undo.undo();
+      ben.session.undo.undo();
+      if (style) ana.session.edit(() => ana.doc.format("h2", 3, 6, { italic: true }));
+      else {
+        type(ana, "h2", 3, "!");
+        type(ben, "h2", 8, "?");
+      }
+      const expected = ana.doc.paragraphs().map(p => p.id === "h2" && !style
+        ? { ...p, runs: [{ text: plainText(p.runs).replace("DAIRY", "DAI?RY") }] } : p);
+      ben.wire.carry("up"); cleo.wire.carry("up"); ana.wire.carry("down");
+      room.settle();
+      checkAgreement(room, false);
+      assert.deepEqual(ana.doc.paragraphs(), expected);
+    } finally { room.close(); }
+  }
+});
+
+test("moving the survivor and withdrawing a second copy in one update keeps the uncut passage", () => play(735008, [
+  ["section", 4632, 15081, 57679, 26891], ["moveScene", 23735, 53035, 53791, 2557],
+  ["section", 10919, 46664, 38310, 3230], ["type", 61859, 27396, 56681, 2834],
+  ["type", 21456, 48858, 31019, 13838], ["moveSection", 1064, 8726, 34089, 16993],
+  ["paste", 4517, 36681, 22785, 47120], ["up", 3335, 14186, 9568, 2220],
+  ["down", 3629, 61770, 20568, 15279], ["up", 25400, 12599, 57994, 63347],
+  ["down", 47841, 4471, 60014, 24256], ["up", 10728, 53211, 40640, 50180],
+  ["moveScene", 56653, 36939, 31172, 39119], ["wait", 5403, 65201, 48307, 17625],
+  ["up", 50901, 20596, 31419, 27187], ["down", 51784, 2967, 35508, 61330],
+  ["down", 38613, 26902, 10047, 11246], ["wait", 59783, 38062, 52670, 47036],
+  ["down", 61516, 12880, 47456, 1252], ["wait", 28891, 1055, 50360, 18410],
+  ["paste", 44477, 16764, 35515, 46493], ["up", 58229, 21190, 34025, 17821],
+  ["cutText", 47401, 63119, 14206, 52211],
+]));
+
+test("two Undos keep the untouched words when a writer rewrote the other visible copy", () => play(756277, [
+  ["type", 38740, 58377, 49144, 4312], ["moveLines", 23674, 56831, 35966, 1795],
+  ["moveSection", 20865, 10533, 56976, 47397], ["undo", 9781, 45642, 42741, 53895],
+  ["up", 16797, 42401, 22870, 15871], ["undo", 20715, 54749, 44529, 30266],
+  ["join", 52064, 37101, 25959, 46561], ["down", 29745, 58602, 49844, 61369],
+  ["replace", 13372, 31305, 32372, 44185],
+]));
+
+test("a cut pending on a restored scene prevents discarding the untouched copy", () => play(757960, [
+  ["moveScene", 39692, 13674, 19871, 7597], ["moveScene", 60026, 49682, 37368, 19019],
+  ["moveScene", 65355, 15389, 37064, 20294], ["join", 65210, 54979, 53205, 53168],
+  ["up", 44708, 52978, 4634, 50498], ["down", 10950, 19485, 27072, 33226],
+  ["cutText", 60634, 22077, 8480, 38711], ["undo", 14252, 50461, 2675, 16692],
+]));
+
+test("a later Undo cannot repeat a cut from one visible copy on the only one left", () => play(731566, [
+  ["moveLines", 44702, 47657, 5269, 55953], ["up", 38642, 40694, 49971, 16644],
+  ["moveScene", 19357, 43601, 8133, 63805], ["undo", 28130, 3901, 5817, 4613],
+  ["up", 39703, 26783, 53650, 54857], ["down", 49233, 39151, 65136, 33649],
+  ["cutText", 55521, 15569, 1437, 12655],
+]));
 
 test("of several copies of a scene, two apps don't each keep one that the other takes out", () => play(6059, [
   ["cutText", 27637, 37963, 61734, 61437], ["backspace", 22204, 57607, 39731, 60952], ["moveScene", 64380, 60981, 53029, 7592], ["cut", 34665, 22397, 22647, 37295],

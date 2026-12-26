@@ -2,7 +2,7 @@
 // profile is left alone, and the shim script reaches the command line.
 import { expect, test } from "@playwright/test";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -94,6 +94,15 @@ test("the cold-open script runs this checkout's build", async () => {
   expect(version.stdout.trim()).toBe(JSON.parse(readFileSync(join(desktop, "package.json"), "utf8")).version);
   const help = await run(shim, [], tmpdir(), env);
   expect(help.stdout).toContain("Usage: cold-open export <script>");
+  expect(help.stdout).toContain("cold-open mcp");
+  const older = mkdtempSync(join(tmpdir(), "old export app "));
+  try {
+    mkdirSync(join(older, "Contents/Resources"), { recursive: true });
+    writeFileSync(join(older, "Contents/Resources/app.asar"), "Usage: cold-open export <script>");
+    const result = await run(shim, ["mcp"], tmpdir(), { ...process.env, COLD_OPEN_APP: older, COLD_OPEN_SOURCE: "" });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("does not have the requested command");
+  } finally { rmSync(older, { recursive: true, force: true }); }
   const unknown = await run(shim, ["open.fdx"], tmpdir(), env);
   expect(unknown.code).toBe(2);
   expect(unknown.stderr).toContain('unknown command "open.fdx"');

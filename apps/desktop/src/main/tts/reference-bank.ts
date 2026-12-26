@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, rm, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { fileSHA256 } from "../models/voice-manager.ts";
+import { fileSHA256 } from "../models/verified-files.ts";
 import { validWave } from "./runtime.ts";
 
 export interface VoiceReference {

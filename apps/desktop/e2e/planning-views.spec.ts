@@ -69,6 +69,80 @@ async function withApp(run: (page: Page) => Promise<void>): Promise<void> {
   }
 }
 
+test("Fit Width keeps the entire page beside Plan and remembers the writer's width when there is room", async () => {
+  const { electronApp, page } = await launch();
+  try {
+    const size = async (width: number) => {
+      await electronApp.evaluate(({ BrowserWindow }, w) => BrowserWindow.getAllWindows()[0]!.setContentSize(w, 700), width);
+      await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width);
+    };
+    await loadScript(page, [...short, { id: "finish", type: "transition", text: "SMASH CUT TO:" }]);
+    await size(1280);
+    await runCommand(page, "editor.zoomFit");
+    await runCommand(page, "plan.cards");
+    const plan = page.getByRole("region", { name: "Plan beside script" });
+    const resize = page.getByRole("separator", { name: "Resize right sidebar" });
+    await expect(plan).toBeVisible();
+    await resize.press("ArrowLeft");
+    await expect(resize).toHaveAttribute("aria-valuenow", "432");
+    const scroller = page.locator(".editor-scroll");
+    const overflow = () => scroller.evaluate(el => el.scrollWidth - el.clientWidth);
+    await size(900);
+    await expect(resize).not.toHaveAttribute("aria-valuenow", "432");
+    await expect.poll(overflow).toBe(0);
+    const narrow = await resize.getAttribute("aria-valuenow");
+    expect(Number(narrow)).toBeGreaterThanOrEqual(280);
+    expect(Number(narrow)).toBeLessThan(400);
+    await expect(resize).toHaveAttribute("aria-valuemax", String(narrow));
+    await resize.press("End"); // Already at the window limit. Keep the wider preference.
+    await expect(plan.getByRole("button", { name: "Storyboard", exact: true })).toBeInViewport();
+    await expect.poll(() => plan.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+    await size(1280);
+    await expect(resize).toHaveAttribute("aria-valuenow", "432");
+    await expect.poll(overflow).toBe(0);
+  } finally { await close(electronApp, page); }
+});
+
+test("Cards, Outline and Beats work beside the same open page, including keyboard navigation and Undo", async () => {
+  await withApp(async (page) => {
+    await loadScript(page, short);
+    await setView(page, "cards");
+    await page.getByRole("button", { name: "Show beside script" }).click();
+    const plan = page.getByRole("region", { name: "Plan beside script" });
+    await expect(plan).toBeVisible();
+    await expect(page.locator(".editor-pm")).toHaveCount(1);
+    await expect(plan.locator(".cards-card")).toHaveCount(4);
+    await plan.locator('[data-scene-id="s3"]').press("Enter");
+    await expect.poll(() => page.evaluate(() => (window as any).__app.editor?.getSelection()?.head.paragraphId)).toBe("s3");
+    await expect(plan.locator('[data-scene-id="s3"]')).toHaveAttribute("aria-current", "true");
+
+    const synopsis = plan.locator('[data-scene-id="s3"] textarea');
+    await synopsis.fill("An unexpected visitor");
+    await plan.getByRole("button", { name: "Outline", exact: true }).click();
+    const outlineText = plan.locator('.outline-scene[data-scene-id="s3"] textarea');
+    await expect(outlineText).toHaveValue("An unexpected visitor");
+    await page.evaluate(() => (window as any).__app.session.undo.undo());
+    await expect(outlineText).toHaveValue("");
+
+    const resize = page.getByRole("separator", { name: "Resize right sidebar" });
+    await resize.press("Home");
+    await expect(resize).toHaveAttribute("aria-valuenow", "280");
+    await plan.getByRole("button", { name: "Beats", exact: true }).click();
+    await plan.getByRole("button", { name: "New beat", exact: true }).click();
+    await page.keyboard.type("Arrival");
+    await plan.getByRole("button", { name: "Expand Beats" }).click();
+    await expect(plan).toHaveCount(0);
+    await expect(page.locator(".editor-pm")).toHaveCount(0);
+    expect(await currentView(page)).toBe("beats");
+    await expect.poll(async () => (await beats(page))[0]?.title).toBe("Arrival");
+    await runCommand(page, "plan.cards");
+    await expect(plan.locator(".cards-card")).toHaveCount(4);
+    await page.getByRole("button", { name: "Close Plan", exact: true }).click();
+    await expect(plan).toHaveCount(0);
+    await expect(page.locator(".editor-pm")).toBeVisible();
+  });
+});
+
 test("Beats is one view with a remembered Board and List, and the old canvas view opens its board", async () => {
   await withApp(async (page) => {
     await loadScript(page, short);

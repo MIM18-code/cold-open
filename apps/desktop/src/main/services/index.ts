@@ -1,6 +1,7 @@
 // Every main-process service. Each module exports register(ctx) and owns the IPC channels for its feature.
 import type { ServiceContext } from "../context.ts";
 import * as ai from "./ai.ts";
+import * as aiApps from "./ai-apps.ts";
 import * as dictation from "./dictation.ts";
 import * as files from "./files.ts";
 import * as print from "./print.ts";
@@ -19,5 +20,5 @@ import * as templates from "./templates.ts";
 import * as updates from "./updates.ts";
 
 export function registerServices(ctx: ServiceContext): void {
-  for (const service of [files, settings, spelling, print, sync, dictation, ai, tableRead, tableReadFiles, history, projectSearch, modelManager, phone, backlot, productionBaseline, updates, templates]) service.register(ctx);
+  for (const service of [files, settings, spelling, print, sync, dictation, ai, aiApps, tableRead, tableReadFiles, history, projectSearch, modelManager, phone, backlot, productionBaseline, updates, templates]) service.register(ctx);
 }

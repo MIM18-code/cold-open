@@ -205,6 +205,32 @@ test("fs.watch delivers another device's changes without waiting for the rescan"
   await b.sync.stop();
 });
 
+test("a copy with the same generation, length and modification time still delivers the other writer's words", async () => {
+  const folder = freshDir(), a = watcher(folder);
+  const name = join(folder, "device-fork.ylog"), header = encodeHeader();
+  const script = typed("Script.");
+  const branch = (writer: number, word: string) => {
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, script);
+    doc.clientID = writer;
+    doc.getText("body").insert(0, word);
+    return new Uint8Array([...header, ...encodeRecords([Y.encodeStateAsUpdate(doc)])]);
+  };
+  const first = branch(1001, "One. "), second = branch(1002, "Two. ");
+  assert.equal(first.length, second.length);
+  await a.sync.start(script);
+  try {
+    for (const bytes of [first, second, second]) {
+      writeFileSync(name, bytes);
+      utimesSync(name, 1, 1);
+      await a.sync.scan();
+    }
+    assert.equal(a.delivered.length, 2);
+    assert.match(a.text(), /One\./);
+    assert.match(a.text(), /Two\./);
+  } finally { await a.sync.stop(); }
+});
+
 test("a log copied over by an older cloud version is re-read from the start", async () => {
   const folderA = freshDir();
   const folderB = freshDir();

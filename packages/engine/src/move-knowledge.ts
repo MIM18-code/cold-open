@@ -130,6 +130,21 @@ export function newMoves(doc: ScreenplayDoc, transaction: Y.Transaction): Record
 export type Pair = [from: MoveSpan, to: MoveSpan];
 /** Text that a move put in the script, but that this writer has elsewhere or deleted. */
 export type Unwanted = [copy: MoveSpan, kept?: MoveSpan];
+
+/** The other Mac may already have dropped one of two simultaneous Undos before
+ * sending its draft. Only repeat edits to the restored letters. Ordinary typing
+ * can also pick an existing copy, but its own move already carries the edits. */
+export function retiredCopies(doc: ScreenplayDoc, moves: readonly RecordedMove[], unwanted: readonly Unwanted[]): DeleteSet {
+  const removed = moves.flatMap(({ typing, copy, chars, known, mover }) =>
+    mover !== doc.ydoc.clientID && typing && copy?.every(([writer, start]) => start < (known.get(writer) ?? 0)) ? chars : []);
+  const copies = unwanted.flatMap(([copy, kept]) => kept ? [copy] : []);
+  if (removed.length) {
+    const undo = deleteSetOf(archived(doc, moveHistory(doc).keys()).flatMap(move => move.restored ? move.copy ?? [] : []));
+    for (const span of removed) copies.push(...cutParts(undo, span));
+  }
+  return deleteSetOf(copies);
+}
+
 export function pair(from: readonly MoveSpan[], to: readonly MoveSpan[]): Pair[] {
   const result: Pair[] = [];
   if (sizeOf(from) !== sizeOf(to) || ![...from, ...to].every(isSpan)) return result;
@@ -189,7 +204,7 @@ function linkDelayedRestores(doc: ScreenplayDoc, transaction: Y.Transaction): vo
 }
 
 /** A local cut can cover just part of a span. Yjs can have joined it with adjacent text deleted by a move. */
-function cutParts(cuts: DeleteSet | undefined, [client, start, length]: MoveSpan): MoveSpan[] {
+export function cutParts(cuts: DeleteSet | undefined, [client, start, length]: MoveSpan): MoveSpan[] {
   const ranges = cuts?.clients.get(client);
   if (!ranges) return [];
   let low = 0, high = ranges.length;
@@ -206,6 +221,19 @@ function cutParts(cuts: DeleteSet | undefined, [client, start, length]: MoveSpan
   return parts;
 }
 
+/** Parts of a span outside the given ranges, including either end of a partial cut. */
+function outside(set: DeleteSet | undefined, span: MoveSpan): MoveSpan[] {
+  if (!set?.clients.size) return [span];
+  const [client, start, length] = span, parts: MoveSpan[] = [];
+  let at = start;
+  for (const [, clock, size] of cutParts(set, span)) {
+    if (clock > at) parts.push([client, at, clock - at]);
+    at = clock + size;
+  }
+  if (at < start + length) parts.push([client, at, start + length - at]);
+  return parts;
+}
+
 /**
  * Lead from what moves deleted to its copy, so that carets, anchors and Undo steps go along. Only to characters in
  * the script and from ones that lead to none, so that it never goes in circles. Returns the copies of text that this
@@ -213,7 +241,7 @@ function cutParts(cuts: DeleteSet | undefined, [client, start, length]: MoveSpan
  * and another one brought back at the same moment, it is the copy that comes later in the script. `lost` gets the text
  * that a co-writer took out in favor of a copy that this writer, who saw both, had just deleted, and where that was.
  */
-export function linkMoves(doc: ScreenplayDoc, transaction: Y.Transaction, moves: readonly RecordedMove[], cuts?: DeleteSet, lost: Pair[] = []): Unwanted[] {
+export function linkMoves(doc: ScreenplayDoc, transaction: Y.Transaction, moves: readonly RecordedMove[], cuts?: DeleteSet, lost: Pair[] = [], repeated?: DeleteSet): Unwanted[] {
   linkDelayedRestores(doc, transaction);
   const surviving: MoveSpan[] = [];
   const unwanted: Unwanted[] = [], sum = ({ known }: RecordedMove) => [...known.values()].reduce((a, b) => a + b, 0);
@@ -226,32 +254,117 @@ export function linkMoves(doc: ScreenplayDoc, transaction: Y.Transaction, moves:
   // A competing move can turn up long after our own copy left the recent list. Treating that copy
   // as an Undo would discard the incoming scene before the two versions could be compared.
   let older: DeleteSet | undefined;
+  const savedHere = ([writer, start, length]: MoveSpan) => start + length <= (doc.previousWrites.get(writer) ?? 0);
   const movedHere = (span: MoveSpan) => {
     if (isIn(made, span)) return true;
     older ??= deleteSetOf(archived(doc, moveHistory(doc).keys()).flatMap(({ mover, typing, restored, copy = [] }) =>
-      mover === clientID && !typing && !restored ? copy : []));
+      (mover === clientID || doc.previousWrites.has(mover)) && !typing && !restored ? copy : []));
     return isIn(older, span);
   };
+  // Undo writes a direct link from each original character to its restoration.
+  // Compare the exact pair, even if a later edit has split either run into pieces.
+  let returns: Map<number, { link: Pair; move: RecordedMove }[]> | undefined;
+  function localReturns(from: MoveSpan, independentOf?: RecordedMove): MoveSpan[] {
+    if (!returns) {
+      returns = new Map();
+      for (const move of archived(doc, moveHistory(doc).keys())) {
+        if (!move.restored || !move.copy) continue;
+        if (move.mover !== clientID && move.at >= (doc.previousWrites.get(move.mover) ?? 0)) continue;
+        for (const link of pair(move.chars, move.copy)) {
+          const writer = link[0][0], list = returns.get(writer);
+          if (list) list.push({ link, move });
+          else returns.set(writer, [{ link, move }]);
+        }
+      }
+    }
+    return returns.get(from[0])?.flatMap(({ link: [source, copy], move }) => {
+      if (source[1] > from[1] || from[1] + from[2] > source[1] + source[2]) return [];
+      // Rejecting an edit can intentionally bring back words cut after an earlier Undo.
+      // Only repeat that cut on a restoration made independently on the other Mac.
+      if (independentOf && ((move.known.get(independentOf.mover) ?? 0) > independentOf.at
+        || (independentOf.known.get(move.mover) ?? 0) > move.at)) return [];
+      return [partOf(copy, source, from)];
+    }) ?? [];
+  }
+  const returnedHere = (from: MoveSpan, to: MoveSpan) => localReturns(from).some(at => String(at) === String(to));
+  // When a move, Undo and Redo arrive together, the Undo record can reach the
+  // final location before the move record does. Remember which originals also
+  // moved, so that first link doesn't hide an offline cut from the second one.
+  const movedSources = cuts && moves.some(move => move.restored)
+    ? deleteSetOf(moves.flatMap(move => !move.restored && !move.typing && move.copy ? move.chars : [])) : undefined;
+  let priorCuts: DeleteSet | undefined;
+  const localCuts = () => priorCuts ??= doc.carriedCuts.clients.size ? Y.mergeDeleteSets([doc.localCuts, doc.carriedCuts]) : doc.localCuts;
+  let knownVersions: DeleteSet | undefined;
+  const hadVersion = (at: MoveSpan) => {
+    knownVersions ??= deleteSetOf(moves.flatMap(({ restored, chars, copy = [] }) => restored ? []
+      : pair(chars, copy).flatMap(([source, dest]) => source[1] < (transaction.beforeState.get(source[0]) ?? 0) ? [dest] : [])));
+    return isIn(knownVersions, at);
+  };
+  // If a writer cuts from one of two visible copies and the other copy is
+  // withdrawn, keep the words from that other copy. The survivor may itself
+  // have moved several times. A native save preserves those moves, but Yjs
+  // no longer links the deleted characters after reopening.
+  let history: Pair[] | undefined;
+  function keepWithdrawn(from: MoveSpan, first: MoveSpan, last: MoveSpan): void {
+    if (!cuts?.clients.size) return;
+    history ??= recordedMoves(doc, true).filter(m => m.copy && !m.typing && !m.restored)
+      .toSorted((a, b) => sum(a) - sum(b)).flatMap(m => pair(m.chars, m.copy!));
+    const path = [first];
+    for (const [source, copy] of history) {
+      const at = path.at(-1)!;
+      if (at[0] === source[0] && at[1] >= source[1] && at[1] + at[2] <= source[1] + source[2]) {
+        path.push(partOf(copy, source, at));
+      }
+    }
+    const end = path.at(-1)!;
+    const target = path.length > 1 && String(end) !== String(from) ? end : last;
+    const other = String(target) === String(from) ? first : target;
+    // A cut in the shared original applies to both copies. Only repeat the
+    // rescue for a later position if this Mac cut the words on this branch.
+    const direct = deleteSetOf(path.slice(0, -1).flatMap(at =>
+      cutParts(doc.localCuts, at).map(part => partOf(other, at, part))));
+    for (const cut of cutParts(cuts, other)) {
+      for (const part of joinSpans([...outside(repeated, cut), ...cutParts(direct, cut)])) {
+        lost.push([partOf(from, other, part), partOf(target, other, part)]);
+      }
+    }
+  }
   // Yjs splits the text where the spans begin and end. In their order that is much faster than from the last to the first.
   Y.iterateDeletedStructs(transaction, deleteSetOf(moves.flatMap(({ chars, copy }) => copy ? chars : [])), () => {});
-  for (const { chars, copy, typing, restored } of moves.toSorted((a, b) => sum(b) - sum(a))) for (const [from, to] of copy ? pair(chars, copy) : [])
-    for (const now of follow(doc, [to])) if (now.live || typing) for (const old of follow(doc, [partOf(from, to, now.from)])) {
+  for (const move of moves.toSorted((a, b) => sum(b) - sum(a))) for (const [from, to] of move.copy ? pair(move.chars, move.copy) : [])
+    for (const now of follow(doc, [to])) if (now.live || move.typing) for (const old of follow(doc, [partOf(from, to, now.from)])) {
+      const { typing, restored } = move;
       const target = partOf(now.to, partOf(from, to, now.from), old.from);
       if (!now.live) {
         // Two writers can each have taken out the other one's copy.
-        const known = old.to[1] < (transaction.beforeState.get(old.to[0]) ?? 0), other = String(target) === String(old.to) ? partOf(to, from, old.from) : target;
-        if (known && isIn(transaction.deleteSet, old.to)) for (const part of cutParts(cuts, other)) {
-          lost.push([partOf(old.to, other, part), partOf(target, other, part)]);
-        }
+        const known = old.to[1] < (transaction.beforeState.get(old.to[0]) ?? 0);
+        if (known && isIn(transaction.deleteSet, old.to)) keepWithdrawn(old.to, partOf(to, from, old.from), target);
       } else if (!old.live) {
         lead(transaction, old.from, target);
-        // Two copies were visible here. The other writer withdrew one in favour of the other and
-        // then moved the survivor. A cut in only one copy must not take both out in the same update.
-        if (typing && old.from[1] < (transaction.beforeState.get(old.from[0]) ?? 0) && isIn(transaction.deleteSet, old.from)
-          && now.from[1] < (transaction.beforeState.get(now.from[0]) ?? 0)) surviving.push(target);
-        // One that was here already stayed when this writer deleted the other.
-        if (!restored && target[1] >= (transaction.beforeState.get(target[0]) ?? 0)) {
-          for (const part of cutParts(cuts, old.to)) unwanted.push([partOf(target, old.to, part)]);
+        // This copy was still visible when the other writer's update replaced it.
+        // Two transfers can lead to the same new position. A cut in the other copy
+        // must not take this one out as well, even if that position just arrived.
+        if (typing && old.from[1] < (transaction.beforeState.get(old.from[0]) ?? 0) && isIn(transaction.deleteSet, old.from)) {
+          surviving.push(target);
+        }
+        // A cut made while two copies were visible applied to just one. A co-writer can move
+        // or undo the other copy again before we receive its final location. Check both the
+        // copy in this record and the end of its chain before repeating the cut.
+        const copied = partOf(to, from, old.from);
+        if (cuts && copied[1] >= (transaction.beforeState.get(copied[0]) ?? 0)
+          && target[1] >= (transaction.beforeState.get(target[0]) ?? 0)) {
+          // Both Undos can arrive after a restart. A cut in a local restoration no
+          // longer has a live link, but its exact range is still in that Undo record.
+          if (restored && hadVersion(copied)) continue;
+          const local = restored ? localReturns(old.from, move) : [old.to];
+          if (restored && movedSources) for (const source of cutParts(movedSources, old.from)) {
+            for (const part of cutParts(localCuts(), partOf(old.to, old.from, source))) {
+              unwanted.push([partOf(target, old.to, part)]);
+            }
+          }
+          for (const prior of local) for (const part of cutParts(restored ? localCuts() : cuts, prior)) {
+            unwanted.push([partOf(target, prior, part)]);
+          }
         }
       }
       else if (restored && !transaction.local && String(old.from) === String(old.to) && String(target) !== String(old.to)) {
@@ -259,9 +372,18 @@ export function linkMoves(doc: ScreenplayDoc, transaction: Y.Transaction, moves:
         waiting.push([old.from, target]);
         waitingForDelete.set(doc, waiting);
       }
-      // What no move put there came back with this writer's own Undo or Redo.
-      else if (String(old.to) !== String(target) && (!restored && isIn(typed, old.from) || old.to[0] === clientID && !movedHere(old.to))) {
+      // Both writers may have undone a move of the same words. Consolidate only the
+      // characters each restored directly to their common source. Keep competing moves.
+      else if (String(old.to) !== String(target) && (!restored && isIn(typed, old.from)
+        // A cut undone twice with a Redo between has two links back to the
+        // original. The live end can belong to this Mac's previous session.
+        || (old.to[0] === clientID || !restored && !typing && savedHere(old.to)) && !movedHere(old.to)
+        || restored && String(now.from) === String(now.to) && returnedHere(old.from, old.to))) {
         const [copy, kept] = restored && isLater(doc, old.to, target) ? [old.to, target] : [target, old.to];
+        // One of two visible copies may have been cut before both writers' Undos
+        // reached us. The other restoration still has its text. Keep it when a
+        // second link in this update would carry the cut onto the sole survivor.
+        if (restored && hadVersion(kept)) surviving.push(kept);
         unwanted.push([copy, kept]);
         // Another move must not find it here, or the kept one could go in favor of it.
         lead(transaction, copy, kept);
@@ -271,14 +393,7 @@ export function linkMoves(doc: ScreenplayDoc, transaction: Y.Transaction, moves:
   const keep = deleteSetOf(surviving);
   return unwanted.flatMap(([span, kept]): Unwanted[] => {
     if (kept) return [[span, kept]];
-    const [client, start, length] = span, parts: Unwanted[] = [];
-    let at = start;
-    for (const [, clock, size] of cutParts(keep, span)) {
-      if (clock > at) parts.push([[client, at, clock - at]]);
-      at = clock + size;
-    }
-    if (at < start + length) parts.push([[client, at, start + length - at]]);
-    return parts;
+    return outside(keep, span).map(part => [part]);
   });
 }
 

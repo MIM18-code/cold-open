@@ -49,3 +49,44 @@ test("a saved move conflict shows both versions, opens the right copy for editin
     await expect(page.locator(".editor-t-sceneHeading", { hasText: "PIER" })).toHaveCount(2);
   } finally { await close(electronApp, page); }
 });
+
+test("a saved replacement and dialogue formatting follow the scene after both writers quit", async () => {
+  const file = test.info().outputPath("Window.screenplay");
+  const mover = ScreenplayDoc.fromScript({ titlePage: [], paragraphs: [
+    { id: "h1", type: "sceneHeading", sceneId: "h1", runs: [{ text: "INT. KITCHEN - DAY" }] },
+    { id: "h2", type: "sceneHeading", sceneId: "h2", runs: [{ text: "INT. HALL - DAY" }] },
+    { id: "c", type: "character", runs: [{ text: "ADA" }] },
+    { id: "d", type: "action", runs: [{ text: "Close the big window." }] },
+    { id: "h3", type: "sceneHeading", sceneId: "h3", runs: [{ text: "EXT. ROAD - NIGHT" }] },
+  ] });
+  writeFileSync(file, encodeNative(mover));
+  const writer = await launch([file]);
+  try {
+    await expect.poll(() => writer.page.evaluate(() => window.__app.session.name)).toBe("Window");
+    await writer.page.evaluate(() => {
+      const { session } = window.__app;
+      session.edit(() => {
+        session.doc.rewriteText("d", "Shut the window.");
+        session.doc.setType("d", "dialogue");
+        session.doc.format("d", 9, 6, { italic: true });
+      });
+    });
+    await runCommand(writer.page, "file.save");
+    await expect.poll(() => writer.page.evaluate(() => window.__app.session.dirty)).toBe(false);
+  } finally { await close(writer.electronApp, writer.page); }
+  for (let i = 0; i < 40; i++) moveScene(mover, "h2", i % 2 ? "h1" : null);
+  const update = Array.from(mover.encodeState());
+  mover.ydoc.destroy();
+  const restarted = await launch([file], writer.userData);
+  try {
+    await expect.poll(() => restarted.page.evaluate(() => window.__app.session.name)).toBe("Window");
+    const result = await restarted.page.evaluate(state => {
+      const { session } = window.__app;
+      session.doc.applyUpdate(new Uint8Array(state), "net");
+      const line = session.doc.paragraph("d");
+      return { ids: session.script().paragraphs.map(p => p.id), text: line.runs.map(r => r.text).join(""),
+        type: line.type, italic: line.runs.filter(r => r.italic).map(r => r.text).join(""), notices: session.moveConflicts.length };
+    }, update);
+    expect(result).toEqual({ ids: ["h2", "c", "d", "h1", "h3"], type: "dialogue", text: "Shut the window.", italic: "window", notices: 0 });
+  } finally { await close(restarted.electronApp, restarted.page); }
+});

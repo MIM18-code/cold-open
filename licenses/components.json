@@ -53,6 +53,68 @@
     },
     {
       "kind": "npm",
+      "name": "@modelcontextprotocol/server",
+      "version": "2.6.0",
+      "license": "Apache-2.0",
+      "repository": {
+        "type": "git",
+        "url": "git+https://github.com/modelcontextprotocol/typescript-sdk.git"
+      },
+      "files": [
+        "@modelcontextprotocol__server@2.6.0/LICENSE"
+      ]
+    },
+    {
+      "kind": "npm",
+      "name": "@opentelemetry/api",
+      "version": "1.9.1",
+      "license": "Apache-2.0",
+      "repository": "open-telemetry/opentelemetry-js",
+      "files": [
+        "@opentelemetry__api@1.9.1/LICENSE"
+      ]
+    },
+    {
+      "kind": "npm",
+      "name": "zod",
+      "version": "4.6.7",
+      "license": "MIT",
+      "repository": {
+        "type": "git",
+        "url": "git+https://github.com/colinhacks/zod.git"
+      },
+      "files": [
+        "zod@4.6.7/LICENSE"
+      ]
+    },
+    {
+      "kind": "npm",
+      "name": "@modelcontextprotocol/core",
+      "version": "2.6.0",
+      "license": "Apache-2.0",
+      "repository": {
+        "type": "git",
+        "url": "git+https://github.com/modelcontextprotocol/typescript-sdk.git"
+      },
+      "files": [
+        "@modelcontextprotocol__core@2.6.0/LICENSE"
+      ]
+    },
+    {
+      "kind": "npm",
+      "name": "@noble/ciphers",
+      "version": "2.5.0",
+      "license": "MIT",
+      "repository": {
+        "type": "git",
+        "url": "git+https://github.com/paulmillr/noble-ciphers.git"
+      },
+      "files": [
+        "@noble__ciphers@2.5.0/LICENSE"
+      ]
+    },
+    {
+      "kind": "npm",
       "name": "@screenplay/dictation",
       "version": "0.1.0",
       "license": "MIT",

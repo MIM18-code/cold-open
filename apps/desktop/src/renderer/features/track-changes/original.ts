@@ -82,7 +82,10 @@ export function original(doc: ScreenplayDoc): { script: string; misplaced: numbe
   const before = new Map<number, number>(), moved = new Set<number>();
   /** Whose first place is not in the script without the changes, or already listed. */
   const done = new Set<number>(), settled = doc.meta.has(SETTLED), pending = settled || isPending(doc);
-  const links = traces(doc).map(([, { from, to, why }]) => ({ a: at(from), b: at(to), why, from }));
+  // A competing move can link a discarded copy to the surviving one (SAME) as well as the source
+  // to that same survivor (HOME). Its original place comes from HOME, regardless of arrival order.
+  const links = traces(doc).sort(([, a], [, b]) => Number(b.why === HOME) - Number(a.why === HOME))
+    .map(([, { from, to, why }]) => ({ a: at(from), b: at(to), why, from }));
   if (links.some(({ a, b, from }) => from.length && a.length !== b.length)) return;
   const first = (spot: number): number => before.has(spot) ? first(before.get(spot)!) : spot;
   for (const { a, b, why } of links) b.forEach((spot, i) => {

@@ -1,0 +1,23 @@
+.plan-beside {
+  display: flex; flex-direction: column; height: 100%; min-width: 0; min-height: 0;
+}
+.plan-switcher {
+  display: flex; flex: none; align-items: center; gap: 4px; padding: 2px 8px 8px; border-bottom: 1px solid var(--line);
+}
+.plan-switcher .segmented { flex: 1; min-width: 0; flex-wrap: wrap; }
+.plan-switcher .segmented button { flex: 1; padding: 2px 5px; font-size: var(--text-s); }
+.plan-beside > :last-child { flex: 1; min-height: 0; }
+.plan-beside .plan-header { padding: 5px 8px; height: auto; min-height: 36px; }
+.plan-beside .plan-count { display: none; }
+.plan-beside .plan-controls { flex: 1; flex-wrap: wrap; gap: 5px; justify-content: space-between; }
+.plan-beside .plan-controls .segmented button { padding-inline: 6px; }
+.plan-beside .cards-scroll { padding: 10px 10px 28px; }
+.plan-beside .cards-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--card-width)), 1fr)); }
+.plan-beside .cards-card { min-width: 0; }
+.plan-beside .beats-empty { max-width: 100%; padding-inline: 10px; }
+
+.plan-dock { display: inline-flex; align-items: center; gap: 5px; }
+@container (max-width: 640px) {
+  .plan-dock span { display: none; }
+  .plan-header .plan-controls { gap: 4px; }
+}

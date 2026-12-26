@@ -7,6 +7,7 @@ import * as Y from "yjs";
 
 import { GONE, HOME, joinTyped, original, OVER, SAME, SETTLED, SHARED, textAt, TRACE, trace, traceNew, traces, traceUndo } from "./original.ts";
 import { decideMove, followMove, learn, MOVE, movedScenes, moves, ORDER } from "./moves.ts";
+import type { WithdrawnMove } from "../../core/scene-copies.ts";
 import { LOCAL_ORIGIN, type DocumentSession } from "../../core/session.ts";
 import { records, resolveAnchor, swapAlternative, SWAPPED_ALTERNATIVE } from "../rewrite/records.ts";
 
@@ -710,9 +711,14 @@ export function watchChanges(session: DocumentSession, name: () => string): () =
   doc.ydoc.on("beforeTransaction", beforeEdit);
   doc.body.observe(observe);
   doc.moveListeners.add(beforeMove);
-  const afterMove = (typing: readonly MoveKnowledge[], unwanted: readonly Unwanted[], withdrawn: string[]) => {
+  const afterMove = (typing: readonly MoveKnowledge[], unwanted: readonly Unwanted[], withdrawn: WithdrawnMove[]) => {
     if (withdrawn.length) {
-      for (const move of moves(doc)) if (move.sessionId === session.id && withdrawn.includes(move.ids[0]!)) forget(doc, move.id);
+      // Both writers have a review entry for the same heading. Keep the surviving move. A reopened
+      // window has a different session ID, but the Yjs client that wrote each entry stays the same.
+      for (const move of moves(doc)) {
+        const writer = doc.meta._map.get(MOVE + move.id)?.id.client;
+        if (withdrawn.some(({ headingId, mover }) => move.ids[0] === headingId && writer === mover)) forget(doc, move.id);
+      }
       finish(doc);
     }
     if (isPending(doc)) for (const { chars, copy } of typing) trace(doc, chars, copy!, SAME);

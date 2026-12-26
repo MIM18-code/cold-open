@@ -6,6 +6,7 @@ import { dialogueAlts } from "./alternate-dialogue.ts";
 import { records } from "../rewrite/records.ts";
 import { readStoredCast } from "../table-read/cast-store.ts";
 import { PRONUNCIATION_KEY, parsePronunciations } from "../table-read/pronunciation.ts";
+import { shotCount } from "../storyboard/model.ts";
 import { changes, tracking } from "../track-changes/model.ts";
 
 export type ExchangeFormat = "fdx" | "fountain";
@@ -75,6 +76,7 @@ export function exchangeLosses(doc: ScreenplayDoc, format: ExchangeFormat, optio
   add("alternatives", items.filter((r) => r.kind === "alternative").length, "alternate line");
   add("cuts", items.filter((r) => r.kind === "cut").length, "saved cut");
   add("bookmarks", items.filter((r) => r.kind === "bookmark").length, "bookmark");
+  add("storyboard", shotCount(doc), "storyboard shot");
   add("beats", items.filter((r) => r.kind === "beat").length, "beat");
 
   const edits = changes(doc).length;

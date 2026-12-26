@@ -120,6 +120,11 @@ test("ParakeetModelManager rejects corrupted downloads and symlinked assets", as
 
     const goodManager = new ParakeetModelManager({ root, manifest, fetchFile: fakeFetch(payload) });
     await goodManager.download();
+    const asset = join(root, "parakeet_vocab.json");
+    await writeFile(asset, '{"ok":NOPE}');
+    await assert.rejects(() => goodManager.verifiedDirectory(), ParakeetModelMissingError);
+    await writeFile(asset, payload["parakeet_vocab.json"]);
+    assert.equal(await goodManager.verifiedDirectory(), root);
     // Planting a symlink in the verified folder must be rejected.
     await symlink("/etc/hosts", join(root, "sneaky"));
     await assert.rejects(() => goodManager.verifiedDirectory(), /Unsafe speech model asset/i);

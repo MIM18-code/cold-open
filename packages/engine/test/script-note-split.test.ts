@@ -249,9 +249,30 @@ test("removing one of two identical notes leaves the other on its words, though 
   doc.ydoc.destroy();
 });
 
+const paragraphNote = '<FinalDraft><Content><Paragraph Type="Action" id="a"><Text>First.</Text><ScriptNote><Paragraph><Text>Legacy note</Text></Paragraph></ScriptNote></Paragraph><Paragraph Type="Action" id="b"><Text>Second.</Text></Paragraph></Content></FinalDraft>';
+
+test("an older draft keeps a detached paragraph note in the panel and the FDX", () => {
+  const doc = ScreenplayDoc.fromScript(parseFdx(paragraphNote));
+  doc.deleteParagraph("a");
+  doc.ydoc.transact(() => {
+    for (const key of [...doc.scriptNoteAnchors.keys()]) doc.scriptNoteAnchors.delete(key);
+  });
+  const opened = ScreenplayDoc.fromUpdate(doc.encodeState());
+  assert.deepEqual(scriptNotes(opened).map(n => [n.text, n.state]), [["Legacy note", "orphan"]]);
+  const xml = writeFdx(opened.toScript());
+  assert.match(xml, /Legacy note/);
+  assert.doesNotMatch(xml, /<ScriptNote\b[^>]*Range=/);
+  assert.throws(() => writeFdx(opened.toScript(), { strictOrphanNotes: true }), /lost its source/);
+  const exchange = ScreenplayDoc.fromScript(parseFdx(xml));
+  assert.deepEqual(scriptNotes(exchange).map(n => [n.text, n.state]), [["Legacy note", "unmapped"]]);
+  exchange.ydoc.destroy();
+  const reopened = ScreenplayDoc.fromUpdate(opened.encodeState());
+  assert.deepEqual(scriptNotes(reopened), scriptNotes(opened));
+  for (const d of [doc, opened, reopened]) d.ydoc.destroy();
+});
+
 test("removing the last ScriptNote, an orphan whose paragraph was deleted, keeps it gone after reopening and export", () => {
-  const xml = '<FinalDraft><Content><Paragraph Type="Action" id="a"><Text>First.</Text><ScriptNote><Paragraph><Text>Legacy note</Text></Paragraph></ScriptNote></Paragraph><Paragraph Type="Action" id="b"><Text>Second.</Text></Paragraph></Content></FinalDraft>';
-  const doc = ScreenplayDoc.fromScript(parseFdx(xml));
+  const doc = ScreenplayDoc.fromScript(parseFdx(paragraphNote));
   doc.deleteParagraph("a");
   assert.deepEqual(scriptNotes(doc).map((n) => [n.text, n.state]), [["Legacy note", "orphan"]]);
   changeScriptNote(doc, scriptNotes(doc)[0]!.key, null);
@@ -476,6 +497,23 @@ test("Undo of a split doesn't bring back a note that a co-writer has removed sin
   sync(a, b);
   holds(a, b, ["Which kettle?"]);
   for (const d of [doc, a, b]) d.ydoc.destroy();
+});
+
+test("opening an older draft keeps its notes without reviving a removed note from the anchor list", () => {
+  const doc = make();
+  const oldAnchors = structuredClone(doc.meta.get(SCRIPT_NOTE_ANCHORS));
+  edit(doc, "Heavy rain?", null);
+  // A co-writer's Undo removed the note. A different update won for the single
+  // legacy anchor value, and there are no individual entries left to consult.
+  doc.ydoc.transact(() => {
+    for (const key of [...doc.scriptNoteAnchors.keys()]) doc.scriptNoteAnchors.delete(key);
+    doc.meta.set(SCRIPT_NOTE_ANCHORS, oldAnchors);
+  });
+  const before = doc.toScript(), opened = ScreenplayDoc.fromUpdate(doc.encodeState());
+  assert.deepEqual(opened.toScript(), before);
+  assert.deepEqual(scriptNotes(opened).map(n => [n.text, n.state]), [["Which kettle?", "anchored"]]);
+  assert.equal(noteEntries(opened), 1);
+  for (const d of [doc, opened]) d.ydoc.destroy();
 });
 
 test("opening a script whose notes and entries agree writes nothing", () => {

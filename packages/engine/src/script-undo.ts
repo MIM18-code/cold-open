@@ -3,7 +3,7 @@ import { formatted } from "./body-text.ts";
 import type { ScreenplayDoc } from "./doc.ts";
 import { applyMarks, type Change, hasMoved, keepLooks, keepMarks, takeBackMarks, transferredMarks, turnedMarks, turnMarks } from "./moved-marks.ts";
 import {
-  deleteSetOf, follow, isIn, lead, linkMoves, MOVE_KNOWLEDGE_PREFIX, newMoves, recordedMoves, recordMove, recordRestored,
+  cutParts, deleteSetOf, follow, isIn, lead, linkMoves, MOVE_KNOWLEDGE_PREFIX, newMoves, recordedMoves, recordMove, recordRestored,
   type DeleteSet, type MoveSpan, type Pair, type RecordedMove, type Unwanted,
 } from "./move-knowledge.ts";
 import { deleteCharacters, lostText, putBack, putInPlace, straysOf, type Carried, type LostText } from "./structural-move-conflicts.ts";
@@ -42,6 +42,8 @@ export class ScriptUndoManager extends Y.UndoManager {
   unwanted: Unwanted[] = [];
   private lost: LostText[] = [];
   private dropped = Y.createDeleteSet();
+  /** Cuts repeated on an arriving copy, as distinct from cutting just one of two visible copies. */
+  private repeated = Y.createDeleteSet();
   /** The characters that this app deleted. */
   private deleted = Y.createDeleteSet();
   /** The characters that moves deleted and those they inserted, also when their records are gone. */
@@ -50,7 +52,7 @@ export class ScriptUndoManager extends Y.UndoManager {
   private moves = 0;
   private shared = false;
   /** Every change of formatting by this app, also by Undo, in their order. */
-  private marks: Change[] = [];
+  private readonly marks: Change[];
   private pendingMarks: Change[] = [];
   /** What takes back the formatting of the step that is being undone or redone. */
   private turned: ReturnType<typeof turnedMarks> = [];
@@ -63,6 +65,9 @@ export class ScriptUndoManager extends Y.UndoManager {
   constructor(script: ScreenplayDoc, options: ConstructorParameters<typeof Y.UndoManager>[1]) {
     super([script.body, script.meta, script.scriptNoteAnchors, script.sceneCopies], options);
     this.script = script;
+    this.repeated = script.carriedCuts;
+    this.deleted = Y.mergeDeleteSets([script.localCuts, script.carriedCuts]);
+    this.marks = script.localMarks;
     this.learn(recordedMoves(script));
     this.doc.on("beforeObserverCalls", this.link);
     this.on("stack-item-added", ({ stackItem }) => { stackItem.meta.set(MOVES, this.moves); });
@@ -92,10 +97,13 @@ export class ScriptUndoManager extends Y.UndoManager {
     if (this.trackedOrigins.has(transaction.origin)) this.marks.push(...formatted.get(transaction) ?? []);
     const moves = newMoves(this.script, transaction), moved = moves.filter(({ restored }) => !restored);
     if (moved.length) this.learn(moved);
-    const lost: Pair[] = [], unwanted = linkMoves(this.script, transaction, moves, transaction.local ? undefined : this.deleted, lost);
+    const lost: Pair[] = [], unwanted = linkMoves(this.script, transaction, moves, transaction.local ? undefined : this.deleted, lost, this.repeated);
     if (lost.length) this.lost.push(...lostText(this.script, transaction, lost));
-    if (moves.length) this.pendingMarks.push(...transferredMarks(this.script, this.marks, moves));
-    if (unwanted.length) this.dropped = Y.mergeDeleteSets([this.dropped, deleteSetOf(unwanted.map(([copy]) => copy))]);
+    if (moves.length) this.pendingMarks.push(...transferredMarks(this.script, this.marks, moves, unwanted));
+    if (unwanted.length) {
+      this.dropped = Y.mergeDeleteSets([this.dropped, deleteSetOf(unwanted.map(([copy]) => copy))]);
+      this.repeated = Y.mergeDeleteSets([this.repeated, deleteSetOf(unwanted.flatMap(([copy, kept]) => kept ? [] : [copy]))]);
+    }
     this.unwanted.push(...unwanted);
     const deleted: MoveSpan[] = [];
     Y.iterateDeletedStructs(transaction, transaction.deleteSet, item => {
@@ -106,7 +114,19 @@ export class ScriptUndoManager extends Y.UndoManager {
       while (left && !(left.countable && (!left.deleted || Y.isDeleted(transaction.deleteSet, left.id)))) left = left.left;
       if (left) this.before.set(`${item.id.client} ${item.id.clock}`, lastOf(left));
     });
-    if (deleted.length) this.deleted = Y.mergeDeleteSets([this.deleted, deleteSetOf(deleted)]);
+    if (deleted.length) {
+      const cut = deleteSetOf(deleted);
+      this.deleted = Y.mergeDeleteSets([this.deleted, cut]);
+      // A co-writer can move a scene again before seeing our cut. Keep the
+      // ranges removed from each incoming copy too, but never record a move's
+      // own source, a peer's deletion or an unrelated repair as our edit.
+      if (!moved.length && this.trackedOrigins.has(transaction.origin)) {
+        this.script.localCuts = Y.mergeDeleteSets([this.script.localCuts, cut]);
+      } else if (this.repeated.clients.size) {
+        const carried = deleted.flatMap(span => cutParts(this.repeated, span));
+        if (carried.length) this.script.carriedCuts = Y.mergeDeleteSets([this.script.carriedCuts, deleteSetOf(carried)]);
+      }
+    }
   };
 
   followMarks(): void {
@@ -118,25 +138,35 @@ export class ScriptUndoManager extends Y.UndoManager {
   /** Text that is gone from both of its places, because two writers each left the other one's copy: only this one can tell. */
   bringBack(): void { if (this.lost.length) putBack(this.script, this.lost.splice(0)).forEach(pairs => recordRestored(this.script, pairs)); }
 
-  /** Withdraw only this window's isolated move. Its Undo would otherwise erase the surviving copy. */
-  withdrawMove(move: RecordedMove): boolean {
+  /** A losing copy may have been moved more than once before reconnecting. Check the whole chain
+   * before retiring any steps. Undoing even an earlier one could otherwise erase the surviving copy. */
+  withdrawMoves(moves: RecordedMove[]): boolean {
     const { clientID, store } = this.doc;
-    if (move.mover !== clientID) return false;
-    const index = this.undoStack.findIndex(step => step.meta.has(STAYS) && isIn(step.insertions, [clientID, move.at, 1]));
-    const spans = this.undoStack[index]?.insertions.clients.get(clientID);
-    if (spans?.length !== 1 || spans[0]!.clock !== (move.known.get(clientID) ?? 0)) return false;
-    // Follow-up review entries may have joined the step. Another edit must keep its Undo.
-    for (let at = move.at + 1; at < spans[0]!.clock + spans[0]!.len; at++) {
-      const item = Y.getItem(store, Y.createID(clientID, at));
-      if (item.parent !== this.script.meta || !item.parentSub?.startsWith("trackChanges.")) return false;
+    const steps = new Set<number>();
+    for (const move of moves) {
+      if (!Number.isSafeInteger(move.mover) || move.mover < 0 || move.at < 0) return false;
+      // An earlier session on this Mac has no Undo stack left.
+      if (move.mover !== clientID) {
+        if (move.at >= (this.script.previousWrites.get(move.mover) ?? 0)) return false;
+        continue;
+      }
+      const index = this.undoStack.findIndex(step => step.meta.has(STAYS) && isIn(step.insertions, [clientID, move.at, 1]));
+      const spans = this.undoStack[index]?.insertions.clients.get(clientID);
+      if (spans?.length !== 1 || spans[0]!.clock !== (move.known.get(clientID) ?? 0)) return false;
+      // Follow-up review entries may have joined the step. Another edit must keep its Undo.
+      for (let at = move.at + 1; at < spans[0]!.clock + spans[0]!.len; at++) {
+        const item = Y.getItem(store, Y.createID(clientID, at));
+        if (item.parent !== this.script.meta || !item.parentSub?.startsWith("trackChanges.")) return false;
+      }
+      steps.add(index);
     }
-    this.undoStack.splice(index, 1);
+    for (const index of [...steps].sort((a, b) => b - a)) this.undoStack.splice(index, 1);
     return true;
   }
 
-  private publishRestored(transaction: Y.Transaction, deletions: DeleteSet): void {
+  private publishRestored(transaction: Y.Transaction, deletions: DeleteSet, moved = false): void {
     const start = transaction.beforeState.get(this.doc.clientID) ?? 0;
-    if (this.shared) recordRestored(this.script, this.partsOf(deletions).flatMap(({ from, to, live }): Pair[] => live && to[0] === this.doc.clientID && to[1] >= start ? [[from, to]] : []));
+    if (this.shared || moved) recordRestored(this.script, this.partsOf(deletions).flatMap(({ from, to, live }): Pair[] => live && to[0] === this.doc.clientID && to[1] >= start ? [[from, to]] : []));
   }
 
   override destroy(): void {
@@ -300,7 +330,11 @@ export class ScriptUndoManager extends Y.UndoManager {
           putInPlace(doc, transaction, straysOf(doc, transaction, carried, places, known).filter(({ place }) => place));
         }, !stays, chars => follow(doc, [...chars, ...away.map(({ from }) => from)])
           .flatMap(({ from, to, live }): Pair[] => live && from[1] < (transaction.beforeState.get(from[0]) ?? 0) ? [[from, to]] : []));
-        this.publishRestored(transaction, deleteSetOf(back.map(({ from }) => from)));
+        // A cut may already have followed a move. Undo restores the original and the moved
+        // version as the same letters. Other writers can have anchors in either version.
+        // Tell them about a move's return to its source too. Another writer may have
+        // independently moved and restored some of those same words while offline.
+        this.publishRestored(transaction, deleteSetOf([...gone.map(p => p.from), ...back.map(p => p.to)]), swapped.length > 0);
         turnMarks(transaction, this.turned);
         this[state] = true;
       }, this);

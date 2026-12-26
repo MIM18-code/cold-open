@@ -107,9 +107,13 @@ test("sides and revised pages check only the included text, with the rest of eac
     await page.getByRole("button", { name: "Export…", exact: true }).click();
     await expect.poll(() => existsSync(fdx)).toBe(true);
     expect(readFileSync(fdx, "utf8")).not.toContain("PIER");
+    // The file can exist while the sides dialog still has focus and the editor is inert.
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.locator(".editor-pm")).toBeFocused();
     await runCommand(page, "revisions.mode");
     await page.evaluate(() => window.__app.editor!.setSelection({ paragraphId: "a", offset: 0 }));
     await page.keyboard.type("Inside. ");
+    await expect(page.locator('.editor-p[data-id="a"]')).toContainText("Inside. She opens");
     await runCommand(page, "print.print");
     await page.getByLabel("Revised pages only").check();
     await page.getByRole("button", { name: "Print…" }).click();

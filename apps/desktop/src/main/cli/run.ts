@@ -12,6 +12,7 @@ import { runExport, type ExportResult } from "./export.ts";
 
 export function runCli(args: string[]): void {
   app.setName("Cold Open");
+  const desktopProfile = app.commandLine.hasSwitch("user-data-dir") ? app.getPath("userData") : join(app.getPath("appData"), "Cold Open");
   const profile = mkdtempSync(join(tmpdir(), "cold-open-cli-"));
   app.setPath("userData", profile);
   app.setPath("sessionData", profile);
@@ -21,7 +22,7 @@ export function runCli(args: string[]): void {
   if (process.platform === "darwin") app.setActivationPolicy("prohibited");
   // The hidden print window closing must not end the run.
   app.on("window-all-closed", () => undefined);
-  void main(args).then(async (code) => {
+  void main(args, desktopProfile).then(async (code) => {
     await flush();
     // Best effort: Chromium may still write its Local State file as the process exits. macOS clears old files in
     // $TMPDIR on its own.
@@ -30,9 +31,16 @@ export function runCli(args: string[]): void {
   });
 }
 
-async function main(args: string[]): Promise<ExitCode> {
+async function main(args: string[], desktopProfile: string): Promise<ExitCode> {
   let json = args.includes("--json");
   try {
+    if (args[0] === "mcp") {
+      if (args.length !== 1) throw new CliError(EXIT.usage, "The mcp command takes no arguments.");
+      await app.whenReady();
+      const { serve } = await import("../ai-apps/stdio.ts");
+      await serve(desktopProfile, app.getVersion());
+      return EXIT.ok;
+    }
     const command = parseCommand(args);
     if (command.kind === "help") return (out(USAGE), EXIT.ok);
     if (command.kind === "version") return (out(`${app.getVersion()}\n`), EXIT.ok);

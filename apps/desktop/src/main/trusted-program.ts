@@ -11,6 +11,7 @@
 // This file has no Electron imports so tests can drive it; trusted-program-setup.ts configures it in the app.
 import { execFile } from "node:child_process";
 import { realpath, stat } from "node:fs/promises";
+import { fileStamp } from "./file-stamp.ts";
 
 export const OLLAMA_TEAM = "3MU9H2V9Y9"; // Infra Technologies, Inc
 export const TAILSCALE_TEAM = "W5364U7YZB"; // Tailscale Inc.
@@ -149,9 +150,13 @@ export function cachedTrust(signer: Signer): (path: string) => Promise<string | 
   return async (path) => {
     const verdict = await decide(path, signer, packaged);
     if (verdict.kind !== "check") return verdict.kind === "run" ? verdict.path : null;
-    let key: string;
-    // Size and mtime can be copied onto a replacement with `touch -r`; the inode and ctime cannot.
-    try { const info = await stat(verdict.path); key = `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`; } catch { return null; }
+    const info = await stat(verdict.path).catch(() => null);
+    if (!info) return null;
+    const key = fileStamp(info);
+    if (!key) {
+      verdicts.delete(verdict.path);
+      return await meets(verdict.path, verdict.requirement, verdict.app) ? verdict.path : null;
+    }
     let cached = verdicts.get(verdict.path);
     if (cached?.key !== key) {
       cached = { key, ok: await meets(verdict.path, verdict.requirement, verdict.app) };

@@ -81,10 +81,11 @@
 // (withdrawCopies in the desktop app). Edited versions remain available for comparison.
 import * as Y from "yjs";
 import { changedSpan, diffWords } from "./compare.ts";
-import { deleteSetOf, linkMoves, MOVE_KNOWLEDGE_PREFIX, moveHistory, newMoves, recordedMoves, recordMove, type DeleteSet } from "./move-knowledge.ts";
+import { deleteSetOf, linkMoves, MOVE_KNOWLEDGE_PREFIX, moveHistory, newMoves, recordedMoves, recordMove, type DeleteSet, type Unwanted } from "./move-knowledge.ts";
 
 import { deltaOf, endMarks, mendBreak, ownMarkers, sceneIdForAnotherLine } from "./body-text.ts";
 import { newId } from "./ids.ts";
+import type { Change } from "./moved-marks.ts";
 import {
   MARKS, type ElementType, type Paragraph, type Run, type Scene, type Script, isElementType, normalizeRuns, plainText, scenesOf,
 } from "./model.ts";
@@ -324,12 +325,12 @@ function isTyping(transaction: Y.Transaction, body: Y.Text): boolean {
 }
 
 /** The ID or scene ID that a line break was inserted with: a marker that its writer wrote directly before it, though a co-writer's lines can have come between. */
-function insertedWith({ store }: Y.Doc, { client, clock }: Y.ID, key: "id" | "sceneId"): string | undefined {
+function insertedWith({ store }: Y.Doc, { client, clock }: Y.ID, key: "id" | "sceneId", includeDeleted = false): string | undefined {
   const structs = store.clients.get(client)!, at = Y.findIndexSS(structs, clock);
   for (let index = structs[at]!.id.clock === clock ? at - 1 : -1; index >= 0; index--) {
     const item = structs[index]!;
     if (!(item instanceof Y.Item && item.content instanceof Y.ContentFormat)) break;
-    if (item.content.key === key) return item.deleted ? undefined : item.content.value as unknown as string ?? undefined;
+    if (item.content.key === key) return item.deleted && !includeDeleted ? undefined : item.content.value as unknown as string ?? undefined;
   }
   return undefined;
 }
@@ -343,6 +344,12 @@ export class ScreenplayDoc {
   readonly ydoc: Y.Doc;
   /** Earlier local sessions and how far they wrote before closing. Never shared with a peer. */
   readonly previousWrites = new Map<number, number>();
+  /** This Mac's cuts, by character ID. Like previousWrites, these are local and never sent to a peer. */
+  localCuts = Y.createDeleteSet();
+  /** The same cuts repeated here on arriving copies, kept apart from edits to just one visible copy. */
+  carriedCuts = Y.createDeleteSet();
+  /** Local style and line-type edits follow the same characters when a co-writer moves them. */
+  readonly localMarks: Change[] = [];
   private cache: Cache | undefined;
   /** Transactions whose body changes patch() recorded in the cache, with how much each had deleted by then. */
   private readonly patched = new WeakMap<Y.Transaction, number>();
@@ -1404,14 +1411,32 @@ export class ScreenplayDoc {
         if (item && item.id.clock < (beforeState.get(item.id.client) ?? 0) && idFromItem(item.id.client, item.id.clock) === value as unknown) renamed.set(value as unknown as string, item.id);
       }
     }
+    this.restoreNames(renamed);
+  }
+
+  /** A repair can name each of two restored breaks after the other one. The writer
+   * keeping a break still has its original markers in Undo, even after the rename. */
+  reclaimRestoredIds(pairs: readonly Unwanted[]): void {
+    const { store, clientID } = this.ydoc, renamed = new Map<string, Y.ID>();
+    for (const [[client, clock], kept] of pairs) {
+      if (!kept || kept[0] !== clientID || kept[2] !== 1) continue;
+      const line = Y.getItem(store, Y.createID(kept[0], kept[1]));
+      if (!line.deleted && line.content instanceof Y.ContentString && line.content.str === "\n"
+        && line.rightOrigin && Y.compareIDs(line.rightOrigin, Y.getItem(store, Y.createID(client, clock)).rightOrigin))
+        renamed.set(idFromItem(kept[0], kept[1]), line.id);
+    }
+    this.restoreNames(renamed, true);
+  }
+
+  private restoreNames(renamed: Map<string, Y.ID>, includeDeleted = false): void {
     if (!renamed.size) return;
     const entries = this.entries(), ids = new Set(entries.map(({ paragraph }) => paragraph.id));
     const scenes = new Set(entries.map(({ paragraph }) => paragraph.sceneId));
     for (const { start, paragraph: { id, sceneId } } of entries) {
       // One Mac's ID and the other one's scene ID.
       if (sceneId !== undefined && sceneId !== id && renamed.has(sceneId) && !scenes.has(id)) this.body.format(start, 1, { sceneId: id });
-      const at = renamed.get(id), own = at && insertedWith(this.ydoc, at, "id");
-      if (own && !ids.has(own)) this.body.format(start, 1, { id: own, ...(sceneId === id ? { sceneId: insertedWith(this.ydoc, at, "sceneId") ?? own } : {}) });
+      const at = renamed.get(id), own = at && insertedWith(this.ydoc, at, "id", includeDeleted);
+      if (own && !ids.has(own)) this.body.format(start, 1, { id: own, ...(sceneId === id ? { sceneId: insertedWith(this.ydoc, at, "sceneId", includeDeleted) ?? own } : {}) });
     }
   }
 

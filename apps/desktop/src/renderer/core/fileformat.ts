@@ -4,6 +4,7 @@
 import { ScreenplayDoc, SCHEMA_VERSION } from "@screenplay/engine";
 import * as Y from "yjs";
 
+import { restoreOfflineEdits, saveOfflineEdits } from "./offline-edits.ts";
 import { HISTORY_ID_KEY, validHistoryId } from "./session.ts";
 
 const MAGIC = new TextEncoder().encode("SCRNPLY1");
@@ -32,6 +33,7 @@ function localWriters(doc: ScreenplayDoc, saving: boolean): void {
 }
 
 export interface FileHeader {
+  localEdits?: string;
   format: 1;
   schema: number;
   title?: string;
@@ -53,17 +55,18 @@ export interface FileHeader {
  */
 export function encodeNative(doc: ScreenplayDoc, title?: string, historyId?: string | null): Uint8Array {
   localWriters(doc, true);
-  const header: FileHeader = {
-    format: 1, schema: SCHEMA_VERSION, savedAt: new Date().toISOString(), app: "screenplay-desktop 0.1",
-    ...(title ? { title } : {}), ...(historyId !== undefined ? { historyId } : {}),
-  };
-  const json = new TextEncoder().encode(JSON.stringify(header));
   // Local Undo retains every replaced proposal, including rejected wording. A fresh replica drops
   // those payloads while keeping the IDs and deletion history needed to merge with other writers.
   const copy = new Y.Doc();
   Y.applyUpdate(copy, doc.encodeState());
   const state = Y.encodeStateAsUpdate(copy);
   copy.destroy();
+  const localEdits = saveOfflineEdits(doc, state);
+  const header: FileHeader = {
+    format: 1, schema: SCHEMA_VERSION, savedAt: new Date().toISOString(), app: "screenplay-desktop 0.1",
+    ...(localEdits ? { localEdits } : {}), ...(title ? { title } : {}), ...(historyId !== undefined ? { historyId } : {}),
+  };
+  const json = new TextEncoder().encode(JSON.stringify(header));
   const out = new Uint8Array(MAGIC.length + 4 + json.length + state.length);
   out.set(MAGIC, 0);
   new DataView(out.buffer).setUint32(MAGIC.length, json.length, false);
@@ -88,8 +91,10 @@ export function decodeNative(data: Uint8Array): { header: FileHeader; doc: Scree
   if (headerEnd > data.length) throw new Error("This file is damaged and can't be opened.");
   const header = JSON.parse(new TextDecoder().decode(data.subarray(MAGIC.length + 4, headerEnd))) as FileHeader;
   if (header.schema > SCHEMA_VERSION) throw new Error("This file was saved by a newer version of Cold Open. Update Cold Open to open it.");
-  const doc = ScreenplayDoc.fromUpdate(data.subarray(headerEnd));
+  const state = data.subarray(headerEnd);
+  const doc = ScreenplayDoc.fromUpdate(state);
   localWriters(doc, false);
+  restoreOfflineEdits(doc, header.localEdits, state);
   const historyId = validHistoryId(Object.hasOwn(header, "historyId") ? header.historyId : doc.meta.get(HISTORY_ID_KEY));
   return { header, doc, historyId };
 }

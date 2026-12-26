@@ -1,5 +1,5 @@
-import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { VerifiedFiles } from "./verified-files.ts";
 import { lstat, mkdir, open, readdir, readFile, rename, rm, statfs, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { noticeText, packChecksum, safeRelative, validateVoicePack, type VoicePack } from "./voice-manifest.ts";
@@ -7,15 +7,10 @@ import { noticeText, packChecksum, safeRelative, validateVoicePack, type VoicePa
 import type { VoicePackState } from "../../shared/channels/table-read.ts";
 export type { VoicePackState } from "../../shared/channels/table-read.ts";
 export interface InstallProgress { packId: string; completedBytes: number; totalBytes: number; }
-export async function fileSHA256(path: string): Promise<string> {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
-  return hash.digest("hex");
-}
 const NOTICE_PATH = "notices/NOTICE.txt";
 export class VoiceModelManager {
   private readonly busy = new Set<string>();
-  private readonly verified = new Map<string, { size: number; mtimeMs: number; ctimeMs: number; ino: number; checksum: string }>();
+  private readonly verified = new VerifiedFiles();
   readonly root: string;
   readonly packs: VoicePack[];
   private readonly fetchFile: typeof fetch;
@@ -50,16 +45,6 @@ export class VoiceModelManager {
       if (!info.isDirectory() || info.isSymbolicLink()) throw new Error("Unsafe voice model directory.");
     }
   }
-  private async matches(path: string, size: number, checksum: string): Promise<boolean> {
-    const info = await lstat(path).catch(() => null);
-    if (!info?.isFile() || info.isSymbolicLink() || info.size !== size) return false;
-    const previous = this.verified.get(path);
-    if (previous?.size === size && previous.mtimeMs === info.mtimeMs && previous.ctimeMs === info.ctimeMs
-      && previous.ino === info.ino && previous.checksum === checksum) return true;
-    if (await fileSHA256(path) !== checksum) { this.verified.delete(path); return false; }
-    this.verified.set(path, { size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, ino: info.ino, checksum });
-    return true;
-  }
   /**
    * Folders were once named by a hash of the whole manifest, so a memory or license edit orphaned a finished
    * install. If the current folder is missing, adopt a sibling whose every file matches the pinned sizes and hashes.
@@ -78,7 +63,7 @@ export class VoiceModelManager {
       let complete = true;
       for (const file of pack.files) {
         const inside = await this.existingDirectory(dirname(join(folder, file.localPath))).then(() => true, () => false);
-        if (!inside || !await this.matches(join(folder, file.localPath), file.size, file.sha256)) { complete = false; break; }
+        if (!inside || !await this.verified.matches(join(folder, file.localPath), file.size, file.sha256)) { complete = false; break; }
       }
       if (complete) { await rename(folder, target).catch(() => undefined); return; }
     }
@@ -124,7 +109,7 @@ export class VoiceModelManager {
     await inspect(root);
     for (const file of pack.files) {
       await this.existingDirectory(dirname(join(root, file.localPath))).catch(() => { throw new Error("This voice pack is damaged or incomplete. Download it again."); });
-      if (!await this.matches(join(root, file.localPath), file.size, file.sha256)) {
+      if (!await this.verified.matches(join(root, file.localPath), file.size, file.sha256)) {
         throw new Error("This voice pack is damaged or incomplete. Download it again.");
       }
     }
@@ -165,7 +150,7 @@ export class VoiceModelManager {
       for (const file of pack.files) {
         const path = join(root, file.localPath);
         await this.directory(dirname(path));
-        if (await this.matches(path, file.size, file.sha256)) continue;
+        if (await this.verified.matches(path, file.size, file.sha256)) continue;
         const partial = await lstat(`${path}.part`).catch(() => null);
         const retained = partial?.isFile() && !partial.isSymbolicLink() && partial.size <= file.size ? partial.size : 0;
         remainingBytes += file.size - retained;
@@ -177,7 +162,7 @@ export class VoiceModelManager {
         signal.throwIfAborted();
         const path = join(root, file.localPath), part = `${path}.part`;
         await this.directory(dirname(path));
-        if (await this.matches(path, file.size, file.sha256)) { completedBytes += file.size; continue; }
+        if (await this.verified.matches(path, file.size, file.sha256)) { completedBytes += file.size; continue; }
         await rm(path, { force: true });
         const info = await lstat(part).catch(() => null);
         if (info && (!info.isFile() || info.isSymbolicLink())) throw new Error("Unsafe partial voice download.");
@@ -208,10 +193,12 @@ export class VoiceModelManager {
             }
           } finally { await handle.close(); }
         }
-        if (!await this.matches(part, file.size, file.sha256)) {
+        if (!await this.verified.matches(part, file.size, file.sha256)) {
           await rm(part, { force: true }); throw new Error("The voice pack download didn't verify and wasn't loaded. Download it again.");
         }
-        await rename(part, path); completedBytes += file.size;
+        await rename(part, path);
+        await this.verified.renamed(part, path);
+        completedBytes += file.size;
         progress?.({ packId: id, completedBytes, totalBytes });
       }
       // The license and attribution notice is generated from the pinned manifest, then checked on every verification.
@@ -227,7 +214,7 @@ export class VoiceModelManager {
     this.busy.add(id);
     try {
       await rm(join(this.root, id), { recursive: true, force: true });
-      for (const path of this.verified.keys()) if (path.startsWith(join(this.root, id) + "/")) this.verified.delete(path);
+      this.verified.forgetFolder(join(this.root, id));
     } finally { this.busy.delete(id); }
   }
 }

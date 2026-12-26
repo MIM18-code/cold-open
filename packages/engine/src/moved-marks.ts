@@ -3,12 +3,12 @@
 import * as Y from "yjs";
 import { formatted, type Formatted } from "./body-text.ts";
 import type { ScreenplayDoc } from "./doc.ts";
-import { deleteSetOf, follow, isIn, joinSpans, type MoveSpan, type RecordedMove } from "./move-knowledge.ts";
+import { deleteSetOf, follow, isIn, joinSpans, retiredCopies, type MoveSpan, type RecordedMove, type Unwanted } from "./move-knowledge.ts";
 import { format, looksOf } from "./structural-move-conflicts.ts";
 
 type Step = Y.UndoManager["undoStack"][number];
 type Looks = Record<string, unknown>;
-export interface Change extends Formatted { moved?: boolean }
+export interface Change extends Formatted { moved?: boolean; writer?: number }
 const formats = new WeakMap<Step, Change[]>();
 const isSame = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
@@ -34,17 +34,23 @@ function paint(doc: ScreenplayDoc, wanted: readonly { at: MoveSpan; looks: Looks
 }
 
 /** Lets each change go along with its letters. Returns it for those that the mover hadn't seen it on: only this writer knows about them. */
-export function transferredMarks(doc: ScreenplayDoc, changes: readonly Change[], moves: RecordedMove[]): Change[] {
-  const { clientID } = doc.ydoc;
-  const taken = moves.filter(m => m.copy).map(m => ({ set: deleteSetOf(m.chars), seen: m.known.get(clientID) ?? 0, isOwn: m.mover === clientID }));
+export function transferredMarks(doc: ScreenplayDoc, changes: readonly Change[], moves: RecordedMove[], unwanted: readonly Unwanted[] = []): Change[] {
+  const { clientID } = doc.ydoc, replacing = retiredCopies(doc, moves, unwanted);
+  const taken = moves.filter(m => m.copy).map(m => ({ set: deleteSetOf(m.chars), known: m.known, mover: m.mover }));
   return changes.flatMap(change => {
-    const unseen: MoveSpan[] = [];
+    const unseen: MoveSpan[] = [], writer = change.writer ?? clientID;
     change.chars = follow(doc, change.chars).map(({ from, to, live }) => {
+      // A writer may have formatted a restored copy before it met the other Undo.
+      if (live && isIn(replacing, from)) {
+        change.moved = true;
+        unseen.push(to);
+        return to;
+      }
       const move = live && taken.find(({ set }) => isIn(set, from));
       if (!move) return from;
-      if (!move.isOwn) {
+      if (move.mover !== writer) {
         change.moved = true;
-        if (move.seen < change.clock) unseen.push(to);
+        if ((move.known.get(writer) ?? 0) < change.clock) unseen.push(to);
       }
       return to;
     });
@@ -57,6 +63,7 @@ export const hasMoved = (step: Step): boolean => !!formats.get(step)?.some(chang
 export function applyMarks(doc: ScreenplayDoc, changes: readonly Change[]): void {
   const clock = Y.getState(doc.ydoc.store, doc.ydoc.clientID) + 1;
   paint(doc, changes.flatMap(change => {
+    change.writer = doc.ydoc.clientID;
     change.clock = clock;
     return follow(doc, change.chars).flatMap(({ to, live }) => live ? [{ at: to, looks: { [change.key]: change.value } }] : []);
   }));

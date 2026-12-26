@@ -5,8 +5,7 @@ import { runInNewContext } from "node:vm";
 import { build } from "esbuild";
 import { ScreenplayDoc, type CastBinding, type Script } from "@screenplay/engine";
 import * as engine from "@screenplay/engine";
-import * as yjs from "yjs";
-import * as diff from "lib0/diff";
+import { rendererModules } from "./renderer-modules.ts";
 import type { ReadPlayer } from "../src/renderer/features/table-read/player.ts";
 import { DocumentSession } from "../src/renderer/core/session.ts";
 import { ignoreAlias, readStoredCast, writeCast } from "../src/renderer/features/table-read/cast-store.ts";
@@ -161,12 +160,7 @@ function fixture(script = SCRIPT) {
     setTimeout, clearTimeout, AbortController, AudioContext, Uint8Array, TextEncoder, TextDecoder,
     localStorage: { getItem: (key: string) => storage.get(key) ?? null,
       setItem: (key: string, value: string) => storage.set(key, value) },
-    require: (name: string) => {
-      if (name === "@screenplay/engine") return engine;
-      if (name === "yjs") return yjs;
-      if (name === "lib0/diff") return diff;
-      throw new Error(`Unexpected dependency: ${name}`);
-    },
+    require: (name: string) => rendererModules[name] ?? assert.fail(`Unexpected dependency: ${name}`),
   });
   return {
     session, storage, settings: fixture.settings, api: module.exports, fixture,
@@ -288,11 +282,10 @@ test("Reload Disk Version brings back the table read beside the script", async (
   };
   const target = { session, flushPending() {}, toast() {}, setSession(next: DocumentSession) { target.session = next; } };
   const module = { exports: {} as { save(app: object): Promise<boolean> } };
-  const modules: Record<string, unknown> = { "@screenplay/engine": engine, yjs, "lib0/diff": diff };
   runInNewContext(built.outputFiles[0]!.text, {
     module, exports: module.exports, fixture, console, crypto, structuredClone, setTimeout, clearTimeout, performance, Uint8Array, TextEncoder, TextDecoder, URL,
     localStorage: { getItem: (key: string) => key === "tableRead.sidecar.mode:/tmp/reload.fdx" ? "sidecar" : null, setItem() {} },
-    require: (name: string) => modules[name] ?? {},
+    require: (name: string) => rendererModules[name] ?? {},
   });
   assert.equal(await module.exports.save(target), true);
   assert.equal(target.session.script().paragraphs.at(-1)!.runs[0]!.text, "Written elsewhere.");

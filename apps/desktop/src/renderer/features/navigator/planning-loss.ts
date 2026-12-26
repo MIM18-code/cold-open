@@ -2,6 +2,7 @@
 import { plainText, structurePoints, type Paragraph, type ScreenplayDoc } from "@screenplay/engine";
 
 import { namesInUse, otherNames } from "../characters/names.ts";
+import { shotCount } from "../storyboard/model.ts";
 import { records } from "../rewrite/records.ts";
 
 /**
@@ -18,6 +19,7 @@ export function planningLoss(doc: ScreenplayDoc, paragraphs: readonly Paragraph[
   }
   if (structurePoints(doc).length) lost.push("structure points");
   if (records(doc, "beat").length) lost.push("beats");
+  if (shotCount(doc)) lost.push("storyboard shots");
   // FDX keeps both: characters without a line in Final Draft's own list, and ones who are not there in a private attribute.
   const said = format !== "fountain" ? [] : paragraphs.flatMap((p) => p.type === "sceneHeading" ? Object.values(p.silentCast ?? {}) : []);
   if (said.includes(true)) lost.push("silent appearances");

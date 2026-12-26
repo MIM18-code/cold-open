@@ -13,12 +13,14 @@
 // is also decoded as a Yjs update before it is passed on, and one that is not an update is skipped and reported.
 // Each log is read on its own: a log that is too large, or that cannot be read, is skipped and reported while the
 // others are still delivered. So is a log of a different script, which someone saved under the same name.
+import { createHash } from "node:crypto";
 import { watch, type FSWatcher, type Stats } from "node:fs";
 import { lstat, mkdir, readdir, realpath, rename, rm } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 
 import * as Y from "yjs";
 
+import { fileStamp } from "../file-stamp.ts";
 import { UnsafeFileError, appendRegular, isRealDirectory, openForRead, randomSuffix, truncateRegular, writeNewFile } from "../safe-fs.ts";
 import { HEADER_BYTES, LOG_EXTENSION, MAX_LOG_BYTES, encodeHeader, encodeRecords, generationOf, parseLog } from "./folder-log.ts";
 
@@ -50,11 +52,15 @@ export interface FolderSyncOptions {
 }
 
 interface ReaderState {
-  generation: string | null;
   end: number;
-  size: number;
-  mtimeMs: number;
+  prefix: string;
+  stamp: string | undefined;
 }
+
+// Cloud clients can deliver two branches with the same generation header. Only skip bytes
+// that have actually been delivered, including the header, when resuming a growing log.
+const prefixOf = (bytes: Uint8Array, end: number) =>
+  createHash("sha256").update(bytes.subarray(0, end)).digest("hex");
 
 const isUnsafe = (error: unknown): error is UnsafeFileError => error instanceof UnsafeFileError;
 
@@ -68,7 +74,7 @@ export class FolderSync {
   private queue: Promise<void> = Promise.resolve();
   private ownBytes = 0;
   /** Our log's modification time as this device left it. */
-  private ownMtime = 0;
+  private ownStamp: string | undefined;
   /**
    * The records our log holds, as this device wrote them. If the log is lost (deleted, or replaced by a link) the
    * new one starts with all of them, so a device that had not read the old log yet still gets every change.
@@ -258,7 +264,7 @@ export class FolderSync {
    * A log, or null when it is gone, is a link or a special file, or has not changed since `known`. One replaced while
    * it was read (its owner compacted it, or a cloud client delivered a new copy) is read again.
    */
-  private async readLog(name: string, known?: ReaderState): Promise<{ bytes: Uint8Array; info: Stats } | null> {
+  private async readLog(name: string, known?: ReaderState): Promise<{ bytes: Uint8Array; info: Stats; stamp: string | undefined } | null> {
     for (let tries = 0; tries < 5; tries++) {
       let opened;
       try {
@@ -271,13 +277,14 @@ export class FolderSync {
       if (!opened) return null;
       const { info } = opened;
       try {
-        if (known && known.size === info.size && known.mtimeMs === info.mtimeMs) return null;
+        const stamp = fileStamp(info);
+        if (known?.stamp && known.stamp === stamp) return null;
         // The size comes from the open file, so nothing is read to find out.
         const limit = this.options.maxLogBytes ?? MAX_LOG_BYTES;
         if (info.size > limit) throw new Error(`it is larger than ${Math.round(limit / (1024 * 1024))} MB`);
         // Only what the size check covered: the file can grow between the check and the read.
         const bytes = await opened.readFirst(info.size);
-        if (await this.stillHere(name, info)) return { bytes, info };
+        if (await this.stillHere(name, info)) return { bytes, info, stamp };
       } finally {
         await opened.close();
       }
@@ -356,14 +363,15 @@ export class FolderSync {
     const known = this.readers.get(name);
     const read = await this.readLog(name, known);
     if (!read) return [];
-    const { bytes, info } = read;
-    // A new generation (the owner compacted) or a shorter file means start over; repeats are harmless.
-    const from = known && known.generation === generationOf(bytes) && bytes.length >= known.end ? known.end : 0;
+    const { bytes, stamp } = read;
+    const from = known && bytes.length >= known.end && prefixOf(bytes, known.end) === known.prefix ? known.end : 0;
     const parsed = parseLog(bytes, from);
     const updates = this.updatesIn(name, parsed.records);
     const ours = from > HEADER_BYTES || this.isOurs(updates);
     // The offset moves past a record that is not an update too: it will never become one.
-    this.readers.set(name, { generation: parsed.generation, end: ours ? parsed.end : 0, size: bytes.length, mtimeMs: info.mtimeMs });
+    const end = ours ? parsed.end : 0;
+    const prefix = known && from === end && end > 0 ? known.prefix : prefixOf(bytes, end);
+    this.readers.set(name, { end, prefix, stamp });
     if (ours) return updates;
     this.strangers = true;
     this.warn(name, "script", `The sync file ${name} in ${basename(this.folder)} belongs to a different script, so folder sync skips it. The other files still sync.`);
@@ -401,7 +409,7 @@ export class FolderSync {
     const intact = read && parsed && !parsed.invalid && parsed.end === read.bytes.length && own.length === records.length;
     if (intact) {
       this.ownBytes = read.bytes.length;
-      this.ownMtime = read.info.mtimeMs;
+      this.ownStamp = read.stamp;
       this.ownGeneration = parsed.generation;
       // A log that is already one merged record counts as the last rewrite, so a merged log past the limit is not
       // rewritten on the first append after every start. A log of several records keeps 0: otherwise each restart
@@ -427,12 +435,12 @@ export class FolderSync {
     // Gone, or a link: the next append writes a new log.
     if (!info?.isFile()) return;
     if (info.size === this.ownBytes) {
-      if (info.mtimeMs === this.ownMtime) return;
+      if (this.ownStamp && fileStamp(info) === this.ownStamp) return;
       const read = await this.readLog(basename(this.ownLog));
       if (!read) return;
       const { records } = parseLog(read.bytes);
       if (records.length === this.ownRecords.length && records.every((record, i) => sameBytes(record, this.ownRecords[i]!))) {
-        this.ownMtime = read.info.mtimeMs;
+        this.ownStamp = read.stamp;
         return;
       }
     }
@@ -473,7 +481,7 @@ export class FolderSync {
       appended = await appendRegular(this.ownLog, records, repaired?.file);
       if (appended) {
         this.ownRecords.push(...updates);
-        this.ownMtime = await this.writtenAt();
+        this.ownStamp = await this.writtenStamp();
         this.landed = [];
       }
     } catch (error) {
@@ -534,8 +542,9 @@ export class FolderSync {
     await this.rewrite([mergeAll(this.ownRecords)]);
   }
 
-  private async writtenAt(): Promise<number> {
-    return (await lstat(this.ownLog).catch(() => null))?.mtimeMs ?? 0;
+  private async writtenStamp(): Promise<string | undefined> {
+    const info = await lstat(this.ownLog).catch(() => null);
+    return info ? fileStamp(info) : undefined;
   }
 
   /**
@@ -559,7 +568,7 @@ export class FolderSync {
       throw error;
     }
     this.ownBytes = out.length;
-    this.ownMtime = await this.writtenAt();
+    this.ownStamp = await this.writtenStamp();
     this.ownGeneration = generationOf(out);
     this.compactedBytes = out.length;
     this.ownRecords = [...updates];

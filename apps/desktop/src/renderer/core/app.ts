@@ -35,6 +35,8 @@ export interface PanelDef {
   /** Ids of panels this one replaced. Saved workspaces and other callers still open it by them. */
   aliases?: readonly string[];
   component: ComponentType;
+  /** A planning view docked beside the script must not be mounted twice when it returns to full size. */
+  requiresScript?: boolean;
   /** While true, the panel fills its sidebar and brings its own heading: no tabs or title above it. */
   standsAlone?(session: DocumentSession): boolean;
 }
@@ -243,7 +245,9 @@ export class App {
   setView(id: string): void {
     const target = this.viewFor(id);
     if (target && target.id !== id) target.aliases![id]!.open(this);
-    this.ui = { ...this.ui, view: target?.id ?? id };
+    const view = target?.id ?? id;
+    const closeCompanion = view !== "script" && this.panels.find(p => p.id === this.ui.rightPanel)?.requiresScript;
+    this.ui = { ...this.ui, view, ...(closeCompanion ? { rightPanel: null } : {}) };
     this.emit();
     this.refreshMenu();
   }
@@ -254,7 +258,9 @@ export class App {
     if (!panel) return;
     const key = panel.side === "left" ? "leftPanel" : "rightPanel";
     const visible = this.ui[key] === panel.id;
-    this.ui = { ...this.ui, [key]: (show ?? !visible) ? panel.id : null };
+    const opening = show ?? !visible;
+    this.ui = { ...this.ui, [key]: opening ? panel.id : null,
+      ...(opening && panel.requiresScript ? { view: "script", focusMode: false } : {}) };
     this.emit();
     this.refreshMenu();
   }

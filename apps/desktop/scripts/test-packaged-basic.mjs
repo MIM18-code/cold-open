@@ -154,6 +154,17 @@ async function cliChecks() {
   symlinkSync(bundled, linked);
   const onPath = spawnSync('cold-open', ['--version'], { cwd: root, env: { ...env, PATH: `${dirname(linked)}:${env.PATH}` }, encoding: 'utf8', timeout: 60000 });
   assert.equal(onPath.stdout.trim(), expectedVersion, `The app's cold-open shim did not run its app: ${onPath.status} ${onPath.stderr}`);
+  // Starting MCP loads its own bundle. It can introduce itself without reading a script or opening a window.
+  const message = { jsonrpc: '2.0', id: 1, method: 'initialize', params: {
+    protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'packaged-check', version: '1' },
+  } };
+  const mcp = spawnSync('cold-open', ['mcp'], {
+    cwd: root, env: { ...env, PATH: `${dirname(linked)}:${env.PATH}` },
+    input: JSON.stringify(message) + '\n', encoding: 'utf8', timeout: 30000,
+  });
+  assert.equal(mcp.status, 0, `The installed mcp command failed: ${mcp.status} ${mcp.stderr}`);
+  assert.deepEqual(JSON.parse(mcp.stdout).result.serverInfo, { name: 'cold-open', version: expectedVersion });
+  console.log('PASS the installed cold-open mcp command reports this build without sharing a script');
   const profiles = readdirSync(join(root, 'tmp')).filter(name => name.startsWith('cold-open-cli-'));
   check(profiles.every(name => !existsSync(join(root, 'tmp', name, 'settings.json'))), 'The command line wrote settings');
   console.log('PASS command line exports headless, refuses to replace a file, writes no settings, and runs from the app\'s own shim');

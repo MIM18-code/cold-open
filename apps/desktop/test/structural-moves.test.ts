@@ -80,7 +80,9 @@ test("only the typist's running session holds a notice; native saves and followe
 test("only the Mac that saved offline typing carries it along with a move after restarting", () => {
   const { a, b, close } = pair(), prior = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   const storage = new Map<string, string>();
-  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: storage.get.bind(storage), setItem: storage.set.bind(storage) } });
+  Object.defineProperty(globalThis, "localStorage", { configurable: true,
+    value: { getItem: storage.get.bind(storage), setItem: storage.set.bind(storage),
+      get length() { return storage.size; }, key: (i: number) => [...storage.keys()][i] ?? null } });
   try {
     b.edit(() => b.doc.insertText("b-text", 2, "before closing "));
     const file = encodeNative(b.doc);

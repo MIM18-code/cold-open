@@ -7,9 +7,7 @@ import { runInNewContext } from "node:vm";
 import { build, type Plugin } from "esbuild";
 import { ScreenplayDoc, type Run, type Script } from "@screenplay/engine";
 import * as engine from "@screenplay/engine";
-import * as lib0array from "lib0/array";
-import * as lib0diff from "lib0/diff";
-import * as yjs from "yjs";
+import { rendererModules } from "./renderer-modules.ts";
 import { CHANNELS } from "../src/shared/api.ts";
 import { DocumentSession } from "../src/renderer/core/session.ts";
 
@@ -145,7 +143,7 @@ function load(javascript = components, script = SCRIPT) {
   runInNewContext(javascript, {
     module, exports: module.exports, fixture, hooks, console, setTimeout, clearTimeout, queueMicrotask, TextEncoder, TextDecoder,
     requestAnimationFrame: () => 0, window: {},
-    require: (name: string) => name === "@screenplay/engine" ? engine : name === "yjs" ? yjs : name === "lib0/diff" ? lib0diff : name === "lib0/array" ? lib0array : (() => { throw new Error(`Unexpected ${name}`); })(),
+    require: (name: string) => rendererModules[name] ?? assert.fail(`Unexpected ${name}`),
   });
   const render = (component: Component, props: object = {}) => { cursor = 0; return component(props) as Element; };
   return { api: module.exports, fixture, session, render, invoked, selectionListeners, subscriptions };

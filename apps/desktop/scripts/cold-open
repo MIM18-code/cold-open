@@ -2,6 +2,7 @@
 # Cold Open's command line, for scripts and agents:
 #
 #   cold-open export script.fdx --pdf script.pdf
+#   cold-open mcp
 #   cold-open --help
 #
 # The app carries a copy at Cold Open.app/Contents/Resources/bin/cold-open, which the Homebrew cask links onto
@@ -16,7 +17,9 @@
 #   COLD_OPEN_SOURCE=1                      use this checkout's build (run `npm run build` in apps/desktop first)
 set -euo pipefail
 
+usage="Usage: cold-open export"
 case "${1:-}" in
+  mcp) usage="cold-open mcp " ;;
   export|help|--help|-h|--version) ;;
   "") set -- --help ;;
   *) echo "cold-open: unknown command \"$1\". Run \"cold-open --help\" for the options." >&2; exit 2 ;;
@@ -32,10 +35,10 @@ script_dir() {
   cd "$(dirname "$path")" && pwd -P
 }
 
-# Whether a Cold Open.app has the command line: its bundled main process carries the usage text. An older app would
-# open a window with the arguments instead.
+# An older app can export but would open a window for mcp. Check for the requested command
+# in the usage text of the bundled main process before starting a separately installed app.
 has_cli() {
-  LC_ALL=C grep -aqF "Usage: cold-open export" "$1/Contents/Resources/app.asar" 2>/dev/null
+  LC_ALL=C grep -aqF "$usage" "$1/Contents/Resources/app.asar" 2>/dev/null
 }
 
 here="$(script_dir)"
@@ -49,7 +52,7 @@ esac
 if [ -z "${COLD_OPEN_SOURCE:-}" ]; then
   if [ -n "${COLD_OPEN_APP:-}" ]; then
     if ! has_cli "$COLD_OPEN_APP"; then
-      echo "cold-open: $COLD_OPEN_APP has no command line. Update it to a newer Cold Open." >&2
+      echo "cold-open: $COLD_OPEN_APP does not have the requested command. Update it to a newer Cold Open." >&2
       exit 1
     fi
     exec "$COLD_OPEN_APP/Contents/MacOS/Cold Open" "$@"
@@ -67,6 +70,10 @@ done
 if [ -z "$electron" ] || [ ! -x "$electron" ] || [ ! -f "$desktop/dist/main/index.js" ]; then
   echo "cold-open: no Cold Open with the command line. Install a newer Cold Open," >&2
   echo "or build this checkout: cd \"$desktop\" && npm ci && npm run build" >&2
+  exit 1
+fi
+if [ "$1" = mcp ] && ! LC_ALL=C grep -aqF "$usage" "$desktop/dist/main/index.js"; then
+  echo "cold-open: rebuild this checkout before starting mcp. Run npm run build in apps/desktop." >&2
   exit 1
 fi
 exec "$electron" "$desktop" "$@"

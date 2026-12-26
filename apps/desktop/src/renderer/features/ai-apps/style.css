@@ -1,0 +1,9 @@
+.ai-apps { padding: 0 14px 20px; font-size: var(--text-s); line-height: 1.45; user-select: text; overflow-wrap: anywhere; }
+.ai-apps section { border-bottom: 1px solid var(--line); padding: 14px 0; }
+.ai-apps h3, .ai-apps h4, .ai-apps p { margin: 0 0 8px; font-size: inherit; }
+.ai-apps p:last-child { margin: 8px 0 0; }
+.ai-apps h4 { color: var(--ink-2); font-size: var(--text-xs); }
+.ai-apps blockquote, .ai-apps pre { white-space: pre-wrap; margin: 0 0 14px; font-family: var(--mono, monospace); }
+.ai-apps pre { font-size: var(--text-xs); }
+.ai-apps summary { cursor: pointer; padding: 12px 0; font-weight: 600; }
+.ai-apps-actions { display: flex; flex-wrap: wrap; gap: 6px; }

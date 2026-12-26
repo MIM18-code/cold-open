@@ -248,7 +248,22 @@ test("missing, invalid JSON, or non-Backlot project files report the file proble
   assert.match(missing.message, /can’t be found/);
 });
 
+test("a quick schedule change in a closed Backlot project can leave the file length unchanged", async (t) => {
+  const f = await chosenProject(t, () => ({ ok: true }));
+  const project = await fixtureProject();
+  const before = JSON.stringify(project);
+  await writeFile(f.project, before);
+  const planned = (await f.read()).state.scenes.filter((s: any) => s.scheduled);
+  assert.ok(planned.length);
+  project.schedule.items = [];
+  await writeFile(f.project, JSON.stringify(project).padEnd(before.length));
+  assert.ok((await f.read()).state.scenes.every((s: any) => !s.scheduled));
+});
+
 test("closed Backlot polling caches project.json by stat signature and re-reads only when the file changes", async (t) => {
+  // Model the first five-second poll even on disks with second-resolution times.
+  const firstPoll = Date.now() + 5_000;
+  t.mock.method(Date, "now", () => firstPoll);
   const opened: string[] = [];
   const open = fs.promises.open;
   t.mock.method(fs.promises, "open", (path: any, ...rest: any[]) => { opened.push(String(path)); return (open as any)(path, ...rest); });

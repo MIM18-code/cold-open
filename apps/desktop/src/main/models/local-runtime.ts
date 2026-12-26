@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 import { DEFAULT_OLLAMA_ENDPOINT } from "../../shared/channels/ai.ts";
 import { OLLAMA_SIGNER, trustedProgram } from "../trusted-program.ts";
 import { OllamaModels } from "./ollama.ts";
-import { fileSHA256 } from "./voice-manager.ts";
+import { fileSHA256 } from "./verified-files.ts";
 
 const exec = promisify(execFile);
 export const VERSION = "0.40.13";

@@ -17,6 +17,13 @@ export function readablePageRoom(paper: number, gutters: number, left?: number, 
   return (paper - trim.left - trim.right) * 96 * MIN_FIT_ZOOM + gutters + PAGE_SHADOW_ROOM;
 }
 
+export const MIN_PLAN_WIDTH = 280;
+
+/** A wide plan can use 45% of the window, provided the script still fits at readable size. */
+export function planWidthLimit(windowWidth: number, pageRoom: number): number {
+  return Math.max(MIN_PLAN_WIDTH, Math.floor(Math.min(760, windowWidth * 0.45, windowWidth - pageRoom)));
+}
+
 export function needsSceneCollapse(width: number, left: number, right: number, page: number): boolean {
   return page > 0 && width - left - right < page;
 }

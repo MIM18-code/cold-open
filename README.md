@@ -13,6 +13,7 @@ What's in it:
 - Final Draft-style writing: elements, Tab/Return flow, scene numbers with A-numbers and locks, revisions and
   colored pages, title pages, dual dialogue, script notes and breakdown tags that survive a round trip through FDX.
 - Templates for features, one-hour drama, half-hour single-camera, multi-camera and stage plays.
+- Cards, Outline, Beats and Storyboard beside the script or in a full view. Sketch a shot or add a picture, then print the storyboard as a separate PDF. Save as `.screenplay` to keep the pictures.
 - Story Map and Structure Points, reports, cross-script search, compare and history.
 - Live co-writing over the local network or a relay, with presence and conflict notices.
 - Dictation that formats screenplay elements as you speak, using the Parakeet speech model (downloaded once on demand inside the Mac app so the installer stays small, and kept across updates). You can also dictate into the editor with Wispr Flow or paste rough text, with optional Auto-format or manual Format Draft. Screenplay formatting uses your selected AI model when one is set up, or a local writing model on this Mac (configurable under Settings > Dictation).
@@ -71,7 +72,9 @@ The PDF options mirror Settings > Printing: `--title-page`/`--no-title-page`, `-
 
 Exit codes: 0 done, 2 bad command line, 3 input can't be read or opened, 4 output exists or can't be written, 5 unprintable characters with `--no-system-fonts`, 6 the script can't be delivered as it is (duplicate scene numbers, or no revised pages), 1 anything else.
 
-The CLI never reads or writes Cold Open's settings, recent files or windows, and it runs beside an open copy of the app. Each run gets a throwaway Chromium profile in `$TMPDIR`.
+The export command never reads or writes Cold Open's settings, recent files or windows. It runs beside an open copy of the app. Each export gets a temporary Chromium profile in `$TMPDIR`.
+
+`cold-open mcp` lets another app work with a script you have open. Under **Tools > AI Apps…**, copy the connection settings and choose **Share this script**. Cold Open asks before the app can read the script, including unsaved changes. The app may send that text to its own provider. Review each suggested edit and choose **Apply edit** or **Dismiss**. Switching scripts or closing the window ends sharing.
 
 The Homebrew cask puts `cold-open` on your `PATH`. With the app from the DMG, link the copy inside the app into a folder on your `PATH`, such as `~/.local/bin`:
 
@@ -80,7 +83,7 @@ mkdir -p ~/.local/bin
 ln -s "/Applications/Cold Open.app/Contents/Resources/bin/cold-open" ~/.local/bin/cold-open
 ```
 
-That copy runs the app it sits in. Set `COLD_OPEN_APP` to run another copy of the app instead. Without the link, call the app's binary directly: `"/Applications/Cold Open.app/Contents/MacOS/Cold Open" export …`. The command line ships from 0.1.0 beta 22.
+That copy runs the app it sits in. Set `COLD_OPEN_APP` to run another copy of the app instead. Without the link, call the app's binary directly: `"/Applications/Cold Open.app/Contents/MacOS/Cold Open" export …`. The export command ships from 0.1.0 beta 22. Run `cold-open --help` to check which commands your copy has.
 
 To run a source checkout's build (`npm run build` first), link the checkout's shim instead: `ln -s "$PWD/apps/desktop/scripts/cold-open" ~/.local/bin/cold-open`. It runs `/Applications/Cold Open.app` when that copy has the command line, and the checkout otherwise; `COLD_OPEN_SOURCE=1` always uses the checkout.
 

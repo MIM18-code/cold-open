@@ -383,6 +383,16 @@ export function ownMarkers(body: Y.Text): void {
   body.observe(event => { Object.defineProperty(event, "delta", { get: () => event._delta ??= deltaOf(event) }); });
 }
 
+/** A format change between the old character and the new lines can move their insertion
+ * point along a run of markers. It is still the same gap until the next visible character. */
+function endsInGap(left: Y.Item, origin: Y.ID | null): boolean {
+  for (let item: Y.Item | null = left; item; item = item.left) {
+    if (Y.compareIDs(item.lastId, origin)) return true;
+    if (isText(item)) break;
+  }
+  return false;
+}
+
 /**
  * New lines can arrive from a co-writer between the text that this writer has just marked and the end of the mark, and
  * with them a whole scene. They aren't part of what was marked, so the mark ends before them.
@@ -401,7 +411,7 @@ export function endMarks(body: Y.Text, { beforeState, afterState }: Y.Transactio
         if (isText(item)) hasBreak ||= !isSoft && item.content instanceof Y.ContentString && item.content.str.includes("\n");
         else if (!isMarker(item) || item.deleted) continue;
         else if (item.content.key === "soft") isSoft = item.content.value === true;
-        else if (hasBreak && item.id.client === clientID && item.content.value === null && Y.compareIDs(item.origin, first.origin)) keys.add(item.content.key);
+        else if (hasBreak && item.id.client === clientID && item.content.value === null && endsInGap(first.left!, item.origin)) keys.add(item.content.key);
       }
       if (keys.size) ends.push([first.left!, keys]);
     }

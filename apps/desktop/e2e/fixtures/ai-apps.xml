@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The five-scene synthetic script in ai-apps.spec.ts. Use only outline, read and search. -->
+<evaluation>
+  <qa_pair>
+    <question>In the scene after the first mention of a brass key, which character speaks first?</question>
+    <answer>MARA</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>Which numbered scene has the most printed paragraphs, counting the scene heading?</question>
+    <answer>12A</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>Who says the last line of dialogue in the first exterior scene?</question>
+    <answer>NOAH</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>How many different scenes mention the ferry outside of their headings?</question>
+    <answer>3</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>In the first scene that mentions a blue bag, what is the last spoken line?</question>
+    <answer>Open it at noon.</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>Which scene number comes just before the scene where the brass key snaps?</question>
+    <answer>13</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>Which character speaks immediately before the first action that mentions a gull?</question>
+    <answer>NOAH</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>How many lines of dialogue does Mara have in scenes set at night?</question>
+    <answer>3</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>Who speaks first in the last scene with a reference to the tide?</question>
+    <answer>NOAH</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>What heading follows the only scene in which Mara and Noah both speak?</question>
+    <answer>INT. CABIN - DAY</answer>
+  </qa_pair>
+</evaluation>

@@ -2,7 +2,7 @@ import * as Y from "yjs";
 import { touchesIds, type ScreenplayDoc } from "./doc.ts";
 import { plainText } from "./model.ts";
 import {
-  deleteSetOf, follow, isIn, lead, movedBy, newMoves, pair, partOf, recordedMoves, recordMove, textAt,
+  deleteSetOf, follow, isIn, lead, movedBy, newMoves, pair, partOf, recordedMoves, recordMove, retiredCopies, textAt,
   type DeleteSet, type MoveKnowledge, type MoveSpan, type Pair, type Unwanted,
 } from "./move-knowledge.ts";
 import { omittedParagraphs } from "./revisions.ts";
@@ -106,7 +106,10 @@ export function straysOf(doc: ScreenplayDoc, transaction: Y.Transaction, carried
     const cause = deleted || transaction.local && !isOld ? undefined : [...before?.movedBy ?? [], ...between ? [between] : [], ...placed].find(({ stays, typing }) =>
       !stays(id, content.str.includes("\n") && attributes.id) && (!typing || !!stray || typedAfter(doc, item!, before!.char)));
     // A scene that moved there isn't typing. Two writers' scenes could follow each other forever.
-    const wasMoved = !!cause && copies.some(copy => Y.isDeleted(copy, id) && !isIn(copy, before!.char));
+    // Restorations can interleave the heading's break and letters. The text of a
+    // discarded copy, or another writer's copy, is still an anchor for later typing.
+    const returning = !!cause && cause === between && !transaction.local && (item.redone || !isMine(doc, item));
+    const wasMoved = !!cause && copies.some(copy => Y.isDeleted(copy, id) && (returning || !isIn(copy, before!.char)));
     if (cause && (transaction.local || !wasMoved)) {
       // Whether a co-writer had seen the move that is undone now, and typed here on purpose, only they know.
       if (!isMine(doc, item) && (!transaction.local || cause === between && !wasMoved)) {
@@ -148,9 +151,9 @@ export function straysOf(doc: ScreenplayDoc, transaction: Y.Transaction, carried
     if (wasThere) {
       const isNewLine = content.str.includes("\n") && !earlier.soft;
       before = { char: last, paragraphId: isNewLine ? String(earlier.id) : before?.paragraphId ?? "",
-        movedBy: deleted ? carried.filter(({ chars }) => isIn(chars, last)) : [] };
+        movedBy: deleted || item.redone ? carried.filter(({ chars }) => isIn(chars, last)) : [] };
       between = undefined;
-    } else if (before) between ??= carried.find(({ copy }) => Y.isDeleted(copy, id));
+    } else if (before && !item.redone) between ??= carried.find(({ copy }) => Y.isDeleted(copy, id));
   }
   return strays;
 }
@@ -202,10 +205,15 @@ function typedBehind(doc: ScreenplayDoc, { beforeState, deleteSet }: Y.Transacti
 }
 
 /** During observers, evaluate newly received records against the current body, including collected source items. */
-export function strandedByMove(doc: ScreenplayDoc, transaction: Y.Transaction): StructuralMoveConflict[] {
-  const carried = (transaction.local ? [] : newMoves(doc, transaction)).filter(move => !move.restored).map(({ known, chars, copy = [], typing }): Carried => ({
+export function strandedByMove(doc: ScreenplayDoc, transaction: Y.Transaction, unwanted: readonly Unwanted[] = []): StructuralMoveConflict[] {
+  const moves = transaction.local ? [] : newMoves(doc, transaction);
+  const carried = moves.filter(move => !move.restored).map(({ known, chars, copy = [], typing }): Carried => ({
     stays: ({ client, clock }) => clock < (known.get(client) ?? 0), chars: deleteSetOf(chars), copy: deleteSetOf(typing ? [] : copy), typing,
   }));
+  // A local Undo copy can still hold typing. Move it to the matching letters in
+  // the other writer's restoration before discarding the doubled text.
+  const retiring = retiredCopies(doc, moves, unwanted);
+  if (retiring.clients.size) carried.push({ chars: retiring, copy: deleteSetOf([]), typing: true, stays: id => Y.isDeleted(retiring, id) });
   // Only new lines leave typing behind. A co-writer's letters skip the look through all the text.
   if (!transaction.local && touchesIds(transaction, doc.body)) carried.push(...typedBehind(doc, transaction));
   if (!carried.length) return [];
@@ -290,6 +298,7 @@ function anchoredInSelf(doc: ScreenplayDoc, { place, spans }: Stray): boolean {
 export function placeTyping(doc: ScreenplayDoc, conflicts: readonly StructuralMoveConflict[], unwanted: readonly Unwanted[] = []): MoveKnowledge[] {
   const kept = unwanted.length ? recordMove(doc, () => deleteCharacters(doc, unwanted.map(([copy]) => copy)), true,
     () => unwanted.flatMap(([copy, kept]): Pair[] => kept ? [[copy, kept]] : [])) : undefined;
+  if (unwanted.length) doc.reclaimRestoredIds(unwanted);
   const ranges = doc.ydoc.transact(transaction => locateRanges(doc, transaction, conflicts));
   const placed = [...ranges.keys()].filter(stray => stray.place && follow(doc, [stray.place])[0]!.live && !anchoredInSelf(doc, stray));
   const put = placed.length ? recordMove(doc, transaction => putInPlace(doc, transaction, placed), true) : undefined;

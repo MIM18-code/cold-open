@@ -5,7 +5,7 @@ import {
   refreshStrandedMoves, strandedMoveRange, ScreenplayDoc, ScriptUndoManager, newId, resolveSceneNumberConflicts, sceneNumbersLocked, templateScript, type TemplateId,
 } from "@screenplay/engine";
 import * as Y from "yjs";
-import { withdrawCopies } from "./scene-copies.ts";
+import { withdrawCopies, type WithdrawnMove } from "./scene-copies.ts";
 
 export type SourceFormat = "screenplay" | "fdx" | "fountain";
 
@@ -65,7 +65,7 @@ export class DocumentSession {
   recoveredFrom: string | null = null;
   moveConflicts: StructuralMoveConflict[] = [];
   /** Called when a co-writer's move has arrived and what this writer typed at that moment is in its new place. */
-  readonly moveFollowers = new Set<(typing: readonly MoveKnowledge[], unwanted: readonly Unwanted[], withdrawn: string[]) => void>();
+  readonly moveFollowers = new Set<(typing: readonly MoveKnowledge[], unwanted: readonly Unwanted[], withdrawn: WithdrawnMove[]) => void>();
   /** Whether co-writers' moves have arrived and are not followed yet. */
   movesArrived = false;
   /** Whether this writer's text is being put where those moves took the text around it. */
@@ -115,8 +115,10 @@ export class DocumentSession {
     // Text that is about to go to its place can be in the right line, but after another letter.
     if (this.moveConflicts.length && (this.readOnly || !this.movesArrived)) this.moveConflicts = refreshStrandedMoves(this.doc, this.moveConflicts, transaction);
     if (transaction.local) return;
-    const conflicts = strandedByMove(this.doc, transaction);
-    if (!conflicts.length && !newMoves(this.doc, transaction).length) return;
+    const conflicts = strandedByMove(this.doc, transaction, this.undo.unwanted);
+    // A third writer's cut can arrive separately, after the two moves.
+    const cutInCopies = this.doc.sceneCopies.size && transaction.deleteSet.clients.size && (transaction.changed as Map<unknown, unknown>).has(this.doc.body);
+    if (!cutInCopies && !conflicts.length && !newMoves(this.doc, transaction).length) return;
     this.movesArrived = true;
     this.moveConflicts = [...this.moveConflicts, ...conflicts];
   };

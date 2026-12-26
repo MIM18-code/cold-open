@@ -17,7 +17,7 @@ import { Chevron, MenuButton } from "./MenuButton.tsx";
 import { PanelPicker } from "./PanelPicker.tsx";
 import { PanelTabs } from "./PanelTabs.tsx";
 import { PageRoomContext } from "./PageRoomContext.ts";
-import { needsSceneCollapse } from "./page-room.ts";
+import { MIN_PLAN_WIDTH, needsSceneCollapse, planWidthLimit } from "./page-room.ts";
 import { inScenePlan, SCENES_BESIDE_PLAN } from "./scenes-sidebar.ts";
 
 export function Shell({ titleBar }: { titleBar?: ReactNode }) {
@@ -34,8 +34,9 @@ export function Shell({ titleBar }: { titleBar?: ReactNode }) {
   const [rightWidth, setRightWidth] = useState(332);
   const [pageRoom, setPageRoom] = useState(0);
   const [forceScenes, setForceScenes] = useState(false);
+  const planLimit = planWidthLimit(bodyWidth, pageRoom);
   const limitedRoom = !!right && view === "script" && needsSceneCollapse(
-    bodyWidth, Math.min(leftWidth, bodyWidth * 0.34), Math.min(rightWidth, bodyWidth * 0.34), pageRoom,
+    bodyWidth, Math.min(leftWidth, bodyWidth * 0.34), Math.min(rightWidth, right === "plan" ? planLimit : bodyWidth * 0.34), pageRoom,
   );
   const narrow = limitedRoom && !focus;
   const [planScenes, setPlanScenes] = useSetting(SCENES_BESIDE_PLAN, false);
@@ -76,7 +77,7 @@ export function Shell({ titleBar }: { titleBar?: ReactNode }) {
                 : <div className="shell-empty">No views are installed.</div>}
             </PageRoomContext.Provider>
           </main>
-          <SidePanel side="right" onWidthChange={setRightWidth} />
+          <SidePanel side="right" planLimit={planLimit} onWidthChange={setRightWidth} />
         </div>
         <StatusBar />
       </div>
@@ -136,9 +137,10 @@ const PLAN_VIEW_DESCRIPTIONS: Record<string, string> = {
   outline: "Edit sections, scenes and synopses as a list",
   storyMap: "See every scene to scale, with structure points",
   beats: "Collect story beats on a board or in a list and link them to scenes",
+  storyboard: "Draw or import shots, link them to scenes and print a storyboard",
 };
 
-const COMPACT = "(max-width: 1040px)";
+const COMPACT = "(max-width: 1140px)";
 function useCompact(): boolean {
   return useSyncExternalStore((listener) => {
     const query = window.matchMedia(COMPACT);
@@ -190,31 +192,42 @@ function SidebarIcon({ side }: { side: "left" | "right" }) {
   </svg>;
 }
 
-function SidePanel({ side, collapsed = false, onWidthChange }: {
+function SidePanel({ side, collapsed = false, planLimit, onWidthChange }: {
+  planLimit?: number;
   side: "left" | "right";
   collapsed?: boolean;
   onWidthChange: (width: number) => void;
 }) {
   const panels = useApp((a) => a.panels.filter((p) => p.side === side));
   const current = useApp((a) => side === "left" ? a.ui.leftPanel : a.ui.rightPanel);
-  const [stored, setStored] = useSetting(`workspace.${side}Width`, side === "left" ? 240 : 332);
-  const [width, setWidth] = useState(stored);
+  const plan = current === "plan" && planLimit !== undefined;
+  const min = plan ? MIN_PLAN_WIDTH : 180, max = plan ? planLimit : 460;
+  const initial = plan ? 420 : side === "left" ? 240 : 332;
+  const [stored, setStored] = useSetting<number>(`workspace.${plan ? "plan" : side}Width`, initial);
+  // Keep the writer's preferred width across temporary window constraints.
+  const [preferred, setPreferred] = useState(stored);
+  const width = Math.max(min, Math.min(max, Number(preferred) || initial));
   const drag = useRef<{ x: number; width: number } | null>(null);
   useEffect(() => { onWidthChange(width); }, [width, onWidthChange]);
-  useEffect(() => { setWidth(Math.max(180, Math.min(460, Number(stored) || 240))); }, [stored]);
-  const resize = (value: number, save = false) => { const next = Math.max(180, Math.min(460, value)); setWidth(next); if (save) setStored(next); };
+  useLayoutEffect(() => { drag.current = null; setPreferred(stored); }, [stored, plan]);
+  const resize = (value: number, save = false) => {
+    const next = Math.max(min, Math.min(max, value));
+    if (width === next) return;
+    setPreferred(next);
+    if (save) setStored(next);
+  };
   const panel = panels.find((p) => p.id === current);
   const alone = useSessionValue((session) => panel?.standsAlone?.(session) ?? false);
   if (!panel) return null;
   const Panel = panel.component;
-  return <aside hidden={collapsed} className={`sidepanel sidepanel-${side}`} aria-label={`${side} sidebar`} style={{ width: `min(${width}px, 34vw)` }}>
-    <div className={`panel-resize panel-resize-${side}`} role="separator" aria-label={`Resize ${side} sidebar`} aria-orientation="vertical" aria-valuemin={180} aria-valuemax={460} aria-valuenow={width} tabIndex={0}
-      onDoubleClick={() => resize(side === "left" ? 240 : 332, true)}
-      onKeyDown={(e) => { if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) { e.preventDefault(); resize(e.key === "Home" ? 180 : e.key === "End" ? 460 : width + (e.key === "ArrowRight" ? 12 : -12) * (side === "left" ? 1 : -1), true); } }}
+  return <aside hidden={collapsed} className={`sidepanel sidepanel-${side}`} aria-label={`${side} sidebar`} style={{ width: plan ? width : `min(${width}px, 34vw)` }}>
+    <div className={`panel-resize panel-resize-${side}`} role="separator" aria-label={`Resize ${side} sidebar`} aria-orientation="vertical" aria-valuemin={min} aria-valuemax={max} aria-valuenow={width} tabIndex={0}
+      onDoubleClick={() => { setPreferred(initial); setStored(initial); }}
+      onKeyDown={(e) => { if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) { e.preventDefault(); resize(e.key === "Home" ? min : e.key === "End" ? max : width + (e.key === "ArrowRight" ? 12 : -12) * (side === "left" ? 1 : -1), true); } }}
       onPointerDown={(e) => { if (e.button !== 0) return; drag.current = { x: e.clientX, width }; e.currentTarget.setPointerCapture(e.pointerId); e.preventDefault(); }}
       onPointerMove={(e) => { if (drag.current) resize(drag.current.width + (e.clientX - drag.current.x) * (side === "left" ? 1 : -1)); }}
-      onPointerUp={(e) => { if (!drag.current) return; drag.current = null; setStored(width); e.currentTarget.releasePointerCapture(e.pointerId); }}
-      onPointerCancel={() => { drag.current = null; setWidth(stored); }} />
+      onPointerUp={(e) => { if (!drag.current) return; drag.current = null; setStored(preferred); e.currentTarget.releasePointerCapture(e.pointerId); }}
+      onPointerCancel={() => { drag.current = null; setPreferred(stored); }} />
     {alone ? null : side === "right" ? <PanelPicker panels={panels} current={panel} />
       : panels.length > 1 ? <PanelTabs panels={panels} current={panel.id} side={side} />
         : <div className="sidepanel-title">{panel.title}</div>}

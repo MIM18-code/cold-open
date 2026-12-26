@@ -91,7 +91,9 @@ Exit codes:
   5  characters Courier can't print, with --no-system-fonts
   6  the script can't be delivered as it is (duplicate scene numbers, no revised pages)
 
-Cold Open's settings, recent files and open windows are never touched; a running copy keeps running.
+Export leaves settings, recent files and open windows alone.
+
+cold-open mcp       Connect a local AI app over stdio. First enable Tools > AI Apps in one script.
 `;
 
 const SIDES: readonly SceneNumberSide[] = ["both", "left", "right", "none"];
@@ -99,14 +101,14 @@ const PAPERS: readonly Paper[] = ["letter", "a4"];
 
 /**
  * The arguments after the program (and, from source, after the app folder), when they ask for the command line;
- * otherwise null and the app starts as usual. `export` and `help` must come first; `--help` and `--version` count
+ * otherwise null and the app starts as usual. `export`, `mcp` and `help` must come first; `--help` and `--version` count
  * only on their own, so a Finder launch with switches still opens the app.
  */
 export function cliArguments(argv: readonly string[], packaged: boolean): string[] | null {
   const args = argv.slice(packaged ? 1 : 2);
   // Chromium switches (--user-data-dir=…, --inspect) may come before the command.
   const first = args.findIndex((arg) => !arg.startsWith("-"));
-  if (first >= 0 && (args[first] === "export" || args[first] === "help")) return args.slice(first);
+  if (first >= 0 && (args[first] === "export" || args[first] === "help" || args[first] === "mcp")) return args.slice(first);
   if (args.length === 1 && ["--help", "-h", "--version"].includes(args[0]!)) return args;
   return null;
 }

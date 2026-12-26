@@ -1,7 +1,7 @@
 // What the navigator, index cards and outline share beyond the pure model: React hooks over the open script,
 // revealing a scene in the editor, and the edits the three views make (moving, synopsis, color, section titles).
 import { moveScenes, moveSection, plainText, scenesOf, setSceneColor, setSceneSynopsis, setSectionSynopsis, setSectionTitle, type ScreenplayDoc } from "@screenplay/engine";
-import { useEffect, useLayoutEffect, useMemo, useState, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 
 import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
@@ -35,7 +35,7 @@ export function caretParagraph(session: DocumentSession): string | null {
 }
 
 /** The scene holding the caret (in the planning views, the scene the writer left it in), or null outside every scene. */
-export function useCaretScene(structure: Structure): string | null {
+export function useCaretScene(structure: Pick<Structure, "sceneOfParagraph">): string | null {
   const editor = useEditor(), session = useSession();
   const [paragraphId, setParagraphId] = useState(() => caretParagraph(session));
   useEffect(() => {
@@ -54,6 +54,16 @@ const places = new WeakMap<DocumentSession, Map<string, { scene: string | null; 
  */
 export function useCaretPlace(view: string, scroller: RefObject<HTMLElement | null>, sceneId: string | null, rows: number): void {
   const session = useSession();
+  // In a split view the editor stays live. Follow a change of scene, without scrolling on every keystroke
+  // or taking the writer away from a field they are editing in the plan.
+  const previous = useRef(sceneId);
+  useLayoutEffect(() => {
+    const area = scroller.current, before = previous.current;
+    previous.current = sceneId;
+    if (!area || !sceneId || before === sceneId || !area.closest(".plan-beside") || area.contains(document.activeElement)) return;
+    const row = area.querySelector<HTMLElement>(`[data-scene-id="${CSS.escape(sceneId)}"]`);
+    row?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [sceneId, scroller]);
   useLayoutEffect(() => {
     const area = scroller.current;
     if (!area) return;
@@ -75,7 +85,7 @@ export function useCaretPlace(view: string, scroller: RefObject<HTMLElement | nu
       cancelAnimationFrame(settle);
       area.removeEventListener("scroll", keep);
     };
-    // Only on arrival: a view that is showing is never scrolled for the writer.
+    // The full view restores its position on arrival only. Beside a script, the effect above follows the caret.
   }, [session, view]);
 }
 

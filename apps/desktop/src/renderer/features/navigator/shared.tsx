@@ -4,7 +4,8 @@ import { plainText, SCENE_COLORS, ScreenplayDoc } from "@screenplay/engine";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { app } from "../../core/app.ts";
-import { useScript, useSession, useSessionState } from "../../core/hooks.ts";
+import { plans, showBesideScript } from "../plan/choices.ts";
+import { useApp, useScript, useSession, useSessionState } from "../../core/hooks.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import { listed, planningLoss } from "./planning-loss.ts";
 
@@ -214,8 +215,17 @@ export function ColorButton({ color, onChange, label }: { color: string | undefi
 
 /** The row across the top of every planning view: what is in it on the left, its controls on the right. */
 export function PlanHeader({ count, children }: { count: ReactNode; children?: ReactNode }) {
+  const view = useApp(a => a.ui.view);
+  const dockable = plans.some(id => id === view);
   return (
     <div className="plan-header">
+      {dockable && <button className="icon-button plan-dock" title="Show beside script" aria-label="Show beside script"
+        type="button" onClick={() => showBesideScript(app, view)}>
+        <svg width="15" height="14" viewBox="0 0 16 14" stroke="currentColor" strokeWidth="1.25" fill="none" aria-hidden="true">
+          <rect x="1" y="1" width="14" height="12" rx="2" /><path d="M9 1v12M11 4h2m-2 3h2" />
+        </svg>
+        <span>Beside script</span>
+      </button>}
       <span className="plan-count">{count}</span>
       <div className="plan-controls">{children}</div>
     </div>

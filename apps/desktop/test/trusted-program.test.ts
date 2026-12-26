@@ -2,7 +2,7 @@
 // codesign is replaced by a fake that knows which files meet which requirement; the files themselves are real, so
 // symlink resolution and the stat-keyed cache run as they do in the app.
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
@@ -101,8 +101,10 @@ test("a sealed build runs a program only with the expected signature, wherever i
 });
 
 // /System/Volumes/Data is the Mac's data volume; the path does not exist elsewhere.
-test("a path on the data volume under /System, or a symlink to one, still needs a signature", { skip: process.platform !== "darwin" }, async () => {
-  const folder = realpathSync(mkdtempSync(join(tmpdir(), "trusted-data-")));
+test("a path on the data volume under /System, or a symlink to one, still needs a signature", { skip: process.platform !== "darwin" }, async (t) => {
+  // The test needs the boot data volume even when the suite's scratch folder is on another disk.
+  const folder = mkdtempSync("/private/tmp/trusted-data-");
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
   const evil = program(folder, "evil"), viaData = `/System/Volumes/Data${evil}`;
   assert.equal(realpathSync(viaData), viaData, "realpath keeps the /System prefix");
   const link = join(folder, "ollama");
@@ -147,7 +149,10 @@ test("a sealed build checks and runs the file a symlink points to", async () => 
   assert.deepEqual(verifies(calls), [target]);
 });
 
-test("the cached check runs codesign again only when the file changes", async () => {
+test("the cached check runs codesign again only when the file changes", async (t) => {
+  // Let the initial write settle on a drive that rounds the file time to a whole second.
+  const later = Date.now() + 5000;
+  t.mock.method(Date, "now", () => later);
   const folder = realpathSync(mkdtempSync(join(tmpdir(), "trusted-cache-")));
   const cli = program(folder, "tailscale");
   const calls = seal({ [cli]: meets(TAILSCALE_SIGNER) });

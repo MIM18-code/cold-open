@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 
 import parakeetManifest from "../../../scripts/parakeet-files.json" with { type: "json" };
 import type { SpeechModelProgress, SpeechModelStatus } from "../../shared/channels/dictation.ts";
-import { fileSHA256 } from "../models/voice-manager.ts";
+import { VerifiedFiles } from "../models/verified-files.ts";
 import { safeRelative } from "../models/voice-manifest.ts";
 
 export interface ParakeetFileEntry {
@@ -65,19 +65,11 @@ export interface ParakeetModelManagerOptions {
   fetchFile?: typeof fetch;
 }
 
-interface VerifiedStat {
-  size: number;
-  mtimeMs: number;
-  ctimeMs: number;
-  ino: number;
-  checksum: string;
-}
-
 export class ParakeetModelManager {
   readonly root: string;
   readonly manifest: ParakeetManifest;
   private readonly fetchFile: typeof fetch;
-  private readonly verified = new Map<string, VerifiedStat>();
+  private readonly verified = new VerifiedFiles();
   private pendingVerify: Promise<string> | null = null;
   private activeDownload: { controller: AbortController; promise: Promise<string>; progress: SpeechModelProgress } | null = null;
   private removing = false;
@@ -115,20 +107,6 @@ export class ParakeetModelManager {
     }
   }
 
-  private async matches(path: string, size: number, checksum: string): Promise<boolean> {
-    const info = await lstat(path).catch(() => null);
-    if (!info?.isFile() || info.isSymbolicLink() || info.size !== size) return false;
-    const previous = this.verified.get(path);
-    if (previous?.size === size && previous.mtimeMs === info.mtimeMs && previous.ctimeMs === info.ctimeMs
-      && previous.ino === info.ino && previous.checksum === checksum) return true;
-    if (await fileSHA256(path) !== checksum) {
-      this.verified.delete(path);
-      return false;
-    }
-    this.verified.set(path, { size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, ino: info.ino, checksum });
-    return true;
-  }
-
   private async verifyFolder(folder: string): Promise<string> {
     await this.existingDirectory(folder, folder);
     const allowed = new Set(this.manifest.files.map((f) => f.path));
@@ -150,7 +128,7 @@ export class ParakeetModelManager {
     for (const file of this.manifest.files) {
       const full = join(folder, file.path);
       await this.existingDirectory(folder, dirname(full));
-      if (!await this.matches(full, file.size, file.sha256)) {
+      if (!await this.verified.matches(full, file.size, file.sha256)) {
         throw new ParakeetModelMissingError();
       }
     }
@@ -273,7 +251,7 @@ export class ParakeetModelManager {
     for (const file of this.manifest.files) {
       const target = join(this.root, file.path);
       await this.ensureDirectory(this.root, dirname(target));
-      if (await this.matches(target, file.size, file.sha256)) continue;
+      if (await this.verified.matches(target, file.size, file.sha256)) continue;
       const partial = await lstat(`${target}.part`).catch(() => null);
       const retained = partial?.isFile() && !partial.isSymbolicLink() && partial.size <= file.size ? partial.size : 0;
       remainingBytes += file.size - retained;
@@ -288,7 +266,7 @@ export class ParakeetModelManager {
       const target = join(this.root, file.path);
       const part = `${target}.part`;
       await this.ensureDirectory(this.root, dirname(target));
-      if (await this.matches(target, file.size, file.sha256)) {
+      if (await this.verified.matches(target, file.size, file.sha256)) {
         completedBytes += file.size;
         report(completedBytes);
         continue;
@@ -357,20 +335,12 @@ export class ParakeetModelManager {
           throw new Error("The speech download was interrupted before finishing.");
         }
       }
-      if (!await this.matches(part, file.size, file.sha256)) {
+      if (!await this.verified.matches(part, file.size, file.sha256)) {
         await rm(part, { force: true });
         throw new Error("Speech download failed verification and was discarded. Try downloading again.");
       }
-      const verifiedPart = this.verified.get(part);
       await rename(part, target);
-      this.verified.delete(part);
-      if (verifiedPart) {
-        const moved = await lstat(target).catch(() => null);
-        if (moved?.isFile() && !moved.isSymbolicLink() && moved.size === file.size
-          && moved.ino === verifiedPart.ino && moved.mtimeMs === verifiedPart.mtimeMs) {
-          this.verified.set(target, { ...verifiedPart, ctimeMs: moved.ctimeMs });
-        }
-      }
+      await this.verified.renamed(part, target);
       completedBytes += file.size;
       report(completedBytes);
     }
@@ -386,9 +356,7 @@ export class ParakeetModelManager {
     this.removing = true;
     try {
       await rm(this.root, { recursive: true, force: true });
-      for (const path of this.verified.keys()) {
-        if (path.startsWith(this.root + "/")) this.verified.delete(path);
-      }
+      this.verified.forgetFolder(this.root);
     } finally {
       this.removing = false;
     }
