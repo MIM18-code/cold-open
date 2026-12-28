@@ -13,7 +13,7 @@ export { XmlError, parseXml, serializeXml, attr as xmlAttr, textOf as xmlText } 
 export * from "./layout.ts";
 export * from "./pagination.ts";
 export * from "./structure.ts";
-export { follow, joinSpans, MOVE_KNOWLEDGE_PREFIX, newMoves, pair, partOf, recordedMoves, recordRestored, textAt, type MoveKnowledge, type MoveSpan, type Unwanted } from "./move-knowledge.ts";
+export { cutParts, deleteSetOf, follow, joinSpans, MOVE_KNOWLEDGE_PREFIX, newMoves, pair, partOf, recordedMoves, recordRestored, textAt, visitUndoSources, type MoveKnowledge, type MoveSpan, type Unwanted } from "./move-knowledge.ts";
 export * from "./story-map.ts";
 export * from "./reports.ts";
 export * from "./compare.ts";

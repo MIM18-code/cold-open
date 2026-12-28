@@ -15,6 +15,6 @@ export function register(ctx: ServiceContext): void {
     // Names Object.prototype has ("__proto__", "constructor") are never settings; the store has no prototype anyway.
     if (typeof key !== "string" || !key || key in Object.prototype) throw new Error("A setting needs a key.");
     if (MAIN_OWNED_PREFIXES.some((prefix) => key.startsWith(prefix))) throw new Error("That setting is managed by the app.");
-    ctx.settings.set(key, value);
+    return ctx.settings.set(key, value);
   });
 }

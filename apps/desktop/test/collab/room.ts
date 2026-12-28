@@ -45,6 +45,7 @@ export class Peer {
     this.wire = new Wire(() => relay, room.keys.room, key);
     this.client = new RelayClient({
       relay: "ws://relay.test", room: room.keys.room, key, doc: session.doc.ydoc, awareness: this.awareness, readOnly: isReader, WebSocket: this.wire.WebSocket,
+      applyUpdate: (update, origin) => session.doc.applyUpdate(update, origin),
     });
   }
 

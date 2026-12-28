@@ -10,6 +10,7 @@
 /* Contained so typing in the script never lays out or repaints the list. The rows are not content-visibility: auto,
    which costs a visibility check and a paint layer per row on every frame, about 1 ms a keystroke on 375 scenes. */
 .navigator-list { flex: 1; overflow: auto; min-height: 0; padding: 0 6px 8px; contain: strict; }
+.navigator-group { content-visibility: auto; overflow-clip-margin: 6px; }
 .navigator-drop-end { height: 3px; background: var(--accent); border-radius: 2px; pointer-events: none; margin-top: 2px; }
 
 .navigator-row {
@@ -37,7 +38,8 @@
   overflow: hidden; white-space: nowrap;
 }
 .navigator-section::after { content: ""; flex: 1; height: 1px; background: var(--line); min-width: 12px; }
-.navigator-list > .navigator-section:first-child { padding-top: 6px; }
+.navigator-list > .navigator-section:first-child,
+.navigator-group:first-child > .navigator-section:first-child { padding-top: 6px; }
 .navigator-foot { padding: 7px 14px; border-top: 1px solid var(--line); color: var(--ink-3); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .navigator .navigator-foot { display: flex; align-items: center; justify-content: space-between; padding: 3px 8px 3px 14px; }
 .navigator-foot .menu { top: auto; bottom: calc(100% + 5px); }

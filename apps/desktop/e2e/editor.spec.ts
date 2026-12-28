@@ -38,6 +38,13 @@ async function selection(page: Page): Promise<{ anchor: { paragraphId: string; o
   return page.evaluate(() => (window as any).__app.editor.getSelection());
 }
 
+async function waitForSkippedText(page: Page) {
+  await page.waitForFunction(() => {
+    const first = document.querySelector(".editor-group .editor-p");
+    return first && !first.checkVisibility({ contentVisibilityAuto: true }) && !document.querySelector(".editor-group:not(.editor-measured)");
+  });
+}
+
 async function command(page: Page, id: string): Promise<void> {
   await page.evaluate((commandId) => (window as any).__app.runCommand(commandId), id);
 }
@@ -68,7 +75,7 @@ test.beforeEach(async () => {
   ({ electronApp, page } = await launch());
   errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.waitForSelector(".editor-pm");
+  await page.locator(".editor-pm").waitFor();
 });
 
 test.afterEach(async () => {
@@ -529,13 +536,398 @@ test("a page break deleted with its text comes back when Undo restores the text"
   expect(counts).toEqual([1, 0, 1]);
 });
 
-test("typing in a 3,000-paragraph script stays fast per keystroke", { tag: "@alone" }, async () => {
-  const types = ["sceneHeading", "action", "character", "dialogue", "character", "parenthetical", "dialogue", "action"];
-  const list = await load(page, Array.from({ length: 3000 }, (_, i): Row => [types[i % types.length]!, `Line ${i} of a long script, with enough words to wrap across the page like real action does.`]));
-  await select(page, [list[2501]!, 4]);
-  const text = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz";
-  await measureTyping(page, "3,000 paragraphs", text);
-  expect((await rows(page))[2501]![1].startsWith("Line" + text)).toBe(true);
+for (const size of [3000, 8000]) {
+  const label = size.toLocaleString("en-US");
+  test(`typing near the end of ${label} paragraphs stays fast per keystroke`, { tag: "@alone" }, async () => {
+    const types = ["sceneHeading", "action", "character", "dialogue", "character", "parenthetical", "dialogue", "action"];
+    const list = await load(page, Array.from({ length: size }, (_, i): Row => [types[i % types.length]!, `Line ${i} of a long script, with enough words to wrap across the page like real action does.`]));
+    const line = size - 499;
+    await select(page, [list[line]!, 4]);
+    const text = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz";
+    await measureTyping(page, `${label} paragraphs`, text);
+    expect((await rows(page))[line]![1].startsWith("Line" + text)).toBe(true);
+  });
+}
+
+test("background underlines yield to typing, follow Undo and stop when replaced", async () => {
+  const ids = await load(page, Array.from({ length: 1200 }, (): Row => ["action", "My coat is wet."]));
+  await select(page, [ids.at(-1)!, 0]);
+  const immediate = await page.evaluate(ids => {
+    const { editor, session } = (window as any).__app;
+    const marks = ids.map(paragraphId => ({ paragraphId, from: 3, to: 7, className: "coat" }));
+    editor.setDecorations("test", marks, "gradual");
+    const now = document.querySelectorAll(".coat").length;
+    session.edit(() => session.doc.insertText(ids.at(-1), 0, "Look! "));
+    session.undo.undo();
+    session.edit(() => session.doc.insertText(ids.at(-1), 0, "Oh! "));
+    return now;
+  }, ids);
+  expect(immediate).toBeLessThan(ids.length);
+  await expect(page.locator(".coat")).toHaveCount(ids.length);
+  await expect(page.locator(".coat").last()).toHaveText("coat");
+  await expect(page.locator(".editor-p").last()).toHaveText("Oh! My coat is wet.");
+
+  await page.evaluate(ids => {
+    const { editor } = (window as any).__app;
+    editor.setDecorations("test", [], "gradual");
+    editor.setDecorations("test", [{ paragraphId: ids[0], from: 0, to: 2, className: "mine" }], "gradual");
+    editor.setDecorations("other", [{ paragraphId: ids[0], from: 11, to: 14, className: "wet" }]);
+  }, ids);
+  await expect(page.locator(".coat")).toHaveCount(0);
+  await expect(page.locator(".mine")).toHaveText("My");
+  await expect(page.locator(".wet")).toHaveText("wet");
+});
+
+test("opening another script cancels unfinished marks from the previous script", async () => {
+  const ids = await load(page, Array.from({ length: 600 }, (): Row => ["action", "Another line."]));
+  await page.evaluate(ids => {
+    const app = (window as any).__app;
+    const marks = (className: string) => ids.map(paragraphId => ({ paragraphId, from: 0, to: 7, className }));
+    app.editor.setDecorations("old", marks("previous-mark"), "gradual");
+    // Give both documents the same positions so stale marks would still fit.
+    const { doc, constructor: Session } = app.session;
+    app.setSession(new Session(doc.constructor.fromScript(doc.toScript())));
+    app.editor.setDecorations("new", marks("new-mark"), "gradual");
+  }, ids);
+  await expect(page.locator(".new-mark")).toHaveCount(ids.length);
+  await expect(page.locator(".previous-mark")).toHaveCount(0);
+});
+
+test("page breaks that stay on screen release earlier selections after repagination", async () => {
+  const list = await load(page, Array.from({ length: 600 }, (): Row => ["action", "The ferry heads for the other shore."]));
+  await select(page, [list[0]!, 2]);
+  const count = await page.evaluate(async list => {
+    const w = window as any, editor = w.__app.editor;
+    const breaks = Array.from({ length: 24 }, (_, i) => ({ paragraphId: list[20 + i * 20], offset: 0, pageNumber: String(i + 2) }));
+    const selections = [];
+    for (let i = 0; i < breaks.length; i++) {
+      editor.setSelection({ paragraphId: list[0], offset: i + 1 });
+      selections.push(new WeakRef(editor.view.state.selection));
+      breaks[i] = { ...breaks[i]!, offset: 4 };
+      editor.setPageBreaks(breaks);
+    }
+    // Keep the page widgets even if the worker sends another layout during collection.
+    w.breaks = editor.decorations.find(undefined, undefined, (spec: any) => spec.source === "editor:pages");
+    w.oldSelections = selections.slice(0, -1);
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return w.breaks.length;
+  }, list);
+  expect(count).toBe(24);
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send("HeapProfiler.collectGarbage");
+    const kept = await page.evaluate(() => (window as any).oldSelections.filter((r: WeakRef<object>) => r.deref()).length);
+    expect(kept).toBe(0);
+  } finally { await cdp.detach(); }
+});
+
+test("returning from the outline keeps the visible group measured while hidden lines can still grow", async () => {
+  const list = await load(page, Array.from({ length: 800 }, (_, i): Row => ["action", `Line ${i}.`]));
+  const target = list[765]!;
+  await page.evaluate(id => (window as any).__app.editor.revealParagraph(id, { select: true, offset: 4 }), target);
+  const line = page.locator(`.editor-p[data-id="${target}"]`);
+  await expect(line).toBeInViewport();
+  await page.evaluate(() => (window as any).__app.setView("outline"));
+  await expect(page.locator(".editor-pm")).toHaveCount(0);
+  // The first pagination can finish while the writer is looking at the outline.
+  await expect(page.locator(".print-status")).toHaveText(/^\d+ pages$/);
+  await page.evaluate(() => (window as any).__app.setView("script"));
+  await expect(page.locator(".editor-pagebreak").first()).toBeAttached();
+  await expect(line).toBeInViewport();
+  await waitForSkippedText(page);
+
+  // A visible group grows naturally. Removing its measurement forces a style pass on every letter.
+  const kept = await line.evaluate((element, id) => {
+    const { session } = (window as any).__app;
+    session.edit(() => session.doc.insertText(id, 4, "s"));
+    return element.closest(".editor-group")!.classList.contains("editor-measured");
+  }, target);
+  expect(kept).toBe(true);
+  await expect(line).toHaveText("Lines 765.");
+  const first = page.locator(".editor-group").first();
+  const height = await first.evaluate(group => group.getBoundingClientRect().height);
+  await page.evaluate(id => {
+    const { doc } = (window as any).__app.session;
+    doc.ydoc.transact(() => doc.insertText(id, 0, "The tide turned. ".repeat(100)), "peer");
+  }, list[1]!);
+  await expect.poll(() => first.evaluate(group => group.getBoundingClientRect().height)).toBeGreaterThan(height);
+
+  // Scrolling away from the caret deliberately must also survive a view change.
+  await page.locator(".editor-scroll").evaluate(scroll => { scroll.scrollTop = 0; });
+  await expect(line).not.toBeInViewport();
+  await page.evaluate(() => (window as any).__app.setView("outline"));
+  await expect(page.locator(".editor-pm")).toHaveCount(0);
+  await page.evaluate(() => (window as any).__app.setView("script"));
+  await expect(page.locator(`.editor-p[data-id="${list[0]}"]`)).toBeInViewport();
+  expect((await selection(page)).head.paragraphId).toBe(target);
+});
+
+test("adding revision colors and margin marks keeps offscreen paragraph heights", async () => {
+  const list = await load(page, Array.from({ length: 1200 }, (_, i): Row =>
+    ["action", (i % 2 ? "The ferry rolls. " : "تقترب السفينة. ").repeat(6)]));
+  const target = list[1000]!;
+  await select(page, [target, 4]);
+  await page.waitForFunction(() => document.querySelector(".editor-pagebreak"));
+  await waitForSkippedText(page);
+  const result = await page.evaluate(async list => {
+    const editor = (window as any).__app.editor;
+    const root = editor.view.dom as HTMLElement;
+    const groups = [...root.querySelectorAll(".editor-group")];
+    const heights = () => groups.map(group => group.getBoundingClientRect().height);
+    const before = heights();
+    let resets = 0;
+    const watch = new MutationObserver(entries => { resets += entries.length; });
+    for (const group of groups) watch.observe(group, { attributeFilter: ["class"] });
+
+    editor.setDecorations("test", list.flatMap(paragraphId => [
+      { paragraphId, className: "rev-para" },
+      { paragraphId, from: 1, to: 5, className: "rev-line rev-text" },
+    ]), "gradual");
+    const deadline = performance.now() + 5000;
+    while (root.querySelectorAll(".rev-para").length < list.length && performance.now() < deadline) {
+      await new Promise(requestAnimationFrame);
+    }
+    watch.disconnect();
+    const style = document.createElement("style");
+    style.textContent = ".editor-group { content-visibility: visible !important }";
+    document.head.append(style);
+    const full = heights();
+    style.remove();
+    return { resets, before, full, colored: root.querySelectorAll(".rev-para").length };
+  }, list);
+  expect(result.colored).toBe(list.length);
+  expect(result.full).toEqual(result.before);
+  expect(result.resets).toBe(0);
+  expect((await selection(page)).head).toEqual({ paragraphId: target, offset: 4 });
+});
+
+test("a remote batch restores the caret and measures all changed groups before a jump", async () => {
+  const list = await load(page, Array.from({ length: 1200 }, (_, i): Row => ["action", `Line ${i}.`]));
+  const target = list[1000]!;
+  await select(page, [target, 4]);
+  await waitForSkippedText(page);
+  const result = await page.evaluate(list => {
+    const { editor, session } = (window as any).__app;
+    const root = editor.view.dom as HTMLElement;
+    const before = root.getBoundingClientRect().height;
+    session.doc.ydoc.transact(() => {
+      for (let i = 0; i < list.length; i += 4) session.doc.insertText(list[i], 0, "Rain overtakes the ferry. ".repeat(9));
+    }, "peer");
+    const head = editor.getSelection().head;
+    const drawn = root.getBoundingClientRect().height;
+    const style = document.createElement("style");
+    style.textContent = ".editor-group { content-visibility: visible !important }";
+    document.head.append(style);
+    const full = root.getBoundingClientRect().height;
+    style.remove();
+    return { before, drawn, full, head };
+  }, list);
+  expect(result.head).toMatchObject({ paragraphId: target, offset: 4 + "Rain overtakes the ferry. ".length * 9 });
+  expect(result.drawn).toBeGreaterThan(result.before);
+  expect(result.drawn).toBe(result.full);
+  await page.keyboard.press("x");
+  await expect(page.locator(`.editor-p[data-id="${target}"]`)).toContainText("Linex 1000.");
+  await page.evaluate(id => (window as any).__app.editor.revealParagraph(id, { select: true }), list[32]!);
+  await expect(page.locator(`.editor-p[data-id="${list[32]}"]`)).toBeInViewport();
+});
+
+test("page breaks in a long draft stay with their paragraphs after a distant edit or zoom", async () => {
+  const list = await load(page, Array.from({ length: 600 }, (_, i): Row => ["action", `Line ${i}.`]), {
+    310: { type: "dialogue", dual: { block: "duet", side: 1 } },
+    311: { type: "dialogue", dual: { block: "duet", side: 2 } },
+  });
+  await select(page, [list[550]!, 3]);
+  const height = () => page.evaluate(() => {
+    const root = document.querySelector<HTMLElement>(".editor-pm")!;
+    if (!root.querySelector(".editor-measured") || root.querySelector(".editor-group:not(.editor-measured)")) return null;
+    const drawn = root.getBoundingClientRect().height;
+    const style = document.createElement("style");
+    style.textContent = ".editor-group { content-visibility: visible !important }";
+    document.head.append(style);
+    const full = root.getBoundingClientRect().height;
+    style.remove();
+    return { drawn, full };
+  });
+  await expect.poll(height).not.toBeNull();
+  const before = (await height())!;
+  expect(before.drawn).toBe(before.full);
+  await page.evaluate(async id => {
+    const app = (window as any).__app;
+    const doc = app.session.doc;
+    doc.ydoc.transact(() => doc.insertText(id, 0, "The tide turned. ".repeat(100)), "peer");
+    await app.setSetting("editor.zoomMode", "fixed");
+    await app.setSetting("editor.zoom", 1.25);
+  }, list[1]!);
+  await expect.poll(async () => {
+    const now = await height();
+    return !!now && now.drawn > before.drawn && now.drawn === now.full;
+  }).toBe(true);
+
+  const anchors = await page.evaluate(([line, dual]) => {
+    const editor = (window as any).__app.editor;
+    editor.setPageBreaks([{ paragraphId: line, offset: 0, pageNumber: "2" }, { paragraphId: dual, offset: 0, pageNumber: "3" }]);
+    return [...document.querySelectorAll(".editor-pagebreak")].map(breakEl => {
+      const next = breakEl.nextElementSibling!;
+      return next.matches(".editor-dual") ? [...next.querySelectorAll(".editor-p")].map(p => p.getAttribute("data-id"))
+        : [next.getAttribute("data-id")];
+    });
+  }, [list[220]!, list[311]!]);
+  expect(anchors).toEqual([[list[220]], [list[310], list[311]]]);
+});
+
+test("simultaneous edits in the two columns of dual dialogue keep both lines in their columns", async () => {
+  const ids = await load(page, [["action", "They turn."], ["dialogue", "Wait"], ["dialogue", "Go"], ["action", "Silence."]], {
+    1: { dual: { block: "duet", side: 1 } },
+    2: { dual: { block: "duet", side: 2 } },
+  });
+  await select(page, [ids[2]!, 1]);
+  await page.evaluate(ids => {
+    const { doc } = (window as any).__app.session;
+    doc.ydoc.transact(() => {
+      doc.insertText(ids[1], 4, "!");
+      doc.insertText(ids[2], 2, "?");
+    }, "peer");
+  }, ids);
+  await expect(page.locator(".editor-column .editor-p")).toHaveText(["Wait!", "Go?"]);
+  await page.keyboard.press("o");
+  await expect(page.locator(".editor-column .editor-p")).toHaveText(["Wait!", "Goo?"]);
+  expect((await rows(page))[2]).toEqual(["dialogue", "Goo?"]);
+});
+
+test("one co-writer update at both ends leaves the page break and underline between them in place", async () => {
+  const ids = await load(page, Array.from({ length: 700 }, (_, i): Row => ["action", `Line ${i}.`]), {
+    310: { type: "dialogue", dual: { block: "duet", side: 1 } },
+    311: { type: "dialogue", dual: { block: "duet", side: 2 } },
+  });
+  await select(page, [ids[311]!, 3]);
+  const middle = await page.evaluate(ids => {
+    const { editor, session } = (window as any).__app;
+    const { doc } = session;
+    const peer = doc.constructor.fromUpdate(doc.encodeState());
+    peer.ydoc.transact(() => {
+      peer.insertText(ids[2], 0, "Morning. ");
+      peer.insertText(ids[693], 0, "Night. ");
+    });
+    editor.setDecorations("test", [{ paragraphId: ids[311], from: 5, to: 8, className: "middle-line" }]);
+    editor.setPageBreaks([{ paragraphId: ids[311], offset: 0, pageNumber: "12" }]);
+    const pageBreak = document.querySelector(".editor-pagebreak");
+    const line = document.querySelector(".middle-line");
+    doc.applyUpdate(peer.encodeState(), "peer");
+    peer.ydoc.destroy();
+    return { pageBreak: pageBreak?.isConnected, underline: line?.isConnected, text: document.querySelector(".middle-line")?.textContent };
+  }, ids);
+  expect(middle).toEqual({ pageBreak: true, underline: true, text: "311" });
+  expect((await selection(page)).head).toEqual({ paragraphId: ids[311], offset: 3 });
+  await expect(page.locator(".editor-p").nth(2)).toHaveText("Morning. Line 2.");
+  await expect(page.locator(".editor-p").nth(693)).toHaveText("Night. Line 693.");
+});
+
+test("the next group leaves the bottom of the previous line clickable", async () => {
+  const text = "Maya closes the locker door. A horn sounds across the river. She puts the ticket in her pocket.";
+  await load(page, Array.from({ length: 300 }, (): Row => ["action", text]));
+  await page.evaluate(async () => {
+    const app = (window as any).__app;
+    await app.setSetting("editor.zoomMode", "fixed");
+    await app.setSetting("editor.zoom", 1.25);
+    document.querySelector(".editor-group")!.lastElementChild!.scrollIntoView({ block: "center" });
+    await document.fonts.ready;
+  });
+  await expect(page.locator(".editor-group").nth(1)).toHaveClass(/editor-measured/);
+  const hits = await page.evaluate(() => {
+    const last = document.querySelector(".editor-group")!.lastElementChild!;
+    const { left, bottom } = last.getBoundingClientRect();
+    const atEdge = () => [-1, 0, 0.5, 1].map(dy =>
+      document.elementFromPoint(left + 50, bottom + dy)?.closest(".editor-p")?.getAttribute("data-id"));
+    const grouped = atEdge();
+    const style = document.createElement("style");
+    style.textContent = ".editor-group { content-visibility: visible !important; pointer-events: auto !important }";
+    document.head.append(style);
+    const full = atEdge();
+    style.remove();
+    return { grouped, full, id: last.getAttribute("data-id") };
+  });
+  expect(hits.full[0]).toBe(hits.id);
+  expect(hits.grouped).toEqual(hits.full);
+});
+
+test("joining, undoing and replacing a selection across two groups of paragraphs", async () => {
+  const draft = Array.from({ length: 400 }, (_, i): Row => ["action", `Line ${i}.`]);
+  const list = await load(page, draft);
+  const boundary = await page.locator(".editor-group").first().locator(".editor-p").count();
+  expect(boundary).toBeGreaterThan(1);
+  const left = list[boundary - 1]!, right = list[boundary]!, last = draft[boundary - 1]![1];
+  await select(page, [left, last.length]);
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(async () => (await selection(page)).head).toEqual({ paragraphId: right, offset: 0 });
+  await page.keyboard.press("Backspace");
+  expect((await rows(page))[boundary - 1]![1]).toBe(last + draft[boundary]![1]);
+  await command(page, "editor.undo");
+  expect(await rows(page)).toEqual(draft);
+  await select(page, [left, 4], [right, 4]);
+  await page.keyboard.type("s");
+  expect((await rows(page))[boundary - 1]![1]).toBe(`Lines ${boundary}.`);
+  await command(page, "editor.undo");
+  expect(await rows(page)).toEqual(draft);
+
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect.poll(async () => (await selection(page)).head.paragraphId).toBe(list.at(-1));
+  const copied = await page.evaluate(() => {
+    const data = new DataTransfer();
+    document.querySelector(".editor-pm")!.dispatchEvent(new ClipboardEvent("copy", { clipboardData: data, bubbles: true, cancelable: true }));
+    return JSON.parse(data.getData("application/x-screenplay+json")).paragraphs.map((p: any) => p.runs[0].text);
+  });
+  expect(copied).toEqual(draft.map(([, text]) => text));
+  await page.keyboard.type("New draft");
+  expect(await rows(page)).toEqual([["action", "New draft"]]);
+  await command(page, "editor.undo");
+  expect(await rows(page)).toEqual(draft);
+});
+
+test("typing before a deletion mark, composing over a letter and undoing after a co-writer's edit in a long draft", async () => {
+  const list = await load(page, Array.from({ length: 400 }, (): Row => ["action", "abcdef"]));
+  const id = list[350]!;
+  await command(page, "revisions.mode");
+  await expect(page.locator(".revisions-status")).toContainText("Rev");
+  await select(page, [id, 5]);
+  await page.keyboard.press("Backspace");
+  await select(page, [id, 2]);
+  await page.evaluate(() => {
+    const log: string[] = [];
+    (window as any).letters = log;
+    document.addEventListener("beforeinput", event => {
+      if (event.inputType === "insertText" && event.defaultPrevented && event.data) log.push(event.data);
+    });
+  });
+  await page.keyboard.type("xy");
+  expect(await page.evaluate(() => (window as any).letters)).toEqual(["x", "y"]);
+  expect((await rows(page))[350]![1]).toBe("abxycdf");
+  const mark = await page.evaluate(id => {
+    const { doc, undo } = (window as any).__app.session;
+    undo.stopCapturing();
+    return doc.paragraph(id).fdx.after.find((node: any) => node.name === "DeletedTextLocation").attrs;
+  }, id);
+  expect(mark).toContainEqual(["Offset", "6"]);
+
+  await select(page, [id, 4], [id, 5]);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", { text: "e", selectionStart: 1, selectionEnd: 1 });
+  await page.evaluate(id => {
+    const { doc } = (window as any).__app.session;
+    const peer = doc.constructor.fromUpdate(doc.encodeState());
+    peer.insertText(id, 0, "R ");
+    doc.applyUpdate(peer.encodeState(), "remote");
+    peer.ydoc.destroy();
+  }, id);
+  await cdp.send("Input.insertText", { text: "é" });
+  await cdp.detach();
+  const line = page.locator(`.editor-p[data-id="${id}"]`);
+  await expect(line).toHaveText("R abxyédf");
+  expect((await selection(page)).head).toEqual({ paragraphId: id, offset: 7 });
+  await command(page, "editor.undo");
+  await expect(line).toHaveText("R abxycdf");
+  await command(page, "editor.redo");
+  await expect(line).toHaveText("R abxyédf");
+  expect((await rows(page))[350]![1]).toBe("R abxyédf");
 });
 
 test("Return, Backspace and Tab in a 3,000-paragraph production draft", { tag: "@alone" }, async () => {
@@ -556,9 +948,92 @@ test("Return, Backspace and Tab in a 3,000-paragraph production draft", { tag: "
   const script = await rows(page);
   expect(script).toHaveLength(3000);
   expect(script[2501]![1]).toBe("Lineabcdefghijklmnopqrstuvwxyz 2501. Jim hears the ferry docking across the river.");
-  await select(page, [list[2501]!, script[2501]![1].length]);
+  // Revisiting a cut moves its deletion mark with every letter, a second transaction per key.
+  await select(page, [list[2501]!, 16]);
+  await page.keyboard.press("Backspace");
+  await select(page, [list[2501]!, 4]);
+  const revision = "dana takes another step back";
+  await measureTyping(page, "Typing before an existing cut", revision);
+  const line = (await rows(page))[2501]![1];
+  const original = script[2501]![1];
+  expect(line).toBe("Line" + revision + original.slice(4, 15) + original.slice(16));
+  const cut = 4 + revision.length;
+  await select(page, [list[2501]!, cut]);
+  await measureTyping(page, "Erasing on both sides of the caret", Array.from({ length: 12 }, () => ["Backspace", "Delete"]).flat());
+  const shortened = line.slice(0, cut - 12) + line.slice(cut + 12);
+  expect((await rows(page))[2501]![1]).toBe(shortened);
+  expect((await selection(page)).head).toEqual({ paragraphId: list[2501], offset: cut - 12 });
+  await select(page, [list[2501]!, shortened.length]);
   await page.keyboard.press("Enter");
   await measureTyping(page, "Cycle line type", Array(24).fill("Tab"));
+});
+
+test("typing and undoing before a cut after six co-writers made 18,000 replacements", { tag: "@alone" }, async () => {
+  const text = "Dana takes the last train home.";
+  const draft = Array.from({ length: 3000 }, (): Row => ["action", text]);
+  const list = await load(page, draft);
+  // Keep the words and layout fixed while each writer leaves more history between the letters.
+  await page.evaluate(({ list, text }) => {
+    const { doc } = (window as any).__app.session;
+    for (const offset of [1, 5, 9, 13, 17, 21]) {
+      const peer = doc.constructor.fromUpdate(doc.encodeState());
+      peer.ydoc.transact(() => {
+        for (const id of list) peer.replaceText(id, offset, offset + 1, text[offset]);
+      });
+      doc.applyUpdate(peer.encodeState(), "remote");
+      peer.ydoc.destroy();
+    }
+  }, { list, text });
+  expect(await rows(page)).toEqual(draft);
+  await command(page, "revisions.mode");
+  const id = list[2800]!;
+  await select(page, [id, text.length]);
+  await page.keyboard.press("Backspace");
+  await page.evaluate(() => (window as any).__app.session.undo.stopCapturing());
+  await select(page, [id, 5]);
+  await page.waitForTimeout(1000);
+  const words = "turns around and ";
+  await measureTyping(page, "Revising after 18,000 replacements", words);
+  const line = page.locator(`.editor-p[data-id="${id}"]`);
+  await expect(line).toHaveText("Dana turns around and takes the last train home");
+  expect((await selection(page)).head).toEqual({ paragraphId: id, offset: 5 + words.length });
+  await command(page, "editor.undo");
+  await expect(line).toHaveText(text.slice(0, -1));
+  await command(page, "editor.undo");
+  expect(await rows(page)).toEqual(draft);
+});
+
+test("the open script releases the old editor after a trip to the outline", async () => {
+  // Opening a file in the existing window starts the session while the editor is already present.
+  await page.evaluate(() => {
+    const { __app: app } = window as any;
+    const Session = app.session.constructor, Doc = app.session.doc.constructor;
+    app.setSession(new Session(Doc.fromScript({ titlePage: [], paragraphs: [
+      { id: "pier", type: "action", runs: [{ text: "The ferry turns." }] },
+    ] })));
+  });
+  const line = page.locator('.editor-p[data-id="pier"]');
+  await expect(line).toHaveText("The ferry turns.");
+  await select(page, ["pier", 16]);
+  await page.keyboard.type(" Fog.");
+  await page.evaluate(() => {
+    const w = window as any, editor = w.__app.editor;
+    w.oldView = [new WeakRef(editor), new WeakRef(editor.view.dom)];
+    w.__app.setView("outline");
+  });
+  await expect(page.locator(".editor-pm")).toHaveCount(0);
+  await page.evaluate(() => (window as any).__app.setView("script"));
+  await expect(line).toHaveText("The ferry turns. Fog.");
+  await command(page, "editor.undo");
+  await expect(line).toHaveText("The ferry turns.");
+
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await expect.poll(async () => {
+      await cdp.send("HeapProfiler.collectGarbage");
+      return page.evaluate(() => (window as any).oldView.map((ref: WeakRef<object>) => !!ref.deref()));
+    }).toEqual([false, false]);
+  } finally { await cdp.detach(); }
 });
 
 test("an opened document replaces the one in the editor", async () => {

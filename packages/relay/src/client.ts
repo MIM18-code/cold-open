@@ -23,6 +23,8 @@ export interface RelayClientOptions {
   room: string;
   key: string;
   doc: Y.Doc;
+  /** Apply a received Yjs update to doc with the client as its origin. Defaults to Y.applyUpdate. */
+  applyUpdate?: (update: Uint8Array, origin: RelayClient) => void;
   awareness?: awarenessProtocol.Awareness;
   /** Do not send document changes (a read-only key; the relay would drop them anyway). */
   readOnly?: boolean;
@@ -109,6 +111,7 @@ function reportListenerError(error: unknown): void {
 
 export class RelayClient {
   readonly doc: Y.Doc;
+  private readonly applyUpdate: RelayClientOptions["applyUpdate"];
   readonly awareness: awarenessProtocol.Awareness;
   readonly readOnly: boolean;
   status: ConnectionStatus = "connecting";
@@ -153,6 +156,7 @@ export class RelayClient {
 
   constructor(options: RelayClientOptions) {
     this.doc = options.doc;
+    this.applyUpdate = options.applyUpdate;
     this.ownsAwareness = !options.awareness;
     this.awareness = options.awareness ?? new awarenessProtocol.Awareness(options.doc);
     this.readOnly = !!options.readOnly;
@@ -344,7 +348,21 @@ export class RelayClient {
       const payload = decoding.clone(decoder);
       let failed = false;
       // Doc observers run inside the reader's own catch, so whatever escapes it is a decoding error.
-      const step = decode(() => syncProtocol.readSyncMessage(decoder, encoder, this.doc, this, () => (failed = true)));
+      const step = decode(() => {
+        const kind = decoding.peekVarUint(decoder);
+        if (!this.applyUpdate || (kind !== syncProtocol.messageYjsSyncStep2 && kind !== syncProtocol.messageYjsUpdate)) {
+          return syncProtocol.readSyncMessage(decoder, encoder, this.doc, this, () => (failed = true));
+        }
+        // Step 2 and live updates both carry one length-prefixed Yjs update.
+        decoding.readVarUint(decoder);
+        try {
+          this.applyUpdate(decoding.readVarUint8Array(decoder), this);
+        } catch (error) {
+          failed = true;
+          console.error("Caught error while handling a Yjs update", error);
+        }
+        return kind;
+      });
       if (failed && !readableUpdate(payload)) {
         if (step === syncProtocol.messageYjsSyncStep2) {
           // Marking this synced would present an empty or partial script as the relay's copy.

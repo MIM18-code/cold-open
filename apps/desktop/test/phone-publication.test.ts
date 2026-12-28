@@ -56,6 +56,28 @@ async function fixture(t: TestContext, paired = true) {
   return { root, call, keys, entries, read, readFolder, quit };
 }
 
+test("resuming without a reading requests one only for a linked script", async t => {
+  const f = await fixture(t, false);
+  await assert.rejects(f.call("phone:resume", "not-open"), /Open the script/);
+  for (const key of f.keys) {
+    const result = await f.call("phone:resume", key) as { shared: boolean; needsSnapshot?: boolean };
+    assert.equal(result.shared, false);
+    assert.ok(!result.needsSnapshot);
+  }
+});
+
+test("a remembered phone gets the full reading and a later check leaves it in place", async t => {
+  const f = await fixture(t);
+  const key = f.keys[0]!;
+  const check = () => f.call("phone:resume", key) as Promise<{ needsSnapshot: boolean }>;
+  assert.equal((await check()).needsSnapshot, true);
+  await f.call("phone:resume", key, snapshot("Current"));
+  assert.equal((await check()).needsSnapshot, true);
+  assert.equal((await f.read(f.entries[0]!)).title, "Current");
+  await f.call("phone:publish", snapshot("Later"));
+  assert.equal((await f.readFolder(f.entries[0]!.device.id)).title, "Later");
+});
+
 for (const replacement of ["resume", "pairing"] as const) test(`a same-script ${replacement} during folder I/O retains every publisher`, async t => {
   const address = lanAddresses()[0]?.address;
   if (replacement === "pairing" && !address) { t.skip("Requires a private LAN interface"); return; }

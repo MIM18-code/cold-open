@@ -65,6 +65,45 @@ test("the checker is asked about each word once", () => {
   assert.ok(asked.asked.length > new Set(asked.asked).size);
 });
 
+test("a slow macOS answer ends the spelling batch, even inside a paragraph", (t) => {
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  const words = Array.from({ length: 40 }, (_, i) => `zorp${String.fromCharCode(97 + i % 26)}${i < 26 ? "x" : "y"}`);
+  const spell = new SpellCache({ isMisspelled: () => { clock += 6; return true; }, suggestions: () => { clock += 6; return ["zap"]; } });
+  const paragraphs = [p("action", words.join(" ")), p("action", "zorpax again.")];
+  const batches = [];
+  let started = clock, longest = 0;
+  for (const batch of spell.batches(paragraphs, new Set(), new Set())) {
+    longest = Math.max(longest, clock - started);
+    batches.push(batch);
+    started = clock;
+  }
+  assert.ok(longest <= 12, `${longest} ms`);
+  assert.ok(batches.length >= 40);
+  assert.deepEqual(batches.flat(), spellingFindings(paragraphs, spell, new Set(), new Set()));
+});
+
+test("spelling batches follow vocabulary changes, interrupted passes and the system dictionary", (t) => {
+  t.mock.method(performance, "now", () => 0);
+  const paragraphs = Array.from({ length: 4096 }, () => p("action", "zorp and quark."));
+  let learned = false;
+  const spell = new SpellCache({ isMisspelled: word => !learned && word !== "and", suggestions: () => [] });
+  const run = (name: string) => spell.batches(paragraphs, new Set(), new Set([name]));
+  const partial = run("quark");
+  const first = partial.next();
+  assert.equal(first.done, false);
+  assert.equal(first.value.length, 2048);
+  const next = [...run("zorp")].flat();
+  assert.equal(next.length, 4096);
+  assert.ok(next.every(f => f.message.includes("quark")));
+  // Finishing work that was already in progress must not replace the current cache.
+  assert.equal([...partial].flat().length, 2048);
+  assert.deepEqual([...run("zorp")].flat(), next);
+  learned = true;
+  spell.clear();
+  assert.deepEqual([...run("zorp")].flat(), []);
+});
+
 test("computeFindings merges engine and spelling findings in script order and honours the kinds", () => {
   const spell = new SpellCache(checker());
   const paragraphs = [p("sceneHeading", "INT. ROOM - DAY"), p("action", "She went  home teh door."), p("dialogue", "Hello.")];

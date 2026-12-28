@@ -11,9 +11,11 @@ import { getReader } from "../table-read/index.tsx";
 import "../table-read/shared.css";
 import type { PhoneInbox, RemoteCommand } from "../../../shared/channels/phone.ts";
 import {
-    adoptLegacy, attachPublisher, claimKey, confirmStopSharing, disconnectPublisher, getOneOffLink, moveInbox, pathKey,
+    adoptLegacy, attachPublisher, claimKey, confirmStopSharing, disconnectPublisher, getOneOffLink, moveInbox, pathKey, rememberProductionBaseline,
     setOneOffLink, snapshot, stopSharing, type Status,
 } from "./runtime.ts";
+
+interface ResumeResult { publishers: Invite[]; needsSnapshot?: boolean; shared?: boolean; oneOff?: boolean }
 
 let LazyPhonePanel: React.LazyExoticComponent<React.ComponentType> | null = null;
 function PhonePanelLoader() {
@@ -73,10 +75,14 @@ const feature: Feature = {
                     key = await phoneDocumentKey(session, historyId, pathKey, moveInbox, claimKey, adoptLegacy);
                     if (disposed || a.session !== session) return;
                     void fileNotes();
-                    // The snapshot below carries every edit so far; only edits made while it is in flight count.
+                    rememberProductionBaseline();
+                    // On most opens there's nobody to receive a reading. Ask before compiling
+                    // every cue and sending the entire script across the process boundary.
+                    const check = await desktop.invoke<ResumeResult>("phone:resume", key);
+                    if (!live() || identity !== phoneIdentity(session, historyId)) return;
                     skipped = false;
-                    const result = await desktop.invoke<{ publishers: Invite[]; shared?: boolean; oneOff?: boolean }>(
-                        "phone:resume", key, snapshot(false));
+                    const result = check.needsSnapshot
+                        ? await desktop.invoke<ResumeResult>("phone:resume", key, snapshot(false)) : check;
                     if (!disposed && a.session === session) {
                         result.publishers.forEach(attachPublisher);
                         shared = result.shared === true;

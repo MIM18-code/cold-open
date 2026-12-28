@@ -15,7 +15,7 @@
 // Remote edits, undo and redo are left alone: they carry their own marks. After undo and redo, locked pages
 // anchored to text the undo brought back are moved onto it (reanchorPageLocks).
 import {
-  DELETION_NODE, OMITTED, addDeletionMark, anchorFdxLocks, currentRevisionSet, deletionMarks, fdxLocksNeedAnchors, hasSceneNumbers, isOmitted,
+  DELETION_NODE, OMITTED, addDeletionMark, addsBodyItem, anchorFdxLocks, currentRevisionSet, deletionMarks, fdxLocksNeedAnchors, hasSceneNumbers, isOmitted,
   keepOmittedScenes, markInserted, numberAddedScenes, plainText, reanchorPageLocks, restoreOmittedScenes, revisionState, sceneNumbersLocked,
   type Paragraph, type ScreenplayDoc,
 } from "@screenplay/engine";
@@ -51,59 +51,54 @@ export function editsOf(delta: Y.YTextEvent["delta"]): BodyEdit[] {
   return edits;
 }
 
-/** Where a body offset from before a change is after it. Offsets inside deleted text go to where it was. */
-export function mapIndex(delta: Y.YTextEvent["delta"], index: number): number {
-  let before = 0, after = 0;
+/** Map the old text once for all cuts and page locks in a compound edit.
+ * A lock follows its letter. A cut at an insertion stays before the new
+ * letters, even when several styled runs arrive at the same position. */
+function positionsAfter(delta: Y.YTextEvent["delta"]) {
+  const spans: { before: number; after: number; mark: number; deleted: boolean }[] = [];
+  let before = 0, after = 0, mark = 0;
   for (const op of delta) {
-    if (op.retain !== undefined) {
-      if (index < before + op.retain) return after + index - before;
-      before += op.retain;
-      after += op.retain;
-    } else if (op.insert !== undefined) after += typeof op.insert === "string" ? op.insert.length : 1;
-    else if (op.delete !== undefined) {
-      if (index < before + op.delete) return after;
-      before += op.delete;
-    }
-  }
-  return after + index - before;
-}
-
-/**
- * Where a deletion mark's place (the body offset of the character after it) is after a change. Unlike mapIndex,
- * text inserted exactly there goes after the mark: typing at a mark leaves it before the new text, and Return
- * there leaves it at the end of the first half.
- */
-function mapMark(delta: Y.YTextEvent["delta"], index: number): number {
-  let before = 0, after = 0;
-  for (const op of delta) {
-    if (op.retain !== undefined) {
-      if (index < before + op.retain) return after + index - before;
-      before += op.retain;
-      after += op.retain;
-    } else if (op.insert !== undefined) {
-      if (index === before) return after;
+    if (op.insert !== undefined) {
       after += typeof op.insert === "string" ? op.insert.length : 1;
-    } else if (op.delete !== undefined) {
-      if (index < before + op.delete) return after;
-      before += op.delete;
+      continue;
     }
+    if (!op.retain && !op.delete) continue;
+    spans.push({ before, after, mark, deleted: op.delete !== undefined });
+    before += op.retain ?? op.delete!;
+    after += op.retain ?? 0;
+    mark = after;
   }
-  return after + index - before;
+  spans.push({ before, after, mark, deleted: false });
+  return (index: number) => {
+    let lo = 0, hi = spans.length;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (spans[mid]!.before <= index) lo = mid;
+      else hi = mid;
+    }
+    const span = spans[lo]!;
+    const text = span.after + (span.deleted ? 0 : index - span.before);
+    return { text, deleted: span.deleted, mark: index === span.before ? span.mark : text };
+  };
 }
 
-/** Whether a change deleted the character at a body offset from before it. */
-function deletedAt(delta: Y.YTextEvent["delta"], index: number): boolean {
-  let before = 0;
-  for (const op of delta) {
-    if (op.retain !== undefined) {
-      if (index < before + op.retain) return false;
-      before += op.retain;
-    } else if (op.delete !== undefined) {
-      if (index < before + op.delete) return true;
-      before += op.delete;
-    }
+/** Where a body offset from before a change is after it. */
+export function mapIndex(delta: Y.YTextEvent["delta"], index: number): number {
+  return positionsAfter(delta)(index).text;
+}
+
+// Edits arrive in order of their final positions. A replacement can
+// put the insertion just before or just after the deletion in the delta.
+function cutsOutsideInsertions(edits: readonly BodyEdit[]): number[] {
+  const cuts: number[] = [];
+  let lastEnd = -1;
+  for (const { index, insert, delete: removed } of edits) {
+    if (insert !== undefined) {
+      if (cuts.at(-1) === index) cuts.pop();
+      lastEnd = index + insert.length;
+    } else if (removed !== undefined && index > lastEnd && cuts.at(-1) !== index) cuts.push(index);
   }
-  return false;
+  return cuts;
 }
 
 type Mark = { offset: number; setId: string };
@@ -116,7 +111,7 @@ const markKey = (mark: Mark) => `${mark.setId}@${mark.offset}`;
  * closes up to where the text was, and two marks of a set that land together become one. A paragraph the edit
  * moved keeps its marks: a scene move deletes its paragraphs and inserts them again, marks and all.
  */
-function followMarks(doc: ScreenplayDoc, before: readonly Paragraph[], delta: Y.YTextEvent["delta"], start: number): Map<string, Mark[]> {
+function followMarks(doc: ScreenplayDoc, before: readonly Paragraph[], position: ReturnType<typeof positionsAfter>, start: number): Map<string, Mark[]> {
   const after = doc.paragraphs();
   const placed = new Map<string, Mark[]>();
   // Paragraphs whose old marks were all placed again: their marks are what landed in them.
@@ -124,14 +119,14 @@ function followMarks(doc: ScreenplayDoc, before: readonly Paragraph[], delta: Y.
   for (const paragraph of before) {
     const length = paragraph.runs.reduce((n, run) => n + run.text.length, 0);
     const marks = deletionMarks(paragraph);
-    const moved = marks.length > 0 && doc.has(paragraph.id) && deletedAt(delta, start);
+    const moved = marks.length > 0 && doc.has(paragraph.id) && position(start).deleted;
     // An edit that set the paragraph's marks itself (Clear Revision Marks) has put them where they belong.
     const own = marks.length > 0 && !moved && doc.has(paragraph.id)
       && deletionMarks(after[doc.indexOf(paragraph.id)]!).map(markKey).join() !== marks.map(markKey).join();
     if (marks.length && !moved && !own) {
       if (doc.has(paragraph.id)) replaced.add(paragraph.id);
       for (const mark of marks) {
-        const at = doc.positionAt(mapMark(delta, start + 1 + Math.min(mark.offset, length)));
+        const at = doc.positionAt(position(start + 1 + Math.min(mark.offset, length)).mark);
         if (!at) continue;
         const list = placed.get(at.paragraphId) ?? [];
         list.push({ offset: at.offset, setId: mark.setId });
@@ -157,17 +152,6 @@ function followMarks(doc: ScreenplayDoc, before: readonly Paragraph[], delta: Y.
   return changes;
 }
 
-/** Give a paragraph these deletion marks in place of the ones it has; its other FDX extras stay. */
-function setMarks(doc: ScreenplayDoc, paragraphId: string, marks: readonly Mark[]): void {
-  const paragraph = doc.paragraph(paragraphId);
-  const others = (paragraph.fdx?.after ?? []).filter((node) => node.name !== DELETION_NODE);
-  const after = [...others, ...marks.map((mark) => ({ name: DELETION_NODE, attrs: [["Offset", String(mark.offset)], ["RevisionID", mark.setId]] as [string, string][], children: [] }))];
-  const fdx = { ...paragraph.fdx };
-  if (after.length) fdx.after = after;
-  else delete fdx.after;
-  doc.setField(paragraphId, "fdx", Object.keys(fdx).length ? fdx : undefined);
-}
-
 /** A body offset on a paragraph boundary: what was deleted there were whole paragraphs, or their line breaks. */
 function atBoundary(doc: ScreenplayDoc, index: number): boolean {
   const here = doc.positionAt(index), next = doc.positionAt(index + 1);
@@ -176,9 +160,10 @@ function atBoundary(doc: ScreenplayDoc, index: number): boolean {
 
 const text = (paragraph: Paragraph) => plainText(paragraph.runs).trim();
 
-/** Numbered scene headings with text in `before` whose number no heading in `after` carries. */
-function lostNumbers(before: readonly Paragraph[], after: readonly Paragraph[], ignore: ReadonlySet<string>): boolean {
-  const present = new Set(after.filter((p) => p.type === "sceneHeading" && p.sceneNumber).map((p) => p.sceneNumber));
+/** A lost number can only come from a heading the edit touched. */
+function lostNumbers(before: readonly Paragraph[], headings: readonly Paragraph[], ignore: ReadonlySet<string>): boolean {
+  if (!before.some((p) => p.type === "sceneHeading" && p.sceneNumber)) return false;
+  const present = new Set(headings.map((p) => p.sceneNumber));
   return before.some((p) => p.type === "sceneHeading" && p.sceneNumber && !present.has(p.sceneNumber) && !ignore.has(p.sceneNumber) && text(p));
 }
 
@@ -186,29 +171,27 @@ function hasDeletionMarks(paragraphs: readonly Paragraph[]): boolean {
   return paragraphs.some((paragraph) => paragraph.fdx?.after?.some((node) => node.name === DELETION_NODE));
 }
 
+// A co-writer or an import can leave repeated marks or shorten a line past its last mark.
+// The next structural edit puts those marks back in bounds. Check each unchanged line just once.
+const checked = new WeakSet<Paragraph>();
+function marksFit(paragraph: Paragraph): boolean {
+  if (!paragraph.fdx?.after?.length || checked.has(paragraph)) return true;
+  const marks = deletionMarks(paragraph);
+  if (marks.length) {
+    const length = paragraph.runs.reduce((n, run) => n + run.text.length, 0);
+    if (marks.some(m => m.offset < 0 || m.offset > length) || new Set(marks.map(markKey)).size !== marks.length) return false;
+  }
+  checked.add(paragraph);
+  return true;
+}
+
 /** An OMITTED placeholder whose number a live heading carries again. */
-function returned(paragraphs: readonly Paragraph[]): boolean {
-  const omitted = new Set(paragraphs.filter((p) => p.sceneNumber && isOmitted(p) && text(p).toUpperCase() === OMITTED).map((p) => p.sceneNumber));
-  return omitted.size > 0 && paragraphs.some((p) => p.type === "sceneHeading" && p.sceneNumber && omitted.has(p.sceneNumber) && !isOmitted(p));
+function returned(headings: readonly Paragraph[]): boolean {
+  const omitted = new Set(headings.filter((p) => p.sceneNumber && isOmitted(p) && text(p).toUpperCase() === OMITTED).map((p) => p.sceneNumber));
+  return omitted.size > 0 && headings.some((p) => p.sceneNumber && omitted.has(p.sceneNumber) && !isOmitted(p));
 }
 
 const TRACKING_META_KEYS = ["revisions", "sceneNumbersLocked", "pageLocks", "fdx"] as const;
-
-/** Look only at items the transaction added, even when the edit is near the end of the script. */
-function addsBodyItem(doc: ScreenplayDoc, transaction: Y.Transaction, matches: (item: Y.Item) => boolean): boolean {
-  for (const [client, end] of transaction.afterState) {
-    const start = transaction.beforeState.get(client) ?? 0;
-    if (end <= start) continue;
-    const structs = doc.ydoc.store.clients.get(client);
-    if (!structs?.length) continue;
-    for (let i = Y.findIndexSS(structs, start); i < structs.length; i++) {
-      const struct = structs[i]!;
-      if (struct.id.clock >= end) break;
-      if (struct instanceof Y.Item && struct.parent === doc.body && matches(struct)) return true;
-    }
-  }
-  return false;
-}
 
 /** Whether a transaction inserted a revision run attribute or deletion mark into `doc.body`. */
 export function transactionAddsRevision(doc: ScreenplayDoc, transaction: Y.Transaction): boolean {
@@ -271,18 +254,23 @@ export function trackSession(session: DocumentSession): () => void {
         snapshot = [];
       }
     };
+    // The previous edit already followed the marks. Check for new text before looking for
+    // cuts in the snapshot, which now includes the follow-up itself.
+    if (followUp && (!set || !addsBodyItem(doc, transaction, item => item.countable))) {
+      sleepIfIdle(snapshot);
+      return;
+    }
     // Nothing to follow (most scripts): skip the event's delta, which Yjs works out by walking the whole text.
-    // An in-place edit can't move a mark across a line break. A split, join or move needs the old list.
-    const patch = doc.lead() === 0 ? doc.patchedRange(before, snapshot) : undefined;
+    // For a split or join, follow marks from the old lines starting at the first new line's
+    // break. Removing an empty line can take its ID away. Moves and compound edits use the full list.
+    const patch = doc.lead() === 0 && (before.length === snapshot.length || before.every(marksFit))
+      ? doc.changedRange(before, snapshot) : undefined;
     const affected = patch ? before.slice(patch.from, patch.to) : before;
     const hadMarks = hasDeletionMarks(affected);
     if (!set && !locked && !anchorLocks && !hadMarks) {
       sleepIfIdle(snapshot);
       return;
     }
-    // Only new text can need revision marks in a follow-up. Moving a deletion mark or styling a
-    // run adds no characters. Skip the second walk through the script for those transactions.
-    if (followUp && (!set || !addsBodyItem(doc, transaction, (item) => item.countable))) return;
     // Scene numbering compares headings in the two lists. Only marks and page anchors need the splices.
     const edits = set || anchorLocks || hadMarks ? editsOf(event.delta) : [];
     const inserted = set ? edits.filter((edit) => edit.insert !== undefined && edit.revision !== set.id) : [];
@@ -291,25 +279,25 @@ export function trackSession(session: DocumentSession): () => void {
       return;
     }
     // Deletion marks already in the script keep to their text.
-    const marks = edits.length && hadMarks
-      ? followMarks(doc, affected, event.delta, patch ? doc.range(affected[0]!.id).start - 1 : 0)
+    const position = anchorLocks || hadMarks ? positionsAfter(event.delta) : undefined;
+    const marks = edits.length && hadMarks && position
+      ? followMarks(doc, affected, position, patch ? doc.range(snapshot[patch.from]!.id).start - 1 : 0)
       : new Map<string, Mark[]>();
-    const omitted = locked && lostNumbers(before, snapshot, assigned);
+    // A returned or unnumbered heading can also come from an earlier co-writer's edit.
+    const headings = locked ? doc.sceneHeadings() : undefined;
+    const omitted = headings && lostNumbers(affected, headings, assigned);
     // Text that replaced the deleted text carries the mark; an OMITTED placeholder stands where whole scenes went.
-    const deleted = !set ? [] : [...new Set(edits.filter((edit) => edit.delete !== undefined).map((edit) => edit.index))].filter((index) =>
-      !edits.some((edit) => edit.insert !== undefined && index >= edit.index && index <= edit.index + edit.insert.length)
-      && !(omitted && atBoundary(doc, index)));
-    const restore = locked && returned(snapshot);
-    const unnumbered = locked && snapshot.some((p) => p.type === "sceneHeading" && p.sceneNumber === undefined && text(p))
-      && hasSceneNumbers(snapshot);
+    const deleted = !set ? [] : cutsOutsideInsertions(edits).filter(index => !omitted || !atBoundary(doc, index));
+    const restore = headings && returned(headings);
+    const unnumbered = headings && headings.some((p) => p.sceneNumber === undefined && text(p)) && hasSceneNumbers(headings);
     if (!marks.size && !inserted.length && !deleted.length && !omitted && !restore && !unnumbered && !anchorLocks) {
       sleepIfIdle(snapshot);
       return;
     }
     session.followEdit(() => {
       // First, while the body is as the edit left it.
-      if (anchorLocks) anchorFdxLocks(doc, before, (index) => mapIndex(event.delta, index), (index) => deletedAt(event.delta, index));
-      for (const [paragraphId, list] of marks) if (doc.has(paragraphId)) setMarks(doc, paragraphId, list);
+      if (anchorLocks && position) anchorFdxLocks(doc, before, index => position(index).text, index => position(index).deleted);
+      for (const [paragraphId, list] of marks) if (doc.has(paragraphId)) doc.setDeletionMarks(paragraphId, list);
       markAll(inserted);
       for (const index of deleted) {
         const at = doc.positionAt(index);
@@ -318,7 +306,7 @@ export function trackSession(session: DocumentSession): () => void {
       if (omitted) keepOmittedScenes(doc, before, assigned);
       if (restore) restoreOmittedScenes(doc);
       if (unnumbered) {
-        const waiting = doc.paragraphs().filter((p) => p.type === "sceneHeading" && p.sceneNumber === undefined).map((p) => p.id);
+        const waiting = doc.sceneHeadings().filter((p) => p.sceneNumber === undefined).map((p) => p.id);
         numberAddedScenes(doc);
         for (const id of waiting) {
           const number = doc.has(id) ? doc.paragraph(id).sceneNumber : undefined;

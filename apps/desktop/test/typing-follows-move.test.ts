@@ -378,7 +378,7 @@ test("a caret shares one anchor, while both ends of a range follow their own let
   peer.splitParagraph("a1", 10);
   peer.insertText("a1", 0, "Dry ");
   doc.applyUpdate(peer.encodeState());
-  const here = (held: Held) => Object.values(selectionNow(doc.ydoc, held)!).map(index => doc.positionAt(index));
+  const here = (held: Held) => Object.values(selectionNow(doc, held)!).map(index => doc.positionAt(index));
   assert.deepEqual(here(start), [at(0), at(0)]);
   assert.deepEqual(here(end), [at(14), at(14)]);
   assert.deepEqual(here(forward), [at(4), at(7)]);
@@ -393,7 +393,7 @@ test("a caret and an accent stay in the scene that moves, and a selection doesn'
     const end = relativeAt(doc.body, drawn, at("a2", 11)), accent: Held = { anchor: end, head: end, length: 0 };
     const caret = select(place("a2", 11), place("a2", 11)), inside = select(place("a2", 0), place("a2", 4)), across = select(place("a1", 4), place("a2", 4));
     move(bea, "h2", null); sync();
-    const now = (held: Held) => Object.values(selectionNow(doc.ydoc, held)!);
+    const now = (held: Held) => Object.values(selectionNow(doc, held)!);
     assert.deepEqual([now(accent), now(caret), now(inside)], [[at("a2", 11), at("a2", 11)], [at("a2", 11), at("a2", 11)], [at("a2", 0), at("a2", 4)]]);
     assert.deepEqual(now(across), [at("a1", 4), at("a1", 10)]);
   } finally { close(); }

@@ -1,16 +1,16 @@
 // A format marker stays at the old site of a move. Each Undo step keeps the letters and line breaks whose formatting it
 // changed, so that it finds them where they are now.
 import * as Y from "yjs";
-import { formatted, type Formatted } from "./body-text.ts";
+import { beforeMarks, formatted, type Formatted } from "./body-text.ts";
 import type { ScreenplayDoc } from "./doc.ts";
-import { deleteSetOf, follow, isIn, joinSpans, retiredCopies, type MoveSpan, type RecordedMove, type Unwanted } from "./move-knowledge.ts";
+import { cutParts, deleteSetOf, follow, isIn, joinSpans, retiredCopies, type DeleteSet, type MoveSpan, type RecordedMove, type Unwanted } from "./move-knowledge.ts";
 import { format, looksOf } from "./structural-move-conflicts.ts";
 
 type Step = Y.UndoManager["undoStack"][number];
 type Looks = Record<string, unknown>;
 export interface Change extends Formatted { moved?: boolean; writer?: number }
 const formats = new WeakMap<Step, Change[]>();
-const isSame = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+const isSame = (a: unknown, b: unknown) => a === b || JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
 export function keepMarks(step: Step, tx: Y.Transaction): void {
   const changes = formatted.get(tx);
@@ -33,11 +33,56 @@ function paint(doc: ScreenplayDoc, wanted: readonly { at: MoveSpan; looks: Looks
   });
 }
 
+// Undo publishes the restored characters so that co-writers can follow them.
+// A long session can have tens of thousands of formatting changes. Remember
+// which characters each completed group covers, in the original edit order.
+const GROUP = 128;
+
+export class MarkHistory {
+  private readonly ranges: (DeleteSet | undefined)[] = [];
+  private readonly changes: Change[];
+
+  constructor(changes: Change[]) {
+    this.changes = changes;
+  }
+
+  private range(start: number) {
+    return this.ranges[start / GROUP] ??= deleteSetOf(this.changes.slice(start, start + GROUP).flatMap(c => c.chars));
+  }
+
+  append(changes: readonly Change[]): void {
+    const start = this.changes.length;
+    this.changes.push(...changes);
+    for (let i = start - start % GROUP; i + GROUP <= this.changes.length; i += GROUP) this.range(i);
+  }
+
+  forTransfer(moves: readonly RecordedMove[], replacing: DeleteSet): readonly Change[] {
+    // With one small move and no competing copy, only marks on the source
+    // characters can change. For larger moves, make a single pass as usual.
+    const move = moves[0];
+    if (replacing.clients.size || moves.length !== 1 || !move || move.chars.length > GROUP) {
+      this.ranges.length = 0;
+      return this.changes;
+    }
+    const matching: Change[] = [];
+    for (let i = 0; i < this.changes.length; i += GROUP) {
+      if (i + GROUP <= this.changes.length) {
+        const range = this.range(i);
+        if (!move.chars.some(span => cutParts(range, span).length)) continue;
+        // The transfer can retie marks to new character IDs.
+        this.ranges[i / GROUP] = undefined;
+      }
+      matching.push(...this.changes.slice(i, i + GROUP));
+    }
+    return matching;
+  }
+}
+
 /** Lets each change go along with its letters. Returns it for those that the mover hadn't seen it on: only this writer knows about them. */
-export function transferredMarks(doc: ScreenplayDoc, changes: readonly Change[], moves: RecordedMove[], unwanted: readonly Unwanted[] = []): Change[] {
+export function transferredMarks(doc: ScreenplayDoc, history: MarkHistory, moves: RecordedMove[], unwanted: readonly Unwanted[] = []): Change[] {
   const { clientID } = doc.ydoc, replacing = retiredCopies(doc, moves, unwanted);
   const taken = moves.filter(m => m.copy).map(m => ({ set: deleteSetOf(m.chars), known: m.known, mover: m.mover }));
-  return changes.flatMap(change => {
+  return history.forTransfer(moves, replacing).flatMap(change => {
     const unseen: MoveSpan[] = [], writer = change.writer ?? clientID;
     change.chars = follow(doc, change.chars).map(({ from, to, live }) => {
       // A writer may have formatted a restored copy before it met the other Undo.
@@ -71,18 +116,27 @@ export function applyMarks(doc: ScreenplayDoc, changes: readonly Change[]): void
 
 /** Where the text of a step, or `only` this part of it, still looks as the step left it, how it looked before, and what takes that back again. */
 function standing(doc: ScreenplayDoc, step: Step, only?: readonly MoveSpan[]) {
-  const changes = formats.get(step) ?? [], wanted: { at: MoveSpan; looks: Looks }[] = [], attributes: Looks = {};
+  const changes = formats.get(step) ?? [], wanted: { at: MoveSpan; looks: Looks }[] = [];
   const parts = changes.map(({ chars }) => follow(doc, chars)), chars = parts.map(list => list.flatMap(({ from, live }) => live ? [] : [from]));
   const sets = parts.map(list => deleteSetOf(list.flatMap(({ to, live }) => live ? [to] : []))), limit = only && deleteSetOf(only), of = new Map<unknown, number[]>();
   if (changes.length) doc.ydoc.transact(transaction => {
     for (const set of limit ? [...sets, limit] : sets) Y.iterateDeletedStructs(transaction, set, () => {});
     sets.forEach((set, i) => Y.iterateDeletedStructs(transaction, set, item => { of.set(item, [i, ...of.get(item) ?? []]); }));
   });
-  for (let item = of.size ? doc.body._start : null; item; item = item.right) if (!item.deleted) {
-    if (item.content instanceof Y.ContentFormat) format(attributes, item.content);
-    const at: MoveSpan = [item.id.client, item.id.clock, item.length], now = { ...attributes }, looks: Looks = {}, others = new Set<string>();
+  const { start, attributes }: { start: Y.Item | null; attributes: Looks } = beforeMarks(doc.body, of) ?? { start: doc.body._start, attributes: {} };
+  for (let item = start; item && of.size; item = item.right) if (!item.deleted) {
+    if (item.content instanceof Y.ContentFormat) {
+      format(attributes, item.content);
+      continue;
+    }
+    const indices = of.get(item);
+    if (!indices) continue;
+    of.delete(item);
+    const at: MoveSpan = [item.id.client, item.id.clock, item.length];
+    if (limit && !isIn(limit, at)) continue;
+    const now = { ...attributes }, looks: Looks = {}, others = new Set<string>();
     // From the last change to the first, up to one that a co-writer has changed since.
-    for (const i of !limit || isIn(limit, at) ? of.get(item) ?? [] : []) {
+    for (const i of indices) {
       const { key, value, was } = changes[i]!;
       if (!isSame(now[key], value)) others.add(key);
       if (others.has(key)) continue;

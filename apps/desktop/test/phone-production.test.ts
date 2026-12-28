@@ -15,6 +15,19 @@ function script() {
   return doc;
 }
 
+test("phone changes list locked pages once per scene in lock order, even when a scene spans several", () => {
+  const doc = script();
+  doc.meta.set("pageLocks", { pages: [
+    { number: "3", paragraphId: "a", offset: 0, paragraphIds: ["a"] },
+    { number: "3A", paragraphId: "h1", offset: 0, paragraphIds: ["a", "h2"] },
+    { number: "4", paragraphId: "a", offset: 3 },
+  ] });
+  const result = productionChanges(doc);
+  assert.deepEqual(result.lockedPages, ["3", "3A", "4"]);
+  assert.deepEqual(result.scenes.map(s => s.changes.find(c => c.startsWith("Locked pages"))),
+    ["Locked pages 3, 3A, 4", "Locked pages 3A"]);
+});
+
 test("production publishes revision colors, omitted and A-scenes, locks and changed breakdown tags", () => {
   const doc = script(), baseline = structuredClone([...doc.paragraphs()]);
   setRevisionState(doc, { sets: [set], currentSetId: "1", tracking: true, showMarks: true });

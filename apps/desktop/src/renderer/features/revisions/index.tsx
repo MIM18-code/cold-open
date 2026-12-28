@@ -2,9 +2,9 @@
 // marks, locked pages and locked scene numbers. The rules live in the engine (revisions.ts, pagination.ts and the
 // scene numbering in structure.ts); tracking.ts marks changes as they are made, marks.ts draws them.
 import {
-  clearRevisionMarks, currentRevisionSet, fdxExtras, isOmitted, lockPages, newRevisionSet, omitScene, omittedParagraphs, pageLocks,
-  revisionColor, revisionDate, revisionLabel, revisionState, sceneNumbersLocked, setSceneNumbersLocked, unlockPages, unomitScene,
-  updateRevisionState, type Pagination, type Paragraph, type RevisionSet, type RevisionState, type Scene, type ScreenplayDoc,
+  clearRevisionMarks, currentRevisionSet, isOmitted, lockPages, newRevisionSet, omitScene, omittedParagraphs, pageLocks,
+  revisionColor, revisionDate, revisionLabel, revisionSource, revisionState, sceneNumbersLocked, setSceneNumbersLocked, unlockPages, unomitScene,
+  updateRevisionState, type Paragraph, type RevisionSet, type RevisionState, type Scene, type ScreenplayDoc,
 } from "@screenplay/engine";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import type * as Y from "yjs";
@@ -14,7 +14,7 @@ import { useSession, useSessionState } from "../../core/hooks.ts";
 import { LOCAL_ORIGIN, type DocumentSession } from "../../core/session.ts";
 import { whenStill } from "../../core/when-still.ts";
 import { paginateForPrint, readPrintSettings } from "../print/options.ts";
-import { latestPagination, onPagination } from "../print/latest.ts";
+import { latestPaginatedScript, onPagination } from "../print/latest.ts";
 import { revisionDecorations, revisionLineDecorations, revisionStyles } from "./marks.ts";
 import { trackSession, transactionAddsRevision } from "./tracking.ts";
 import "./revisions.css";
@@ -23,7 +23,6 @@ import { SceneNumberConflicts, SceneNumberStatus } from "./conflicts.tsx";
 
 const SOURCE = "revisions";
 const LINES_SOURCE = "revisions:lines";
-const DELAY = 150;
 
 export interface MetaStore<T> {
   subscribe(onChange: () => void): () => void;
@@ -328,14 +327,18 @@ function startMarks(target: App): () => void {
   let editor = target.editor;
   let css = "";
   let lastState: RevisionState | undefined;
-  let drawn = false;
+  let drawn = 0;
   let drawnLines = false;
   let state = revisionState(target.session.doc);
   let attachedSession = target.session;
   /** The marks in the margin: on the lines of these pages, so drawn again with each new pagination. */
-  const drawLines = (pagination: Pagination | null) => {
-    const lines = drawn && pagination ? revisionLineDecorations(target.session.script(), pagination, revisionState(target.session.doc)) : [];
-    if (lines.length || drawnLines) target.editor?.setDecorations(LINES_SOURCE, lines);
+  const drawLines = (refresh = false) => {
+    const pages = latestPaginatedScript();
+    const lines = drawn && pages?.sessionId === target.session.id
+      ? revisionLineDecorations(revisionSource(target.session.doc), pages.pagination, revisionState(target.session.doc)) : [];
+    if (lines.length || drawnLines) {
+      target.editor?.setDecorations(LINES_SOURCE, lines, refresh && drawnLines && lines.length ? "gradual" : undefined);
+    }
     drawnLines = lines.length > 0;
   };
   const draw = () => {
@@ -349,19 +352,27 @@ function startMarks(target: App): () => void {
       if (next !== css) style.textContent = css = next;
     }
     const decorations = state.showMarks
-      ? revisionDecorations({ paragraphs: doc.paragraphs() as Paragraph[], fdx: fdxExtras(doc) }, state)
+      ? revisionDecorations(revisionSource(doc), state)
       : [];
     // A script with no revisions (most of them) never touches the editor's decorations.
-    if (decorations.length || drawn) target.editor?.setDecorations(SOURCE, decorations);
-    drawn = decorations.length > 0;
+    if (decorations.length || drawn) {
+      // Replacing many passages can invalidate every tint. Yield between
+      // batches on redraw, but opening a draft and changing settings are immediate.
+      target.editor?.setDecorations(SOURCE, decorations, !changed && drawn && decorations.length ? "gradual" : undefined);
+    }
+    drawn = decorations.length;
     // Typing moves the marks with the text until the next pagination. Showing, hiding or clearing them shows at once.
-    if (changed || !drawn) drawLines(latestPagination());
+    if (changed || !drawn) drawLines();
   };
-  const schedule = whenStill(draw, DELAY);
+  // The editor moves existing tints with the text. Give a long list the
+  // same pause as Track Changes, but show changes to revision settings promptly.
+  const schedule = whenStill(draw, () => drawn >= 256 && state === lastState ? 400 : 150);
   const offPages = onPagination(() => {
-    // A script opened just now is paginated before its tint is drawn.
+    // Print can publish the new script before our session listener runs.
+    // Drawing now would lose track of those stars when the listener resets.
+    if (target.session !== attachedSession) return;
     if (!drawn) draw();
-    drawLines(latestPagination());
+    drawLines(true);
   });
   const onMeta = (event: Y.YMapEvent<unknown>) => {
     if (!event.keysChanged.has("revisions") && !event.keysChanged.has("fdx") && !event.keysChanged.has("fdxDeletedText")) return;
@@ -386,20 +397,25 @@ function startMarks(target: App): () => void {
   };
   let offDoc = attach(target.session);
   let offTracking = trackSession(target.session);
+  const resetMarks = () => {
+    // A new editor or document starts without decorations, even if the
+    // revision settings are unchanged.
+    drawn = 0;
+    drawnLines = false;
+    lastState = undefined;
+    draw();
+  };
   const offSession = target.onSession((session: DocumentSession) => {
     offDoc();
     offTracking();
     offDoc = attach(session);
     offTracking = trackSession(session);
-    // The editor dropped the last script's marks when it took this one.
-    drawn = drawnLines = false;
-    draw();
+    resetMarks();
   });
   const offApp = target.subscribe(() => {
     if (target.editor === editor) return;
     editor = target.editor;
-    drawn = drawnLines = false;
-    if (editor) (draw(), drawLines(latestPagination()));
+    if (editor) resetMarks();
   });
   draw();
   return () => {

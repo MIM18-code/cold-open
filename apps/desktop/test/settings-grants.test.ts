@@ -1,7 +1,7 @@
 // Settings a page can write must never reach the main-owned ones (files.*, grants.*), including through the
 // object's prototype: "__proto__" is an ordinary-looking key that would otherwise make every lookup inherit it.
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -80,4 +80,96 @@ test("a value that cannot be saved changes nothing and does not block later sett
   const unwritable = new Settings(join(dir, "blocker", "settings.json"));
   assert.throws(() => unwritable.set("a", 1));
   assert.equal(unwritable.get("a"), undefined);
+});
+
+const place = "workspace.position." + "a".repeat(64);
+const other = "workspace.position." + "b".repeat(64);
+
+test("remembering the writing place leaves settings responsive and preserves concurrent changes", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "writing-place-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "settings.json");
+  const first = { paragraphId: "dock", offset: 3, scrollTop: 500, at: 1234 };
+  const last = { ...first, offset: 4 };
+  writeFileSync(file, JSON.stringify({ "editor.zoom": 1, [place]: first, [other]: last }));
+  const settings = new Settings(file);
+  const set = page(settings);
+  const notices: unknown[] = [];
+  settings.onChange((key, value) => notices.push([key, value]));
+  const moving = set(place, last);
+  assert.ok(moving instanceof Promise);
+  assert.deepEqual(settings.get(place), first);
+  assert.deepEqual(notices, []);
+  set("editor.zoom", 2);
+  settings.set("grants.helper", "chosen");
+  assert.equal(settings.get("editor.zoom"), 2);
+  assert.deepEqual(new Settings(file).get(other), last);
+  await moving;
+  assert.deepEqual(notices, [["editor.zoom", 2], ["grants.helper", "chosen"], [place, last]]);
+  assert.deepEqual(new Settings(file).all(), settings.all());
+  assert.deepEqual(settings.get(place), last);
+  assert.equal(settings.get("grants.helper"), "chosen");
+  // The two windows can both move before the previous save finishes.
+  const requests = [set(place, first), set(other, null), set(place, last)];
+  await settings.flushPositions();
+  assert.deepEqual(settings.get(place), last);
+  assert.equal(settings.get(other), undefined);
+  await Promise.all(requests);
+  assert.deepEqual(new Settings(file).all(), settings.all());
+  set("editor.zoom", 3);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { "editor.zoom": 3, "grants.helper": "chosen" });
+  assert.deepEqual(new Settings(file).all(), settings.all());
+});
+
+test("the notes tray's minute-by-minute time is saved without blocking, and an older one is kept", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "notes-seen-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "settings.json");
+  const since = "notes.since." + "c".repeat(32), older = "notes.since." + "d".repeat(32);
+  writeFileSync(file, JSON.stringify({ [since]: { seenAt: 1 }, [older]: { seenAt: 2 }, [place]: 3 }));
+  const before = readFileSync(file, "utf8");
+  const settings = new Settings(file), set = page(settings);
+  const saving = set(since, { seenAt: 9 });
+  assert.ok(saving instanceof Promise);
+  await saving;
+  assert.equal(readFileSync(file, "utf8"), before, "settings.json is left alone");
+  assert.deepEqual(new Settings(file).all(), { [since]: { seenAt: 9 }, [older]: { seenAt: 2 }, [place]: 3 });
+});
+
+test("a failed position write leaves the old place and does not block the next window", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "writing-place-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "settings.json");
+  const positions = join(dir, "workspace-positions.json");
+  writeFileSync(file, JSON.stringify({ [place]: 1 }));
+  const settings = new Settings(file), set = page(settings);
+  const notices: unknown[] = [];
+  settings.onChange((key, value) => notices.push([key, value]));
+  mkdirSync(positions);
+  await assert.rejects(async () => set(place, 2));
+  assert.equal(settings.get(place), 1);
+  assert.deepEqual(notices, []);
+  assert.deepEqual(readdirSync(dir).sort(), ["settings.json", "workspace-positions.json"]);
+  rmdirSync(positions);
+  const bad = set(place, 1n);
+  const following = set(other, 3);
+  await assert.rejects(async () => bad);
+  await following;
+  assert.deepEqual(notices, [[other, 3]]);
+  assert.deepEqual(new Settings(file).all(), { [place]: 1, [other]: 3 });
+});
+
+test("the position file can supply only saved places, even when it contains main-owned keys", t => {
+  const dir = mkdtempSync(join(tmpdir(), "writing-place-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "settings.json");
+  writeFileSync(file, JSON.stringify({ "grants.helper": "chosen", [place]: "legacy" }));
+  writeFileSync(join(dir, "workspace-positions.json"), JSON.stringify({
+    [other]: 12, "files.recent": ["/example"], "grants.helper": "other", ["__proto__"]: { test: true },
+    "workspace.position.unrelated": "no", "workspace.restorePosition": false,
+  }));
+  const settings = new Settings(file);
+  assert.deepEqual(settings.all(), { "grants.helper": "chosen", [other]: 12 });
+  assert.equal(settings.get("test"), undefined);
+  assert.equal(settings.get(place), undefined);
 });

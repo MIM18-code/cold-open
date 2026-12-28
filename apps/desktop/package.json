@@ -1,6 +1,6 @@
 {
   "name": "@screenplay/desktop",
-  "version": "0.1.0-beta.48",
+  "version": "0.1.0-beta.49",
   "description": "The screenwriting app: Electron, React and the shared screenplay engine",
   "license": "GPL-3.0-only",
   "private": true,
@@ -35,6 +35,7 @@
     "pdfjs-dist": "6.5.438",
     "prosemirror-model": "^1.25.12",
     "prosemirror-state": "^1.4.4",
+    "prosemirror-transform": "^1.12.4",
     "prosemirror-view": "^1.42.8",
     "qrcode.react": "^4.2.0",
     "react": "^19.3.1",

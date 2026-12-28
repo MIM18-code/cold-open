@@ -14,13 +14,11 @@ import { runAi, type AiRun } from "../assistant/client.ts";
 import { needsAiSetup } from "../assistant/setup-state.ts";
 import { replaceInParagraph } from "./apply.ts";
 import { AI_CHECK_SYSTEM, AI_TYPO_SYSTEM, type Chunk, characterNames, checkPrompt, chunkParagraphs, isReadable, parseAiFindings, sceneParagraphs } from "./aicheck.ts";
-import { SpellCache, computeFindings, formatFindings, inScriptOrder, scriptFindings, spellingFindings, type CheckOptions } from "./check.ts";
+import { SpellCache, computeFindings, formatFindings, inScriptOrder, scriptFindings, type CheckOptions } from "./check.ts";
 
 export const IGNORED_KEY = "proofread.ignored";
 export const LEARNED_KEY = "proofread.learned";
 const DEBOUNCE_MS = 500;
-/** Paragraphs spell checked per task while recomputing in the background. */
-const SPELLING_SLICE = 48;
 /** Meta edits that are not the writer's typing: not part of undo. */
 const META_ORIGIN = "proofread";
 
@@ -109,6 +107,7 @@ export class ProofreadStore {
   /** Bumped by each recompute and each change, so a recompute split over two tasks can tell it is stale. */
   private pass = 0;
   private decorated: App["editor"] = null;
+  private clicks = new Map<string, () => void>();
   /** The document the marks were last drawn for; null while a swapped document still needs them. */
   private decoratedSession: DocumentSession | null = null;
   private readonly app: App;
@@ -270,9 +269,9 @@ export class ProofreadStore {
     if (options.kinds.has("spelling")) {
       if (!(await step())) return;
       const vocabulary = analysis?.vocabulary ?? scriptVocabulary(paragraphs);
-      for (let at = 0; at < paragraphs.length; at += SPELLING_SLICE) {
+      for (const batch of options.spell.batches(paragraphs, options.learned, vocabulary)) {
+        for (const finding of batch) found.push(finding);
         if (!(await step())) return;
-        found.push(...spellingFindings(paragraphs.slice(at, at + SPELLING_SLICE), options.spell, options.learned, vocabulary));
       }
     }
     if (!(await step())) return;
@@ -357,12 +356,20 @@ export class ProofreadStore {
     const editor = this.app.editor;
     this.decorated = editor;
     this.decoratedSession = this.app.session;
-    editor?.setDecorations("proofread", this.findings.map((finding) => ({
-      paragraphId: finding.paragraphId, from: finding.from, to: finding.to,
-      className: `proofread-mark proofread-${finding.kind}${finding.id === this.selectedId ? " proofread-selected" : ""}`,
-      title: finding.replacement !== undefined ? `${finding.message} Suggestion: ${finding.replacement}` : finding.message,
-      onClick: () => this.focus(finding.id),
-    })));
+    // A new handler makes ProseMirror redraw an otherwise unchanged underline. Keep
+    // the actions for the findings still on screen, without holding on to old scripts.
+    const previous = this.clicks;
+    this.clicks = new Map();
+    editor?.setDecorations("proofread", this.findings.map(({ id, paragraphId, from, to, kind, replacement, message }) => {
+      // A closure here would also retain the preceding map on every check.
+      const onClick = previous.get(id) ?? this.focus.bind(this, id);
+      this.clicks.set(id, onClick);
+      return {
+        paragraphId, from, to, onClick,
+        className: `proofread-mark proofread-${kind}${id === this.selectedId ? " proofread-selected" : ""}`,
+        title: replacement !== undefined ? `${message} Suggestion: ${replacement}` : message,
+      };
+    }), "gradual");
   }
 
   /** The writer clicked a mark: show it in the panel. */

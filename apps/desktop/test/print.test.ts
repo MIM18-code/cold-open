@@ -358,7 +358,7 @@ test("seedSharedPagination populates the shared cache and invalidates on setting
   assert.notEqual(sharedPagination(script, letter, null), withLocks);
 });
 
-test("startLivePagination seeds worker results into sharedPagination without main-thread recomputation, and only as the pages of the script they were counted in", async () => {
+test("startLivePagination seeds worker results into sharedPagination without main-thread recomputation, and only as the pages of the script they were counted in", async (t) => {
   const result = await build({
     entryPoints: [fileURLToPath(new URL("../src/renderer/features/print/live.ts", import.meta.url))],
     bundle: true,
@@ -388,7 +388,7 @@ test("startLivePagination seeds worker results into sharedPagination without mai
   });
 
   type WorkerRequest = { id: number; script: Script; settings: ReturnType<typeof readPrintSettings>; locks: PageLock[] | null };
-  type WorkerResponse = { id: number; pagination?: Omit<Pagination, "positions"> & { positions: [string, { page: number; line: number }][] }; error?: string };
+  type WorkerResponse = import("../src/renderer/features/print/pagination.worker.ts").PaginationResponse;
 
   const posted: WorkerRequest[] = [];
   let workerInstance: {
@@ -419,10 +419,14 @@ test("startLivePagination seeds worker results into sharedPagination without mai
   const appListeners = new Set<() => void>();
   const sessionListeners = new Set<(s: DocumentSession) => void>();
   const appliedBreaks: ReturnType<typeof pageBreaks>[] = [];
+  const appliedMarks: ReturnType<typeof printMarks>[] = [];
   const app = {
     session,
     settings: {} as Record<string, unknown>,
-    editor: { setPageBreaks: (breaks: ReturnType<typeof pageBreaks>) => { appliedBreaks.push(breaks); } },
+    editor: {
+      setPageBreaks: (breaks: ReturnType<typeof pageBreaks>) => { appliedBreaks.push(breaks); },
+      setPrintMarks: (marks: ReturnType<typeof printMarks>) => { appliedMarks.push(marks); },
+    },
     subscribe: (listener: () => void) => { appListeners.add(listener); return () => appListeners.delete(listener); },
     onSession: (listener: (s: DocumentSession) => void) => { sessionListeners.add(listener); return () => sessionListeners.delete(listener); },
     emitSettings: (patch: Record<string, unknown>) => {
@@ -467,8 +471,9 @@ test("startLivePagination seeds worker results into sharedPagination without mai
     // Compute with the real engine (outside trackedEngine so main-thread paginateCalls stays untouched).
     const computed = engine.paginate(req.script, printOptions(req.script, req.settings, req.locks));
     workerInstance!.onmessage!({
-      data: { id: req.id, pagination: { ...computed, positions: [...computed.positions] } },
+      data: { id: req.id, pagination: structuredClone(computed) },
     });
+    flushTimers();
   };
 
   const stop = startLivePagination(app);
@@ -521,12 +526,17 @@ test("startLivePagination seeds worker results into sharedPagination without mai
     const older = posted[2]!;
     const olderVersion = session.version;
     const split = pageBreaks(paginateForPrint(older.script, older.settings, older.locks)).find((mark) => mark.paragraphId === "a12")!;
-    session.edit(() => session.doc.insertText("a12", 0, "Edit 2. "));
+    session.edit(() => {
+      session.doc.insertText("a12", 0, "Edit 2. ");
+      session.doc.insertFormatted("a11", 4, "Cut this", { note: true });
+    });
     flushTimers();
     assert.equal(posted.length, 3, "one request at a time");
     paginateCalls = 0;
+    const snapshots = t.mock.method(session.doc, "toScript");
     replyFromWorker(older);
     const late = latestPagination()!;
+    assert.equal(appliedMarks.at(-1)!.notes[0]?.paragraphId, "a11");
     assert.equal(usePaginatedScript().script, older.script);
     assert.equal(usePaginatedScript().version, olderVersion);
     assert.equal(usePaginatedScript().pagination, late);
@@ -534,6 +544,13 @@ test("startLivePagination seeds worker results into sharedPagination without mai
     assert.equal(currentPagination(app, older.script), late);
     assert.equal(paginateCalls, 0);
     assert.equal(appliedBreaks.at(-1)!.find((mark) => mark.paragraphId === "a12")!.offset, split.offset! + "Edit 2. ".length);
+    const firstDrawing = appliedBreaks.at(-1);
+    app.editor = { ...app.editor };
+    app.emitSettings({});
+    assert.notEqual(appliedBreaks.at(-1), firstDrawing);
+    assert.deepEqual(appliedBreaks.at(-1), firstDrawing, "returning to the editor keeps the adjusted break");
+    assert.equal(snapshots.mock.callCount(), 0, "drawing a late page must not copy the script that is still being edited");
+    assert.deepEqual(structuredClone(appliedMarks.at(-1)), printMarks(late, session.doc.toScript()));
     assert.notEqual(currentPagination(app), late, "currentPagination computes Edit 2 rather than returning older pages");
     assert.equal(paginateCalls, 1);
 

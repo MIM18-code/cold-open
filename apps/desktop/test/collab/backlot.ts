@@ -26,7 +26,10 @@ export class Backlot {
     const awareness = new Awareness(ydoc);
     awareness.setLocalState({ user: { name: "Backlot", readOnly: true, app: "backlot" }, cursor: null });
     this.wire = new Wire(() => relay, room, readKey);
-    this.client = new RelayClient({ relay: "ws://relay.test", room, key: readKey, doc: ydoc, awareness, readOnly: true, WebSocket: this.wire.WebSocket });
+    this.client = new RelayClient({
+      relay: "ws://relay.test", room, key: readKey, doc: ydoc, awareness, readOnly: true, WebSocket: this.wire.WebSocket,
+      applyUpdate: (update: Uint8Array, origin: unknown) => this.doc.applyUpdate(update, origin),
+    });
   }
 
   /** Whether it has the whole script. It hasn't while it reconnects, which it does after 30 seconds of silence. */

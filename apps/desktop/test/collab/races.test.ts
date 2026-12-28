@@ -249,6 +249,22 @@ for (const at of ["no typing", "before the cut text", "after the cut text"]) tes
   assert.deepEqual(ana.doc.paragraphs(), before);
 }));
 
+test("cutting text after a second move leaves it in the other visible copy", () => play(2369, [
+  // Ben moves one of the two copies again, then cuts from it. Cleo has put its words back with their line.
+  ["enter", 38825, 23076, 12248, 2705], ["wait", 47405, 39777, 20104, 51946],
+  ["section", 25193, 60594, 59958, 14616], ["up", 7061, 9993, 12365, 47917],
+  ["down", 7837, 21633, 33260, 43939], ["moveScene", 8973, 18725, 1933, 9489],
+  ["moveScene", 53950, 27517, 44029, 21780], ["up", 4092, 25626, 23302, 12587],
+  ["cutText", 64933, 53736, 65288, 14051], ["down", 7481, 29365, 32762, 26266],
+  ["moveSection", 53358, 1800, 31259, 56492], ["join", 33599, 21260, 57889, 55463],
+  ["type", 3150, 2830, 14450, 53240], ["undo", 26858, 55521, 13589, 18262],
+  ["undo", 6398, 48695, 4255, 12686], ["up", 46628, 1276, 44419, 30758],
+  ["moveScene", 15525, 10027, 30781, 42906], ["paste", 7482, 42062, 9821, 40491],
+  ["paste", 814, 11786, 51676, 52275], ["down", 1129, 5401, 10252, 10364],
+  ["cutText", 28145, 4527, 17152, 16203], ["enter", 38114, 60739, 29418, 13648],
+  ["cutText", 62674, 26724, 36880, 50455],
+]));
+
 test("moving the survivor and withdrawing a second copy in one update keeps the uncut passage", () => play(735008, [
   ["section", 4632, 15081, 57679, 26891], ["moveScene", 23735, 53035, 53791, 2557],
   ["section", 10919, 46664, 38310, 3230], ["type", 61859, 27396, 56681, 2834],

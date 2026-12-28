@@ -1,7 +1,7 @@
 // What the navigator, index cards and outline share beyond the pure model: React hooks over the open script,
 // revealing a scene in the editor, and the edits the three views make (moving, synopsis, color, section titles).
 import { moveScenes, moveSection, plainText, scenesOf, setSceneColor, setSceneSynopsis, setSectionSynopsis, setSectionTitle, type ScreenplayDoc } from "@screenplay/engine";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 
 import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
@@ -22,7 +22,8 @@ export { flattenOutline, type Edge, type FlatItem, type ItemRef, type Structure 
 export function useStructure(delay = 200): Structure {
   const script = useScript(delay);
   // Reuse the live pagination. Re-paginating independently after each caret edit can block typing for >100 ms.
-  const pagination = usePagination();
+  // Let the editor paint the page breaks before updating all the scene summaries.
+  const pagination = useDeferredValue(usePagination());
   const names = useOtherNames(script);
   return useMemo(() => structureOf(script, pagination ?? undefined, names), [script, pagination, names]);
 }
@@ -70,20 +71,21 @@ export function useCaretPlace(view: string, scroller: RefObject<HTMLElement | nu
     let views = places.get(session);
     if (!views) places.set(session, (views = new Map()));
     const last = views.get(view);
-    const keep = () => views.set(view, { scene: sceneId ?? last?.scene ?? null, top: area.scrollTop });
     const place = () => {
       const row = sceneId && sceneId !== last?.scene ? area.querySelector<HTMLElement>(`[data-scene-id="${CSS.escape(sceneId)}"]`) : null;
       if (row) area.scrollTop += contextOffset(area, row, rows);
       else if (last) area.scrollTop = last.top;
-      keep();
     };
     place();
-    // The sidebars can still change the view's width in this frame, and with it how the rows fall.
-    const settle = requestAnimationFrame(place);
-    area.addEventListener("scroll", keep, { passive: true });
+    // A sidebar can still shift the rows. Don't recenter if the writer already scrolled.
+    const top = area.scrollTop;
+    const settle = requestAnimationFrame(() => {
+      if (area.scrollTop === top) place();
+    });
     return () => {
       cancelAnimationFrame(settle);
-      area.removeEventListener("scroll", keep);
+      // Read before the view detaches. Its last scroll event can still be queued.
+      views.set(view, { scene: sceneId ?? last?.scene ?? null, top: area.scrollTop });
     };
     // The full view restores its position on arrival only. Beside a script, the effect above follows the caret.
   }, [session, view]);

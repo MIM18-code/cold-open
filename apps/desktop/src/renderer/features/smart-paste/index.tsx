@@ -22,7 +22,7 @@ async function open(mode: PasteMode, preview: boolean): Promise<void> {
   const text = isDesktop ? await desktop.invoke<string>("clipboard:read-text") : await navigator.clipboard.readText();
   // A co-writer's edits take the selection along; the writer moving it or going to another field, or anyone
   // changing its words, stops the paste.
-  const selection = app.editor?.getSelection(), at = held && selectionNow(session.doc.ydoc, held);
+  const selection = app.editor?.getSelection(), at = held && selectionNow(session.doc, held);
   if (app.session !== session || !selection || !at || inOtherTextField() || !session.doc.has(inId) || textIn(session.doc, selection) !== replaced
     || session.doc.bodyIndex(selection.anchor) !== at.anchor || session.doc.bodyIndex(selection.head) !== at.head) throw new Error("The document changed while reading the clipboard. Paste again.");
   if (preview) app.openModal("paste.review", { session, replaced, inId, text, mode });

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as Y from "yjs";
-import { ScreenplayDoc, moveScenes, strandedByMove, writeFdx, writeFountain, type StructuralMoveConflict } from "../src/index.ts";
-import { linkMoves, newMoves, recordedMoves, type MoveKnowledge } from "../src/move-knowledge.ts";
+import { ScreenplayDoc, ScriptUndoManager, moveScenes, strandedByMove, writeFdx, writeFountain, type StructuralMoveConflict } from "../src/index.ts";
+import { linkMoves, MOVE_KNOWLEDGE_LIMIT, newMoves, recordedMoves, recordMove, type MoveKnowledge } from "../src/move-knowledge.ts";
 
 const script = () => ({ titlePage: [], paragraphs: ["a", "b", "c"].flatMap(id => [
   { id, sceneId: id, type: "sceneHeading" as const, runs: [{ text: `INT. ${id} - DAY` }] },
@@ -47,6 +47,26 @@ test("each client retains eight records in one key, and no-op moves do not write
     a.applyUpdate(b.encodeState(), "net");
     assert.deepEqual(keys(a).sort(), [`move.${a.ydoc.clientID}`, `move.${b.ydoc.clientID}`].sort());
   } finally { a.ydoc.destroy(); b.ydoc.destroy(); }
+});
+
+test("words put back with their line survive a competing move after the move records are archived", () => {
+  const a = ScreenplayDoc.fromScript(script()), b = ScreenplayDoc.fromUpdate(a.encodeState());
+  const undo = new ScriptUndoManager(a, {});
+  try {
+    moveScenes(a, ["b"], null);
+    moveScenes(b, ["b"], "a");
+    // Putting text back with its line writes new character IDs. Move another scene until
+    // neither that placement nor the move that supplied its text is in the recent list.
+    recordMove(a, () => {
+      a.deleteText("bt", 0, 3);
+      a.insertText("bt", 0, "abc");
+    }, true);
+    for (let i = 0; i < MOVE_KNOWLEDGE_LIMIT; i++) moveScenes(a, ["a"], i % 2 ? "c" : "b");
+    assert.ok(recordedMoves(a, true).some(move => move.typing));
+    assert.ok(!recordedMoves(a).some(move => move.typing));
+    a.applyUpdate(b.encodeState(), "net");
+    assert.deepEqual(undo.unwanted, []);
+  } finally { undo.destroy(); a.ydoc.destroy(); b.ydoc.destroy(); }
 });
 
 test("records are read again only when one has changed", () => {

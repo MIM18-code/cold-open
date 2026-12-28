@@ -30,16 +30,172 @@ export interface Formatted { chars: [client: number, clock: number, length: numb
 export const formatted = new WeakMap<Y.Transaction, Formatted[]>();
 
 interface Place { left: Y.Item | null; current: Map<string, unknown> }
-/**
- * A place somewhat before the last edit of a transaction, for the next one to start from: Restore can change every line,
- * and to go to each from the start of the script takes seconds. It holds while only edits further on change the text.
- */
-const near = new WeakMap<Y.Transaction, Place & { index: number; length: number; state: number }>();
-const NEAR = 5_000;
+/** The format just after a known item, valid until a change reaches it. */
+interface Position extends Place { index: number; length: number }
+interface Sample extends Position { next?: Sample }
+// Earlier samples count characters from the start, later ones from the end.
+// Only a jump past a sample needs to convert its offset.
+interface Cursor extends Position { earlier?: Sample; later?: Sample }
+function across({ left, length, current, index }: Sample, size: number, next?: Sample): Sample {
+  return { left, length, current, index: size - index, next };
+}
+type Checkpoint = Cursor & { state: number; deleted?: Map<Y.Item, Y.Item> };
+const near = new WeakMap<Y.Transaction, Checkpoint>();
+const previous = new WeakMap<Y.Text, Checkpoint>();
+// One body splice can share a transaction with a review decision.
+// Another deletion or a write outside the maps invalidates the shortcut.
+const splice = new WeakMap<Y.Transaction, { body: Y.Text; clock: number; deleted: number; delta: Op[] }>();
+// Leave room for Backspace and a short move up the page. In a revised passage
+// each character can have several formatting items to walk past.
+const NEAR = 256;
+// When jumping back several pages, reuse formatting we already passed.
+// Space the snapshots by visible characters, regardless of revision history.
+const SPACING = 2_048;
 const sum = <T>(items: Iterable<T>, size: (item: T) => number) => { let total = 0; for (const item of items) total += size(item); return total; };
-/** Grows with everything that is written or deleted. */
-const stateOf = ({ doc, deleteSet }: Y.Transaction) => sum(doc.store.clients.keys(), client => Y.getState(doc.store, client)) + sum(deleteSet.clients.values(), spans => spans.length);
+/** Sum of every client's clock. Inserts and formatting advance it. Deletes do not. */
+export function clockOf({ store }: Y.Doc): number {
+  let clock = 0;
+  for (const structs of store.clients.values()) {
+    const last = structs[structs.length - 1];
+    if (last) clock += last.id.clock + last.length;
+  }
+  return clock;
+}
+
+// Yjs appends spans to each writer's list until the local transaction ends.
+// Reject All reads the count between replacements. Start at the first new
+// span each time, then recount after Yjs sorts and merges them for observers.
+const counted = new WeakMap<readonly { len: number }[], { through: number; total: number }>();
+
+export function deletions(transaction: Y.Transaction): number {
+  const writing = transaction.local && transaction.doc._transaction === transaction;
+  let total = 0;
+  for (const spans of transaction.deleteSet.clients.values()) {
+    if (!writing || spans.length < 32) {
+      for (const span of spans) total += span.len;
+      continue;
+    }
+    let count = counted.get(spans);
+    if (!count || count.through > spans.length) {
+      count = { through: 0, total: 0 };
+      counted.set(spans, count);
+    }
+    while (count.through < spans.length) count.total += spans[count.through++]!.len;
+    total += count.total;
+  }
+  return total;
+}
+
+/** The caller checks deletion counts separately. Only metadata may have been added. */
+export function onlyMapWritesSince(tx: Y.Transaction, before: number, clock: number): boolean {
+  if (clock === before) return true;
+  if (clock < before) return false;
+  const ydoc = tx.doc;
+  // A nested observer or merged update can advance several writers' clocks.
+  if (!tx.local || ydoc._transactionCleanups.length !== 1 || ydoc._transactionCleanups[0] !== tx) return false;
+  const { store, clientID } = ydoc;
+  const from = Y.getState(store, clientID) - (clock - before);
+  const items = store.clients.get(clientID);
+  if (!items || from < (tx.beforeState.get(clientID) ?? 0)) return false;
+  for (let i = Y.findIndexSS(items, from); i < items.length; i++) {
+    const item = items[i]!;
+    if (!(item instanceof Y.Item && item.parent instanceof Y.Map)) return false;
+  }
+  return true;
+}
+
+const stateOf = (transaction: Y.Transaction) => clockOf(transaction.doc) + deletions(transaction);
 const isEqual = (a: unknown, b: unknown) => a === b || typeof a === "object" && typeof b === "object" && JSON.stringify(a) === JSON.stringify(b);
+
+function intact(body: Y.Text, point: Position): point is Position & { left: Y.Item } {
+  const { left } = point;
+  return left?.parent === body && left.length === point.length && left.right?.left === left;
+}
+
+function lastPlace(body: Y.Text) {
+  const point = previous.get(body);
+  if (point && intact(body, point) && point.state === clockOf(body.doc!)) return point;
+}
+
+/** Read near a recent edit without building an index for the rest of the script. */
+export function nearText(body: Y.Text, index: number) {
+  const point = lastPlace(body);
+  if (point && point.index <= index && index - point.index <= NEAR * 2) return { item: point.left.right, start: point.index };
+}
+
+function setMarker(current: Map<string, unknown>, { key, value }: Y.ContentFormat): void {
+  if (value === null) current.delete(key);
+  else current.set(key, value);
+}
+
+/**
+ * Read a long draft once on opening. Keep the leading breaks and a few places
+ * to resume writing while collecting the same runs as a plain Y.Text.toDelta().
+ * Let Yjs handle embeds, snapshot attributes and unusual marker keys.
+ */
+export function indexedText(body: Y.Text) {
+  if (body.length < 100_000 || body.doc!._transaction) return;
+  const byId = new Map<string, Y.Item>(), byItem = new WeakMap<Y.Item, string>();
+  const current = new Map<string, unknown>();
+  const runs: { insert: string; attributes?: Attributes }[] = [];
+  let earlier: Sample | undefined, at = 0, next = SPACING;
+  let run: typeof runs[number] | undefined;
+  for (let item = body._start; item; item = item.right) {
+    if (item.deleted) continue;
+    if (isMarker(item)) {
+      if (item.content.key === "ychange" || item.content.key === "__proto__") return;
+      setMarker(current, item.content);
+      run = undefined;
+      continue;
+    }
+    if (!(item.content instanceof Y.ContentString)) return;
+    const text = item.content.str;
+    if (text === "\n" && current.get("soft") !== true) {
+      const id = current.get("id");
+      if (typeof id === "string") {
+        byId.set(id, item);
+        byItem.set(item, id);
+      }
+    }
+    if (run) run.insert += text;
+    else if (text) {
+      run = current.size ? { insert: text, attributes: Object.fromEntries(current) } : { insert: text };
+      runs.push(run);
+    }
+    at += item.length;
+    if (at >= next) {
+      earlier = { left: item, length: item.length, current: new Map(current), index: at, next: earlier };
+      next = at + SPACING;
+    }
+  }
+  if (earlier) previous.set(body, { ...earlier, earlier, state: clockOf(body.doc!) });
+  return { runs, byId, byItem };
+}
+
+/** Capture the formatting before several replacements in one forward walk.
+ * The caller writes only the supplied ranges, from the end back to the start.
+ * An earlier point stays valid because there is live text before each edit. */
+export function replaceBackwards<T extends { from: number }>(
+  body: Y.Text, transaction: Y.Transaction, parts: readonly T[], write: (part: T) => void,
+): void {
+  const points: (Place & { index: number; length: number } | undefined)[] = [];
+  const current = new Map<string, unknown>();
+  let right = body._start, at = 0;
+  for (const { from } of parts) {
+    while (right && at + (isText(right) ? right.length : 0) < from) {
+      if (isText(right)) at += right.length;
+      else if (isMarker(right) && !right.deleted) setMarker(current, right.content);
+      right = right.right;
+    }
+    const left = right?.left;
+    points.push(left && at ? { left, index: at, length: left.length, current: new Map(current) } : undefined);
+  }
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const point = points[i];
+    if (point) near.set(transaction, { ...point, state: stateOf(transaction) });
+    write(parts[i]!);
+  }
+}
 
 class Writer {
   private left: Y.Item | null = null;
@@ -48,7 +204,8 @@ class Writer {
   private readonly gaps: Y.Item[] = [];
   private readonly body: Y.Text;
   private readonly transaction: Y.Transaction;
-  private near?: Place & { index: number; length: number };
+  private near?: Cursor;
+  private single?: Op[];
 
   constructor(body: Y.Text, transaction: Y.Transaction, left: Y.Item | null = null) {
     this.body = body;
@@ -71,10 +228,7 @@ class Writer {
 
   private forward(): void {
     const item = this.right!;
-    if (isMarker(item) && !item.deleted) {
-      if (item.content.value === null) this.current.delete(item.content.key);
-      else this.current.set(item.content.key, item.content.value);
-    }
+    if (isMarker(item) && !item.deleted) setMarker(this.current, item.content);
     this.left = item;
     this.right = item.right;
   }
@@ -93,22 +247,61 @@ class Writer {
   }
 
   /** To where an edit starts. */
-  start(index: number): void {
+  start(index: number, before = index): void {
     const { transaction } = this, last = near.get(transaction);
     near.delete(transaction);
     let at = 0;
-    if (last && last.index < index && last.state === stateOf(transaction) && last.left!.length === last.length) [this.place, at] = [last, last.index];
-    for (let { right } = this; right && at + (isText(right) ? right.length : 0) < index - NEAR; { right } = this) {
+    let earlier: Sample | undefined, later: Sample | undefined;
+    if (last && last.state === stateOf(transaction)) {
+      ({ earlier, later } = last);
+      const size = this.body.length;
+      while (earlier && earlier.index >= index) {
+        later = across(earlier, size, later);
+        earlier = earlier.next;
+      }
+      while (later && size - later.index < index) {
+        earlier = across(later, size, earlier);
+        later = later.next;
+      }
+      const point = last.left && last.index < index && last.index >= (earlier?.index ?? 0) ? last : earlier;
+      if (point && intact(this.body, point)) {
+        this.place = point;
+        at = point.index;
+      } else if (point) earlier = later = undefined;
+    }
+    const stop = Math.min(index - NEAR, before);
+    let sample = (earlier?.index ?? 0) + SPACING;
+    for (let { right } = this; right && at + (isText(right) ? right.length : 0) < stop; { right } = this) {
       if (isText(right)) at += right.length;
       this.forward();
+      if (at >= sample && isText(right)) {
+        earlier = { ...this.place, index: at, length: right.length, next: earlier };
+        sample = at + SPACING;
+      }
     }
-    if (at) this.near = { ...this.place, index: at, length: this.left!.length };
+    if (at || later) this.near = { ...this.place, index: at, length: this.left?.length ?? 0, earlier, later };
     this.seek(index - at);
   }
 
+  // Keep only samples on untouched characters past an insertion or a
+  // formatting change. The distance from the end is still correct there.
+  private keepAfter(end?: number): void {
+    if (!this.near?.later) return;
+    if (end === undefined || !Number.isSafeInteger(end)) this.near.later = undefined;
+    else {
+      const remaining = this.body.length - end;
+      while (this.near.later && this.near.later.index >= remaining) this.near.later = this.near.later.next;
+    }
+  }
+
   finish(): void {
+    // Removing a line break can retire its formatting markers too. They count toward the
+    // transaction's state, but they don't change the number of characters deleted.
     this.tidy();
-    if (this.near) near.set(this.transaction, { ...this.near, state: stateOf(this.transaction) });
+    if (!this.near && !this.single) return;
+    const clock = clockOf(this.transaction.doc), deleted = deletions(this.transaction);
+    if (this.near && (this.near.index || this.single)) near.set(this.transaction, { ...this.near, state: clock + deleted });
+    if (this.single) splice.set(this.transaction, { body: this.body, clock, deleted, delta: this.single });
   }
 
   private write(content: Y.Item["content"]): void {
@@ -147,7 +340,18 @@ class Writer {
 
   endAll(keys: Iterable<string>): void { for (const key of keys) this.mark(key, null); }
 
-  insert(insert: string | object, attributes: Attributes): void {
+  private first(index: number | undefined): index is number {
+    return index !== undefined && Number.isSafeInteger(index) && index >= 0 && index <= this.body.length &&
+      !(this.transaction.changed as Map<unknown, unknown>).has(this.body);
+  }
+
+  private report(index: number, change: Op): void {
+    this.single = index ? [{ retain: index }, change] : [change];
+  }
+
+  insert(insert: string | object, attributes: Attributes, index?: number): void {
+    const single = typeof insert === "string" && this.first(index);
+    this.keepAfter(single ? index : undefined);
     const isBreak = typeof insert === "string" && insert.includes("\n") && attributes.soft !== true;
     this.approach(isBreak ? {} : attributes, isBreak);
     const before = new Map<string, unknown>();
@@ -158,10 +362,16 @@ class Writer {
       this.mark(key, value);
     }
     this.write(typeof insert === "string" ? new Y.ContentString(insert) : new Y.ContentEmbed(insert));
+    const values = single && this.current.size ? this.attributes : undefined;
     for (const [key, was] of before) this.end(key, was);
+    if (single) this.report(index, values ? { insert, attributes: values } : { insert });
   }
 
-  format(length: number, attributes: Attributes): void {
+  format(length: number, attributes: Attributes, index?: number): void {
+    // Our delta reports text changes. A standalone format only changes
+    // markers, even when it changes a paragraph's type or several fields.
+    if (this.first(index)) this.single = [];
+    this.keepAfter(index !== undefined && length > 0 ? index + length : undefined);
     const { place, transaction } = this, { clientID, store } = transaction.doc, changes = formatted.get(transaction) ?? [];
     formatted.set(transaction, changes);
     for (const [key, value] of Object.entries(attributes)) {
@@ -212,6 +422,9 @@ class Writer {
       if (value !== null) this.mark(key, null);
       return;
     }
+    // This value continues across later text. Its closing marker
+    // can be past a sample, so read those places again.
+    this.keepAfter();
     if (!isEqual(value, was)) this.mark(key, was);
     const { place } = this;
     this.place = { left, current: this.current };
@@ -219,13 +432,16 @@ class Writer {
     this.place = place;
   }
 
-  delete(length: number): void {
+  delete(length: number, index?: number): void {
+    this.keepAfter();
+    const size = this.body.length, single = this.first(index);
     let first: Y.Item | undefined;
     this.seek(length, text => {
       text.delete(this.transaction);
       first ??= text;
     });
     if (first) this.gaps.push(first);
+    if (single && size > this.body.length) this.report(index, { delete: size - this.body.length });
   }
 
   /** Takes out the markers of edits that have no text left, unless the text after them depends on one. */
@@ -321,8 +537,24 @@ export function sceneIdForAnotherLine(doc: Y.Doc, at: Y.ID): boolean {
   return isMarker(end) && end.content.key === "sceneId" && end.content.value === null && Y.compareIDs(end.origin, marker.rightOrigin);
 }
 
-/** The inserts and deletes of a change, as in YTextEvent.delta, which would delete markers that look redundant. */
-export function deltaOf(event: Y.YTextEvent): Op[] {
+/** A co-writer's first revised letter arrives with both color markers.
+ * They must wrap just the new text and restore our value, which may
+ * have changed since the co-writer last saw it. */
+export function markedInsertion(added: Y.Item[]): Y.Item | undefined {
+  if (added.length !== 3) return;
+  const text = added.find(({ content }) => content instanceof Y.ContentString && !content.str.includes("\n"));
+  if (!text) return;
+  const { left, right } = text;
+  if (!isMarker(left) || !isMarker(right) || !added.includes(left) || !added.includes(right)) return;
+  const { key } = left.content;
+  if (right.content.key === key && right.content.value === valueOf(markerBefore(left, key))) return text;
+}
+
+/**
+ * Like YTextEvent.delta, without deleting markers that look redundant. When a co-writer
+ * changed just one text item, count the preceding text and read its formatting, then stop.
+ */
+export function deltaOf(event: Y.YTextEvent, only?: Y.Item): Op[] {
   const delta: Op[] = [], current = new Map<string, unknown>();
   let last: Op | undefined;
   const add = (kind: "retain" | "delete", length: number) => {
@@ -332,55 +564,197 @@ export function deltaOf(event: Y.YTextEvent): Op[] {
   for (let item = event.target._start; item; item = item.right) {
     if (isMarker(item)) {
       if (item.deleted) continue;
-      current.set(item.content.key, item.content.value);
+      // Like toDelta, drop ended marks. If the same key opens again it
+      // follows the other active marks in a saved replacement or cut.
+      setMarker(current, item.content);
       if (last?.insert !== undefined) last = undefined;
     } else if (!item.countable) continue;
-    else if (event.adds(item)) {
+    else if (only && item !== only) {
+      if (!item.deleted) add("retain", item.length);
+    } else if (event.adds(item)) {
       if (item.deleted) continue;
       const [insert] = item.content instanceof Y.ContentString ? [item.content.str] : item.content.getContent();
       if (typeof insert === "string" && typeof last?.insert === "string") last.insert += insert;
       else {
-        const attributes = Object.fromEntries([...current].filter(([, value]) => value !== null));
-        delta.push(last = { insert, ...(Object.keys(attributes).length ? { attributes } : {}) });
+        delta.push(last = { insert, ...(current.size ? { attributes: Object.fromEntries(current) } : {}) });
       }
     } else if (event.deletes(item)) add("delete", item.length);
     else if (!item.deleted) add("retain", item.length);
+    if (item === only) break;
   }
   if (last?.retain !== undefined) delta.pop();
   return delta;
 }
 
+// Bound the search by live items and the step itself. Old deletions in one
+// heavily revised line can outnumber the visible items in several scenes.
+const UNDO_ITEMS = 4096;
+
+/** A place from which Undo can read every mark in a step, in script order. */
+export function beforeMarks(body: Y.Text, items: ReadonlyMap<unknown, unknown>) {
+  const point = lastPlace(body);
+  let remaining = items.size, budget = UNDO_ITEMS;
+  if (!point || !remaining || remaining > budget) return;
+  for (let item = point.left.right; item && budget > 0; item = item.right) {
+    const wanted = items.has(item);
+    if (!wanted && item.deleted) continue;
+    budget--;
+    if (wanted && --remaining === 0) return { start: point.left.right, attributes: Object.fromEntries(point.current) };
+  }
+}
+
+/** Undo writes directly to Yjs. Read a single affected line only if every change is
+ * accounted for after the checkpoint and the next line still has the same formatting. */
+export function undoLine(body: Y.Text, transaction: Y.Transaction, items: Y.Item[]) {
+  const point = near.get(transaction);
+  if (!point || !items.length || items.length > UNDO_ITEMS || transaction.doc._transactionCleanups.length !== 1 || !intact(body, point)
+    || point.state !== sum(transaction.beforeState.values(), clock => clock)) return;
+  const pending = new Set(items), before = new Map(point.current), after = new Map(point.current);
+  const same = () => {
+    if (before.size !== after.size) return false;
+    for (const [key, value] of before) if (!after.has(key) || after.get(key) !== value) return false;
+    return true;
+  };
+  let line: { start: number; attributes: Attributes; runs: { text: string; attributes: Attributes; item: Y.Item }[] } | undefined;
+  let at = point.index, touched = false, budget = UNDO_ITEMS;
+  const deleted = new Map<Y.Item, Y.Item>();
+  for (let item = point.left.right; item; item = item.right) {
+    const change = pending.delete(item);
+    if (!change && item.deleted) {
+      // Repeating Undo leaves a chain of discarded copies between live
+      // characters. Skip only old deletions. A new item inside a skipped
+      // chain stays in pending and forces a full read below.
+      let end: Y.Item = item;
+      for (;;) {
+        const last = point.deleted?.get(end);
+        if (last && Y.getItem(transaction.doc.store, last.id) === last) end = last;
+        if (!end.right?.deleted || pending.has(end.right)) break;
+        end = end.right;
+      }
+      if (item !== end) deleted.set(item, end);
+      item = end;
+      continue;
+    }
+    if (budget-- === 0) return;
+    const existed = !change || item.id.clock < (transaction.beforeState.get(item.id.client) ?? 0);
+    if (isMarker(item)) {
+      if (existed) setMarker(before, item.content);
+      if (!item.deleted) setMarker(after, item.content);
+      continue;
+    }
+    if (!(item.content instanceof Y.ContentString)) return;
+    const text = item.content.str;
+    if (text.includes("\n")) {
+      if (change || text !== "\n" || before.get("soft") === true || after.get("soft") === true) return;
+      if (touched) {
+        if (!same()) return;
+        break;
+      }
+      line = { start: at, attributes: Object.fromEntries(after), runs: [] };
+    } else if (!item.deleted && line) line.runs.push({ text, attributes: Object.fromEntries(after), item });
+    if (change || !same()) {
+      if (!line) return;
+      touched = true;
+    }
+    if (!item.deleted) at += item.length;
+  }
+  if (!line || !touched || pending.size) return;
+  previous.set(body, { ...point, later: undefined, deleted, state: clockOf(transaction.doc) });
+  return { ...line, end: at, deleted };
+}
+
+/** Only the edited text can have new formatting. An edit wholly before our
+ * checkpoint shifts its offset but leaves the formatting there alone. If the edit touches
+ * the checkpoint, or another transaction is already waiting, start over on the next key. */
+export function followTyping(body: Y.Text, transaction: Y.Transaction, delta: Op[]): void {
+  const point = near.get(transaction);
+  if (!point || point.left?.parent !== body || transaction.doc._transactionCleanups.length !== 1
+    || point.state !== sum(transaction.beforeState.values(), clock => clock)) return;
+  let at = 0, shift = 0;
+  for (const op of delta) {
+    if (op.retain) at += op.retain;
+    else if (at > point.index) break;
+    else if (at === point.index) return;
+    else if (typeof op.insert === "string") shift += op.insert.length;
+    else if (op.delete && at + op.delete < point.index) {
+      at += op.delete;
+      shift -= op.delete;
+    } else return;
+  }
+  // Only the most recent position has been checked. Even a zero net
+  // shift can leave an old position between an insertion and a deletion.
+  previous.set(body, { ...point, earlier: undefined, later: undefined, deleted: undefined, index: point.index + shift, state: clockOf(transaction.doc) });
+}
+
 /** Makes all edits of this text, and all readers of its changes, follow the rules at the top of this file. */
-export function ownMarkers(body: Y.Text): void {
+export function ownMarkers(body: Y.Text, keepBefore?: (index: number) => number | undefined): void {
+  // Pass one checkpoint to the next edit, including the revision mark that follows a keystroke.
+  // Outside Writer, only verified edits in followTyping and undoLine can keep it.
+  // Observers can start several transactions before Yjs reports them. Only the last one counts.
+  let latest: Y.Transaction | undefined;
+  const completed = (transaction: Y.Transaction) => {
+    const point = near.get(transaction);
+    if (!point) return;
+    if ((transaction.changed as Map<unknown, unknown>).has(body) && (!transaction.local || point.state !== stateOf(transaction))) return;
+    return { ...point, state: clockOf(transaction.doc) };
+  };
+  body.doc!.on("beforeTransaction", transaction => {
+    // Clearing Redo can start before the observers of a revision mark have run.
+    const point = previous.get(body) ?? (latest && completed(latest));
+    if (point) near.set(transaction, point);
+    previous.delete(body);
+    latest = transaction;
+  });
+  body.doc!.on("beforeObserverCalls", transaction => {
+    if (latest !== transaction) return;
+    const point = completed(transaction);
+    if (point) previous.set(body, point);
+  });
+  body.doc!.on("afterAllTransactions", () => { latest = undefined; });
+
   const edit = (change: (writer: Writer) => void) => body.doc!.transact(transaction => {
     const writer = new Writer(body, transaction);
     change(writer);
     writer.finish();
   });
   body.applyDelta = (delta: Op[]) => edit(writer => {
+    let at = delta.length === 1 ? 0 : undefined;
     for (const [i, { insert, retain, delete: length, attributes }] of delta.entries()) {
-      if (insert !== undefined) { if (insert !== "") writer.insert(insert, attributes ?? {}); }
-      else if (length) writer.delete(length);
+      if (insert !== undefined) {
+        if (insert !== "") writer.insert(insert, attributes ?? {}, at);
+      } else if (length) writer.delete(length, at);
       else if (retain && attributes && Object.keys(attributes).length) writer.format(retain, attributes);
-      else if (retain) i ? writer.seek(retain) : writer.start(retain);
+      else if (retain && !i) {
+        writer.start(retain, keepBefore?.(retain));
+        if (delta.length === 2) at = retain;
+      } else if (retain) writer.seek(retain);
     }
   });
   body.insert = (index, text, attributes) => edit(writer => {
-    writer.start(index);
-    if (text) writer.insert(text, attributes as Attributes ?? writer.attributes);
+    writer.start(index, keepBefore?.(index));
+    if (text) writer.insert(text, attributes as Attributes ?? writer.attributes, index);
   });
   body.delete = (index, length) => edit(writer => {
-    writer.start(index);
-    writer.delete(length);
+    writer.start(index, keepBefore?.(index));
+    writer.delete(length, index);
   });
   body.format = (index, length, attributes) => edit(writer => {
-    writer.start(index);
-    writer.format(length, attributes as Attributes);
+    writer.start(index, keepBefore?.(index));
+    writer.format(length, attributes as Attributes, index);
   });
   // Yjs would also tidy up after each change of a co-writer.
   Object.defineProperty(body, "_hasFormatting", { get: () => false, set() {} });
   // The first to observe: all others get the same event.
-  body.observe(event => { Object.defineProperty(event, "delta", { get: () => event._delta ??= deltaOf(event) }); });
+  body.observe(event => {
+    Object.defineProperty(event, "delta", { get() {
+      if (event._delta) return event._delta;
+      const { transaction } = event, one = splice.get(transaction);
+      const valid = latest === transaction && one?.body === body && one.deleted === deletions(transaction) &&
+        onlyMapWritesSince(transaction, one.clock, clockOf(transaction.doc));
+      event._delta = valid ? one.delta : deltaOf(event);
+      return event._delta;
+    } });
+  });
 }
 
 /** A format change between the old character and the new lines can move their insertion

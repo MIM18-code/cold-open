@@ -1,5 +1,5 @@
 // The "Since last time" tray: which unresolved notes arrived after the writer last worked on this script.
-// "Last worked on" is per script and local to this Mac, kept in the settings file (notes.since.<hash of the
+// "Last worked on" is per script and local to this Mac, kept in the settings (notes.since.<hash of the
 // script's identity>), never in the document. A session's baseline is read once when the script opens and held in
 // memory; the stored time keeps moving while the script is open, so a crash loses at most a minute.
 import { useSyncExternalStore } from "react";

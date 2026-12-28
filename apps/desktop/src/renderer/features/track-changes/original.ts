@@ -1,6 +1,6 @@
 // What the script reads without any of the pending changes, straight from the Yjs list. Deleted characters keep their
 // place in it, so this needs none of the positions that a decision works with, and shows whether one went right.
-import { joinSpans, newId, plainText, textAt, type BodyFragment, type Paragraph, type ScreenplayDoc } from "@screenplay/engine";
+import { joinSpans, newId, plainText, textAt, visitUndoSources, type BodyFragment, type Paragraph, type ScreenplayDoc } from "@screenplay/engine";
 import * as Y from "yjs";
 
 import { absorbLead, character, edits, isPending, isSources, spots, type Change, type Source } from "./model.ts";
@@ -11,20 +11,36 @@ interface Trace { from: Source[]; to: Source[]; why: number }
 export const SAME = 0, HOME = 1, OVER = 2, GONE = 3;
 /** SHARED: two writers had changes in this review. SETTLED: a scene moved for good, so the order of the script can't tell. */
 export const TRACE = "trackChanges.trace.", SHARED = TRACE + "shared", SETTLED = TRACE + "settled";
-export const traces = (doc: ScreenplayDoc) => ([...doc.meta] as [string, Trace | null][]).filter((entry): entry is [string, Trace] =>
-  entry[0].startsWith(TRACE) && isSources(entry[1]?.from) && isSources(entry[1].to));
+export function traces(doc: ScreenplayDoc): [string, Trace][] {
+  const records: [string, Trace][] = [];
+  doc.meta.forEach((value, key) => {
+    const entry = value as Trace | null;
+    if (key.startsWith(TRACE) && entry && isSources(entry.from) && isSources(entry.to)) records.push([key, entry]);
+  });
+  return records;
+}
 
 export { textAt };
 
 /** Joins spans with nothing of the script between them. Each key press also writes a record, which takes up IDs. */
 export function joinTyped(doc: ScreenplayDoc, spans: Source[]): Source[] {
   const list: Source[] = [];
-  for (const [client, clock, length] of joinSpans(spans)) {
+  for (const span of joinSpans(spans)) {
+    const [client, clock, length] = span;
     const last = list.at(-1);
     let end = last?.[0] === client && clock < Y.getState(doc.ydoc.store, client) ? last[1] + last[2] : Infinity;
     for (let item: Y.Item; end < clock && (item = Y.getItem(doc.ydoc.store, Y.createID(client, end))).parent !== doc.body;) end = item.id.clock + item.length;
     if (end === clock) last![2] = clock + length - last![1];
-    else list.push([client, clock, length]);
+    else list.push(span);
+  }
+  // Undo keeps each version of the record. A long series of edits can
+  // otherwise retain thousands of copies of the same three numbers.
+  for (let i = 0; i < list.length; i++) {
+    const prior = spans[i], next = list[i]!;
+    if (prior?.length === 3 && Object.isFrozen(prior) &&
+      prior[0] === next[0] && prior[1] === next[1] && prior[2] === next[2]) {
+      list[i] = prior;
+    } else Object.freeze(next);
   }
   return list;
 }
@@ -34,30 +50,124 @@ export function trace(doc: ScreenplayDoc, from: Source[], to: number | Source[],
   if (typeof to === "number") to = textAt(doc, to, from.reduce((sum, [, , length]) => sum + length, 0));
   if (from.length) doc.meta.set(TRACE + newId(), { from, to, why });
 }
+
+// Undo keeps every version of a trace. Once a writer has enough separate
+// spans, start another trace instead of copying and syncing the whole history.
+// Readers already combine all traces. The last key is only a local write hint.
+const activeTraces = new WeakMap<ScreenplayDoc, Map<string, string>>();
+const TRACE_SPANS = 128;
+
 /** Note text that is no change under review, such as what is written while Track Changes is off. */
-export function traceNew(doc: ScreenplayDoc, text: Source[], writer = "", why = SAME): void {
-  const key = `${TRACE}${writer}.${why}`, { to = [] } = (doc.meta.get(key) ?? {}) as Partial<Trace>;
-  if (text.length) doc.meta.set(key, { from: [], to: joinTyped(doc, [...to, ...text]), why });
+export function traceNew(doc: ScreenplayDoc, text: Source[], writer = "", why = SAME): string | undefined {
+  if (!text.length) return;
+  const group = `${TRACE}${writer}.${why}`, active = activeTraces.get(doc);
+  let key = active?.get(group) ?? group;
+  const previous = (doc.meta.get(key) as Partial<Trace> | undefined)?.to;
+  if (Array.isArray(previous) && previous.length >= TRACE_SPANS) {
+    key = TRACE + newId();
+    if (active) active.set(group, key);
+    else activeTraces.set(doc, new Map([[group, key]]));
+  } else if (isSources(previous)) {
+    text = [...previous, ...text];
+  }
+  doc.meta.set(key, { from: [], to: joinTyped(doc, text), why });
+  return key;
 }
 /** What each Undo and Redo of this window restored: from its new characters to the ones it brought back. */
-const restored = new WeakMap<ScreenplayDoc, { clock: number; length: number; old: Y.ID; led: boolean }[]>();
+interface Restored { clock: number; length: number; old: Y.ID; led: boolean }
+const restored = new WeakMap<ScreenplayDoc, { links: Restored[]; candidates: Restored[] }>();
+
+/** The first restoration beginning after this character. */
+function following(links: Restored[], clock: number): number {
+  let low = 0, high = links.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (links[mid]!.clock <= clock) low = mid + 1; else high = mid;
+  }
+  return low;
+}
+
+/** Only the characters restored in this window can have a link. Visit the surviving
+ * pieces in script order, even when Yjs has since merged or split one of them. */
+function liveRestores(doc: ScreenplayDoc, links: Restored[]): Source[] {
+  const { store, clientID } = doc.ydoc, structs = store.clients.get(clientID);
+  if (!structs) return [];
+  const live = new Set<Y.Item>(), end = Y.getState(store, clientID);
+  // Deleted IDs stay deleted. Redo will give the text fresh IDs. Keep the
+  // original mapping for sources in proposals, but stop scanning dead copies.
+  let kept = 0;
+  for (const link of links) {
+    const { clock, length } = link;
+    let keep = clock + length > end;
+    if (clock < end) for (let i = Y.findIndexSS(structs, clock); i < structs.length; i++) {
+      const item = structs[i]!;
+      if (item.id.clock >= clock + length) break;
+      if (item instanceof Y.Item && item.parent === doc.body && !item.deleted && item.countable) {
+        live.add(item);
+        keep = true;
+      }
+    }
+    if (keep) links[kept++] = link;
+  }
+  links.length = kept;
+
+  // A tracked word can have a separate item for every letter. Only locate
+  // the start of each passage. The other letters already have a reading order.
+  const starts: { item: Y.Item; at: number }[] = [], next = new Map<Y.Item, Y.Item>();
+  for (const item of live) {
+    const prev = doc.previousCharacter(item);
+    if (prev && live.has(prev)) next.set(prev, item);
+    else starts.push({ item, at: doc.itemStart(item)! });
+  }
+  const spans: Source[] = [];
+  for (const start of starts.sort((a, b) => a.at - b.at)) {
+    for (let item: Y.Item | undefined = start.item; item; item = next.get(item)) spans.push([clientID, item.id.clock, item.length]);
+  }
+  return spans;
+}
+
 /** Only the window that did an Undo or Redo knows which characters came back. One record has the ones in the script or in a change. */
 export function traceUndo(doc: ScreenplayDoc, tx: Y.Transaction, list: readonly Change[]): void {
-  const mine = doc.ydoc.clientID, back = restored.get(doc) ?? [], found: typeof back = [], from: Source[] = [], to: Source[] = [];
-  for (let item = doc.body._start; item; item = item.right) if (item.redone?.client === mine && item.redone.clock >= (tx.beforeState.get(mine) ?? 0) && item.countable)
-    found.push({ clock: item.redone.clock, length: item.length, old: item.id, led: Y.isDeleted(tx.deleteSet, item.id) });
+  const mine = doc.ydoc.clientID, found: Restored[] = [], from: Source[] = [], to: Source[] = [];
+  const { links: back, candidates } = restored.get(doc) ?? { links: [], candidates: [] };
+  const start = tx.beforeState.get(mine) ?? 0;
+  visitUndoSources(doc, tx, item => {
+    if (item.redone?.client === mine && item.redone.clock >= start && item.countable)
+      found.push({ clock: item.redone.clock, length: item.length, old: item.id, led: Y.isDeleted(tx.deleteSet, item.id) });
+  });
   // Undo of a move also leads from what it takes out to what it restores. That was deleted before.
-  for (const link of found.sort((a, b) => a.clock - b.clock || Number(a.led) - Number(b.led)))
-    if (!link.led || !back.length || link.clock >= back.at(-1)!.clock + back.at(-1)!.length) back.push(link);
-  restored.set(doc, back);
-  if (!isPending(doc) && !traces(doc).length) return;
-  const used = [...list.flatMap(c => [...c.sources ?? [], ...c.written ?? []]), ...traces(doc).flatMap(([key, t]) => key === TRACE + mine ? [] : t.from)];
-  for (const [client, clock, length] of [...textAt(doc, 0, Infinity), ...used]) for (let at = clock, size = 0; at < clock + length; at += size) {
+  for (const link of found.sort((a, b) => a.clock - b.clock || Number(a.led) - Number(b.led))) {
+    if (link.led && back.length && link.clock < back.at(-1)!.clock + back.at(-1)!.length) continue;
+    // Repeating a step usually restores a single earlier span. Point directly
+    // to its source. Keep the full walk when a split crossed a boundary.
+    if (link.old.client === mine && link.old.clock < start) {
+      const i = following(back, link.old.clock), prior = back[i - 1];
+      const end = link.old.clock + link.length;
+      if (prior && end <= prior.clock + prior.length && (!back[i] || end <= back[i]!.clock)) {
+        link.old = Y.createID(prior.old.client, prior.old.clock + link.old.clock - prior.clock);
+      }
+    }
+    back.push(link);
+    candidates.push(link);
+  }
+  restored.set(doc, { links: back, candidates });
+  if (!back.length || !isPending(doc) && !traces(doc).length) return;
+  // The only links in this window start at IDs assigned by this writer.
+  // A large reopened review can have thousands of spans from other writers.
+  const used = liveRestores(doc, candidates);
+  const keep = (sources?: Source[]) => {
+    if (sources) for (const span of sources) if (span[0] === mine) used.push(span);
+  };
+  for (const edit of list) {
+    keep(edit.sources);
+    keep(edit.written);
+  }
+  for (const [key, entry] of traces(doc)) if (key !== TRACE + mine) keep(entry.from);
+  for (const [client, clock, length] of used) for (let at = clock, size = 0; at < clock + length; at += size) {
     size = clock + length - at;
     let first = Y.createID(client, at);
     while (first.client === mine) {
-      let low = 0, high = back.length;
-      while (low < high) if (back[(low + high) >> 1]!.clock <= first.clock) low = ((low + high) >> 1) + 1; else high = (low + high) >> 1;
+      const low = following(back, first.clock);
       const link = back[low - 1], offset = link ? first.clock - link.clock : 0;
       if (back[low]) size = Math.min(size, back[low]!.clock - first.clock);
       if (!link || offset >= link.length) break;

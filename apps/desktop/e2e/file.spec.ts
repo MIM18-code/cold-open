@@ -18,6 +18,40 @@ const write = `
   });
 `;
 
+test("saving the caret during a writing pause keeps the right place after restarting", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "screenplay-place-"));
+  const file = join(dir, "Kitchen.screenplay");
+  const first = await launch();
+  let point: { paragraphId: string; offset: number };
+  try {
+    await first.page.evaluate(write);
+    await first.electronApp.evaluate(({ dialog }, path) => {
+      dialog.showSaveDialog = (async () => ({ canceled: false, filePath: path })) as never;
+    }, file);
+    await first.page.evaluate(() => (window as any).__app.runCommand("file.saveAs"));
+    point = await first.page.evaluate(() => {
+      const a = (window as any).__app;
+      const head = { paragraphId: a.session.doc.paragraphs()[1].id, offset: 8 };
+      a.editor.setSelection(head);
+      return head;
+    });
+    await expect.poll(() => first.page.evaluate(async () => {
+      const saved = await (window as any).desktop.invoke("settings:get");
+      return saved[Object.keys(saved).find(k => k.startsWith("workspace.position.")) ?? ""];
+    })).toMatchObject(point);
+    await first.page.evaluate(() => (window as any).__app.setSetting("editor.zoom", 1.1));
+  } finally {
+    await close(first.electronApp, first.page);
+  }
+  const second = await launch([file], first.userData);
+  try {
+    await expect.poll(() => second.page.evaluate(() => (window as any).__app.editor?.getSelection()?.head)).toEqual(point);
+    await expect(second.page.locator(".titlebar-name")).toHaveText("Kitchen");
+  } finally {
+    await close(second.electronApp, second.page);
+  }
+});
+
 test("save, reopen and export keep the script", async () => {
   const dir = mkdtempSync(join(tmpdir(), "screenplay-file-"));
   const { electronApp, page } = await launch();

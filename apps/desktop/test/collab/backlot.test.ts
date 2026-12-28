@@ -72,16 +72,23 @@ for (const mix of Object.keys(MIXES) as MixName[]) test(`Backlot reads what the 
     begin(seed);
     const room = new Room(SCRIPT, { writers: 2 + (seed % 2), pick: chance(seed) }), session = new Session(room), followers = [new Backlot(room)];
     const production = new ProductionScript();
+    const watching = new engine.ScreenplayDoc(undefined, { repair: false });
+    production.doc.ydoc.on("update", update => watching.applyUpdate(update));
+    const publish = () => {
+      const source = room.peers[0]!.doc;
+      production.update(source);
+      assert.deepEqual(printed(watching.toScript()), printed(source.toScript()), "following the script invite");
+    };
     try {
       settle(room, followers);
-      production.update(room.peers[0]!.doc);
+      publish();
       for (const [what, who, a, b, c] of plan(seed, MIXES[mix], 100)) {
         const { peers } = room, peer = peers[who % peers.length]!;
         if (what === "restart" || !peer.doc.paragraphs().length) continue;
         STEPS[what as "type"](session, peer, a, b, c);
         if (a % 3 === 0) {
           followers[0]!.wire.carry("down");
-          production.update(room.peers[0]!.doc);
+          publish();
         }
       }
       settle(room, followers);
@@ -92,7 +99,8 @@ for (const mix of Object.keys(MIXES) as MixName[]) test(`Backlot reads what the 
       const read = followers[1]!.doc;
       assert.deepEqual(printed(read.toScript()), printed(doc.toScript()), "linked now");
       assert.deepEqual(measure(engine, read), measure(ours, doc), "pages and lengths");
-      production.update(doc);
+      publish();
+      assert.deepEqual(measure(engine, watching), measure(ours, doc), "live script invite pages and lengths");
       const scriptOnly = engine.ScreenplayDoc.fromUpdate(production.doc.encodeState());
       try {
         assert.deepEqual(printed(scriptOnly.toScript()), printed(doc.toScript()), "Backlot script invite");
@@ -105,6 +113,7 @@ for (const mix of Object.keys(MIXES) as MixName[]) test(`Backlot reads what the 
       throw error;
     } finally {
       production.doc.ydoc.destroy();
+      watching.ydoc.destroy();
       for (const follower of followers) follower.leave();
       room.close();
     }

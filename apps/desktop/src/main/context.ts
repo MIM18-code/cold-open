@@ -91,6 +91,7 @@ export function createContext(isTrusted: (sender: WebContents, frame: WebFrameMa
       return grants.allows(full) || full.startsWith(resolve(userData, "autosave") + sep);
     },
   };
+  ctx.onQuit(() => settings.flushPositions());
   settings.onChange((key, value) => ctx.broadcast(CHANNELS.settingsChanged, key, value));
   // will-quit fires only once every window has closed, so a cancelled quit never stops a service.
   let quitting = false;

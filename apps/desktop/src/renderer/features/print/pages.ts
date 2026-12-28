@@ -2,7 +2,7 @@
 // points from the top-left corner of the paper. Characters are spaced at the pagination's pitch (Final Draft
 // 13's 7.02 points), so every line ends where pagination measured it.
 import {
-  PAGE_NUMBER_RIGHT, dualElement, inlineNoteGaps, pageRevisions, plainText, revisionLabel, type Line, type Pagination, type PageLayout, type RevisionState, type Run, type Script,
+  PAGE_NUMBER_RIGHT, dualElement, inlineNoteGaps, pageRevisions, plainText, revisionLabel, type Line, type Pagination, type PageLayout, type Paragraph, type RevisionState, type Run, type Script,
 } from "@screenplay/engine";
 
 import type { PageBreakMark, PrintMarks } from "../../core/editor-bridge.ts";
@@ -212,10 +212,10 @@ ${pages}
 
 // ----- Editor page breaks and the caret's page -------------------------------------------------------------
 
-const lineText = (line: Line) => line.runs.map((run) => run.text).join("");
+const lineText = (line: Line) => line.runs.length === 1 ? line.runs[0]!.text : plainText(line.runs);
 
 /** What the printed pages add to the script's own lines, for the editor to draw the same. */
-export function printMarks(pagination: Pagination, script?: Script): PrintMarks {
+export function printMarks(pagination: Pagination, script?: { paragraphs: readonly Paragraph[] }): PrintMarks {
   const marks: PrintMarks = { continued: [], hanging: [], notes: [], wraps: [] };
   for (const p of script?.paragraphs ?? []) {
     for (const [from, to] of inlineNoteGaps(p)) marks.notes.push({ paragraphId: p.id, from, to });

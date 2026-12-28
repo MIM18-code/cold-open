@@ -389,7 +389,10 @@ export class CollabController {
     info: Pick<CollabState, "invite" | "readOnlyInvite" | "address" | "lan" | "tailscale"> & { inviteRoute?: "relay" }): Live {
     const awareness = new Awareness(session.doc.ydoc);
     awareness.setLocalState(this.presence(session, mode, invite.readOnly, awareness.clientID));
-    const client = new RelayClient({ relay: invite.relay, room: invite.room, key: invite.key, doc: session.doc.ydoc, awareness, readOnly: invite.readOnly });
+    const client = new RelayClient({
+      relay: invite.relay, room: invite.room, key: invite.key, doc: session.doc.ydoc, awareness, readOnly: invite.readOnly,
+      applyUpdate: (update, origin) => session.doc.applyUpdate(update, origin),
+    });
     const live: Live = { session, client, awareness, embedded, joining: false, cleanup: [] };
     this.live = live;
     // A read-only guest's edits could never reach the others, so the editor refuses them while connected.

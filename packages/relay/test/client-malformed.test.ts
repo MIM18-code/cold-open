@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as encoding from "lib0/encoding";
+import * as sync from "y-protocols/sync";
 import * as Y from "yjs";
 import { RelayClient } from "../src/client.ts";
 import { randomId } from "../src/protocol.ts";
@@ -119,4 +120,46 @@ test("a document observer that throws while the first sync is applied does not d
     assert.equal(client.synced, true);
     assert.equal(socket.readyState, 1);
   } finally { client.destroy(); doc.destroy(); }
+});
+
+test("the app receives both sync and live updates with the relay origin, including observer failures", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  FakeSocket.instances = [];
+  const doc = new Y.Doc(), source = new Y.Doc();
+  const origins: unknown[] = [];
+  const client = new RelayClient({
+    relay: "ws://localhost:4456", room: "room", key: "key", doc, WebSocket: FakeSocket as unknown as typeof WebSocket,
+    applyUpdate(bytes, origin) {
+      origins.push(origin);
+      Y.applyUpdate(doc, bytes, origin);
+    },
+  });
+  try {
+    const socket = FakeSocket.instances[0]!;
+    socket.readyState = 1;
+    socket.onopen!();
+    const send = (write: (encoder: encoding.Encoder) => void) => {
+      const encoder = encoding.createEncoder();
+      encoding.writeVarUint(encoder, 0);
+      write(encoder);
+      socket.onmessage!({ data: encoding.toUint8Array(encoder).slice().buffer });
+    };
+    send(encoder => sync.writeSyncStep1(encoder, source));
+    assert.equal(origins.length, 0);
+    source.getText("body").insert(0, "FADE IN:");
+    send(encoder => sync.writeSyncStep2(encoder, source));
+    assert.equal(client.synced, true);
+    assert.equal(doc.getText("body").toString(), "FADE IN:");
+    const clock = Y.encodeStateVector(doc);
+    source.getText("body").insert(8, " INT.");
+    doc.getText("body").observe(() => { throw new Error("app bug"); });
+    t.mock.method(console, "error", () => undefined);
+    send(encoder => sync.writeUpdate(encoder, Y.encodeStateAsUpdate(source, clock)));
+    assert.equal(doc.getText("body").toString(), "FADE IN: INT.");
+    assert.equal(client.status, "connected");
+    assert.equal(origins.length, 2);
+    assert.ok(origins.every(origin => origin === client));
+    send(encoder => sync.writeUpdate(encoder, Uint8Array.of(200, 1, 2, 3, 99, 99)));
+    assert.equal(client.synced, false);
+  } finally { client.destroy(); doc.destroy(); source.destroy(); }
 });

@@ -6,7 +6,7 @@ import {
   NO_REVISIONS, ScreenplayDoc, addDeletionMark, clearRevisionMarks, deletionMarks, importedDeletionMarks, isOmitted,
   keepOmittedScenes, lockedSceneNumbers, locksFromFdx, omittedParagraphs, lockPages, markInserted, newRevisionSet, omitScene, pageLocks, pageRevisions, paginate,
   numberAddedScenes, parseFdx, plainText, reanchorPageLocks, restoreOmittedScenes, revisedRanges, setSceneNumbersLocked, revisionColor, revisionLabel,
-  revisionState, revisionsFromFdx, revisionsNode, setRevisionState, unlockPages, unomitScene, updateRevisionState, writeFdx, type FdxDocumentExtras, type Paragraph, type RevisionState,
+  revisionSource, revisionState, revisionsFromFdx, revisionsNode, setRevisionState, unlockPages, unomitScene, updateRevisionState, writeFdx, type FdxDocumentExtras, type Paragraph, type RevisionState,
 } from "../src/index.ts";
 import { parseXml } from "../src/xml.ts";
 import { canonical, firstDifference } from "./canonical.ts";
@@ -50,6 +50,35 @@ const FDX = `<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
 `;
 
 const same = (a: string, b: string) => firstDifference(canonical(parseXml(a)), canonical(parseXml(b)));
+
+test("live margin marks match export after clearing imported deletions with page locks", () => {
+  const doc = docOf(scenes(3));
+  const fdx: FdxDocumentExtras = { rootAttrs: [], contentAttrs: [], before: [], after: [] };
+  // Older saves kept deletion offsets in document metadata.
+  fdx.after.push({
+    name: "DeletedText", attrs: [], children: ["1", "2"].map((set, i) => ({
+      name: "DeletedTextLocation", attrs: [["Offset", String(1 + i * 32)], ["RevisionID", set]], children: [],
+    })),
+  });
+  doc.meta.set("fdx", fdx);
+  addDeletionMark(doc, "a2", 2, "2");
+  lockPages(doc, paginate(doc.toScript()));
+  const check = (sets: string[]) => {
+    const source = revisionSource(doc);
+    assert.equal(source.paragraphs, doc.paragraphs());
+    const script = doc.toScript(), pages = paginate(script), state = revisionState(doc);
+    const marks = importedDeletionMarks(source);
+    assert.deepEqual([...marks.values()].flat().map(mark => mark.setId), sets);
+    assert.deepEqual(marks, importedDeletionMarks(script));
+    assert.deepEqual(pageRevisions(source, pages, state), pageRevisions(script, pages, state));
+  };
+  check(["1", "2"]);
+  clearRevisionMarks(doc, "1");
+  doc.insertText("a2", 0, "New. ");
+  check(["2"]);
+  clearRevisionMarks(doc, null);
+  check([]);
+});
 
 test("the revision color order: White, Blue to Cherry, then Second Blue and onward", () => {
   assert.deepEqual([0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => revisionColor(i).name),
@@ -136,6 +165,41 @@ test("marking inserted text, deletion marks and clearing them, through FDX", () 
   clearRevisionMarks(doc, null);
   assert.deepEqual(revisedRanges(doc.paragraph("a1")), []);
   assert.equal(doc.paragraph("a1").runs.length, 1);
+});
+
+test("repeated cut positions share the internal XML but leave each paragraph and its imported fields independent", () => {
+  const doc = docOf(scenes(2));
+  const extras: NonNullable<Paragraph["fdx"]> = {
+    attrs: [["LeftIndent", "1.5"]],
+    after: [{ name: "UserParagraphData", attrs: [], children: ["keep"] }],
+  };
+  doc.setField("a1", "fdx", extras);
+  const marks = [{ offset: 4, setId: "1" }, { offset: 4, setId: "2" }];
+  for (const id of ["a1", "a2"]) doc.setDeletionMarks(id, marks);
+
+  const stored: unknown[] = [];
+  for (let item = doc.body._start; item; item = item.right) {
+    if (item.deleted || !(item.content instanceof Y.ContentFormat) || item.content.key !== "fdx") continue;
+    const value = item.content.value as Paragraph["fdx"];
+    if (value?.after) stored.push(...value.after.slice(-2));
+  }
+  assert.equal(stored.length, 4);
+  assert.equal(stored[0], stored[2]);
+  assert.equal(stored[1], stored[3]);
+  assert.notEqual(stored[0], stored[1]);
+
+  const a = doc.paragraph("a1").fdx!, b = doc.paragraph("a2").fdx!;
+  assert.notEqual(a.after![1], b.after![0]);
+  assert.notEqual(a.after![1], stored[0]);
+  a.after![1]!.attrs[0]![1] = "9";
+  a.after![0]!.children[0] = "changed";
+  assert.deepEqual(deletionMarks(doc.paragraph("a2")), marks);
+  const reopened = ScreenplayDoc.fromUpdate(doc.encodeState());
+  assert.deepEqual(deletionMarks(reopened.paragraph("a1")), marks);
+  reopened.setDeletionMarks("a1", []);
+  reopened.setDeletionMarks("a2", []);
+  assert.deepEqual(reopened.paragraph("a1").fdx, extras);
+  assert.equal(reopened.paragraph("a2").fdx, undefined);
 });
 
 test("clearing revised text and deletion marks together leaves neither in the paragraph list", () => {
@@ -334,6 +398,35 @@ test("a locked page on a section, synopsis or note is written where its page sta
   const xml = writeFdx(gone.toScript(), { warnings });
   assert.doesNotMatch(xml, /PageNumber="2"/);
   assert.match(warnings.join("\n"), /Left out locked page 2/);
+});
+
+test("locks inside paragraphs use the line index for both anchoring and resolution", () => {
+  const doc = docOf(Array.from({ length: 420 }, (_, i) => ({
+    id: `p${i}`, type: "action", runs: [{ text: sentences(24) }],
+  })));
+  const pages = paginate(doc.toScript()), { body } = doc;
+  const first = body._start!, { left } = first;
+  let forwards = 0, backwards = 0;
+  const locks: ReturnType<typeof lockPages> = [];
+  Object.defineProperty(body, "_start", { configurable: true, get: () => { forwards++; return first; } });
+  Object.defineProperty(first, "left", { configurable: true, get: () => { backwards++; return left; } });
+  try {
+    locks.push(...lockPages(doc, pages));
+    assert.ok(locks.filter(p => p.offset > 0).length > 40);
+    assert.deepEqual(pageLocks(doc), locks);
+  } finally {
+    Object.defineProperty(body, "_start", { configurable: true, writable: true, value: first });
+    Object.defineProperty(first, "left", { configurable: true, writable: true, value: left });
+  }
+  assert.ok(forwards + backwards < 5, `read the start ${forwards} times and walked back to it ${backwards} times`);
+  const page = locks.find(p => p.offset > 0)!;
+  doc.insertText(page.paragraphId, 0, "Rain. ");
+  assert.deepEqual(pageLocks(doc), locks.map(p =>
+    p.paragraphId === page.paragraphId && p.offset ? { ...p, offset: p.offset + 6 } : p));
+  const peer = ScreenplayDoc.fromUpdate(doc.encodeState());
+  assert.deepEqual(pageLocks(peer), pageLocks(doc));
+  peer.ydoc.destroy();
+  doc.ydoc.destroy();
 });
 
 test("locked pages resolve from the shared document alone: replicas with different undo histories agree (final review #7)", () => {

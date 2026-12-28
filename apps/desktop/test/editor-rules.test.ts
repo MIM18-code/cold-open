@@ -197,9 +197,9 @@ test("the drawing groups dual dialogue into columns and maps positions to the en
   // Every paragraph's text start maps to the engine's body offset for it.
   const positions = paragraphPositions(pm);
   for (const paragraph of doc.paragraphs()) {
-    assert.equal(bodyIndexOf(pm, positions.get(paragraph.id)! + 1), doc.bodyIndex({ paragraphId: paragraph.id, offset: 0 }));
+    assert.equal(bodyIndexOf(pm, positions.get(paragraph.id)!.start + 1), doc.bodyIndex({ paragraphId: paragraph.id, offset: 0 }));
   }
-  const tokens = tokensBetween(pm, positions.get(paragraphs[1]!.id)! + 5, positions.get(paragraphs[2]!.id)! + 3);
+  const tokens = tokensBetween(pm, positions.get(paragraphs[1]!.id)!.start + 5, positions.get(paragraphs[2]!.id)!.start + 3);
   assert.deepEqual(tokens.map((t) => ("type" in t ? `[${t.type}]` : t.char)).join(""), " opens the fridge.[character]MA");
   assert.ok(sameDisplay(paragraphs[0]!, { ...paragraphs[0]!, fdx: { attrs: [] } }), "data that is not drawn does not count");
   assert.ok(!sameDisplay(paragraphs[1]!, { ...paragraphs[1]!, runs: [{ text: "Mara opens the fridge.", bold: true }] }));

@@ -268,8 +268,8 @@ test("Since last time lists what arrived while the writer was away, and lets the
     });
     await expect(tray(first.page)).toContainText("Arrived on the first visit");
   } finally { await close(first.electronApp, first.page); }
-  const settingsFile = join(userData, "settings.json");
-  await expect.poll(() => existsSync(settingsFile) && /notes\.since\./.test(readFileSync(settingsFile, "utf8"))).toBe(true);
+  const seenFile = join(userData, "workspace-positions.json");
+  await expect.poll(() => existsSync(seenFile) && /notes\.since\./.test(readFileSync(seenFile, "utf8"))).toBe(true);
 
   // While the writer is away the phone and a co-writer leave notes, and an older note and a reply sit in the file.
   // (The first window wrote its last-seen time as it closed; everything below is later than that.)

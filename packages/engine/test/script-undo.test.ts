@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as Y from "yjs";
-import { type ElementType, moveScene, type Paragraph, plainText, ScreenplayDoc, ScriptUndoManager } from "../src/index.ts";
+import { type ElementType, joinSpans, moveScene, type Paragraph, plainText, ScreenplayDoc, ScriptUndoManager, textAt } from "../src/index.ts";
 
 const line = (id: string, type: ElementType, text: string): Paragraph => ({ id, type, runs: [{ text }], ...(type === "sceneHeading" ? { sceneId: id } : {}) });
 const SCRIPT = [
@@ -149,5 +149,73 @@ test("Undo of a value that two writers set at the same moment brings back the on
       assert.deepEqual(values(), [value, value]);
     }
     undos.forEach(each => each.destroy());
+  }
+});
+
+test("Undo of a long tracked edit follows the overwritten values of a proposal once", () => {
+  const doc = ScreenplayDoc.fromScript({ titlePage: [], paragraphs: SCRIPT });
+  doc.meta.set("proposal", "before");
+  const undo = new ScriptUndoManager(doc, { ...options(), captureTimeout: Infinity });
+  for (let i = 0; i < 160; i++) doc.ydoc.transact(() => {
+    doc.insertText("a1", i, "x");
+    doc.meta.set("proposal", i);
+  }, EDIT);
+  assert.equal(undo.undoStack.length, 1);
+
+  // How often does Undo reach the same end of the chain while checking for a co-writer's value?
+  const prior = doc.meta._map.get("proposal")!.left!;
+  let right = prior.right, reads = 0;
+  Object.defineProperty(prior, "right", {
+    configurable: true,
+    get: () => { reads++; return right; },
+    set: value => { right = value; },
+  });
+  try {
+    undo.undo();
+  } finally {
+    Object.defineProperty(prior, "right", { configurable: true, writable: true, value: right });
+  }
+  assert.equal(doc.meta.get("proposal"), "before");
+  assert.ok(reads < 10, `read the same link ${reads} times`);
+  undo.redo();
+  assert.equal(doc.meta.get("proposal"), 159);
+  undo.destroy();
+});
+
+test("Undo after sharing follows the restored word without revisiting the whole formatting history", () => {
+  const doc = ScreenplayDoc.fromScript({ titlePage: [], paragraphs: SCRIPT });
+  const undo = new ScriptUndoManager(doc, options());
+  const peer = ScreenplayDoc.fromUpdate(doc.encodeState());
+  peer.insertText("d2", 0, "Well. ");
+  doc.applyUpdate(peer.encodeState(), "peer");
+
+  const edit = (work: () => void) => doc.ydoc.transact(work, EDIT);
+  edit(() => doc.format("a1", 0, 6, { bold: true }));
+  const mark = doc.localMarks[0]!;
+  for (let i = 0; i < 512; i++) edit(() => doc.format("a2", 0, 2, { italic: i % 2 === 0 }));
+  const other = doc.localMarks[300]!;
+  let chars = other.chars, reads = 0;
+  Object.defineProperty(other, "chars", {
+    configurable: true,
+    get: () => { reads++; return chars; },
+    set: value => { chars = value; },
+  });
+  try {
+    for (let round = 0; round < 3; round++) {
+      edit(() => doc.deleteText("a1", 1, 3));
+      undo.undo();
+      assert.equal(plainText(doc.paragraph("a1")!.runs), "Hay falls slowly.");
+      const at = doc.bodyIndex({ paragraphId: "a1", offset: 0 });
+      assert.deepEqual(joinSpans(mark.chars), joinSpans(textAt(doc, at, 6)));
+      undo.redo();
+      undo.undo();
+      assert.deepEqual(joinSpans(mark.chars), joinSpans(textAt(doc, at, 6)));
+    }
+    assert.equal(reads, 0);
+  } finally {
+    Object.defineProperty(other, "chars", { configurable: true, writable: true, value: chars });
+    undo.destroy();
+    peer.ydoc.destroy();
+    doc.ydoc.destroy();
   }
 });

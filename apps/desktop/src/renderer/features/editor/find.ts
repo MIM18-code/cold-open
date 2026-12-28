@@ -1,7 +1,7 @@
 // Find and Replace: the bar's state, matches drawn through the editor's decorations, and replacing.
 // Replace All is one session edit, so one Undo takes it back.
 import { plainText, scenesOf } from "@screenplay/engine";
-import * as Y from "yjs";
+import type * as Y from "yjs";
 import { scopedMatches, type SearchScope, type SearchContext } from "./search-scope.ts";
 
 import { formatAccelerator } from "../../../shared/accelerator.ts";
@@ -68,7 +68,11 @@ class Find {
         && (selection.anchor.paragraphId !== selection.head.paragraphId || selection.anchor.offset !== selection.head.offset);
       if (hasRange) {
         const ends = [selection.anchor, selection.head].sort((a,b) => doc.bodyIndex(a) - doc.bodyIndex(b));
-        this.scopeSelection = { start: Y.createRelativePositionFromTypeIndex(doc.body, doc.bodyIndex(ends[0]!), 1), end: Y.createRelativePositionFromTypeIndex(doc.body, doc.bodyIndex(ends[1]!), -1), fromId: ends[0]!.paragraphId, toId: ends[1]!.paragraphId };
+        this.scopeSelection = {
+          start: doc.relativePosition(doc.bodyIndex(ends[0]!), 1),
+          end: doc.relativePosition(doc.bodyIndex(ends[1]!), -1),
+          fromId: ends[0]!.paragraphId, toId: ends[1]!.paragraphId,
+        };
       }
       hasSelectionScope = !!this.scopeSelection;
       if (!hasSelectionScope && scope === "selection") scope = "all";
@@ -122,8 +126,8 @@ class Find {
     const doc = app.session.doc, paragraphs = doc.paragraphs();
     const context = { ...this.context, character: this.state.character };
     if (this.scopeSelection && doc.has(this.scopeSelection.fromId) && doc.has(this.scopeSelection.toId)) {
-      const from = Y.createAbsolutePositionFromRelativePosition(this.scopeSelection.start, doc.ydoc);
-      const to = Y.createAbsolutePositionFromRelativePosition(this.scopeSelection.end, doc.ydoc);
+      const from = doc.absolutePosition(this.scopeSelection.start);
+      const to = doc.absolutePosition(this.scopeSelection.end);
       if (from?.type === doc.body && to?.type === doc.body && from.index <= to.index) {
         context.from = doc.positionAt(from.index); context.to = doc.positionAt(to.index);
       }
@@ -131,7 +135,7 @@ class Find {
     const matches = scopedMatches(paragraphs, findMatches(paragraphs, this.state.query, this.state), this.state.scope, context);
     // The chosen match is kept by its place in the text. Its number can come to mean another match when someone edits
     // above it, and Replace would then change that one.
-    const at = this.state.current >= 0 && this.chosen ? Y.createAbsolutePositionFromRelativePosition(this.chosen, doc.ydoc) : null;
+    const at = this.state.current >= 0 && this.chosen ? doc.absolutePosition(this.chosen) : null;
     const start = at?.type === doc.body ? doc.positionAt(at.index) : null;
     const current = start ? matches.findIndex((match) => match.paragraphId === start.paragraphId && match.from === start.offset) : -1;
     this.set({ matches, current });
@@ -185,7 +189,7 @@ class Find {
     const match = this.state.matches[index];
     if (!match) return;
     const { doc } = app.session;
-    this.chosen = Y.createRelativePositionFromTypeIndex(doc.body, doc.bodyIndex({ paragraphId: match.paragraphId, offset: match.from }));
+    this.chosen = doc.relativePosition(doc.bodyIndex({ paragraphId: match.paragraphId, offset: match.from }), 0);
     this.set({ current: index });
     this.draw();
     const editor = app.editor;

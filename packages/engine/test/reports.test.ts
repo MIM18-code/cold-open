@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import {
   type OtherNames, type Paragraph, type Script, ScreenplayDoc, applyTextEdits, castList, characterName, characterPresence, characterReport, dialogueReport, fdxParagraphNodes, findMentions, introductionMatches, locationReport, omitScene, paginate, paragraphsFromFdxNodes, parseFdx, parseFountain, parseHeading,
-  plainText, planRename, renameSilentCast, sceneReport, sceneSpeakerReport, sceneSummaries, scenesOf, scriptStatistics, setSilentCast, sidesScript, toCsv, unomitScene, writeBacklotFdx, writeFdx, writeFountain,
+  plainText, planRename, renameSilentCast, sceneReport, sceneSpeakerReport, sceneSummaries, scenesOf, scriptStatistics, ScriptUndoManager, setSilentCast, sidesScript, toCsv, unomitScene, writeBacklotFdx, writeFdx, writeFountain,
 } from "../src/index.ts";
 
 const SOURCE = `Title: SYNTHETIC
@@ -370,6 +370,23 @@ test("applyTextEdits gives the same document as one edit at a time, with formatt
   assert.deepEqual(after.paragraphs[1]!.runs.slice(0, 2), [{ text: "Then " }, { text: "Bartholomew", bold: true }]);
   assert.ok(after.paragraphs.every((p) => !/vern/i.test(plainText(p.runs))));
   assert.equal(plainText(after.paragraphs[2]!.runs), "BARTHOLOMEW (V.O.)");
+});
+
+test("Undo restores a renamed character whose first letter is a surrogate pair", () => {
+  const doc = ScreenplayDoc.fromScript({ titlePage: [], paragraphs: [
+    { id: "cue", type: "character", runs: [{ text: "𠮷田", bold: true }, { text: " (V.O.)" }] },
+  ] });
+  const undo = new ScriptUndoManager(doc, {});
+  try {
+    const before = doc.toScript();
+    applyTextEdits(doc, planRename(before, "𠮷田", "MARA").edits);
+    const after = doc.toScript();
+    assert.deepEqual(after.paragraphs[0]!.runs, [{ text: "MARA", bold: true }, { text: " (V.O.)" }]);
+    assert.ok(undo.undo());
+    assert.deepEqual(doc.toScript(), before);
+    assert.ok(undo.redo());
+    assert.deepEqual(doc.toScript(), after);
+  } finally { undo.destroy(); doc.ydoc.destroy(); }
 });
 
 test("applyTextEdits counts text before the first line break as part of the first paragraph", () => {

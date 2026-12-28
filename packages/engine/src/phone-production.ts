@@ -21,6 +21,15 @@ export function productionChanges(doc: ScreenplayDoc, baseline?: readonly Paragr
   const marks: PhoneProduction["marks"] = {};
   const scenes: PhoneProduction["scenes"] = [];
   const locks = pageLocks(doc) ?? [];
+  // A paragraph can span several pages, and a page can contain several scenes.
+  const pagesByParagraph = new Map<string, number[]>();
+  locks.forEach((lock, index) => {
+    for (const id of [lock.paragraphId, ...(lock.paragraphIds ?? [])]) {
+      const pages = pagesByParagraph.get(id);
+      if (pages) pages.push(index);
+      else pagesByParagraph.set(id, [index]);
+    }
+  });
   const tags = (ps: readonly Paragraph[], definitions: readonly TagDefinition[]) => JSON.stringify(ps.flatMap(p => p.runs
     .filter(r => r.fdx?.TagNumber || r.fdx?.InklotTagId)
     .map(r => [r.text, r.fdx?.TagNumber, r.fdx?.InklotTagId, definitions.find(d => r.fdx?.InklotTagId ? d.id === r.fdx.InklotTagId : d.number === r.fdx?.TagNumber)])));
@@ -41,7 +50,8 @@ export function productionChanges(doc: ScreenplayDoc, baseline?: readonly Paragr
     if (baseline && !before) changes.push("Added scene");
     if (isOmitted(heading)) changes.push("Omitted");
     if (/[A-Z]/i.test(heading.sceneNumber ?? "")) changes.push("A-scene");
-    const pages = locks.filter(l => ps.some(p => p.id === l.paragraphId || l.paragraphIds?.includes(p.id))).map(l => l.number);
+    const indices = new Set(ps.flatMap(p => pagesByParagraph.get(p.id) ?? []));
+    const pages = [...indices].sort((a, b) => a - b).map(i => locks[i]!.number);
     if (pages.length) changes.push(`Locked pages ${pages.join(", ")}`);
     if (before && tags(before, baselineTags ?? definitions) !== tags(ps, definitions)) changes.push("Breakdown tags changed");
     if (changes.length) scenes.push({ id: heading.id, number: heading.sceneNumber ?? String(sceneNumber),

@@ -137,6 +137,68 @@ test("typing where nothing is found leaves the marks and the panel alone; an edi
   assert.deepEqual(drawn, [1, 1, 1]);
 });
 
+test("an unchanged underline keeps its click action when the finding above it disappears", () => {
+  const s = session([
+    { id: "a", type: "action", runs: [{ text: "Nell sees the the dog." }] },
+    { id: "b", type: "action", runs: [{ text: "It runs past the the house." }] },
+  ]);
+  let clicks: (() => void)[] = [];
+  const editor = { setDecorations: (_source: string, marks: { onClick: () => void }[]) => { clicks = marks.map(m => m.onClick); } };
+  const store = new ProofreadStore({ ...fakeApp(s), editor } as unknown as App);
+  store.runNow();
+  assert.equal(clicks.length, 2);
+  const open = clicks[1]!, id = store.findings[1]!.id;
+  s.edit(() => s.doc.deleteText("a", 10, 4));
+  store.runNow();
+  assert.equal(clicks.length, 1);
+  assert.equal(clicks[0], open);
+  open();
+  assert.equal(store.selectedId, id);
+});
+
+test("a one-line correction does not schedule a spelling task for every 48 unchanged lines", async t => {
+  const s = session(Array.from({ length: 480 }, (_, i) => ({
+    id: "p" + i, type: "action", runs: [{ text: i === 1 ? "Teh sea." : "Calm water." }],
+  })));
+  t.after(() => { s.destroy(); s.doc.ydoc.destroy(); });
+  const store = new ProofreadStore(fakeApp(s));
+  const timers = t.mock.method(globalThis, "setTimeout");
+  const misspelled = () => store.findings.filter(f => f.kind === "spelling").map(f => f.paragraphId);
+  await store["runInSteps"]();
+  assert.deepEqual(misspelled(), ["p1"]);
+  s.edit(() => s.doc.insertText("p470", 0, "Teh "));
+  const start = timers.mock.callCount();
+  await store["runInSteps"]();
+  const steps = timers.mock.callCount() - start;
+  assert.deepEqual(misspelled(), ["p1", "p470"]);
+  assert.ok(steps <= 4, `scheduled ${steps} tasks for one edited paragraph`);
+  const shown = store.findings;
+  store.runNow();
+  assert.deepEqual(store.findings, shown);
+});
+
+test("a new name or a learned word can change spelling on a line the writer never touched", async t => {
+  const s = session([
+    { id: "a", type: "action", runs: [{ text: "Teh waits." }] },
+    { id: "b", type: "action", runs: [{ text: "TEH" }] },
+  ]);
+  t.after(() => { s.destroy(); s.doc.ydoc.destroy(); });
+  const store = new ProofreadStore(fakeApp(s));
+  const flagged = async () => {
+    await store["runInSteps"]();
+    return store.findings.some(f => f.kind === "spelling" && f.paragraphId === "a");
+  };
+  assert.equal(await flagged(), true);
+  s.edit(() => s.doc.setType("b", "character"));
+  assert.equal(await flagged(), false);
+  s.edit(() => s.doc.setType("b", "action"));
+  assert.equal(await flagged(), true);
+  s.doc.meta.set(LEARNED_KEY, ["teh"]);
+  assert.equal(await flagged(), false);
+  s.doc.meta.delete(LEARNED_KEY);
+  assert.equal(await flagged(), true);
+});
+
 test("after the document is swapped, the marks are drawn on the new one once the editor has drawn it", () => {
   const first = session([{ id: "a", type: "action", runs: [{ text: "Rain." }] }]);
   const sessionListeners: ((next: DocumentSession) => void)[] = [];

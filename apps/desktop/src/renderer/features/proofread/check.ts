@@ -15,11 +15,15 @@ export interface SpellChecker {
   suggestions(word: string): string[];
 }
 
+/** A key pressed during the background check waits for at most this much of it, plus one call to macOS. */
+const SLICE_MS = 10;
+
 /** Remembers answers per word; the checker is called once for each distinct word. */
 export class SpellCache {
   private readonly bad = new Map<string, boolean>();
   private readonly options = new Map<string, string[]>();
   private readonly checker: SpellChecker;
+  private script?: { known: Set<string>; lines: WeakMap<Paragraph, Finding[]> };
 
   constructor(checker: SpellChecker) {
     this.checker = checker;
@@ -43,8 +47,49 @@ export class SpellCache {
     return answer;
   }
 
+  /** A new name in a cue or heading can clear a warning anywhere. Otherwise
+   * only a new paragraph object needs its words checked again.
+   * Each new word is a blocking call to macOS that takes several milliseconds, so slices end by the clock. */
+  *batches(paragraphs: readonly Paragraph[], learned: ReadonlySet<string>, vocabulary: ReadonlySet<string>) {
+    const known = new Set([...learned, ...vocabulary]);
+    const previous = this.script;
+    const lines = previous && previous.known.size === known.size && [...known].every(word => previous.known.has(word))
+      ? previous.lines : new WeakMap<Paragraph, Finding[]>();
+    this.script = { known, lines };
+    const isKnown = knownWords(learned, vocabulary);
+    let batch: Finding[] = [], visited = 0, started = performance.now();
+    for (const paragraph of paragraphs) {
+      let hits = lines.get(paragraph);
+      if (!hits) {
+        // Ask about the words first. What was answered stays cached if typing stops the check halfway.
+        for (const { word } of wordsOf(paragraph)) {
+          if (isKnown(word)) continue;
+          if (commonTypo(word) || this.isMisspelled(word)) this.suggestions(word);
+          if (performance.now() - started >= SLICE_MS) {
+            yield batch;
+            batch = [];
+            visited = 0;
+            started = performance.now();
+          }
+        }
+        hits = spellingFindings([paragraph], this, learned, vocabulary);
+        lines.set(paragraph, hits);
+      }
+      for (const hit of hits) batch.push(hit);
+      // Even the cached path should yield on long scripts.
+      if (++visited === 2048) {
+        yield batch;
+        batch = [];
+        visited = 0;
+        started = performance.now();
+      }
+    }
+    if (batch.length) yield batch;
+  }
+
   /** Call after the checker's dictionary changes. */
   clear(): void {
+    this.script = undefined;
     this.bad.clear();
     this.options.clear();
   }
@@ -88,12 +133,17 @@ export function scriptFindings(paragraphs: readonly Paragraph[], kinds: Readonly
   return found;
 }
 
-/** Spelling findings for paragraphs. The vocabulary is the whole script's, so a slice of it can be checked alone. */
-export function spellingFindings(paragraphs: readonly Paragraph[], spell: SpellCache, learned: ReadonlySet<string>, vocabulary = scriptVocabulary(paragraphs)): Finding[] {
-  const known = (word: string) => {
-    const lower = word.toLowerCase();
-    return vocabulary.has(lower) || learned.has(lower) || vocabulary.has(lower.replace(/'s$/, "")) || learned.has(lower.replace(/'s$/, ""));
+/** Words the script or the writer vouches for, with or without a possessive. */
+function knownWords(learned: ReadonlySet<string>, vocabulary: ReadonlySet<string>): (word: string) => boolean {
+  return (word) => {
+    const lower = word.toLowerCase(), owner = lower.replace(/'s$/, "");
+    return vocabulary.has(lower) || learned.has(lower) || vocabulary.has(owner) || learned.has(owner);
   };
+}
+
+/** Spelling findings for paragraphs. The vocabulary is the whole script's, so a slice of it can be checked alone. */
+export function spellingFindings(paragraphs: readonly Paragraph[], spell: SpellCache, learned: ReadonlySet<string>, vocabulary: ReadonlySet<string> = scriptVocabulary(paragraphs)): Finding[] {
+  const known = knownWords(learned, vocabulary);
   const findings: Finding[] = [];
   for (const paragraph of paragraphs) {
     const seen = new Map<string, number>();

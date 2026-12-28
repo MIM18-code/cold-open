@@ -1,7 +1,7 @@
 import * as Y from "yjs";
 import { formatted } from "./body-text.ts";
 import type { ScreenplayDoc } from "./doc.ts";
-import { applyMarks, type Change, hasMoved, keepLooks, keepMarks, takeBackMarks, transferredMarks, turnedMarks, turnMarks } from "./moved-marks.ts";
+import { applyMarks, type Change, hasMoved, keepLooks, keepMarks, MarkHistory, takeBackMarks, transferredMarks, turnedMarks, turnMarks } from "./moved-marks.ts";
 import {
   cutParts, deleteSetOf, follow, isIn, lead, leadLine, linkMoves, MOVE_KNOWLEDGE_PREFIX, newMoves, recordedMoves, recordMove, recordRestored,
   type DeleteSet, type MoveSpan, type Pair, type RecordedMove, type Unwanted,
@@ -52,7 +52,7 @@ export class ScriptUndoManager extends Y.UndoManager {
   private moves = 0;
   private shared = false;
   /** Every change of formatting by this app, also by Undo, in their order. */
-  private readonly marks: Change[];
+  private readonly marks: MarkHistory;
   private pendingMarks: Change[] = [];
   /** What takes back the formatting of the step that is being undone or redone. */
   private turned: ReturnType<typeof turnedMarks> = [];
@@ -67,7 +67,7 @@ export class ScriptUndoManager extends Y.UndoManager {
     this.script = script;
     this.repeated = script.carriedCuts;
     this.deleted = Y.mergeDeleteSets([script.localCuts, script.carriedCuts]);
-    this.marks = script.localMarks;
+    this.marks = new MarkHistory(script.localMarks);
     this.learn(recordedMoves(script));
     this.doc.on("beforeObserverCalls", this.link);
     this.on("stack-item-added", ({ stackItem }) => { stackItem.meta.set(MOVES, this.moves); });
@@ -94,7 +94,7 @@ export class ScriptUndoManager extends Y.UndoManager {
       this.publishRestored(transaction, this.currStackItem.deletions);
       turnMarks(transaction, this.turned);
     }
-    if (this.trackedOrigins.has(transaction.origin)) this.marks.push(...formatted.get(transaction) ?? []);
+    if (this.trackedOrigins.has(transaction.origin)) this.marks.append(formatted.get(transaction) ?? []);
     const moves = newMoves(this.script, transaction), moved = moves.filter(({ restored }) => !restored);
     if (moved.length) this.learn(moved);
     const lost: Pair[] = [], unwanted = linkMoves(this.script, transaction, moves, transaction.local ? undefined : this.deleted, lost, this.repeated);
@@ -110,8 +110,7 @@ export class ScriptUndoManager extends Y.UndoManager {
       if (!(item instanceof Y.Item) || item.parent !== this.script.body || !item.countable) return;
       if (transaction.local) deleted.push([item.id.client, item.id.clock, item.length]);
       if (item.redone) return;
-      let { left } = item;
-      while (left && !(left.countable && (!left.deleted || Y.isDeleted(transaction.deleteSet, left.id)))) left = left.left;
+      const left = this.script.previousCharacter(item, transaction);
       if (left) this.before.set(`${item.id.client} ${item.id.clock}`, lastOf(left));
     });
     if (deleted.length) {
@@ -132,7 +131,7 @@ export class ScriptUndoManager extends Y.UndoManager {
   followMarks(): void {
     const marks = this.pendingMarks.splice(0);
     applyMarks(this.script, marks);
-    this.marks.push(...marks);
+    this.marks.append(marks);
   }
 
   /** Text that is gone from both of its places, because two writers each left the other one's copy: only this one can tell. */
@@ -205,12 +204,19 @@ export class ScriptUndoManager extends Y.UndoManager {
    * wouldn't bring back the value that this step replaced.
    */
   private passLost(step: Step): void {
-    const lost = this.partsOf(step.deletions).flatMap(({ from: [client, clock] }) => {
-      const { parent, parentSub, right } = Y.getItem(this.doc.store, Y.createID(client, clock)), now = parentSub && (parent as Y.Map<unknown>)._map.get(parentSub);
-      const passed: MoveSpan[] = [];
-      if (now && !now.deleted) for (let item = right!; item !== now; item = item.right!) if (!item.redone) passed.push([item.id.client, item.id.clock, item.length]);
-      return passed;
-    });
+    const lost: MoveSpan[] = [];
+    const passed = new Set<Y.Item>();
+    for (const { from: [client, clock] } of this.partsOf(step.deletions)) {
+      const { parent, parentSub, right } = Y.getItem(this.doc.store, Y.createID(client, clock));
+      const now = parentSub && (parent as Y.Map<unknown>)._map.get(parentSub);
+      if (!now || now.deleted) continue;
+      // Typing replaces the same proposal on each key. Once two walks meet, the rest
+      // of the chain leads to the same current value and has already been checked.
+      for (let item = right!; item !== now && !passed.has(item); item = item.right!) {
+        passed.add(item);
+        if (!item.redone) lost.push([item.id.client, item.id.clock, item.length]);
+      }
+    }
     if (lost.length) step.insertions = Y.mergeDeleteSets([step.insertions, deleteSetOf(lost)]);
   }
 

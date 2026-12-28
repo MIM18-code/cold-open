@@ -71,6 +71,42 @@ test("typing, navigation, individual decisions and Undo preserve the writer and 
   await expect(editor).toContainText("Are we late?");
 });
 
+test("a replacement inside a proofreading underline follows the open panel", async () => {
+  await select("action", 0, 3);
+  await page.keyboard.type("Blue");
+  await select("speech", 4, 11);
+  await page.keyboard.type("are");
+
+  const panel = page.locator(".track-review");
+  const overlap = page.locator(".editor-pm .proofread-mark.tracked-add");
+  await expect(overlap).toHaveText(["a", "re"]);
+  for (const mark of [overlap.first(), overlap.last()]) {
+    await expect(panel.locator("ins")).toHaveText("Blue");
+    await mark.click();
+    await expect(panel.locator("ins")).toHaveText("are");
+    await expect(panel.locator("del")).toHaveText("we late");
+    await panel.getByRole("button", { name: "Previous" }).click();
+  }
+
+  await page.getByTitle("Show proofreading suggestions").click();
+  await overlap.first().click();
+  await expect(page.locator(".proofread-item.on")).toContainText("appears twice");
+});
+
+test("Go to change finds the live position before the panel refreshes", async () => {
+  await select("speech", 4, 4);
+  await page.keyboard.type("now ");
+  await expect(page.locator(".track-entry ins")).toContainText("now");
+  const target = await page.evaluate(() => {
+    const { session, editor } = window.__app;
+    editor!.focus();
+    session.edit(() => session.doc.insertText("action", 0, "Someone runs down the pier. "));
+    document.querySelector<HTMLButtonElement>(".track-jump")!.click();
+    return editor!.getSelection()?.head;
+  });
+  expect(target).toEqual({ paragraphId: "speech", offset: 4 });
+});
+
 test("the changes are still marked after a look at the outline and the cards", async () => {
   await select("action", 0, 3);
   await page.keyboard.type("Blue");
@@ -109,7 +145,62 @@ test("Reject All needs confirmation, Undo restores both proposals, and Accept Al
   await expect(editor).toContainText("Hey! Are we late?");
 });
 
-test("a reopened script can still reject a tracked edit after tracking was turned off", async () => {
+test("accepting a long list clears the underlines in batches and Undo brings them back", async () => {
+  const panel = page.locator(".track-review"), marks = page.locator(".editor-pm .tracked-add");
+  const tracking = panel.getByRole("checkbox", { name: "Track changes", exact: true });
+  await tracking.uncheck();
+  const count = 500;
+  await page.evaluate(count => {
+    const s = window.__app.session;
+    s.edit(() => s.doc.load({ titlePage: [], paragraphs: Array.from({ length: count }, (_, i) => ({
+      id: "p" + i, type: "action", runs: [{ text: "The ferry leaves." }],
+    })) }));
+  }, count);
+  await tracking.check();
+  await page.evaluate(count => {
+    const s = window.__app.session;
+    s.edit(() => {
+      for (let i = 0; i < count; i++) s.doc.insertText("p" + i, 4, "last ");
+    });
+  }, count);
+  await expect(marks).toHaveCount(count);
+  const progress = await page.evaluateHandle(count => {
+    const editor = document.querySelector(".editor-pm")!;
+    const result = { remaining: count };
+    const watch = new MutationObserver(() => {
+      const left = editor.querySelectorAll(".tracked-add").length;
+      if (left < count) {
+        result.remaining = left;
+        watch.disconnect();
+      }
+    });
+    watch.observe(editor, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+    return result;
+  }, count);
+  await confirmNextPrompt(electronApp);
+  await panel.getByRole("button", { name: "Accept all…" }).click();
+  await expect(panel).toContainText("No changes to review");
+  await expect(marks).toHaveCount(0);
+  const { remaining } = await progress.jsonValue();
+  expect(remaining).toBeGreaterThan(0);
+  expect(remaining).toBeLessThan(count);
+  await runCommand(page, "editor.undo");
+  await expect(marks).toHaveCount(count);
+  await expect(marks.last()).toHaveText("last ");
+});
+
+test("a reopened long script checks rejection off the writing thread even with tracking off", async () => {
+  const tracking = page.getByRole("checkbox", { name: "Track changes", exact: true });
+  await tracking.uncheck();
+  await page.evaluate(() => {
+    const s = window.__app.session;
+    const lines = Array.from({ length: 800 }, (_, i) => ({
+      id: "line" + i, type: "action" as const,
+      runs: [{ text: "At the end of the pier, someone in a yellow jacket waves to the ferry." }],
+    }));
+    s.edit(() => s.doc.load({ titlePage: [], paragraphs: [...s.doc.paragraphs(), ...lines] }));
+  });
+  await tracking.check();
   await select("action", 0, 3);
   await page.keyboard.type("Amber");
   await page.getByRole("checkbox", { name: "Track changes", exact: true }).uncheck();
@@ -123,7 +214,17 @@ test("a reopened script can still reject a tracked edit after tracking was turne
     await again.page.getByTitle("Review tracked changes").click();
     await expect(again.page.locator(".track-entry")).toContainText("Mira");
     await expect(again.page.getByRole("checkbox", { name: "Track changes", exact: true })).not.toBeChecked();
+    // A saved base and a newer edit must both reach the worker. A failed
+    // worker would try to serialize the entire live document for a local check.
+    await again.page.evaluate(() => {
+      const s = window.__app.session;
+      s.edit(() => s.doc.insertText("line799", 0, "Offshore. "));
+      s.doc.encodeState = () => { throw new Error("Unexpected full snapshot"); };
+    });
+    const started = again.page.waitForEvent("worker", w => w.url().includes("review.worker"));
     await again.page.getByRole("button", { name: "Reject", exact: true }).click();
+    await started;
+    await expect(again.page.locator('.editor-p[data-id="line799"]')).toContainText("Offshore.");
     await expect(again.page.locator(".editor-pm")).toContainText("Red lights blink.");
     await expect(again.page.getByTitle("Review tracked changes")).toHaveCount(0);
   } finally { await close(again.electronApp, again.page); }

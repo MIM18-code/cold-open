@@ -28,7 +28,7 @@ const strings = (value: unknown): value is string[] => Array.isArray(value) && v
 /** The pending moves, oldest first. */
 export function moves(doc: ScreenplayDoc): Move[] {
   const list: Move[] = [];
-  for (const [key, value] of doc.meta) {
+  doc.meta.forEach((value, key) => {
     const m = value as Move | null;
     if (key.startsWith(MOVE) && m && typeof m === "object" && key === MOVE + m.id && strings([m.revision, m.author, m.sessionId]) &&
       Number.isFinite(m.time) && strings(m.ids) && strings(m.order) && strings(m.followed) && m.order.includes(m.ids[0]!)) {
@@ -36,7 +36,7 @@ export function moves(doc: ScreenplayDoc): Move[] {
       const { revision, ids, order } = now?.of === m.revision && typeof now.revision === "string" && strings(now.ids) && strings(now.order) && now.order.includes(now.ids[0]!) ? now : m;
       list.push({ ...m, revision, ids, order });
     }
-  }
+  });
   return list.sort((a, b) => a.time - b.time || (a.id < b.id ? -1 : 1));
 }
 

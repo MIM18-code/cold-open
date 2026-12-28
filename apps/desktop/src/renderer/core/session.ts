@@ -79,6 +79,7 @@ export class DocumentSession {
    * folder, can change it. Following that copy would file this script's snapshots under another script's history.
    */
   historyId: string | null;
+  private startingFollowUp = false;
   private cachedScript?: { version: number; script: Script };
   private sceneNumbersTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly listeners = new Set<Listener>();
@@ -168,28 +169,33 @@ export class DocumentSession {
   }
 
   /** Run document changes as one undoable local edit. Throws ReadOnlyError while the document is read-only. */
-  edit<T>(change: () => T): T {
+  edit<T>(change: () => T): T { return this.write(change, false); }
+
+  /** A local observer's bookkeeping, never another edit by the writer. */
+  followEdit(change: () => void): void { this.write(change, true); }
+
+  private write<T>(change: () => T, followUp: boolean): T {
     if (this.readOnly) throw new ReadOnlyError(this.opening ? `${fileName(this.opening)} is still opening.` : undefined);
     // Text with no line break gets one before the edit, in a transaction of its own: undo leaves it, listeners hear
     // of it apart from the edit, and the body offsets the edit works with are taken after it (see mend in doc.ts).
     this.doc.mend();
     let result!: T;
-    this.doc.ydoc.transact(() => {
-      result = change();
-    }, LOCAL_ORIGIN);
+    // beforeTransaction runs before the callback can tag this step. A review needn't
+    // locate every proposal again for the revision color that follows a letter.
+    const previous = this.startingFollowUp;
+    this.startingFollowUp = followUp;
+    try {
+      this.doc.ydoc.transact(transaction => {
+        this.startingFollowUp = false;
+        if (followUp) transaction.meta.set(FOLLOW_UP, true);
+        result = change();
+      }, LOCAL_ORIGIN);
+    } finally { this.startingFollowUp = previous; }
     return result;
   }
 
-  /** A local observer's bookkeeping, never another edit by the writer. */
-  followEdit(change: () => void): void {
-    this.edit(() => {
-      this.doc.ydoc._transaction?.meta.set(FOLLOW_UP, true);
-      change();
-    });
-  }
-
   isFollowUp(transaction: Y.Transaction): boolean {
-    return transaction.meta.has(FOLLOW_UP);
+    return transaction.meta.has(FOLLOW_UP) || this.startingFollowUp && transaction === this.doc.ydoc._transaction;
   }
 
   /**

@@ -188,16 +188,18 @@ test("saving an untitled script keeps its one-off link; Save As on a saved scrip
   const f = await fixture(t);
   const untitled = "11111111-2222-3333-4444-555555555555";
   await f.call("phone:claim-key", untitled);
-  await f.call("phone:resume", untitled, snapshot);
+  assert.deepEqual(await f.call("phone:resume", untitled), { publishers: [], shared: false, oneOff: false });
   await f.call("phone:start", address, snapshot, untitled);
   // The first save can assign a history ID before the path exists, so the renderer moves the inbox twice:
   // untitled key, then history-ID key, then path key, resuming after each.
   const history = "66666666-7777-4888-9999-aaaaaaaaaaaa";
   await f.call("phone:claim-key", history);
   await f.call("phone:move-inbox", untitled, history);
+  assert.deepEqual(await f.call("phone:resume", history), { publishers: [], needsSnapshot: true });
   await f.call("phone:resume", history, snapshot);
   assert.equal((await f.call("phone:status", history) as Status).active, true, "the link survives the history ID");
   await f.call("phone:move-inbox", history, f.key);
+  assert.deepEqual(await f.call("phone:resume", f.key), { publishers: [], needsSnapshot: true });
   const saved = await f.call("phone:resume", f.key, snapshot) as { shared: boolean; oneOff: boolean };
   assert.equal((await f.status()).active, true, "the link the writer just made survives the first save");
   assert.deepEqual([saved.shared, saved.oneOff], [true, true]);
@@ -206,7 +208,7 @@ test("saving an untitled script keeps its one-off link; Save As on a saved scrip
   f.paths.push(copy);
   const copyKey = await f.call("phone:path-key", copy) as string;
   await f.call("phone:move-inbox", f.key, copyKey);
-  const moved = await f.call("phone:resume", copyKey, snapshot) as { shared: boolean; oneOff: boolean };
+  const moved = await f.call("phone:resume", copyKey) as { shared: boolean; oneOff: boolean };
   assert.equal((await f.call("phone:status", copyKey) as Status).active, false);
   assert.deepEqual([moved.shared, moved.oneOff], [false, false], "nothing is shared, so the renderer can skip publishing");
 });
@@ -218,6 +220,8 @@ test("Stop sharing ends only the one-off link and leaves remembered iPhones pair
   const resumed = await f.call("phone:resume", f.key, snapshot) as { publishers: unknown[]; shared: boolean; oneOff: boolean };
   assert.equal(resumed.publishers.length, 1);
   assert.deepEqual([resumed.shared, resumed.oneOff], [true, false]);
+  assert.deepEqual(await f.call("phone:resume", f.key), { publishers: [], needsSnapshot: true });
+  assert.equal((await f.status()).liveRemembered, true, "asking for a reading keeps the current link open");
   // Tools > Stop One-Off Phone Link with no one-off link does nothing to the remembered iPhone.
   await f.call("phone:stop");
   let status = await f.status();

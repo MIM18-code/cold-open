@@ -23,6 +23,7 @@ const stubs: Record<string, string> = {
     const screen = () => globalThis.screen;
     export const useState = (initial) => screen().state(initial);
     export const useRef = (current) => screen().state(() => ({ current }))[0];
+    export const useDeferredValue = (value) => value;
     export const useMemo = (make, deps) => screen().memo(make, deps);
     export const useCallback = (run, deps) => screen().memo(() => run, deps);
     export const useEffect = (run, deps) => screen().memo(() => screen().effects.push(run), deps);
@@ -100,7 +101,7 @@ function start() {
     session: undefined as unknown as DocumentSession, settings: {} as Record<string, unknown>, ui: { view: "script" }, views: [],
     // The editor's selection, which follows its text as the real one does.
     editor: {
-      getSelection(): Selection { const now = selectionNow(doc.ydoc, held)!; return { anchor: doc.positionAt(now.anchor)!, head: doc.positionAt(now.head)! }; },
+      getSelection(): Selection { const now = selectionNow(doc, held)!; return { anchor: doc.positionAt(now.anchor)!, head: doc.positionAt(now.head)! }; },
       currentParagraphId: () => "a1", focus() {}, revealParagraph() {},
     },
     setting: (_key: string, fallback: unknown) => fallback, openModal: (id: string, props?: unknown) => modals.push({ id, props }), closeModal() {}, toast() {},

@@ -133,14 +133,18 @@ test("Cards and Outline open on the caret's scene and then keep their own scroll
       const offset = await current.evaluate((row, selector) => row.getBoundingClientRect().top - document.querySelector(selector)!.getBoundingClientRect().top, scroller);
       expect(offset).toBeGreaterThan(60);
 
-      await page.waitForTimeout(100);
-      await area.evaluate((el) => { el.scrollTop = 40; });
-      await page.waitForTimeout(100);
-      await setView(page, "script");
+      // The writer can switch views before Chromium delivers the last scroll event.
+      await area.evaluate((el) => {
+        el.scrollTop = 40;
+        (window as any).__app.setView("script");
+      });
       await expect.poll(() => page.evaluate(() => !!(window as any).__app.editor)).toBe(true);
       await setView(page, view);
-      await page.waitForTimeout(150);
-      expect(await area.evaluate((el) => el.scrollTop)).toBe(40);
+      await expect(area).toBeVisible();
+      const restored = await area.evaluate(el => new Promise<number>(resolve => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve(el.scrollTop)));
+      }));
+      expect(restored).toBe(40);
 
       await setView(page, "script");
       await expect.poll(() => page.evaluate(() => !!(window as any).__app.editor)).toBe(true);

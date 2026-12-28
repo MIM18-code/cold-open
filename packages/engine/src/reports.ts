@@ -780,15 +780,11 @@ export function applyTextEdits(doc: ScreenplayDoc, edits: readonly TextEdit[]): 
     }
     if (edit.from > cursor) delta.push({ retain: edit.from - cursor });
     const length = edit.to - edit.from;
-    // Delete the first replaced character before inserting so the replacement anchors after it in Yjs; a co-writer's
-    // concurrent mend() line break before the paragraph then stays ahead of the replacement instead of splitting text.
-    if (edit.text) {
-      if (length > 0) delta.push({ delete: 1 });
-      delta.push({ insert: edit.text, attributes: { ...ops[opIndex]?.attributes } });
-      if (length > 1) delta.push({ delete: length - 1 });
-    } else if (length > 0) {
-      delta.push({ delete: length });
-    }
+    // Delete before inserting so a co-writer's concurrent mend() break stays ahead of the name.
+    // Cutting after one code unit splits a leading surrogate pair on Undo and forces an extra
+    // Yjs split for every occurrence of a name in a long script.
+    if (length > 0) delta.push({ delete: length });
+    if (edit.text) delta.push({ insert: edit.text, attributes: { ...ops[opIndex]?.attributes } });
     cursor = edit.to;
   }
   if (delta.length) doc.body.applyDelta(delta);

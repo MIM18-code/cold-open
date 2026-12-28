@@ -297,6 +297,7 @@ function captured(doc: ScreenplayDoc, body: string, positionAt: ReturnType<typeo
  */
 export function captureScriptNotes(doc: ScreenplayDoc, preserveExisting = false): void {
     const script = rawScript(doc), notes = findNotes(script), positionAt = fdxPositionLookup(script.paragraphs), body = notes.length ? doc.body.toString() : "";
+    let pending = notes;
     if (preserveExisting) {
         if (!notes.length)
             return;
@@ -304,18 +305,19 @@ export function captureScriptNotes(doc: ScreenplayDoc, preserveExisting = false)
         const anchors = effectiveAnchors(doc, script, notes);
         // Newly duplicated legacy notes need anchors; existing global ranges may be stale XML
         // after typing or insertion and must keep their relative positions.
-        for (const found of notes)
-            if (!anchors[found.key])
-                putAnchor(doc, found.key, captured(doc, body, positionAt, found));
+        pending = notes.filter(found => !anchors[found.key]);
     }
     else {
         // A script with no notes and nothing stored is left untouched, so opening it writes nothing.
         if (!anchorMap(doc).has(MIGRATED) && (notes.length || hasScriptNoteAnchors(doc)))
             anchorMap(doc).set(MIGRATED, true);
         dropOthers(doc, notes);
-        for (const found of notes)
-            putAnchor(doc, found.key, captured(doc, body, positionAt, found));
     }
+    // Resolve every range before writing anchors. During a load the body is still
+    // changing, so interleaving map writes and reads rebuilds the paragraph list for each note.
+    const capturedNotes = pending.map(found => ({ key: found.key, anchor: captured(doc, body, positionAt, found) }));
+    for (const { key, anchor } of capturedNotes)
+        putAnchor(doc, key, anchor);
     mirror(doc, script, notes);
 }
 /**

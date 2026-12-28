@@ -12,6 +12,7 @@ import { restoreDraft } from "../src/renderer/features/history/restore.ts";
 import { trackSession } from "../src/renderer/features/revisions/tracking.ts";
 import { reviewMarks } from "../src/renderer/features/track-changes/marks.ts";
 import { CHANGE, changes, decide, fragmentText, setTracking, tracking, watchChanges, type Change } from "../src/renderer/features/track-changes/model.ts";
+import { MOVE } from "../src/renderer/features/track-changes/moves.ts";
 
 const scene = (n: number, place: string, lines: string[]): Paragraph[] => [
   { id: `h${n}`, type: "sceneHeading", sceneId: `s${n}`, runs: [{ text: `INT. ${place} - DAY` }] },
@@ -222,6 +223,19 @@ test("a scene stays where its later move put it once that is accepted", () => {
     accept(s, c => c.move?.after === "INT. LOFT - DAY");
     assert.deepEqual([ids(s), read(s)], ["act1 h2 a2 b2 h1 a1 act2 h3 a3 b3 h4 a4 h5 a5", []]);
   }
+});
+
+test("deleting a moved scene in a follow-up retires the move", () => {
+  const s = writer();
+  edit(s, doc => moveScene(doc, "s2", null));
+  const [change] = changes(s.doc);
+  assert.ok(change?.move);
+  s.followEdit(() => {
+    for (const id of ["h2", "a2", "b2"]) s.doc.deleteParagraph(id);
+  });
+  assert.deepEqual(changes(s.doc), []);
+  assert.equal(s.doc.meta.has(MOVE + change.id), false);
+  s.destroy();
 });
 
 test("moving a scene home leaves nothing to review", () => {
@@ -790,7 +804,7 @@ test("the page still shows the other changes when a moved scene is deleted", () 
   type("a1", 17, " Slowly.")(s);
   move("s2", null)(s);
   cut(s, "h2", "a2", "b2");
-  assert.ok(reviewMarks(s.doc, changes(s.doc), undefined, () => {}).some(mark => mark.paragraphId === "a1"));
+  assert.ok(reviewMarks(s.doc, changes(s.doc), undefined, new Map()).some(mark => mark.paragraphId === "a1"));
 });
 
 test("rejecting many moves at once doesn't freeze a long script", () => {

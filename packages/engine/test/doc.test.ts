@@ -53,6 +53,57 @@ test("a redraw hint describes only the two snapshots it was measured between", (
   assert.equal(doc.patchedRange(later, doc.paragraphs()), undefined);
 });
 
+test("the first colored revision from a co-writer patches just the line it changes", () => {
+  const { a, b, sync } = pair();
+  const before = a.paragraphs(), id = before[1]!.id;
+  b.insertText(id, 4, " still");
+  b.formatRuns(id, 4, 6, { "fdx:RevisionID": "2" });
+  sync();
+  const after = a.paragraphs();
+  assert.deepEqual(after, ScreenplayDoc.fromUpdate(a.encodeState()).paragraphs());
+  assert.deepEqual(a.paragraph(id).runs, [
+    { text: "Nell" }, { text: " still", fdx: { RevisionID: "2" } }, { text: " waits." },
+  ]);
+  assert.deepEqual(a.patchedRange(before, after), { from: 1, to: 2 });
+
+  a.insertText(before[3]!.id, 0, "Now ");
+  sync();
+  assert.deepEqual(a.paragraphs(), b.paragraphs());
+  assert.deepEqual(a.paragraphs(), ScreenplayDoc.fromUpdate(a.encodeState()).paragraphs());
+});
+
+test("a new revision in bold text keeps the same field order when a later cut records it", () => {
+  const { a, b, sync } = pair();
+  const id = a.paragraphs()[1]!.id;
+  a.formatRuns(id, 0, 2, { "fdx:RevisionID": "1" });
+  a.formatRuns(id, 5, 5, { bold: true });
+  sync();
+  const before = a.paragraphs();
+  b.insertText(id, 7, "X");
+  b.formatRuns(id, 7, 1, { "fdx:RevisionID": "2" });
+  sync();
+  assert.deepEqual(a.patchedRange(before, a.paragraphs()), { from: 1, to: 2 });
+  const reopened = ScreenplayDoc.fromUpdate(a.encodeState());
+  assert.equal(JSON.stringify(a.paragraph(id).runs), JSON.stringify(reopened.paragraph(id).runs));
+});
+
+test("a co-writer's revision that recolors existing text still rechecks the line", () => {
+  for (const concurrent of [false, true]) {
+    const { a, b, sync } = pair();
+    const id = a.paragraphs()[1]!.id;
+    if (concurrent) a.formatRuns(id, 2, 6, { "fdx:RevisionID": "1" });
+    const before = a.paragraphs();
+    b.insertText(id, 4, " still");
+    // Either the color spans an old word, or the closing marker clears
+    // a different color that arrived while the co-writer was typing.
+    b.formatRuns(id, 4, concurrent ? 6 : 10, { "fdx:RevisionID": "2" });
+    sync();
+    const after = a.paragraphs();
+    assert.deepEqual(after, ScreenplayDoc.fromUpdate(a.encodeState()).paragraphs());
+    assert.equal(a.patchedRange(before, after), undefined);
+  }
+});
+
 test("concurrent edits from two writers merge and keep every ID", () => {
   const { a, b, sync } = pair();
   const before = a.toScript().paragraphs.map((p) => p.id);

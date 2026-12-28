@@ -30,3 +30,59 @@ export function indexDecorations(set: DecorationSet): DecorationSet {
   };
   return Object.defineProperty(set, "forChild", { value: forChild });
 }
+
+export interface DecorationBatch {
+  source: string;
+  remove: DecorationSet;
+  add: DecorationSet;
+}
+
+// A long writing session can leave thousands of new underlines for the first idle check.
+const MARKS_PER_BATCH = 192;
+
+/** Keep unchanged parts of the decoration tree. Replacing every underline after one edit
+ * makes ProseMirror compare thousands of equal decorations again on each subsequent key.
+ * Decorations at the same position keep their order, including overlapping marks and widgets. */
+export function replaceSource(doc: PMNode, set: DecorationSet, source: string, next: Decoration[], queue?: DecorationBatch[]): DecorationSet {
+  const current = set.find(undefined, undefined, spec => spec.source === source);
+  if (!queue || current.length + next.length <= MARKS_PER_BATCH) {
+    if (!current.length) return set.add(doc, next);
+    if (!next.length) return set.remove(current);
+  }
+
+  const positions = new Map<number, { before: Decoration[]; after: Decoration[] }>();
+  function at(start: number) {
+    let group = positions.get(start);
+    if (!group) positions.set(start, group = { before: [], after: [] });
+    return group;
+  }
+  for (const d of current) at(d.from).before.push(d);
+  for (const d of next) at(d.from).after.push(d);
+
+  // Use ProseMirror's own comparison (including widget keys and callback identity).
+  // Versions without it fall back to replacing the decorations.
+  type Comparable = Decoration & { eq?(other: Decoration): boolean };
+  let remove: Decoration[] = [], add: Decoration[] = [];
+  const enqueue = () => {
+    queue!.push({ source, remove: DecorationSet.create(doc, remove), add: DecorationSet.create(doc, add) });
+    remove = [];
+    add = [];
+  };
+  let deferred = false;
+  for (const { before, after } of positions.values()) {
+    // ProseMirror puts the shorter range first at a shared start. A replacement
+    // draws the new word before its one-character gap. Keep ties in click order.
+    if (after.length > 1) after.sort((a, b) => a.to - b.to);
+    if (before.length === after.length && before.every((d: Comparable, i) => d.eq?.(after[i]!))) continue;
+    // A removal and its replacement belong in the same paint, even at the batch boundary.
+    if (queue && remove.length + add.length >= MARKS_PER_BATCH) {
+      enqueue();
+      deferred = true;
+    }
+    for (const d of before) remove.push(d);
+    for (const d of after) add.push(d);
+  }
+  if (!deferred) return set.remove(remove).add(doc, add);
+  enqueue();
+  return set;
+}

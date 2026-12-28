@@ -268,6 +268,7 @@ test("a save captures local cuts and styles before the next edit, including thro
   for (const edit of [cases.cut, cases.style]) {
     const { a, b, storage, close } = pair();
     try {
+      await encodeForSave(b.doc);
       edit(b);
       const expected = b.doc.paragraph("b1");
       const saving = encodeForSave(b.doc, "Office", "11111111-2222-4333-8444-555555555555");

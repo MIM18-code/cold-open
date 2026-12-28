@@ -22,7 +22,7 @@ export interface Held {
 export function holdSelection(doc: ScreenplayDoc, { anchor, head }: Selection): Held | null {
   if (!doc.has(anchor.paragraphId) || !doc.has(head.paragraphId)) return null;
   const from = doc.bodyIndex(anchor), to = doc.bodyIndex(head);
-  const tie = (index: number, other: number) => Y.createRelativePositionFromTypeIndex(doc.body, index, index < other ? 0 : -1);
+  const tie = (index: number, other: number) => doc.relativePosition(index, index < other ? 0 : -1);
   const start = tie(from, to);
   return { anchor: start, head: from === to ? start : tie(to, from), length: to - from };
 }
@@ -59,14 +59,14 @@ export function relativeAt(body: Y.Text, state: Y.Snapshot, offset: number): Y.R
  * brought back. A selection does so only if it is as long there as it was, or all in one line: it doesn't grow over
  * lines that are in between.
  */
-export function selectionNow(ydoc: Y.Doc, held: Held): { anchor: number; head: number } | null {
+export function selectionNow(doc: ScreenplayDoc, held: Held): { anchor: number; head: number } | null {
   const find = (follows: boolean) => {
-    const anchor = Y.createAbsolutePositionFromRelativePosition(held.anchor, ydoc, follows);
-    const head = held.head === held.anchor ? anchor : Y.createAbsolutePositionFromRelativePosition(held.head, ydoc, follows);
-    return anchor && head ? { anchor: anchor.index, head: head.index, body: head.type as Y.Text } : null;
+    const anchor = doc.absolutePosition(held.anchor, follows);
+    const head = held.head === held.anchor ? anchor : doc.absolutePosition(held.head, follows);
+    return anchor && head ? { anchor: anchor.index, head: head.index } : null;
   };
-  const isWhole = ({ anchor, head, body }: NonNullable<ReturnType<typeof find>>) => head - anchor === held.length
-    || Math.sign(head - anchor) === Math.sign(held.length) && !body.toString().slice(Math.min(anchor, head), Math.max(anchor, head)).includes("\n");
+  const isWhole = ({ anchor, head }: NonNullable<ReturnType<typeof find>>) => head - anchor === held.length
+    || Math.sign(head - anchor) === Math.sign(held.length) && !doc.bodySlice(Math.min(anchor, head), Math.max(anchor, head)).includes("\n");
   const moved = find(true), now = moved && isWhole(moved) ? moved : find(false);
   return now && { anchor: now.anchor, head: now.head };
 }

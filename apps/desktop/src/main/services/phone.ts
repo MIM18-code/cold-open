@@ -34,7 +34,10 @@ export function register(ctx: ServiceContext,
     const hosts = new Map<string, PhoneHost>();
     const hostStarts = new Map<string, Promise<PhoneHost>>();
     const remembered = new Map<string, { server: PhoneServer; windowId: number; publisher: Invite }>();
-    const openScripts = new Map<number, { documentId: string; snapshot: PhoneSnapshot }>();
+    // Keep the identity even when there is no phone to receive a reading. Save As and
+    // the first save of an untitled script have different rules for keeping a link.
+    type OpenScript = { documentId: string; snapshot?: PhoneSnapshot };
+    const openScripts = new Map<number, OpenScript>();
     // Scan and publish failures clear separately: a good publish says nothing about a take that still fails to import.
     let folder: PhoneFolder | undefined, folderScanError = "", folderPublishError = "", connectionError = "";
     let networkCache: Awaited<ReturnType<typeof tailscaleNetwork>> = null, networkChecked = 0;
@@ -56,7 +59,7 @@ export function register(ctx: ServiceContext,
     let quitting = false;
     const findScript = (scriptId: string) => {
         for (const opened of openScripts.values())
-            if (opened.documentId === scriptId) return { title: opened.snapshot.title };
+            if (opened.documentId === scriptId && opened.snapshot) return { title: opened.snapshot.title };
         return undefined;
     };
     const waitForScript = (scriptId: string): Promise<{ title: string } | undefined> => {
@@ -142,7 +145,7 @@ export function register(ctx: ServiceContext,
                 () => ctx.broadcast("phone:inbox-changed"), message => { folderScanError = message; }, devices.folder(),
                 () => { folderScanError = ""; });
             await folder.start();
-            for (const opened of openScripts.values()) await folder.publish(opened.documentId, opened.snapshot);
+            for (const opened of openScripts.values()) if (opened.snapshot) await folder.publish(opened.documentId, opened.snapshot);
         } catch (e) { folderScanError = errorText(e); }
     };
     /** Close a revoked iPhone's connections and routes, whether or not its script is open. */
@@ -451,8 +454,8 @@ export function register(ctx: ServiceContext,
         } finally { syncAwake(); }
         emit(id);
     });
-    const publish = async (id: number, opened: { documentId: string; snapshot: PhoneSnapshot }) => {
-        if (openScripts.get(id) !== opened) return;
+    const publish = async (id: number, opened: OpenScript) => {
+        if (!opened.snapshot || openScripts.get(id) !== opened) return;
         const { documentId, snapshot } = opened, session = sessions.get(id);
         if (session?.documentId === documentId) {
             session.server.publish(snapshot); session.revision = snapshot.revision; session.title = snapshot.title;
@@ -527,7 +530,7 @@ export function register(ctx: ServiceContext,
     ctx.handle("phone:resume", async (event, key: unknown, input: unknown) => {
         await restore;
         if (!owns(event.sender, key)) throw new Error("Open the script before resuming its iPhone.");
-        const snapshot = validateSnapshot(input), window = ctx.windowOf(event.sender);
+        const snapshot = input === undefined ? undefined : validateSnapshot(input), window = ctx.windowOf(event.sender);
         if (!window) return { publishers: [] };
         // The first save of an untitled script moves its inbox, and with it the one-off link, to the path key.
         // That is the same document, so the link stays. Save As or another script ends it.
@@ -536,11 +539,16 @@ export function register(ctx: ServiceContext,
             && session.documentId === key;
         if (previous && previous.documentId !== key && !firstSave) await stop(event.sender.id);
         if (event.sender.isDestroyed()) return { publishers: [] };
+        // An offline phone can still receive a folder update or return a takes file.
+        // Ask for the reading before replacing anything an existing link is serving.
+        if (!snapshot && (sessions.has(event.sender.id) || devices.all().some(d => !d.revoked && d.scriptId === key)))
+            return { publishers: [], needsSnapshot: true };
         const opened = { documentId: key, snapshot };
         openScripts.set(event.sender.id, opened);
         scriptsChanged();
         // Before attaching, so a window that closes after an attach failed part-way still releases what did attach.
         trackWindow(event.sender);
+        if (!snapshot) return { publishers: [], shared: false, oneOff: false };
         try {
             for (const device of devices.all().filter(d => !d.revoked && d.scriptId === key && !outdatedPhone(d))) {
                 if (remembered.has(device.id)) continue;

@@ -354,6 +354,32 @@ test("the outline edits section titles and synopses, adds sections, collapses an
   });
 });
 
+test("scene navigation keeps the focused row in view across group boundaries", async () => {
+  await withApp(async (page) => {
+    await loadScript(page, Array.from({ length: 320 }, (_, n) => ({
+      id: `s${n}`, type: "sceneHeading", text: `INT. OFFICE ${n} - DAY`,
+    })));
+    const rows = page.locator(".navigator-row");
+    await expect(rows).toHaveCount(320);
+    const at = (i: number) => page.locator(`.navigator-row[data-scene-id="s${i}"]`);
+    await at(31).focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(at(32)).toBeFocused();
+    await page.keyboard.press("Alt+ArrowUp");
+    await expect(rows.nth(31)).toHaveAttribute("data-scene-id", "s32");
+    await expect(at(32)).toBeFocused();
+    await page.keyboard.press("End");
+    await expect(at(319)).toBeFocused();
+    await expect(at(319)).toBeInViewport({ ratio: 0.9 });
+    await page.keyboard.press("Home");
+    await expect(at(0)).toBeInViewport({ ratio: 0.9 });
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await expect(at(319)).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator(".editor-p").last()).toBeInViewport();
+  });
+});
+
 test("the views stay responsive on a 3,000-paragraph script", { tag: "@alone" }, async () => {
   await withApp(async (page) => {
     const errors: string[] = [];

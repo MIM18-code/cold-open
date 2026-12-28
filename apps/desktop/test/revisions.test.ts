@@ -15,6 +15,7 @@ import * as Y from "yjs";
 import { DocumentSession, LOCAL_ORIGIN } from "../src/renderer/core/session.ts";
 import { revisionDecorations, revisionLineDecorations, revisionStyles } from "../src/renderer/features/revisions/marks.ts";
 import { trackSession } from "../src/renderer/features/revisions/tracking.ts";
+import { changes, setTracking, watchChanges } from "../src/renderer/features/track-changes/model.ts";
 
 function session(paragraphs: Paragraph[]): DocumentSession {
   const doc = new ScreenplayDoc();
@@ -109,6 +110,131 @@ test("typing before a deletion moves its mark without scanning the text again", 
   stop();
 });
 
+test("typing before a tracked cut leaves other proposals and paragraphs alone", t => {
+  const s = session(Array.from({ length: 120 }, (_, i) => ({ id: String(i), type: "action", runs: [{ text: "Nell steps out." }] })));
+  const { doc } = s;
+  const stop = trackSession(s), stopWatching = watchChanges(s, () => "Jo");
+  startTracking(s);
+  setTracking(s, true);
+  for (let i = 1; i < 120; i++) s.edit(() => doc.deleteText(String(i), 5, 6));
+  s.undo.stopCapturing();
+  s.undo.captureTimeout = Infinity;
+  const before = changes(doc);
+  assert.equal(before.length, 119);
+  s.edit(() => doc.insertText("117", 0, "A"));
+  const each = t.mock.method(doc.meta, "forEach");
+  const far = doc.paragraphs()[0]!;
+  let reads = 0;
+  Object.defineProperty(far, "fdx", { configurable: true, get() { reads++; } });
+  try {
+    for (const [i, c] of [..."BCDE"].entries()) s.edit(() => doc.insertText("117", i + 1, c));
+    assert.equal(each.mock.callCount(), 0);
+    assert.equal(reads, 0);
+  } finally {
+    each.mock.restore();
+    delete far.fdx;
+  }
+  assert.deepEqual(deletionMarks(doc.paragraph("117")), [{ offset: 10, setId: "1" }]);
+  assert.deepEqual(revisedRanges(doc.paragraph("117")), [{ from: 0, to: 5, setId: "1" }]);
+  assert.equal(changes(doc).length, 120);
+  s.undo.undo();
+  assert.deepEqual(changes(doc), before);
+  s.undo.redo();
+  const copy = ScreenplayDoc.fromUpdate(doc.encodeState());
+  assert.deepEqual(changes(copy), changes(doc));
+  assert.deepEqual(copy.paragraphs(), doc.paragraphs());
+  copy.ydoc.destroy();
+  stopWatching();
+  stop();
+  s.destroy();
+});
+
+test("revising again after Undo and Redo stays near the edited line, including the first two letters", () => {
+  const s = session(Array.from({ length: 160 }, (_, i) => ({ id: String(i), type: "action", runs: [{ text: "He takes the last train." }] })));
+  const stop = trackSession(s), stopWatching = watchChanges(s, () => "Jo");
+  startTracking(s);
+  s.undo.captureTimeout = Infinity;
+  const { doc } = s;
+  s.edit(() => doc.deleteText("151", 13, 5));
+  s.undo.stopCapturing();
+  const cut = doc.paragraphs();
+  const at = doc.range("151").start + 3;
+  const caret = () => assert.ok(doc.relativePosition(at, -1).item);
+  doc.ydoc.on("beforeAllTransactions", caret);
+  // A full walk of the body visits this link, whether to hold the caret, read formatting or find an edit.
+  const first = doc.body._start!, right = first.right;
+  let scans = 0;
+  Object.defineProperty(first, "right", { get: () => { scans++; return right; } });
+  // The last insertion runs beyond the usual 256-character checkpoint.
+  for (const word of ["still ", "finally ", "quietly ".repeat(45)]) {
+    for (let i = 0; i < word.length; i++) s.edit(() => doc.insertText("151", i + 3, word[i]!));
+    const written = doc.paragraphs();
+    assert.equal(plainText(written[151]!.runs), `He ${word}takes the train.`);
+    assert.deepEqual(deletionMarks(written[151]!), [{ offset: 13 + word.length, setId: "1" }]);
+    s.undo.undo();
+    assert.deepEqual(doc.paragraphs(), cut);
+    s.undo.redo();
+    assert.deepEqual(doc.paragraphs(), written);
+    s.undo.undo();
+    assert.deepEqual(doc.paragraphs(), cut);
+    assert.equal(scans, 0);
+  }
+  doc.ydoc.off("beforeAllTransactions", caret);
+  stopWatching();
+  stop();
+  s.destroy();
+});
+
+test("a cut survives Undo and Redo after moving through more offsets than the document retains for reuse", () => {
+  const s = session(script());
+  const stop = trackSession(s);
+  startTracking(s);
+  s.edit(() => s.doc.deleteText("a2", 4, 4));
+  s.undo.stopCapturing();
+  s.undo.captureTimeout = Infinity;
+  for (let i = 0; i < 600; i++) s.edit(() => s.doc.insertText("a2", i, "a"));
+  const edited = s.doc.paragraph("a2");
+  assert.deepEqual(deletionMarks(edited), [{ offset: 604, setId: "1" }]);
+  s.undo.undo();
+  assert.deepEqual(deletionMarks(s.doc.paragraph("a2")), [{ offset: 4, setId: "1" }]);
+  assert.equal(plainText(s.doc.paragraph("a2").runs), "The barks.");
+  s.undo.redo();
+  assert.deepEqual(s.doc.paragraph("a2"), edited);
+  assert.deepEqual(ScreenplayDoc.fromUpdate(s.doc.encodeState()).paragraph("a2"), edited);
+  stop();
+});
+
+test("many revised passages remap cuts in one read of the edit, including cuts on insertion boundaries", t => {
+  const s = session(Array.from({ length: 96 }, (_, i) => ({ id: String(i), type: "action", runs: [{ text: "ABCDE" }] })));
+  t.after(() => s.destroy());
+  const { doc } = s;
+  const rows = doc.paragraphs();
+  for (const { id } of rows) doc.setDeletionMarks(id, [
+    { offset: 4, setId: "1" }, { offset: 2, setId: "1" }, { offset: 0, setId: "1" },
+  ]);
+  s.undo.clear();
+  t.after(trackSession(s));
+  let reads = 0;
+  const count = (event: Y.YTextEvent) => {
+    const op = event.delta[0];
+    if (!op || event.delta.length < rows.length) return;
+    const retain = op.retain;
+    Object.defineProperty(op, "retain", { configurable: true, get: () => { reads++; return retain; } });
+  };
+  doc.body.observe(count);
+  s.edit(() => {
+    for (const { id } of rows) doc.insertText(id, 2, "xy");
+  });
+  doc.body.unobserve(count);
+  assert.ok(reads > 0 && reads < 20, `read the first operation ${reads} times`);
+  const offsets = (p: Paragraph) => deletionMarks(p).map(m => m.offset).sort((a, b) => a - b);
+  for (const p of doc.paragraphs()) assert.deepEqual(offsets(p), [0, 2, 6]);
+  s.undo.undo();
+  for (const p of doc.paragraphs()) assert.deepEqual(offsets(p), [0, 2, 4]);
+  s.undo.redo();
+  for (const p of doc.paragraphs()) assert.deepEqual(offsets(p), [0, 2, 6]);
+});
+
 test("a follow-up that also inserts text still marks it as revised", () => {
   const s = session(script());
   const stop = trackSession(s);
@@ -145,6 +271,52 @@ test("deletion marks elsewhere do not make typing read a delta or copy those par
   assert.deepEqual(deletionMarks(paragraph("a2")), [{ offset: 6, setId: "1" }]);
   s.edit(() => s.doc.insertText("a2", 0, "Now "));
   assert.deepEqual(deletionMarks(paragraph("a2")), [{ offset: 10, setId: "1" }]);
+  stop();
+});
+
+test("a split or join follows marks on its own lines without remapping unrelated cuts", () => {
+  const s = session(script());
+  const stop = trackSession(s);
+  startTracking(s);
+  s.edit(() => s.doc.deleteText("a1", 2, 1));
+  s.edit(() => s.doc.deleteText("a2", 4, 4));
+  s.edit(() => updateRevisionState(s.doc, () => ({ tracking: false })));
+  const at = s.doc.positionAt.bind(s.doc);
+  const mapped: number[] = [];
+  s.doc.positionAt = (index) => { mapped.push(index); return at(index); };
+  const marks = (id: string) => deletionMarks(s.doc.paragraph(id)).map(m => m.offset);
+  const tail = s.edit(() => s.doc.splitParagraph("a2", 3));
+  assert.deepEqual(marks("a2"), []);
+  assert.deepEqual(marks(tail), [1]);
+  assert.equal(mapped.length, 1);
+  s.edit(() => s.doc.mergeWithPrevious(tail));
+  assert.deepEqual(marks("a2"), [4]);
+  assert.equal(mapped.length, 2);
+
+  // At the beginning of a line the blank paragraph goes above it and loses its ID on join.
+  const above = s.edit(() => s.doc.splitParagraph("a2", 0));
+  assert.equal(s.edit(() => s.doc.mergeWithPrevious("a2")), "a2");
+  assert.equal(s.doc.has(above), false);
+  assert.equal(mapped.length, 4);
+  assert.deepEqual(marks("a2"), [4]);
+  assert.deepEqual(marks("a1"), [2]);
+  stop();
+});
+
+test("a split elsewhere still repairs a deletion mark beyond the text a co-writer left", () => {
+  const s = session(script());
+  const stop = trackSession(s);
+  startTracking(s);
+  s.edit(() => s.doc.deleteText("a2", 4, 4));
+  s.edit(() => s.doc.splitParagraph("a1", 2));
+  const peer = ScreenplayDoc.fromUpdate(s.doc.encodeState());
+  peer.deleteText("a2", 0, 7);
+  s.doc.applyUpdate(peer.encodeState(), "remote");
+  assert.equal(plainText(s.doc.paragraph("a2").runs), "ks.");
+  assert.deepEqual(deletionMarks(s.doc.paragraph("a2")), [{ offset: 4, setId: "1" }]);
+  s.edit(() => s.doc.splitParagraph("a3", 2));
+  assert.deepEqual(deletionMarks(s.doc.paragraph("a2")), [{ offset: 3, setId: "1" }]);
+  peer.ydoc.destroy();
   stop();
 });
 
@@ -203,6 +375,24 @@ test("locking scene numbers alone does not compute a text delta on every letter"
   s.edit(() => s.doc.deleteText("a1", 0, 5));
   assert.deepEqual(computed, [false, false]);
   stop();
+});
+
+test("typing in action still numbers a co-writer's pending heading elsewhere", () => {
+  const s = session(script());
+  const stop = trackSession(s);
+  s.edit(() => setSceneNumbersLocked(s.doc, true));
+  // Establish the heading list before the co-writer adds to it.
+  s.edit(() => s.doc.insertText("a2", 0, "Outside, "));
+  const peer = ScreenplayDoc.fromUpdate(s.doc.encodeState());
+  const added = peer.insertParagraph(2, { type: "sceneHeading", runs: [{ text: "INT. HALL - DAY" }] });
+  s.doc.applyUpdate(peer.encodeState(), "remote");
+  assert.equal(s.doc.paragraph(added).sceneNumber, undefined);
+  s.edit(() => s.doc.insertText("a3", 0, "Heavy "));
+  assert.equal(s.doc.paragraph(added).sceneNumber, "1A");
+  assert.equal(s.doc.paragraph("h2").sceneNumber, "2");
+  peer.ydoc.destroy();
+  stop();
+  s.destroy();
 });
 
 test("with scene numbers locked, a deleted scene leaves an OMITTED heading and a new scene gets an A-number", () => {
@@ -801,10 +991,11 @@ test("idle revisions activation skips body scans and timers during ordinary typi
   const s = session(script());
   const sessionListeners = new Set<(next: DocumentSession) => void>();
   const appListeners = new Set<() => void>();
-  const decorationCalls: { source: string; decorations: unknown[] }[] = [];
+  const decorationCalls: { source: string; decorations: unknown[]; draw?: string }[] = [];
   const timers = new Map<number, () => void>();
   let nextTimerId = 1;
   let scheduledTimers = 0;
+  let now = 0, due = 0;
   const flushTimers = () => {
     const callbacks = [...timers.values()];
     timers.clear();
@@ -812,7 +1003,7 @@ test("idle revisions activation skips body scans and timers during ordinary typi
   };
   const fakeApp = {
     session: s,
-    editor: { setDecorations: (source: string, decorations: unknown[]) => { decorationCalls.push({ source, decorations }); } },
+    editor: { setDecorations: (source: string, decorations: unknown[], draw?: string) => { decorationCalls.push({ source, decorations, draw }); } },
     onSession: (listener: (next: DocumentSession) => void) => { sessionListeners.add(listener); return () => sessionListeners.delete(listener); },
     subscribe: (listener: () => void) => { appListeners.add(listener); return () => appListeners.delete(listener); },
     switchSession(next: DocumentSession) {
@@ -827,7 +1018,14 @@ test("idle revisions activation skips body scans and timers during ordinary typi
   runInNewContext(result.outputFiles[0]!.text, {
     module: mod, exports: mod.exports, fixture: { app: fakeApp, LOCAL_ORIGIN },
     document: { createElement: () => fakeStyle, head: { append() {} } },
-    setTimeout: (fn: () => void) => { scheduledTimers++; const id = nextTimerId++; timers.set(id, fn); return id; },
+    Date: { now: () => now },
+    setTimeout: (fn: () => void, delay: number) => {
+      scheduledTimers++;
+      due = now + delay;
+      const id = nextTimerId++;
+      timers.set(id, fn);
+      return id;
+    },
     clearTimeout: (id: number) => { timers.delete(id); },
     require: (name: string) => {
       if (name === "@screenplay/engine") return engine;
@@ -905,6 +1103,33 @@ test("idle revisions activation skips body scans and timers during ordinary typi
     assert.ok(scheduledTimers > 0);
     flushTimers();
     assert.ok(decorationCalls.at(-1)!.decorations.length > 0);
+
+    // Drawing thousands of tints between letters can take longer than typing.
+    const large = session(Array.from({ length: 300 }, (_, i) => ({
+      id: "line" + i, type: "action", runs: [{ text: "Day breaks.", fdx: { RevisionID: "1" } }],
+    })));
+    startTracking(large);
+    fakeApp.switchSession(large);
+    const count = decorationCalls.length;
+    assert.ok(decorationCalls.at(-1)!.decorations.length >= 600);
+    assert.equal(decorationCalls.at(-1)!.draw, undefined, "show all current colors on open");
+    for (let i = 0; i < 32; i++) {
+      large.edit(() => large.doc.insertText("line1", 4 + i, "x"));
+      now += 200;
+      if (now >= due) flushTimers();
+    }
+    flushTimers();
+    const refreshes = decorationCalls.length - count;
+    assert.ok(decorationCalls.slice(count).every(c => c.draw === "gradual"), "let large redraws yield between groups of marks");
+    assert.equal(refreshes, 4, `${refreshes} color redraws for 32 keys`);
+    assert.deepEqual(JSON.parse(JSON.stringify(decorationCalls.at(-1)!.decorations)),
+      revisionDecorations(large.script(), revisionState(large.doc)));
+    large.edit(() => updateRevisionState(large.doc, () => ({ showMarks: false })));
+    assert.ok(due - now <= 150);
+    flushTimers();
+    assert.equal(decorationCalls.at(-1)!.decorations.length, 0);
+    assert.equal(decorationCalls.at(-1)!.draw, undefined, "hide all marks at once");
+    large.destroy();
 
     // Imported FDX marks render on session open, keep updating on edits, and redraw when fdxDeletedText changes.
     const fdxSession = new DocumentSession(ScreenplayDoc.fromScript(parseFdx(FDX)), { format: "fdx" });

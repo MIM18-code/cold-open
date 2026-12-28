@@ -13,6 +13,7 @@ import { pageFit, readablePageRoom } from "../../shell/page-room.ts";
 import { formatAccelerator } from "../../shell/Shell.tsx";
 import { SETTINGS, printOptions, readPrintSettings } from "../print/options.ts";
 import { EditorController } from "./controller.ts";
+import { watchGroupLayout } from "./group-view.ts";
 import { find } from "./find.ts";
 import type { Held } from "./positions.ts";
 import type { SearchScope } from "./search-scope.ts";
@@ -85,7 +86,7 @@ function useScriptLayout(): Layout {
   return useMemo(() => resolveLayout(printOptions({ titlePage: [], paragraphs: [], ...(fdx ? { fdx } : {}) }, readPrintSettings({ [SETTINGS.paper]: paper }))), [fdx, paper]);
 }
 
-const viewPositions = new WeakMap<DocumentSession, { selection: Held | null; scrollTop: number }>();
+const viewPositions = new WeakMap<DocumentSession, { selection: Held | null; scrollTop: number; caretTop?: number }>();
 
 export function ScriptView() {
   const mount = useRef<HTMLDivElement>(null);
@@ -93,22 +94,34 @@ export function ScriptView() {
   const [zoom] = useSetting("editor.zoom", 1);
   const [zoomMode] = useSetting<"fit" | "fixed">("editor.zoomMode", "fit");
   const [typewriter] = useSetting("editor.typewriter", false);
+  const [continuous] = useSetting("editor.continuous", false);
   const layout = useScriptLayout();
   const css = useMemo(() => layoutCss(layout), [layout]);
   const fit = useFitZoom(scroller, layout, zoomMode === "fit");
   const [controller, setController] = useState<EditorController | null>(null);
 
-  // Read before the page leaves the window: a detached element reports 0.
-  const leftAt = useRef(0);
+  // Pagination can finish in another view. Remember where the caret was on screen
+  // before the sheet detaches, but keep the scroll position if the writer scrolled away.
   useLayoutEffect(() => {
-    const element = scroller.current;
-    return () => { leftAt.current = element?.scrollTop ?? 0; };
-  }, []);
+    const scroll = scroller.current;
+    if (!scroll || !controller) return;
+    return () => {
+      const { view } = controller;
+      const area = scroll.getBoundingClientRect();
+      const caret = view.coordsAtPos(view.state.selection.head);
+      const visible = caret.bottom > area.top && caret.top < area.bottom;
+      viewPositions.set(controller.session, {
+        selection: controller.hold(), scrollTop: scroll.scrollTop,
+        ...(visible ? { caretTop: caret.top - area.top } : {}),
+      });
+    };
+  }, [controller]);
 
   useEffect(() => {
     const editor = new EditorController(mount.current!, app.session, {
       // Handle cross-feature shortcuts before ProseMirror consumes modified Enter/Tab.
       commands: () => app.commands,
+      activePanel: () => app.ui.rightPanel,
     });
     setController(editor);
     app.setEditor(editor);
@@ -118,17 +131,30 @@ export function ScriptView() {
     const target = takeReveal(editor.session);
     if (target) editor.revealParagraph(target.paragraphId, { select: true, ...(target.offset === undefined ? {} : { offset: target.offset }) });
     editor.focus();
+    const selection = editor.view.state.selection;
     const restore = requestAnimationFrame(() => {
-      if (target) { if (editor.currentParagraphId() === target.paragraphId) editor.revealParagraph(target.paragraphId); }
-      else if (saved && scroller.current) scroller.current.scrollTop = saved.scrollTop;
+      if (target) {
+        if (editor.currentParagraphId() === target.paragraphId) editor.revealParagraph(target.paragraphId);
+        return;
+      }
+      const scroll = scroller.current;
+      if (!saved || !scroll || editor.view.state.selection !== selection) return;
+      if (saved.caretTop === undefined) scroll.scrollTop = saved.scrollTop;
+      else {
+        const caret = editor.view.coordsAtPos(selection.head);
+        const area = scroll.getBoundingClientRect();
+        const top = Math.min(saved.caretTop, area.height - (caret.bottom - caret.top));
+        scroll.scrollTop += caret.top - area.top - top;
+      }
     });
     return () => {
       cancelAnimationFrame(restore);
-      viewPositions.set(editor.session, { selection: editor.hold(), scrollTop: leftAt.current });
       if (app.editor === editor) app.setEditor(null);
       editor.destroy();
     };
   }, []);
+
+  useLayoutEffect(() => watchGroupLayout(mount.current!), [css, zoom, zoomMode, fit.zoom, continuous]);
 
   useEffect(() => {
     if (find.state.open) find.refresh();

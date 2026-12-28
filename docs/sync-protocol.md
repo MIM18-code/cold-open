@@ -53,7 +53,9 @@ screenplay://join?relay=wss%3A%2F%2Frelay.example.com&room=<room>&key=<key>
 - A read-only client receives sync and awareness messages and may publish its own awareness (so writers see "Backlot, read-only"). The relay silently drops every sync step 2 and update message it sends, and any awareness message that names a client ID a writer's connection speaks for.
 - Keys travel only in invites and connection URLs. Neither the app nor the relay logs them.
 
-Backlot joins with the read-only invite the host copies from the Co-writing panel.
+Use **Copy script invite for Backlot** in the Co-writing panel. It opens a separate read-only room with the screenplay, resolved page locks and cast names. The host keeps workbench drawings, planning notes and voice settings in the writers' room. A regular read-only invite grants access to the full draft.
+
+The host batches changes for 300 ms. When writers edit different scenes, it sends the changed passages together and leaves the pages between them in place. Replacing those pages repeatedly can exhaust the reader's connection limit even when the script fits.
 
 ### Connection
 

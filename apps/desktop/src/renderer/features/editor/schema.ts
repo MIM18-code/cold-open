@@ -1,6 +1,5 @@
-// The ProseMirror document the editor draws. It is a view of the ScreenplayDoc, rebuilt paragraph by
-// paragraph from the engine, never the source of truth. Top-level nodes are paragraphs, except a dual
-// dialogue block, which is a `dual` node holding a left and a right column of paragraphs.
+// The editor draws each paragraph once. In a long script we group the blocks so a browser layout
+// after a keystroke only has to visit a short list of siblings. Dual dialogue stays together.
 import { paragraphOverrides, type ElementType, type Paragraph, type Run } from "@screenplay/engine";
 import { Fragment, Mark, Schema, type Node as PMNode } from "prosemirror-model";
 
@@ -24,7 +23,8 @@ function paragraphStyle(paragraph: Paragraph): string {
 
 export const schema = new Schema({
   nodes: {
-    doc: { content: "(paragraph | dual)+" },
+    doc: { content: "(paragraph | dual)+ | group+" },
+    group: { content: "(paragraph | dual)+", toDOM: () => ["div", { class: "editor-group" }, 0] },
     dual: {
       content: "column column",
       attrs: { block: { default: "" } },
@@ -88,7 +88,7 @@ export function paragraphNode(paragraph: Paragraph): PMNode {
   }, content);
 }
 
-/** Top-level nodes for consecutive paragraphs: one per paragraph, one `dual` node per dual-dialogue block. */
+/** Draw a dual-dialogue block as a unit. Its columns always belong to the same group. */
 export function topNodes(paragraphs: readonly Paragraph[]): PMNode[] {
   const nodes: PMNode[] = [];
   for (let i = 0; i < paragraphs.length; ) {
@@ -108,16 +108,30 @@ export function topNodes(paragraphs: readonly Paragraph[]): PMNode[] {
   return nodes;
 }
 
+// Grow a group to twice this size before splitting it. A draft that just crossed the threshold
+// can lose a few lines without switching the whole drawing back and forth.
+const GROUP_SIZE = 96;
+
+function groups(blocks: PMNode[]): Fragment {
+  const nodes: PMNode[] = [];
+  for (let i = 0; i < blocks.length; ) {
+    const end = blocks.length - i < GROUP_SIZE * 1.5 ? blocks.length : i + GROUP_SIZE;
+    nodes.push(schema.nodes.group!.create(null, blocks.slice(i, end)));
+    i = end;
+  }
+  return Fragment.from(nodes);
+}
+
 export function buildDoc(paragraphs: readonly Paragraph[]): PMNode {
-  return schema.nodes.doc!.create(null, Fragment.from(topNodes(paragraphs)));
+  const blocks = topNodes(paragraphs);
+  return schema.nodes.doc!.create(null, paragraphs.length > GROUP_SIZE * 2 ? groups(blocks) : blocks);
 }
 
-/** How many script paragraphs a top-level node holds. */
-export function paragraphCount(node: PMNode): number {
-  return node.type === schema.nodes.dual ? node.child(0).childCount + node.child(1).childCount : 1;
+function paragraphCount(block: PMNode): number {
+  return block.type === schema.nodes.dual ? block.child(0).childCount + block.child(1).childCount : 1;
 }
 
-/** The positions around the top-level nodes that hold the paragraphs from `start` up to `end`. */
+/** Positions around [start, end) in one group or a short, ungrouped draft. */
 export function topRange(doc: PMNode, start: number, end: number): [from: number, to: number] {
   let from = -1, to = -1, count = 0;
   doc.forEach((child, offset) => {
@@ -126,6 +140,91 @@ export function topRange(doc: PMNode, start: number, end: number): [from: number
     count += paragraphCount(child);
   });
   return [from < 0 ? doc.content.size : from, to < 0 ? doc.content.size : to];
+}
+
+// Positions relative to an immutable group survive edits in earlier groups. Include both columns
+// of dual dialogue. In the engine each paragraph has one leading break instead of two node edges.
+interface DrawnParagraph { start: number; node: PMNode }
+interface GroupIndex {
+  count: number;
+  length: number;
+  paragraphs: Map<string, DrawnParagraph>;
+}
+const indexed = new WeakMap<PMNode, GroupIndex>();
+function groupIndex(group: PMNode): GroupIndex {
+  const known = indexed.get(group);
+  if (known) return known;
+  const paragraphs = new Map<string, DrawnParagraph>();
+  let count = 0, length = 0;
+  group.descendants((node, pos) => {
+    if (node.type !== schema.nodes.paragraph) return true;
+    if (!paragraphs.has(node.attrs.id)) paragraphs.set(node.attrs.id, { start: pos, node });
+    count++;
+    length += 1 + node.content.size;
+    return false;
+  });
+  const index = { count, length, paragraphs };
+  indexed.set(group, index);
+  return index;
+}
+
+/** An insertion at a boundary belongs to the following group, except at the end of the draft. */
+function groupAt(doc: PMNode, index: number) {
+  let offset = 0, first = 0, i = 0, group = doc.child(i);
+  while (i + 1 < doc.childCount && first + groupIndex(group).count <= index) {
+    first += groupIndex(group).count;
+    offset += group.nodeSize;
+    group = doc.child(++i);
+  }
+  return { group, offset, first, end: first + groupIndex(group).count };
+}
+
+/** In-place edits from the same update can be several scenes apart. Replacing the
+ * text between them drops every mapped page break and underline in that passage. */
+export function drawingRanges(previous: readonly Paragraph[], next: readonly Paragraph[], from: number, to: number) {
+  function collect(gap: number) {
+    const ranges: { from: number; to: number }[] = [];
+    for (let i = from; i < to; i++) {
+      if (previous[i] === next[i]) continue;
+      // Leave both columns together, even if an edit adds or removes a dual block.
+      let start = i;
+      while (continues(previous, start) || continues(next, start)) start--;
+      while (continues(previous, i + 1) || continues(next, i + 1)) i++;
+      const last = ranges.at(-1);
+      if (last && start - last.to < gap) last.to = i + 1;
+      else ranges.push({ from: start, to: i + 1 });
+      if (gap === 1 && ranges.length > GROUP_SIZE) break;
+    }
+    return ranges;
+  }
+  const ranges = collect(1);
+  // A bulk replacement can change thousands of alternate lines. Keep intact stretches
+  // of a group or more without adding a transaction step for every changed line.
+  return ranges.length > GROUP_SIZE ? collect(GROUP_SIZE) : ranges;
+}
+
+/** A change within one group keeps all other groups, including on Return and Backspace. */
+export function drawingChange(doc: PMNode, next: readonly Paragraph[], start: number, end: number, tail: number) {
+  const newEnd = next.length - tail;
+  const grouped = doc.firstChild?.type === schema.nodes.group;
+  if (grouped ? next.length <= GROUP_SIZE : next.length > GROUP_SIZE * 2) {
+    return { from: 0, to: doc.content.size, after: buildDoc(next).content };
+  }
+  let parent = doc, offset = 0, first = 0;
+  if (grouped) {
+    const left = groupAt(doc, start);
+    const size = left.end - left.first + newEnd - end;
+    if (end > left.end || size <= 0 || (newEnd > end && size > GROUP_SIZE * 2)) {
+      const right = end <= left.end ? left : groupAt(doc, end - 1);
+      const blocks = topNodes(next.slice(left.first, newEnd + right.end - end));
+      return { from: left.offset, to: right.offset + right.group.nodeSize, after: groups(blocks) };
+    }
+    parent = left.group;
+    offset = left.offset + 1;
+    first = left.first;
+  }
+  const [from, to] = topRange(parent, start - first, end - first);
+  return { from: offset + from, to: offset + to, after: Fragment.from(topNodes(next.slice(start, newEnd))) };
 }
 
 /** Whether a paragraph is in the same dual-dialogue block as the one before it. */
@@ -164,15 +263,21 @@ export function sameDisplay(a: Paragraph, b: Paragraph): boolean {
   });
 }
 
-/** Where every paragraph node starts (the position just before it). */
-export function paragraphPositions(doc: PMNode): Map<string, number> {
-  const positions = new Map<string, number>();
-  doc.descendants((node, pos) => {
-    if (node.type !== schema.nodes.paragraph) return true;
-    if (!positions.has(node.attrs.id)) positions.set(node.attrs.id, pos);
-    return false;
-  });
-  return positions;
+/** One lookup for a caret or a collaborator. Page breaks and other bulk decorations use the full map. */
+export function paragraphStart(doc: PMNode, id: string): number | undefined {
+  if (doc.firstChild?.type !== schema.nodes.group) return groupIndex(doc).paragraphs.get(id)?.start;
+  let offset = 1;
+  for (let i = 0; i < doc.childCount; i++) {
+    const group = doc.child(i), pos = groupIndex(group).paragraphs.get(id)?.start;
+    if (pos !== undefined) return offset + pos;
+    offset += group.nodeSize;
+  }
+}
+
+/** Keep the paragraph alongside its start so drawing thousands of marks
+ * does not have to walk back down the tree for each one. */
+export function paragraphPositions(doc: PMNode): ReadonlyMap<string, DrawnParagraph> {
+  return groupIndex(doc).paragraphs;
 }
 
 /**
@@ -185,6 +290,10 @@ export function bodyIndexOf(doc: PMNode, pos: number): number {
   let result = -1;
   doc.descendants((node, start) => {
     if (result >= 0) return false;
+    if (node.type === schema.nodes.group && start + node.nodeSize <= pos) {
+      index += groupIndex(node).length;
+      return false;
+    }
     if (node.type !== schema.nodes.paragraph) return true;
     if (pos <= start) result = index;
     else if (pos < start + node.nodeSize) result = index + 1 + (pos - start - 1);

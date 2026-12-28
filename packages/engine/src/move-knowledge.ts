@@ -43,7 +43,8 @@ function joinNeighbors(spans: readonly MoveSpan[]): MoveSpan[] {
 /** The IDs of the text from an index on. */
 export function textAt(doc: ScreenplayDoc, index: number, length: number): MoveSpan[] {
   const list: MoveSpan[] = [];
-  for (let item = doc.body._start, at = -index; item && at < length; item = item.right) if (!item.deleted && item.countable) {
+  const cursor = doc.bodyCursor(index);
+  for (let item = cursor.item, at = cursor.start - index; item && at < length; item = item.right) if (!item.deleted && item.countable) {
     const from = Math.max(0, -at), to = Math.min(item.length, length - at);
     if (from < to) list.push([item.id.client, item.id.clock + from, to - from]);
     at += item.length;
@@ -200,8 +201,23 @@ export function follow(doc: ScreenplayDoc, spans: readonly MoveSpan[]): { from: 
   return result;
 }
 
+const redirected = Symbol("redirected");
+
+/** Yjs restores text from the popped step's deletions. Moves can also redirect other characters. */
+export function visitUndoSources(doc: ScreenplayDoc, tx: Y.Transaction, visit: (item: Y.Item) => void): void {
+  const step = tx.origin instanceof Y.UndoManager && tx.origin.currStackItem;
+  if (step && !tx.meta.has(redirected)) {
+    Y.iterateDeletedStructs(tx, step.deletions, item => {
+      if (item instanceof Y.Item && item.parent === doc.body) visit(item);
+    });
+  } else {
+    for (let item = doc.body._start; item; item = item.right) visit(item);
+  }
+}
+
 /** Make Yjs lead from deleted characters to others, as it does itself for those that Undo restores. */
 export function lead(transaction: Y.Transaction, from: MoveSpan, to?: MoveSpan): void {
+  transaction.meta.set(redirected, true);
   Y.iterateDeletedStructs(transaction, deleteSetOf([from]), item => {
     if (item instanceof Y.Item) item.redone = to ? Y.createID(to[0], to[1] + item.id.clock - from[1]) : null;
   });
@@ -294,18 +310,38 @@ export function linkMoves(doc: ScreenplayDoc, transaction: Y.Transaction, moves:
   const recorded = moves.length ? recordedMoves(doc) : [], { clientID } = doc.ydoc;
   // A record that chose an existing copy after simultaneous Undos didn't place this writer's typing.
   // Claiming it here can make a third writer delete the copy both of its authors agreed to keep.
-  const typed = deleteSetOf(recorded.flatMap(({ typing, mover, chars, copy, known }) =>
-    typing && mover === clientID && copy?.some(([client, clock]) => client === mover && clock >= (known.get(mover) ?? 0)) ? chars : []));
+  const placed = ({ typing, mover, copy, known }: RecordedMove) =>
+    typing && copy?.some(([client, clock]) => client === mover && clock >= (known.get(mover) ?? 0));
+  const typed = deleteSetOf(recorded.flatMap(move => move.mover === clientID && placed(move) ? move.chars : []));
   const made = deleteSetOf(recorded.flatMap(({ typing, copy = [] }) => typing ? [] : copy));
   // A competing move can turn up long after our own copy left the recent list. Treating that copy
   // as an Undo would discard the incoming scene before the two versions could be compared.
-  let older: DeleteSet | undefined;
+  let older: { moved: DeleteSet; placed: DeleteSet } | undefined;
   const savedHere = ([writer, start, length]: MoveSpan) => start + length <= (doc.previousWrites.get(writer) ?? 0);
-  const movedHere = (span: MoveSpan) => {
-    if (isIn(made, span)) return true;
-    older ??= deleteSetOf(archived(doc, moveHistory(doc).keys()).flatMap(({ mover, typing, restored, copy = [] }) =>
-      (mover === clientID || doc.previousWrites.has(mover)) && !typing && !restored ? copy : []));
-    return isIn(older, span);
+  const movedHere = (live: MoveSpan, source?: MoveSpan) => {
+    if (isIn(made, live)) return true;
+    if (!older) {
+      const past = archived(doc, moveHistory(doc).keys()).filter(({ mover }) => mover === clientID || doc.previousWrites.has(mover));
+      older = {
+        moved: deleteSetOf(past.flatMap(({ typing, restored, copy = [] }) => !typing && !restored ? copy : [])),
+        placed: deleteSetOf(past.flatMap(move => placed(move) ? move.chars : [])),
+      };
+    }
+    if (isIn(older.moved, live)) return true;
+    if (!source) return false;
+    // A move can leave the words behind the wrong line break. Putting them back gives
+    // them new IDs. Follow the same links as follow() to check whether they came from
+    // a moved copy before treating a competing move as a duplicate Undo.
+    let [client, clock] = source;
+    while (client !== live[0] || clock !== live[1]) {
+      const item = Y.getItem(doc.ydoc.store, Y.createID(client, clock));
+      if (!item.redone) break;
+      clock = item.redone.clock + clock - item.id.clock;
+      client = item.redone.client;
+      const at: MoveSpan = [client, clock, 1];
+      if ((isIn(made, at) || isIn(older.moved, at)) && (isIn(typed, at) || isIn(older.placed, at))) return true;
+    }
+    return false;
   };
   // Undo writes a direct link from each original character to its restoration.
   // Compare the exact pair, even if a later edit has split either run into pieces.
@@ -436,7 +472,8 @@ export function linkMoves(doc: ScreenplayDoc, transaction: Y.Transaction, moves:
       else if (String(old.to) !== String(target) && (!restored && isIn(typed, old.from)
         // A cut undone twice with a Redo between has two links back to the
         // original. The live end can belong to this Mac's previous session.
-        || (old.to[0] === clientID || !restored && !typing && savedHere(old.to)) && !movedHere(old.to)
+        || (old.to[0] === clientID || !restored && !typing && savedHere(old.to))
+          && !movedHere(old.to, restored || typing ? undefined : old.from)
         || restored && String(now.from) === String(now.to) && returnedHere(old.from, old.to))) {
         const [copy, kept] = restored && isLater(doc, old.to, target) ? [old.to, target] : [target, old.to];
         // One of two visible copies may have been cut before both writers' Undos

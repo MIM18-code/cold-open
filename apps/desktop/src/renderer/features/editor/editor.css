@@ -60,11 +60,23 @@
   -webkit-font-smoothing: antialiased;
 }
 .editor-pm:focus, .editor-pm:focus-visible { outline: none; }
+.editor-group {
+  display: flow-root;
+  contain-intrinsic-block-size: auto none;
+  /* Margin notes and co-writers' names can overhang the text. */
+  overflow-clip-margin: 48px;
+  /* A line can extend into the next group's margin at high zoom. Let clicks through
+     even while measuring. Toggling this inherited property restyles the whole group. */
+  pointer-events: none;
+}
+.editor-group.editor-measured { content-visibility: auto; }
+.editor-group > :is(.editor-p, .editor-dual, .editor-pagebreak) { pointer-events: auto; }
 .editor-pm ::selection { background: color-mix(in srgb, var(--focus) 26%, transparent); }
 /* Each paragraph takes its direction from its first strong letter, so Hebrew and Arabic lines read right to left;
    alignment stays the element's own (left, right or center). */
 .editor-p { margin: 0; position: relative; min-height: var(--editor-line); unicode-bidi: plaintext; }
-.editor-pm > .editor-p:first-child, .editor-pm > .editor-dual:first-child { margin-top: 0; }
+.editor-pm > :is(.editor-p, .editor-dual):first-child,
+.editor-pm > .editor-group:first-child > :is(.editor-p, .editor-dual):first-child { margin-top: 0; }
 
 /* Scene numbers sit in both margins, as Final Draft prints them. */
 .editor-p[data-scene-number]::before,

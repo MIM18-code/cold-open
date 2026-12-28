@@ -1,67 +1,100 @@
-import * as Y from "yjs";
 import { plainText } from "@screenplay/engine";
-import type { DocumentSession } from "./session.ts";
+import type { RelativePosition } from "yjs";
+
 import type { EditorBridge, Position } from "./editor-bridge.ts";
+import type { DocumentSession } from "./session.ts";
+
 interface Place extends Position {
-    relative: number[];
+  relative: RelativePosition;
 }
 interface Trail {
-    items: Place[];
-    index: number;
-    muted: boolean;
+  items: Place[];
+  index: number;
+  muted: boolean;
 }
+
 const trails = new WeakMap<DocumentSession, Trail>();
-const trail = (s: DocumentSession) => { let t = trails.get(s); if (!t) {
-    t = { items: [], index: -1, muted: false };
-    trails.set(s, t);
-} return t; };
-const capture = (s: DocumentSession, p: Position): Place => ({ ...p, relative: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(s.doc.body, s.doc.bodyIndex(p), 1))) });
-function resolve(s: DocumentSession, p: Place): Position | null { if (!s.doc.has(p.paragraphId))
-    return null; try {
-    const a = Y.createAbsolutePositionFromRelativePosition(Y.decodeRelativePosition(Uint8Array.from(p.relative)), s.doc.ydoc);
-    const at = a?.type === s.doc.body ? s.doc.positionAt(a.index) : null;
-    if (at?.paragraphId === p.paragraphId)
-        return at;
+function trail(session: DocumentSession): Trail {
+  let history = trails.get(session);
+  if (!history) {
+    history = { items: [], index: -1, muted: false };
+    trails.set(session, history);
+  }
+  return history;
 }
-catch { } return { paragraphId: p.paragraphId, offset: Math.min(p.offset, plainText(s.doc.paragraph(p.paragraphId).runs).length) }; }
-const same = (a: Position | undefined | null, b: Position | undefined | null) => !!a && !!b && a.paragraphId === b.paragraphId && a.offset === b.offset;
-export function recordJump(s: DocumentSession, from: Position | null, to: Position): void { const t = trail(s); if (t.muted || !from || same(from, to) || !s.doc.has(from.paragraphId) || !s.doc.has(to.paragraphId))
-    return; t.items = t.items.slice(0, t.index + 1); if (!same(resolve(s, t.items[t.index] ?? capture(s, from)), from) || t.index < 0)
-    t.items.push(capture(s, from)); t.items.push(capture(s, to)); t.items = t.items.slice(-80); t.index = t.items.length - 1; }
-export function moveLocation(s: DocumentSession, editor: EditorBridge | null, direction: -1 | 1): boolean { if (!editor)
-    return false; const t = trail(s); let index = t.index + direction; while (index >= 0 && index < t.items.length) {
-    const p = resolve(s, t.items[index]!);
-    if (p) {
-        t.index = index;
-        t.muted = true;
-        try {
-            editor.revealParagraph(p.paragraphId, { select: false, offset: p.offset });
-            editor.setSelection(p);
-            editor.focus();
-        }
-        finally {
-            t.muted = false;
-        }
-        return true;
+
+function capture({ doc }: DocumentSession, at: Position): Place {
+  return { ...at, relative: doc.relativePosition(doc.bodyIndex(at), 1) };
+}
+
+function resolve({ doc }: DocumentSession, place: Place): Position | null {
+  const { paragraphId, offset, relative } = place;
+  if (!doc.has(paragraphId)) return null;
+  const point = doc.absolutePosition(relative);
+  const at = point?.type === doc.body ? doc.positionAt(point.index) : null;
+  if (at?.paragraphId === paragraphId) return at;
+  // A split can leave the character on another line. Stay on the line the writer visited.
+  return { paragraphId, offset: Math.min(offset, plainText(doc.paragraph(paragraphId).runs).length) };
+}
+
+function same(a: Position | null, b: Position): boolean {
+  return a?.paragraphId === b.paragraphId && a.offset === b.offset;
+}
+
+export function recordJump(session: DocumentSession, from: Position | null, to: Position): void {
+  const history = trail(session);
+  if (history.muted || !from || same(from, to) || !session.doc.has(from.paragraphId) || !session.doc.has(to.paragraphId)) return;
+  const previous = history.items[history.index];
+  history.items.length = history.index + 1;
+  if (previous?.paragraphId !== from.paragraphId || !same(resolve(session, previous), from)) {
+    history.items.push(capture(session, from));
+  }
+  history.items.push(capture(session, to));
+  if (history.items.length > 80) history.items = history.items.slice(-80);
+  history.index = history.items.length - 1;
+}
+
+export function moveLocation(session: DocumentSession, editor: EditorBridge | null, direction: -1 | 1): boolean {
+  if (!editor) return false;
+  const history = trail(session);
+  for (let i = history.index + direction; i >= 0 && i < history.items.length; i += direction) {
+    const at = resolve(session, history.items[i]!);
+    if (!at) continue;
+    history.index = i;
+    history.muted = true;
+    try {
+      editor.revealParagraph(at.paragraphId, { select: false, offset: at.offset });
+      editor.setSelection(at);
+      editor.focus();
+    } finally {
+      history.muted = false;
     }
-    index += direction;
-} return false; }
-/** Observe explicit feature navigation, not caret movement while typing or table-read auto-follow. */
+    return true;
+  }
+  return false;
+}
+
+/** Record explicit feature navigation once, even when revealing a paragraph also sets the selection. */
 export function observeNavigation(session: () => DocumentSession, editor: EditorBridge): () => void {
-    const originalReveal = editor.revealParagraph.bind(editor), originalSet = editor.setSelection.bind(editor);
-    let nesting = false;
-    const reveal: EditorBridge["revealParagraph"] = (id, options) => { const s = session(); if (!nesting && options?.select)
-        recordJump(s, editor.getSelection()?.head ?? null, { paragraphId: id, offset: options.offset ?? 0 }); const previous = nesting; nesting = true; try {
-        originalReveal(id, options);
+  const originalReveal = editor.revealParagraph.bind(editor), originalSet = editor.setSelection.bind(editor);
+  let nesting = false;
+  const reveal: EditorBridge["revealParagraph"] = (id, options) => {
+    if (!nesting && options?.select) {
+      recordJump(session(), editor.getSelection()?.head ?? null, { paragraphId: id, offset: options.offset ?? 0 });
     }
-    finally {
-        nesting = previous;
-    } };
-    const set: EditorBridge["setSelection"] = (anchor, head) => { if (!nesting)
-        recordJump(session(), editor.getSelection()?.head ?? null, head ?? anchor); originalSet(anchor, head); };
-    editor.revealParagraph = reveal;
-    editor.setSelection = set;
-    return () => { if (editor.revealParagraph === reveal)
-        editor.revealParagraph = originalReveal; if (editor.setSelection === set)
-        editor.setSelection = originalSet; };
+    const previous = nesting;
+    nesting = true;
+    try { originalReveal(id, options); }
+    finally { nesting = previous; }
+  };
+  const set: EditorBridge["setSelection"] = (anchor, head) => {
+    if (!nesting) recordJump(session(), editor.getSelection()?.head ?? null, head ?? anchor);
+    originalSet(anchor, head);
+  };
+  editor.revealParagraph = reveal;
+  editor.setSelection = set;
+  return () => {
+    if (editor.revealParagraph === reveal) editor.revealParagraph = originalReveal;
+    if (editor.setSelection === set) editor.setSelection = originalSet;
+  };
 }

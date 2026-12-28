@@ -1,7 +1,7 @@
 // One record per proposed edit. The draft always contains the new wording. Only the review record holds
 // deleted text, including formatting and any paragraph breaks needed to put it back.
 import {
-  asParagraph, asRun, currentAnchor, cutRuns, follow, indexAfter, isOmitted, joinSpans, newId, OMITTED, pair, partOf, plainText, recordedMoves, recordRestored, ScreenplayDoc, type BodyFragment, type MoveKnowledge, type Paragraph, type Unwanted,
+  addsBodyItem, asParagraph, asRun, currentAnchor, cutParts, cutRuns, deleteSetOf, follow, indexAfter, isOmitted, joinSpans, MOVE_KNOWLEDGE_PREFIX, newId, OMITTED, onlyFormatsBody, pair, partOf, plainText, recordedMoves, recordRestored, ScreenplayDoc, type BodyFragment, type MoveKnowledge, type Paragraph, type Unwanted,
 } from "@screenplay/engine";
 import * as Y from "yjs";
 
@@ -68,15 +68,18 @@ export type Located = Change & { range: Range };
 /** Delete a change or a move, with what others made of it. */
 export const forget = (doc: ScreenplayDoc, id: string) => { for (const key of [CHANGE, MOVED, PLACED, MOVE, ORDER]) doc.meta.delete(key + id); };
 
-export const isPending = (doc: ScreenplayDoc) => [...doc.meta.keys()].some(key => key.startsWith(CHANGE) || key.startsWith(MOVE));
+export function isPending(doc: ScreenplayDoc): boolean {
+  for (const key of doc.meta.keys()) if (key.startsWith(CHANGE) || key.startsWith(MOVE)) return true;
+  return false;
+}
 
 /** A move is over when its scene is gone for good. With nothing left to review, no record stays of how the script got here. */
 export function finish(doc: ScreenplayDoc): void {
   const over = moves(doc).filter(move => !move.ids.some(id => doc.has(id))), shown = over.length ? movedScenes(doc, edits(doc)) : [];
   for (const { id } of over) if (!shown.some(c => c.id === id)) decideMove(doc, id, "reject");
-  const keys = [...doc.meta.keys()];
-  if (keys.some(key => key.startsWith(CHANGE)) || movedScenes(doc, []).length) return;
-  for (const key of keys) if ([PLACED, MOVE, ORDER, TRACE].some(name => key.startsWith(name))) doc.meta.delete(key);
+  for (const key of doc.meta.keys()) if (key.startsWith(CHANGE)) return;
+  if (movedScenes(doc, []).length) return;
+  for (const key of [...doc.meta.keys()]) if ([PLACED, MOVE, ORDER, TRACE].some(name => key.startsWith(name))) doc.meta.delete(key);
 }
 
 export const tracking = (doc: ScreenplayDoc) => doc.meta.get(TRACKING) === true;
@@ -128,7 +131,7 @@ function fragment(paragraphs: readonly Paragraph[], from: number, to: number): B
   let at = 0;
   for (const p of paragraphs) {
     if (at >= to) break;
-    const end = at + 1 + plainText(p.runs).length;
+    const end = p.runs.reduce((n, run) => n + run.text.length, at + 1);
     if (from < end) {
       const runs = cutRuns(p.runs, Math.max(0, from - at - 1), to - at - 1);
       if (at >= from) result.paragraphs.push({ ...p, runs });
@@ -145,11 +148,24 @@ function append(target: BodyFragment, part: BodyFragment): void {
   for (const p of part.paragraphs) target.paragraphs.push({ ...p, runs: [...p.runs] });
 }
 
-const bytes = (value: unknown): value is number[] => Array.isArray(value) && value.length <= 1000 &&
-  value.every(n => Number.isInteger(n) && n >= 0 && n < 256);
+function bytes(value: unknown): value is number[] {
+  if (!Array.isArray(value) || value.length > 1000) return false;
+  for (let i = 0; i < value.length; i++) {
+    const n = value[i];
+    if (!Number.isInteger(n) || n < 0 || n >= 256) return false;
+  }
+  return true;
+}
 
-export const isSources = (value: unknown): value is Source[] => Array.isArray(value) &&
-  value.every(s => Array.isArray(s) && s.length === 3 && s.every(Number.isSafeInteger));
+// A sparse array can pass Array.every and still throw when Undo reads a span.
+export function isSources(value: unknown): value is Source[] {
+  if (!Array.isArray(value)) return false;
+  for (const s of value) {
+    if (!Array.isArray(s) || s.length !== 3 ||
+      !Number.isSafeInteger(s[0]) || !Number.isSafeInteger(s[1]) || !Number.isSafeInteger(s[2])) return false;
+  }
+  return true;
+}
 
 // Metadata also arrives from co-writers. Never replay arbitrary Yjs operations from a shared value.
 function readEdit(key: string, value: unknown): Edit | undefined {
@@ -168,72 +184,85 @@ function readEdit(key: string, value: unknown): Edit | undefined {
   return { ...e, removed: { runs, paragraphs } };
 }
 
-/** The items of the text in reading order: the ones still in the script with where each starts, and where any item is. */
-interface Layout { state: Map<number, number>; length: number; items: Y.Item[]; starts: number[]; of: Map<Y.Item, number> }
-const layouts = new WeakMap<ScreenplayDoc, Layout>();
+// Cache the character ID and a slot in the writer's history. Neither keeps
+// an old document alive. The character's position can change on every key.
+interface Anchor {
+  bytes: Uint8Array;
+  at: Y.RelativePosition;
+  slot?: number;
+  canonical?: boolean;
+}
+const decoded = new WeakMap<number[], Anchor>();
 
-/** Whether the text is as it was. A deletion shortens it and anything else adds items to it; records of changes add theirs elsewhere. */
-function isCurrent(doc: ScreenplayDoc, { state, length }: Layout): boolean {
-  if (length !== doc.body.length) return false;
-  for (const [client, structs] of doc.ydoc.store.clients) {
-    const known = state.get(client) ?? 0, now = Y.getState(doc.ydoc.store, client);
-    if (now === known) continue;
-    for (let i = Y.findIndexSS(structs, known); i < structs.length; i++) {
-      const item = structs[i];
-      if (item instanceof Y.Item && item.parent === doc.body) return false;
-    }
-    state.set(client, now);
-  }
+function sameBytes(key: number[], other: ArrayLike<number>): boolean {
+  if (key.length !== other.length) return false;
+  for (let i = 0; i < key.length; i++) if (key[i] !== other[i]) return false;
   return true;
 }
 
-/**
- * One walk through the script serves every anchor until the text changes. Yjs can also join or split items, which
- * leaves each character's ID and the start of what was there: only the second part of a split item is missing, and
- * position() walks again for that.
- */
-function layout(doc: ScreenplayDoc, again = false): Layout {
-  const kept = layouts.get(doc);
-  if (kept && !again && isCurrent(doc, kept)) return kept;
-  const { store } = doc.ydoc, state = new Map([...store.clients.keys()].map(client => [client, Y.getState(store, client)]));
-  const next: Layout = { state, length: doc.body.length, items: [], starts: [], of: new Map() };
-  for (let item = doc.body._start, at = 0; item; item = item.right) {
-    next.of.set(item, at);
-    if (item.deleted || !item.countable) continue;
-    next.items.push(item);
-    next.starts.push(at);
-    at += item.length;
-  }
-  layouts.set(doc, next);
-  return next;
+function readAnchor(key: number[]): Anchor | undefined {
+  const saved = decoded.get(key);
+  if (saved && sameBytes(key, saved.bytes)) return saved;
+  try {
+    const bytes = Uint8Array.from(key), value = { bytes, at: Y.decodeRelativePosition(bytes) };
+    decoded.set(key, value);
+    return value;
+  } catch { /* Invalid review record. */ }
 }
 
-export function anchor(doc: ScreenplayDoc, index: number, assoc: number): number[] {
-  // What Y.createRelativePositionFromTypeIndex finds, which walks from the start of the script for every anchor.
-  const at = assoc < 0 ? index - 1 : index, { items, starts, length } = layout(doc);
-  if (at < 0 || at >= length) return Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(doc.body, index, assoc)));
-  let low = 0, high = items.length - 1;
-  while (low < high) {
-    const middle = (low + high + 1) >> 1;
-    if (starts[middle]! <= at) low = middle;
-    else high = middle - 1;
+// Splits and merges can move the character to a different slot. Always check
+// its clock against the live store, even when the same file is open twice.
+function liveItem(doc: ScreenplayDoc, ref: Anchor) {
+  const id = ref.at.item;
+  if (!id) return;
+  const items = doc.ydoc.store.clients.get(id.client);
+  if (!items) return;
+  let item = ref.slot === undefined ? undefined : items[ref.slot];
+  if (!item || id.clock < item.id.clock || id.clock >= item.id.clock + item.length) {
+    if (!known(doc, id)) return;
+    ref.slot = Y.findIndexSS(items, id.clock);
+    item = items[ref.slot];
   }
-  const { client, clock } = items[low]!.id;
-  return Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ item: { client, clock: clock + at - starts[low]! }, assoc })));
+  if (item instanceof Y.Item && !item.deleted && !item.redone && item.parent === doc.body) return item;
 }
 
-/** `many` finds it in the layout of the script, so that many anchors take one walk through it. */
+function liveIndex(doc: ScreenplayDoc, ref: Anchor): number | undefined {
+  const item = liveItem(doc, ref);
+  if (item?.countable) return doc.itemStart(item)! + (ref.at.item!.clock - item.id.clock) + (ref.at.assoc < 0 ? 1 : 0);
+}
+
+export function anchor(doc: ScreenplayDoc, index: number, assoc: number, prior?: number[]): number[] {
+  const saved = prior && decoded.get(prior);
+  // A live character at the requested offset identifies this position.
+  // Check its encoding once before reusing the bytes from another session.
+  if (prior && saved?.at.assoc === assoc && sameBytes(prior, saved.bytes) && liveIndex(doc, saved) === index &&
+    (saved.canonical || sameBytes(prior, Y.encodeRelativePosition(saved.at)))) {
+    saved.canonical = true;
+    return prior;
+  }
+  const at = doc.relativePosition(index, assoc), bytes = Y.encodeRelativePosition(at);
+  if (prior && sameBytes(prior, bytes)) {
+    decoded.set(prior, { bytes, at, canonical: true });
+    return prior;
+  }
+  return Array.from(bytes);
+}
+
+/** When resolving several anchors, start from the nearest indexed line. */
 export function position(doc: ScreenplayDoc, key: number[], many = false): number | undefined {
   try {
+    const ref = readAnchor(key);
+    if (!ref) return;
+    const live = many ? liveIndex(doc, ref) : undefined;
+    if (live !== undefined) return live;
     // If the moved copy was itself deleted, a writer receiving both updates at once has no local
     // link to it. Use the same recorded move as a writer who saw the copy, including after a reopen.
-    let anchor = Y.decodeRelativePosition(Uint8Array.from(key));
-    if (anchor.item && !follow(doc, [[anchor.item.client, anchor.item.clock, 1]])[0]?.live) anchor = currentAnchor(doc, anchor);
+    let anchor = ref.at;
+    const target = anchor.item && follow(doc, [[anchor.item.client, anchor.item.clock, 1]])[0];
+    if (anchor.item && !target?.live) anchor = currentAnchor(doc, anchor);
     if (many && anchor.item) {
-      const [client, clock] = follow(doc, [[anchor.item.client, anchor.item.clock, 1]])[0]!.to;
-      const item = Y.getItem(doc.ydoc.store, Y.createID(client, clock)), inBody = item instanceof Y.Item && item.parent === doc.body;
-      const start = layout(doc).of.get(item) ?? (inBody ? layout(doc, true).of.get(item) : undefined);
-      return start === undefined ? undefined : start + (item.deleted || !item.countable ? 0 : clock - item.id.clock + (anchor.assoc < 0 ? 1 : 0));
+      const [client, clock] = target?.live ? target.to : follow(doc, [[anchor.item.client, anchor.item.clock, 1]])[0]!.to;
+      return doc.characterIndex(Y.createID(client, clock), anchor.assoc);
     }
     const at = Y.createAbsolutePositionFromRelativePosition(anchor, doc.ydoc);
     if (at?.type === doc.body) return at.index;
@@ -242,18 +271,28 @@ export function position(doc: ScreenplayDoc, key: number[], many = false): numbe
 
 /** The character an anchor is on. */
 export function character(key: number[]): Y.ID | undefined {
-  try { return Y.decodeRelativePosition(Uint8Array.from(key)).item ?? undefined; } catch { /* A damaged anchor is on none. */ }
+  return readAnchor(key)?.at.item ?? undefined;
 }
 
 const known = (doc: ScreenplayDoc, id?: Y.ID): id is Y.ID => !!id && id.clock < Y.getState(doc.ydoc.store, id.client);
 
 /** Whether the character an anchor is on is in the script, even when Undo gave it a new ID. */
 function attached(doc: ScreenplayDoc, key: number[]): boolean {
-  const id = character(key);
-  return !!id && !!follow(doc, [[id.client, id.clock, 1]])[0]?.live;
+  const ref = readAnchor(key), id = ref?.at.item;
+  return !!ref && !!id && (!!liveItem(doc, ref) || !!follow(doc, [[id.client, id.clock, 1]])[0]?.live);
 }
 
-function locate(doc: ScreenplayDoc, e: Edit, body: string): Range | undefined {
+/** The character after a hard break is in the new paragraph. A soft break
+ * stays in the current one. Only the paragraphs between the endpoints count. */
+function breakIds(doc: ScreenplayDoc, from: number, to: number): string[] {
+  const first = doc.positionAt(from + 1), last = doc.positionAt(to);
+  const line = first && doc.linePosition(first.paragraphId);
+  if (!first || !last || !line) return fragment(doc.paragraphs(), from, to).paragraphs.map(p => p.id);
+  const start = doc.indexOf(first.paragraphId) + (line.start <= from ? 1 : 0);
+  return doc.paragraphs().slice(start, doc.indexOf(last.paragraphId) + 1).map(p => p.id);
+}
+
+function locate(doc: ScreenplayDoc, e: Edit): Range | undefined {
   if (e.conflict) return;
   let from = position(doc, e.start, true), to = position(doc, e.end, true);
   // Rejecting a co-writer's replacement puts the earlier proposal back with new character IDs.
@@ -271,13 +310,13 @@ function locate(doc: ScreenplayDoc, e: Edit, body: string): Range | undefined {
     if (gap.runs.length || !gap.paragraphs.length || !gap.paragraphs.every(p =>
       isOmitted(p) && plainText(p.runs) === OMITTED && e.removed.paragraphs.some(old =>
         old.type === "sceneHeading" && old.sceneNumber === p.sceneNumber && (old.sceneId ?? old.id) === p.sceneId))) return;
-  } else if (to - from !== e.added.length || body.slice(from, to) !== e.added) return;
+  } else if (to - from !== e.added.length || doc.bodySlice(from, to) !== e.added) return;
   // A split or a join can take the gap into another paragraph, still between the very same letters. When only what
   // follows is still there and the line is elsewhere, it was moved away with these words in it, or else deleted later.
   if ((doc.positionAt(from)?.paragraphId ?? "") !== e.paragraphId && character(e.left ?? e.start) && !attached(doc, e.left ?? e.start) &&
-    (!e.added && character(e.end) && !attached(doc, e.end) || e.removed.runs.length && (doc.has(e.paragraphId) || !e.added && (body[to] ?? "\n") === "\n"))) return;
-  const actual = e.added.includes("\n") ? fragment(doc.paragraphs(), from, to).paragraphs : [];
-  if (actual.length !== e.breaks.length || actual.some((p, i) => p.id !== e.breaks[i])) return;
+    (!e.added && character(e.end) && !attached(doc, e.end) || e.removed.runs.length && (doc.has(e.paragraphId) || !e.added && (doc.bodySlice(to, to + 1) || "\n") === "\n"))) return;
+  const actual = e.added.includes("\n") ? breakIds(doc, from, to) : [];
+  if (actual.length !== e.breaks.length || actual.some((id, i) => id !== e.breaks[i])) return;
   // Restoring a paragraph another writer has already put back would duplicate it.
   if (e.removed.paragraphs.some(p => doc.has(p.id) && !e.breaks.includes(p.id))) return;
   return { from, to };
@@ -312,8 +351,35 @@ function home(edit: Edit, spot: Spots): number {
   return own !== undefined && before <= own && own <= after ? own : before + 0.5;
 }
 
-/** Orders changes with no text between them, by rank if both have one. Zero when nothing tells. */
-const textOrder = (a: Edit, b: Edit, spot: Spots) => String(a.start) === String(b.start) && a.rank! - b.rank! || home(a, spot) - home(b, spot);
+// Comparing by rank only when both changes share an anchor can put three
+// changes in a cycle. Determine the text order first, then apply ranks to
+// the places that belong to the same gap. Other writers can arrive in between.
+function sortEdits(list: Change[], spot: Spots, byRange = false): Change[] {
+  list.sort((a, b) => {
+    if (byRange) {
+      const range = (a.range?.from ?? Infinity) - (b.range?.from ?? Infinity) || (a.range?.to ?? Infinity) - (b.range?.to ?? Infinity);
+      if (range) return range;
+    }
+    const order = home(a, spot) - home(b, spot);
+    if (order || !byRange) return order;
+    return a.time - b.time || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  });
+  if (!list.some(edit => Number.isFinite(edit.rank))) return list;
+  const groups = new Map<string, number[]>();
+  for (const [i, edit] of list.entries()) {
+    if (!Number.isFinite(edit.rank)) continue;
+    const key = byRange ? `${edit.range?.from}:${edit.range?.to}:${edit.start}` : String(edit.start);
+    const group = groups.get(key);
+    if (group) group.push(i);
+    else groups.set(key, [i]);
+  }
+  for (const group of groups.values()) {
+    if (group.length === 1) continue;
+    const ranked = group.map(i => list[i]!).sort((a, b) => a.rank! - b.rank!);
+    group.forEach((i, j) => { list[i] = ranked[j]!; });
+  }
+  return list;
+}
 
 /** How much of the text a change deleted comes before one of its characters, or before a spot `between` them. */
 function deletedAt(doc: ScreenplayDoc, { sources, removed }: Edit, at: number | undefined, spot: Spots, between = false): number | undefined {
@@ -353,63 +419,175 @@ function gap(doc: ScreenplayDoc, edit: Edit, list: readonly Change[], body: stri
   return { from: at, to: at };
 }
 
+// A gap needs both neighbours in the line. Insertions point inward, so a
+// new paragraph can include its own break and the last letter of its text.
+const offsets = new WeakMap<Edit, { key: object; offset: number }>();
+function localRange(doc: ScreenplayDoc, edit: Edit): Range | undefined {
+  const [addedLine] = edit.breaks;
+  if (addedLine && (edit.breaks.length !== 1 || edit.removed.runs.length)) return;
+  const line = doc.linePosition(addedLine ?? edit.paragraphId);
+  if (!line) return;
+  const saved = offsets.get(edit);
+  if (saved?.key === line.key) {
+    const from = line.start + saved.offset;
+    return { from, to: from + edit.added.length };
+  }
+  const start = readAnchor(edit.start), end = readAnchor(edit.end);
+  if (!start || !end) return;
+  const from = liveIndex(doc, start), to = liveIndex(doc, end);
+  if (from === undefined || to === undefined || to > line.end || to - from !== edit.added.length) return;
+  if (addedLine ? from !== line.start - 1 : from < line.start) return;
+  if (!edit.added && (from === line.start || to === line.end)) return;
+  if (doc.bodySlice(from, to) !== edit.added) return;
+  offsets.set(edit, { key: line.key, offset: from - line.start });
+  return { from, to };
+}
+
+/** Undo and moves can restore a cut. While ordinary typing continues,
+ * none of the old move or restoration records can gain live text.
+ * A new record or a change from another writer discards this lookup. */
+function restoredFraction(doc: ScreenplayDoc, checkMoves = true) {
+  let restored: ReturnType<typeof deleteSetOf> | undefined;
+  return (source: Source) => {
+    const [client, from, length] = source;
+    // After a partial rejection, thousands of restored passages can sit
+    // beside thousands of pending cuts. Locate overlaps by client and clock.
+    if (checkMoves && !restored) {
+      const earlier = recordedMoves(doc).flatMap(({ chars, copy }) => copy ? [] : chars);
+      const returned = traces(doc).flatMap(([, { from, to, why }]) => why === HOME ? pair(from, to) : []);
+      restored = deleteSetOf([...earlier, ...returned.flatMap(([old, now]) =>
+        follow(doc, [now]).flatMap(({ from, live }) => live ? [partOf(old, now, from)] : []))]);
+    }
+    const near = cutParts(restored, source);
+    // Most cuts still point into a single deleted string in its original location.
+    if (!near.length && from >= 0 && length > 0 && from + length <= Y.getState(doc.ydoc.store, client)) {
+      const item = Y.getItem(doc.ydoc.store, Y.createID(client, from));
+      if (item.deleted && !item.redone && from + length <= item.id.clock + item.length) return 0;
+    }
+    const live = follow(doc, [source]).flatMap(part => part.live ? [part.from] : []);
+    return joinSpans([...near, ...live]).reduce((sum, [, , n]) => sum + n, 0) / length;
+  };
+}
+
 /** Pending edits of the text, in the order of the script. */
 export function edits(doc: ScreenplayDoc, writer?: { sessionId: string; author: string }): Change[] {
-  const list: Change[] = [], spot = spots(doc);
-  let body: string | undefined, untold: Source[] | undefined;
-  /** How much of what was deleted is in the script: Undo brought it back, or a move took it along. Beta 42 didn't tell where to, and old records go. */
-  const back = (source: Source) => {
-    const [client, from, length] = source;
-    untold ??= [...recordedMoves(doc).flatMap(({ chars, copy }) => copy ? [] : chars), ...traces(doc).flatMap(([, { from, to, why }]) => why === HOME ? pair(from, to) : [])
-      .flatMap(([old, now]) => follow(doc, [now]).flatMap(({ from, live }) => live ? [partOf(old, now, from)] : []))];
-    // Only what bears on this text: after many moves the whole list, once for each deletion, would slow every key.
-    const near = untold.filter(([c, at, n]) => c === client && at < from + length && from < at + n);
-    return joinSpans([...near, ...follow(doc, [source]).flatMap(({ from, live }) => live ? [from] : [])]).reduce((sum, [, at, n]) =>
-      sum + Math.min(from + length, at + n) - Math.max(from, at), 0) / length;
-  };
-  for (const [key, value] of doc.meta) {
-    if (!key.startsWith(CHANGE)) continue;
-    if (writer) {
-      const entry = value as Partial<Edit> | null;
-      if (entry?.sessionId !== writer.sessionId || entry.author !== writer.author || entry.swapId) continue;
+  return collectEdits(doc, { writer }).list;
+}
+
+function collectEdits(doc: ScreenplayDoc, { writer, displayFor, tied }: {
+  writer?: { sessionId: string; author: string };
+  displayFor?: string;
+  tied?: Set<Change>;
+} = {}) {
+  const list: Change[] = [], located: Located[] = [], spot = spots(doc);
+  let body: string | undefined;
+  const meta = doc.meta;
+  // Moved anchors are rare. Collect their IDs once instead of constructing
+  // and looking up two metadata keys per proposal on every keystroke.
+  const relocated = new Set<string>();
+  let hasMoves = false, skipped = false, checkMoves = false;
+  meta.forEach((value, key) => {
+    if (key.startsWith(MOVE_KNOWLEDGE_PREFIX) ||
+      key.startsWith(TRACE) && (value as { why?: number } | null)?.why === HOME) checkMoves = true;
+    else if (key.startsWith(MOVE)) hasMoves = true;
+    else if (key.startsWith(MOVED)) relocated.add(key.slice(MOVED.length));
+    else if (key.startsWith(PLACED)) relocated.add(key.slice(PLACED.length));
+  });
+  // A one-off read can rule out both kinds of move during the pass above.
+  // A writer can keep the lookup for later edits, so check lazily as usual.
+  const back = restoredFraction(doc, checkMoves || !!writer);
+  meta.forEach((value, key) => {
+    if (!key.startsWith(CHANGE)) return;
+    const entry = value as Edit | null;
+    if (writer && (entry?.sessionId !== writer.sessionId || entry.author !== writer.author || entry.swapId)) {
+      skipped = true;
+      return;
+    }
+    // Only records created by this window can take the shortcut. Recheck
+    // restored sources and moved anchors, even if the line didn't change.
+    if (entry && localProposals.has(entry) && key.slice(CHANGE.length) === entry.id && !entry.swapId &&
+      !entry.removed.paragraphs.length &&
+      !relocated.has(entry.id) && !entry.sources?.some(back)) {
+      const range = localRange(doc, entry);
+      if (range) {
+        const current = writer ? entry : readEdit(key, value);
+        if (current) located.push({ ...current, inside: undefined, range });
+        return;
+      }
     }
     const edit = readEdit(key, value);
-    if (!edit) continue;
+    if (!edit) return;
     if (edit.sources && !edit.ordered) edit.sources = pieces(doc, edit.sources).sort((a, b) => (spot(Y.createID(a[0], a[1])) ?? 0) - (spot(Y.createID(b[0], b[1])) ?? 0));
-    const latest = doc.meta.get(MOVED + edit.id) as Anchors | undefined, placed = doc.meta.get(PLACED + edit.id) as Anchors | undefined;
-    if (placed?.of === edit.revision && typeof placed.revision === "string") edit.revision = placed.revision;
-    for (const moved of [placed, latest, ...(Array.isArray(latest?.older) ? latest.older : [])]) if (moved?.revision === edit.revision && bytes(moved.start) && bytes(moved.end)) {
-      edit.start = moved.start;
-      edit.end = moved.end;
-      if (bytes(moved.left) && bytes(moved.right)) [edit.left, edit.right] = [moved.left, moved.right];
-      if (Number.isFinite(moved.rank)) edit.rank = moved.rank;
+    if (relocated.has(edit.id)) {
+      const latest = doc.meta.get(MOVED + edit.id) as Anchors | undefined, placed = doc.meta.get(PLACED + edit.id) as Anchors | undefined;
+      if (placed?.of === edit.revision && typeof placed.revision === "string") edit.revision = placed.revision;
+      for (const moved of [placed, latest, ...(Array.isArray(latest?.older) ? latest.older : [])]) if (moved?.revision === edit.revision && bytes(moved.start) && bytes(moved.end)) {
+        edit.start = moved.start;
+        edit.end = moved.end;
+        if (bytes(moved.left) && bytes(moved.right)) [edit.left, edit.right] = [moved.left, moved.right];
+        if (Number.isFinite(moved.rank)) edit.rank = moved.rank;
+      }
     }
     list.push(edit);
-  }
-  for (const edit of list) {
+  });
+  // An already located insertion can still be the copy made by an older move.
+  const unresolved = list.length;
+  for (const edit of located) list.push(edit);
+  for (let i = 0; i < unresolved; i++) {
+    const edit = list[i]!;
     // The released version stores a move as this deletion and a copy of the lines, which goes first: all that was deleted there finds one gap.
     const lines = edit.removed.paragraphs.map(p => p.id), copies = !lines.length ? [] : list.filter(c =>
       c !== edit && c.sessionId === edit.sessionId && c.time >= edit.time && c.breaks.some(id => lines.includes(id)));
     edit.inside = copies.sort((a, b) => a.time - b.time)[0]?.id;
-    const parts = edit.inside || lines.length && !lines.some(id => doc.has(id)) ? [] : (edit.sources ?? []).map(back);
-    // Only some of what was deleted is back.
-    if (parts.some(part => part) && parts.some(part => part < 1)) edit.conflict = true;
-    else if (parts.some(part => part)) {
-      delete edit.sources;
-      if (edit.added) edit.removed = { runs: [], paragraphs: [] };
-      else edit.kept = true;
+    if (edit.sources && !edit.inside && (!lines.length || lines.some(id => doc.has(id)))) {
+      let restored = false, missing = false;
+      for (const source of edit.sources) {
+        const portion = back(source);
+        if (portion) restored = true;
+        if (portion < 1) missing = true;
+      }
+      if (restored && missing) edit.conflict = true;
+      else if (restored) {
+        delete edit.sources;
+        if (edit.added) edit.removed = { runs: [], paragraphs: [] };
+        else edit.kept = true;
+      }
     }
-    edit.range = edit.kept ? undefined : locate(doc, edit, body ??= doc.body.toString());
+    if (tied && !edit.kept && !edit.conflict && !edit.breaks.length && !edit.removed.paragraphs.length) {
+      const prior = tiedLine(doc, edit, displayFor !== undefined);
+      if (prior) {
+        edit.range = prior;
+        tied.add(edit);
+        continue;
+      }
+    }
+    // On opening a review, verify both live endpoints and the text once.
+    // Fall back if either anchor moved or the edit spans a break.
+    const remember = displayFor !== undefined && edit.sessionId !== displayFor && !edit.kept && !edit.conflict &&
+      !edit.breaks.length && !edit.removed.paragraphs.length && !edit.added.includes("\n");
+    const range = remember ? localRange(doc, edit) : undefined;
+    edit.range = edit.kept ? undefined : range ?? locate(doc, edit);
   }
   // A deletion at the start of another edit precedes it. Rejecting the edits walks this order backwards.
-  const sort = () => list.sort((a, b) => (a.range?.from ?? Infinity) - (b.range?.from ?? Infinity) || (a.range?.to ?? Infinity) - (b.range?.to ?? Infinity) ||
-    textOrder(a, b, spot) || a.time - b.time || (a.id < b.id ? -1 : 1));
+  const sort = () => sortEdits(list, spot, true);
   sort();
-  if (writer) return list;
-  for (const edit of list) if (!edit.kept && !edit.inside) {
-    if (!edit.range && !edit.added && !edit.conflict) edit.range = gap(doc, edit, list, body!, spot);
-    const { range } = edit, dead = !attached(doc, edit.start);
-    if (edit.added && !dead) continue;
+  if (writer) {
+    // Only verified local ranges can follow the next edit. A moved
+    // anchor or restored text can change which words a proposal covers.
+    const disjoint = !hasMoves && !unresolved && list.every((edit, i) => !i || list[i - 1]!.range!.to <= edit.range!.from);
+    return { list, disjoint, back, complete: disjoint && !skipped };
+  }
+  let furthest = -1;
+  for (const [i, edit] of list.entries()) {
+    // A live gap can only belong to a range touching it. The list starts
+    // with located edits in order, followed by the ones we still need to place.
+    const at = edit.range?.from;
+    const separate = at !== undefined && at > furthest && at < (list[i + 1]?.range?.from ?? Infinity);
+    if (edit.range) furthest = Math.max(furthest, edit.range.to);
+    if (edit.kept || edit.inside) continue;
+    if (!edit.range && !edit.added && !edit.conflict) edit.range = gap(doc, edit, list, body ??= doc.body.toString(), spot);
+    const { range } = edit, dead = !tied?.has(edit) && !attached(doc, edit.start);
+    if (!dead && (edit.added || separate)) continue;
     edit.inside = list.find(other => {
       if (other === edit || !other.sources?.length || !dead && !(range && other.range && other.range.from <= range.from && range.from <= other.range.to)) return false;
       const [from, to] = within(doc, other, edit, spot);
@@ -417,13 +595,17 @@ export function edits(doc: ScreenplayDoc, writer?: { sessionId: string; author: 
     })?.id;
   }
   for (const edit of list) if (edit.inside) delete edit.range;
-  return sort();
+  return { list: sort(), disjoint: false, back, complete: false };
 }
 
 /** Everything to review, in the order of the script. */
 export function changes(doc: ScreenplayDoc): Change[] {
+  return withScenes(doc, edits(doc));
+}
+
+function withScenes(doc: ScreenplayDoc, pending: Change[]): Change[] {
   const top = (id: string) => doc.has(id) ? doc.range(id).start : 0;
-  const list = edits(doc).map(c => c.kept ? { ...c, range: { from: top(c.paragraphId), to: top(c.paragraphId) } } : c);
+  const list = pending.map(c => c.kept ? { ...c, range: { from: top(c.paragraphId), to: top(c.paragraphId) } } : c);
   return [...list, ...movedScenes(doc, list)].sort((a, b) => (a.range?.from ?? Infinity) - (b.range?.from ?? Infinity));
 }
 
@@ -434,7 +616,10 @@ function placeOf(doc: ScreenplayDoc, edit: Change): Range | undefined {
   if (at !== undefined && (!character(edit.start) || attached(doc, edit.start) && doc.positionAt(at)?.paragraphId === edit.paragraphId)) return { from: at, to: at };
 }
 
-const isTied = (edit: Edit, ends: Partial<Edit>) => Object.entries(ends).every(([name, key]) => String(key) === String(edit[name as keyof Edit]));
+const isTied = (edit: Edit, ends: Partial<Edit>) => Object.entries(ends).every(([name, key]) => {
+  const saved = edit[name as keyof Edit];
+  return key === saved || bytes(key) && bytes(saved) && sameBytes(key, saved);
+});
 
 /** Give a change other anchors. */
 export function retie(doc: ScreenplayDoc, edit: Change, ends: Partial<Edit>): void {
@@ -443,16 +628,80 @@ export function retie(doc: ScreenplayDoc, edit: Change, ends: Partial<Edit>): vo
 }
 
 const endsAt = (doc: ScreenplayDoc, edit: Edit, from: number, to: number): Partial<Edit> => ({
-  start: anchor(doc, from, edit.added ? 1 : -1), end: anchor(doc, to, edit.added ? -1 : 1),
-  ...(edit.left && edit.right ? { left: anchor(doc, from, -1), right: anchor(doc, to, 1) } : {}),
+  start: anchor(doc, from, edit.added ? 1 : -1, edit.start), end: anchor(doc, to, edit.added ? -1 : 1, edit.end),
+  ...(edit.left && edit.right ? { left: anchor(doc, from, -1, edit.left), right: anchor(doc, to, 1, edit.right) } : {}),
 });
 
-/** The anchors of changes, listed in the order of the script, on the text now around them. */
-function ties(doc: ScreenplayDoc, placed: readonly (Range & { edit: Change })[]): [Change, Partial<Edit>][] {
-  return placed.map(({ edit, from, to }, i) => {
-    const alone = ![placed[i - 1], placed[i + 1]].some(other => other?.from === from && other.to === to);
-    return [edit, { ...endsAt(doc, edit, from, to), ...(alone ? {} : { rank: i }) }];
+// Undo can put a neighbouring word back with new character IDs. Only reuse
+// anchors that still have the same bytes and the same characters on both sides.
+interface TiedLine {
+  key: object;
+  offset: number;
+  added: string;
+  start: Anchor;
+  end: Anchor;
+  left?: Anchor;
+  right?: Anchor;
+}
+const tiedLines = new WeakMap<number[], TiedLine>();
+
+function tiedLine(doc: ScreenplayDoc, edit: Edit, display: boolean): Range | undefined {
+  const prior = tiedLines.get(edit.start);
+  if (!prior || prior.added !== edit.added || !sameBytes(edit.start, prior.start.bytes) || !sameBytes(edit.end, prior.end.bytes)) return;
+  if (edit.left && edit.right && (!prior.left || !prior.right ||
+    !sameBytes(edit.left, prior.left.bytes) || !sameBytes(edit.right, prior.right.bytes))) return;
+  const line = doc.linePosition(edit.paragraphId);
+  if (line?.key !== prior.key) return;
+  if (display) offsets.set(edit, prior);
+  const from = line.start + prior.offset;
+  return { from, to: from + edit.added.length };
+}
+
+function rememberTies(doc: ScreenplayDoc, edit: Change, from: number, to: number): void {
+  if (edit.breaks.length || edit.removed.paragraphs.length || to - from !== edit.added.length) return;
+  const line = doc.linePosition(edit.paragraphId);
+  if (!line || from <= line.start || to >= line.end || doc.bodySlice(from, to) !== edit.added) return;
+  const start = decoded.get(edit.start), end = decoded.get(edit.end);
+  if (!start || !end) return;
+  tiedLines.set(edit.start, {
+    key: line.key, offset: from - line.start, added: edit.added, start, end,
+    left: edit.left && decoded.get(edit.left), right: edit.right && decoded.get(edit.right),
   });
+}
+
+/** Check one previously displayed change ahead of Undo. A co-writer or the
+ * local writer may have changed the line since the review was drawn. */
+export function prepareReviewAnchor(doc: ScreenplayDoc, edit: Change): void {
+  const saved = offsets.get(edit);
+  if (!saved || tiedLines.has(edit.start)) return;
+  const line = doc.linePosition(edit.paragraphId);
+  if (line?.key !== saved.key) return;
+  const from = line.start + saved.offset, to = from + edit.added.length;
+  if (from > line.start && to < line.end && isTied(edit, endsAt(doc, edit, from, to))) rememberTies(doc, edit, from, to);
+}
+
+/** Changes whose current anchors or ranks differ from their stored ones. */
+function ties(doc: ScreenplayDoc, placed: readonly (Range & { edit: Change })[], tied?: Set<Change>): [Change, Partial<Edit>][] {
+  // A restored fragment can invalidate the line index mid-transaction. Rebuild
+  // it once before looking up all the remaining proposals' anchors.
+  if (placed.length > 1) doc.paragraphs();
+  const pairs: [Change, Partial<Edit>][] = [];
+  for (const [i, { edit, from, to }] of placed.entries()) {
+    const alone = ![placed[i - 1], placed[i + 1]].some(other => other?.from === from && other.to === to);
+    // Gaps that now coincide may need fresh ranks even with identical anchors.
+    if (alone && tied?.has(edit)) continue;
+    if (alone && !tied) {
+      // Restoring a different line can shift this range without moving
+      // its anchors. Check the line again after applying the replacement.
+      const prior = tiedLine(doc, edit, false);
+      if (prior && prior.from === from && prior.to === to) continue;
+    }
+    const ends = endsAt(doc, edit, from, to);
+    if (!alone) ends.rank = i;
+    if (!isTied(edit, ends)) pairs.push([edit, ends]);
+    else if (tied) rememberTies(doc, edit, from, to);
+  }
+  return pairs;
 }
 export function tie(doc: ScreenplayDoc, placed: readonly (Range & { edit: Change })[]): void {
   for (const [edit, ends] of ties(doc, placed)) retie(doc, edit, ends);
@@ -473,7 +722,7 @@ export function tiedTo(doc: ScreenplayDoc, edit: Edit, follow: (index: number) =
   const ends = (["start", "end", "left", "right"] as const).map(name => {
     const key = edit[name];
     if (!key || !attached(doc, key)) return () => [name, key];
-    const { assoc } = Y.decodeRelativePosition(Uint8Array.from(key)), side = assoc < 0 ? 1 : 0, at = follow(position(doc, key)! - side);
+    const { assoc } = readAnchor(key)!.at, side = assoc < 0 ? 1 : 0, at = follow(position(doc, key)! - side);
     return () => [name, anchor(doc, at() + side, assoc)];
   });
   return () => Object.fromEntries(ends.map(end => end()));
@@ -482,7 +731,13 @@ export function tiedTo(doc: ScreenplayDoc, edit: Edit, follow: (index: number) =
 // Yjs restores words with new character IDs. Only the replica doing Undo knows their old IDs. Publish
 // those positions separately so a save or sync keeps them, without overwriting the entry Redo depends on.
 function reanchor(doc: ScreenplayDoc, tx: Y.Transaction): void {
-  const list = edits(doc), updates = ties(doc, list.flatMap(edit => { const range = placeOf(doc, edit); return range ? [{ edit, ...range }] : []; })).filter(([edit, ends]) => !isTied(edit, ends));
+  const tied = new Set<Change>();
+  const { list } = collectEdits(doc, { tied });
+  const placed = list.flatMap(edit => {
+    const range = placeOf(doc, edit);
+    return range ? [{ edit, ...range }] : [];
+  });
+  const updates = ties(doc, placed, tied);
   if (updates.length) doc.ydoc.transact(() => {
     for (const [{ id, revision }, ends] of updates) {
       const { older = [], ...last } = (doc.meta.get(MOVED + id) ?? {}) as Anchors;
@@ -498,7 +753,7 @@ function reanchor(doc: ScreenplayDoc, tx: Y.Transaction): void {
  * position would now resolve to the start of the script, and Reject would put the deleted words there.
  */
 export function reanchorChanges(source: ScreenplayDoc, doc: ScreenplayDoc): void {
-  const spot = spots(source), list = edits(source).sort((a, b) => textOrder(a, b, spot));
+  const spot = spots(source), list = sortEdits(edits(source), spot);
   const text = (index: number, length: number) => textAt(source, index, length), lead = source.lead();
   if (isPending(doc)) trace(doc, [...text(lead, 1), ...text(0, lead), ...text(lead + 1, Infinity)], 0, HOME);
   for (const [rank, { range, inside, ...edit }] of list.entries()) {
@@ -524,7 +779,7 @@ export function reanchorChanges(source: ScreenplayDoc, doc: ScreenplayDoc): void
 interface Splice extends Range { added: string; at: number; sources: Source[] }
 
 /** A replacement may arrive in either order and as several styled inserts. Retains separate independent edits. */
-function splices(event: Y.YTextEvent): Splice[] {
+function splices(doc: ScreenplayDoc, event: Y.YTextEvent): Splice[] {
   let from = 0, at = 0;
   const list: Splice[] = [];
   let edit: Splice | undefined;
@@ -545,8 +800,13 @@ function splices(event: Y.YTextEvent): Splice[] {
   // Yjs still has the deleted items in reading order until observers finish. Match them to
   // the deletions in this event, excluding text both created and deleted during the edit.
   const cuts = list.filter(e => e.to > e.from);
+  if (!cuts.length) return list;
+  // The last retained character before the first splice still precedes every deletion.
+  // Another transaction in the queue may already have moved it.
+  const prior = list[0]!.at - 1;
+  const start = prior >= 0 && doc.ydoc._transactionCleanups.length === 1 ? doc.bodyCursor(prior).item : event.target._start;
   let index = 0, count = 0;
-  for (let item = event.target._start; item && index < cuts.length; item = item.right) {
+  for (let item = start; item && index < cuts.length; item = item.right) {
     if (!item.deleted || !item.countable || !event.deletes(item) || event.adds(item)) continue;
     const cut = cuts[index]!;
     cut.sources.push([item.id.client, item.id.clock, item.length]);
@@ -556,7 +816,13 @@ function splices(event: Y.YTextEvent): Splice[] {
   return list;
 }
 
-interface Before { paragraphs: readonly Paragraph[]; author: string; own: Located[] }
+interface WriterEdits {
+  author: string;
+  own: Located[];
+  back: (source: Source) => number;
+  complete: boolean;
+}
+interface Before extends WriterEdits { paragraphs: readonly Paragraph[]; disjoint: boolean; earlier?: Change[] }
 
 /** Selection, Backspace and Delete can remove the same letters in different orders and sizes.
  * Count only original letters, excluding corrections to the writer's own proposed text. */
@@ -586,9 +852,28 @@ function originalSources(edits: readonly Splice[], previous: Located[] = []): So
   return result;
 }
 
+// Disjoint proposals are ordered by both ends. Include ones that just
+// touch the edit since typing can continue them.
+function firstTouching(list: Located[], at: number): number {
+  let from = 0, to = list.length;
+  while (from < to) {
+    const mid = (from + to) >>> 1;
+    if (list[mid]!.range.to < at) from = mid + 1;
+    else to = mid;
+  }
+  return from;
+}
+
 /** This writer's earlier changes that an edit continues or corrects. */
 function continued(before: Before, edit: Splice, time: number): Located[] {
-  return before.own.filter(c => {
+  let candidates = before.own;
+  if (before.disjoint) {
+    const from = firstTouching(candidates, edit.from);
+    let to = from;
+    while (to < candidates.length && candidates[to]!.range.from <= edit.to) to++;
+    candidates = candidates.slice(from, to);
+  }
+  return candidates.filter(c => {
     const { from, to } = c.range;
     // Typing or replacing a selection at an earlier deletion's gap completes that replacement.
     if (from === to && edit.from <= from && from <= edit.to) return true;
@@ -626,13 +911,13 @@ interface Step { edit: Splice; parts: Splice[]; merged?: ReturnType<typeof combi
  * line, Replace All) updates that proposal, so those places are taken together. Whole paragraphs that move or go
  * along with other edits stay records of their own.
  */
-function steps(before: Before, edits: readonly Splice[], time: number, body: string): Step[] {
+function steps(before: Before, edits: readonly Splice[], time: number, doc: ScreenplayDoc): Step[] {
   const groups: { edit: Splice; parts: Splice[]; previous: Located[] }[] = [];
   for (const edit of edits) {
     const alone = edits.length > 1 && (edit.added.includes("\n") || fragment(before.paragraphs, edit.from, edit.to).paragraphs.length > 0);
     const previous = alone ? [] : continued(before, edit, time), last = groups.at(-1);
     if (last && previous.some(c => last.previous.includes(c))) {
-      last.edit = { ...last.edit, to: edit.to, added: body.slice(last.edit.at, edit.at + edit.added.length) };
+      last.edit = { ...last.edit, to: edit.to, added: doc.bodySlice(last.edit.at, edit.at + edit.added.length) };
       last.parts.push(edit);
       last.previous.push(...previous);
     } else groups.push({ edit, parts: [edit], previous });
@@ -643,7 +928,245 @@ function steps(before: Before, edits: readonly Splice[], time: number, body: str
   });
 }
 
+interface Typing extends WriterEdits {
+  earlier?: Change[];
+  tx: Y.Transaction;
+  length: number;
+  record?: { id: string; proposal?: Edit; trace?: string };
+  previous?: readonly Paragraph[];
+}
+
+function shiftProposals(list: Located[], from: number, shift: number): void {
+  if (!shift) return;
+  for (let i = from; i < list.length; i++) {
+    list[i]!.range.from += shift;
+    list[i]!.range.to += shift;
+  }
+}
+
+function addedBreak(edit: Edit): boolean {
+  return edit.added === "\n" && edit.breaks.length === 1 && !edit.removed.runs.length &&
+    !edit.removed.paragraphs.length && !edit.sources?.length;
+}
+
+// Return can put older additions on the new line. Their paragraph IDs
+// no longer locate them, but both anchors still point into their own text.
+function additionsFollow(doc: ScreenplayDoc, list: Located[], index: number, end: number, shift: number): boolean {
+  for (; index < list.length; index++) {
+    const item = list[index]!;
+    if (item.range.from >= end) break;
+    if (!item.added || item.breaks.length || item.removed.runs.length || item.removed.paragraphs.length || item.sources?.length) return false;
+    const start = readAnchor(item.start), last = readAnchor(item.end);
+    const from = item.range.from + shift, to = item.range.to + shift;
+    if (!start || !last || liveIndex(doc, start) !== from || liveIndex(doc, last) !== to || doc.bodySlice(from, to) !== item.added) return false;
+  }
+  return true;
+}
+
+// Only this tracker owns the list. Replace one proposal, remove it if
+// the writer took it back, or insert one in order. The other ranges do
+// not intersect the edit and only the ones after it change position.
+function advanceProposals(doc: ScreenplayDoc, before: Before, step: Step, patch: Range, proposed?: Edit): boolean {
+  const { edit, merged } = step, list = before.own, earlier = merged?.previous[0];
+  if (merged && merged.previous.length > 1 || proposed?.removed.paragraphs.length) return false;
+  const from = merged?.start ?? edit.at, to = merged?.end ?? edit.at + edit.added.length;
+  const shift = edit.added.length - (edit.to - edit.from);
+  let index: number;
+  if (earlier) {
+    index = list.indexOf(earlier);
+    if (index < 0) return false;
+  } else {
+    index = list.length;
+    while (index && list[index - 1]!.range.from >= from) index--;
+  }
+  const next = index + (earlier ? 1 : 0);
+  const left = list[index - 1], right = list[next];
+  if (left && left.range.to > from || right && right.range.from < to - shift) return false;
+  const paragraphs = doc.paragraphs(), lines = paragraphs.length - before.paragraphs.length;
+  if (lines) {
+    const first = paragraphs[patch.from], last = paragraphs[patch.to + lines - 1];
+    if (!first || !last) return false;
+    if (left && first.id !== before.paragraphs[patch.from]!.id && left.range.to >= doc.range(first.id).start - 1) return false;
+    const end = doc.range(last.id).end - shift;
+    if (right && right.range.from < end) {
+      const split = lines === 1 && shift === 1 && !earlier && proposed && addedBreak(proposed);
+      const join = lines === -1 && shift === -1 && !proposed && earlier && addedBreak(earlier);
+      if (!(split || join) || !additionsFollow(doc, list, next, end, shift)) return false;
+    }
+  }
+  if (proposed) {
+    let range = localRange(doc, proposed);
+    if (!range && proposed.added) {
+      // Match the normal read of a replacement that spans a line
+      // break, including the saved order of formatting fields.
+      proposed = readEdit(CHANGE + proposed.id, proposed);
+      if (!proposed) return false;
+      range = locate(doc, proposed);
+    }
+    if (!range || range.from !== from || range.to !== to) return false;
+    if (edit.to > edit.from && proposed.sources?.some(before.back)) return false;
+    list.splice(index, earlier ? 1 : 0, { ...proposed, range });
+    index++;
+  } else {
+    // With no proposals left, finish() also retires old review metadata.
+    if (!earlier || from !== to || list.length === 1) return false;
+    list.splice(index, 1);
+  }
+  shiftProposals(list, index, shift);
+  return true;
+}
+
+// A co-writer with Track Changes on may send their own proposal with
+// the text. Overwriting that map entry deletes one Yjs item. Verify its
+// key so no deletion of text or of a local proposal slips through.
+function onlyPeerTyping(session: DocumentSession, { tx, own }: Typing): boolean {
+  const { doc } = session, { clients } = tx.deleteSet;
+  const changed = tx.changed as Map<unknown, Set<string | null>>;
+  if (!changed.has(doc.body)) return false;
+  if (changed.size === 1) return !clients.size;
+  const keys = changed.get(doc.meta);
+  if (changed.size !== 2 || keys?.size !== 1) return false;
+  const [key] = keys;
+  if (!key?.startsWith(CHANGE)) return false;
+  const next = doc.meta.get(key) as Edit | undefined;
+  if (typeof next?.sessionId !== "string" || next.sessionId === session.id || next.id !== key.slice(CHANGE.length)) return false;
+  if (own.some(c => c.id === next.id)) return false;
+  if (!clients.size) return true;
+  if (clients.size !== 1) return false;
+  const [client, cuts] = clients.entries().next().value!;
+  if (cuts.length !== 1 || cuts[0]!.len !== 1) return false;
+  const old = Y.getItem(doc.ydoc.store, Y.createID(client, cuts[0]!.clock));
+  return old.parent === doc.meta && old.parentSub === key;
+}
+
+// An insertion on an unrelated line moves every later proposal equally.
+// Leave both adjacent breaks and the entire line clear. Anything more
+// than one changed line or any text deletion requires a new anchor lookup.
+function remoteInsertion(session: DocumentSession, typing: Typing, previous: readonly Paragraph[]): boolean {
+  const { doc } = session, { own } = typing, shift = doc.body.length - typing.length;
+  const { store } = doc.ydoc;
+  if (shift <= 0 || store.pendingDs || store.pendingStructs || !onlyPeerTyping(session, typing)) return false;
+  const patch = doc.patchedRange(previous, doc.paragraphs());
+  if (!patch || patch.to !== patch.from + 1) return false;
+  const line = doc.linePosition(previous[patch.from]!.id);
+  if (!line) return false;
+  const index = firstTouching(own, line.start - 1);
+  if (index < own.length && own[index]!.range.from <= line.end - shift + 1) return false;
+  shiftProposals(own, index, shift);
+  return true;
+}
+
+// Inspect deleted items in the body observer, before Yjs can collect or merge them.
+const FORMATTING = Symbol("track-changes-formatting");
+
+// Wait for the exact review record and any styling that follows it.
+// Other writes, including an observer replacing text with the same
+// number of characters, invalidate the positions.
+function canReuse(session: DocumentSession, typing: Typing, transactions: Y.Transaction[]): boolean {
+  const { doc } = session, [first, ...rest] = transactions;
+  if (first !== typing.tx) return false;
+  if (typing.previous) {
+    // Receiving the same update twice or clearing Undo can run an empty transaction.
+    return !rest.length && (!first.changed.size || !first.local && remoteInsertion(session, typing, typing.previous));
+  }
+  if (doc.body.length !== typing.length) return false;
+  if (typing.record) {
+    const record = rest.shift();
+    if (!record || !session.isFollowUp(record)) return false;
+    const changed = record.changed as Map<unknown, Set<string | null>>;
+    const { id, proposal, trace } = typing.record, key = CHANGE + id;
+    const keys = changed.get(doc.meta);
+    if (changed.size !== 1 || !keys?.has(key) || doc.meta.get(key) !== proposal) return false;
+    if (trace ? keys.size !== 2 || !keys.has(trace) : keys.size !== 1) return false;
+  }
+  return rest.every(tx => !tx.changed.size || tx.meta.has(FORMATTING));
+}
+
 const reviewing = new WeakSet<DocumentSession>();
+const localProposals = new WeakSet<Edit>();
+interface Review { writer?: WriterEdits; earlier?: Change[] }
+const pendingReview = new WeakMap<DocumentSession, Review>();
+const checkedEdits = new WeakMap<Located, Edit>();
+
+// A reopened file has a new session ID. Keep other sessions’ proposals out
+// of the writer’s merge list, even when both sessions use the same name.
+function readReview(session: DocumentSession, review: Review): Change[] {
+  const { doc } = session, { writer } = review;
+  review.earlier = undefined;
+  if (!tracking(doc)) return changes(doc);
+  const items = withScenes(doc, collectEdits(doc, { displayFor: session.id, tied: new Set() }).list);
+  if (!items.length) return items;
+  if (!writer && items.some(e => e.sessionId === session.id)) return items;
+  const earlier: Change[] = [];
+  let own = 0;
+  for (const edit of items) {
+    if (edit.move || edit.inside || edit.swapId || edit.conflict || edit.kept || edit.within ||
+      edit.breaks.length || edit.removed.paragraphs.length) return items;
+    if (edit.sessionId === session.id) {
+      if (!edit.range || !writer || edit.author !== writer.author || writer.own[own++]?.id !== edit.id) return items;
+      continue;
+    }
+    // An older file can need its sources sorted again. An unknown source
+    // can become live on a later keystroke.
+    if (edit.sources && (!edit.ordered || edit.sources.some(([client, from, n]) =>
+      from < 0 || n <= 0 || from + n > Y.getState(doc.ydoc.store, client)))) return items;
+    const saved = offsets.get(edit);
+    if (!saved && (edit.range || !edit.added || !attached(doc, edit.start))) return items;
+    const copy = { ...edit };
+    if (saved) offsets.set(copy, saved);
+    earlier.push(copy);
+  }
+  if (!writer || own === writer.own.length) review.earlier = earlier;
+  return items;
+}
+
+/** Reuse verified positions for display only. Decisions always check the
+ * document again. A drawn review must not shift under the next keystroke. */
+export function displayChanges(session: DocumentSession): Change[] {
+  const review = pendingReview.get(session);
+  if (!review) return changes(session.doc);
+  const { writer, earlier } = review;
+  if (!writer || !writer.complete && !earlier) return readReview(session, review);
+  const items: Located[] = [];
+  let split = false;
+  for (const edit of writer.own) {
+    if (edit.breaks.length) {
+      // A lone Return ends at the next line’s start. Check more complex breaks in the full review.
+      if (!addedBreak(edit) || session.doc.linePosition(edit.breaks[0]!)?.start !== edit.range.to) return changes(session.doc);
+      split = true;
+    }
+    let clean = checkedEdits.get(edit);
+    if (!clean) {
+      clean = readEdit(CHANGE + edit.id, edit);
+      if (!clean) return changes(session.doc);
+      checkedEdits.set(edit, clean);
+    }
+    items.push({ ...clean, inside: undefined, range: { ...edit.range } });
+  }
+  const unplaced: Change[] = [];
+  if (earlier?.length) {
+    for (const edit of earlier) {
+      // Return can put a saved suggestion on a different line. Its old paragraph ID
+      // no longer locates it, but the anchors and the exact text must still agree.
+      const range = localRange(session.doc, edit) ?? (split ? locate(session.doc, edit) : undefined);
+      if (range) items.push({ ...edit, range });
+      else {
+        // Another writer's addition can still be attached but have new words
+        // inside it. It stays in the panel without an underline until it fits again.
+        if (!edit.added || !attached(session.doc, edit.start) || !split && locate(session.doc, edit)) return readReview(session, review);
+        unplaced.push({ ...edit, range: undefined });
+      }
+    }
+    items.sort((a, b) => a.range.from - b.range.from);
+  }
+  // Adjacent additions have a fixed order. A cut at their shared boundary
+  // can belong to either change and needs the full anchor check.
+  for (let i = 1; i < items.length; i++) {
+    const last = items[i - 1]!, edit = items[i]!;
+    if (last.range.to > edit.range.from || last.range.to === edit.range.from && (!last.added || !edit.added)) return changes(session.doc);
+  }
+  return unplaced.length ? [...items, ...sortEdits(unplaced, spots(session.doc), true)] : items;
+}
 
 /** Follow only this window's writing. Remote edits, production bookkeeping, review decisions and Undo
  * already carry their own metadata. The paragraphs in a snapshot stay immutable through the edit. */
@@ -651,39 +1174,97 @@ export function watchChanges(session: DocumentSession, name: () => string): () =
   const doc = session.doc;
   const snapshots = new WeakMap<Y.Transaction, Before>();
   let recording = false;
+  let pending: Typing | undefined;
+  let split: string | undefined;
+  pendingReview.set(session, {});
+  const settle = (_: Y.Doc, transactions: Y.Transaction[]) => {
+    const run = pending, previousSplit = split;
+    pending = undefined;
+    split = undefined;
+    if (run && canReuse(session, run, transactions)) {
+      // A remote insertion can also introduce the other writer’s proposal.
+      const complete = run.complete && (run.tx.local || run.tx.changed.size <= 1);
+      // A deletion can restore an old proposal. The exception is Backspace
+      // withdrawing the very break we just inserted, with no intervening edits.
+      const inserted = run.tx.local && !run.tx.deleteSet.clients.size ? run.record?.proposal : undefined;
+      if (inserted && addedBreak(inserted)) split = inserted.id;
+      const joined = run.record && run.record.id === previousSplit && !run.record.proposal;
+      const earlier = !run.tx.changed.size || inserted || joined ? run.earlier : undefined;
+      const writer = { author: run.author, own: run.own, back: run.tx.local ? run.back : restoredFraction(doc), complete };
+      pendingReview.set(session, { writer, earlier });
+    } else pendingReview.set(session, {});
+  };
   const beforeEdit = (tx: Y.Transaction) => {
-    if (tx.origin !== LOCAL_ORIGIN || recording || !tracking(doc) || reviewing.has(session)) return;
+    const { writer: last, earlier } = pendingReview.get(session) ?? {};
+    pendingReview.delete(session);
+    // Another observer can start a new transaction before settle runs.
+    const previous = last?.own.length ? doc.paragraphs() : undefined;
+    if (doc.ydoc._transactionCleanups.length === 1) {
+      pending = last && previous ? { ...last, tx, previous, earlier, length: doc.body.length } : undefined;
+    }
+    if (tx.origin !== LOCAL_ORIGIN || recording || session.isFollowUp(tx) || !tracking(doc) || reviewing.has(session)) return;
     const author = name().trim() || "Writer";
-    const own = edits(doc, { sessionId: session.id, author }).filter((c): c is Located => !!c.range);
-    snapshots.set(tx, { author, paragraphs: doc.paragraphs(), own });
+    const paragraphs = previous ?? doc.paragraphs();
+    if (last?.author === author) {
+      snapshots.set(tx, { ...last, paragraphs, earlier, disjoint: true });
+    } else {
+      const { list, disjoint, back, complete } = collectEdits(doc, { writer: { sessionId: session.id, author } });
+      snapshots.set(tx, {
+        author, paragraphs, back, own: list.filter((c): c is Located => !!c.range), disjoint, complete,
+        earlier: last ? undefined : earlier,
+      });
+    }
   };
   const observe = (event: Y.YTextEvent, tx: Y.Transaction) => {
     const before = snapshots.get(tx);
     if (tx.origin === session.undo || recording || !tx.local || reviewing.has(session) || session.isWholeDraft(tx) || session.isFollowingMoves) return;
-    if (!before || session.isFollowUp(tx)) {
-      if (isPending(doc)) session.followEdit(() => { for (const { at, added } of splices(event)) traceNew(doc, textAt(doc, at, added.length), session.id); finish(doc); });
+    const followUp = session.isFollowUp(tx);
+    // A revision mark cannot withdraw a moved scene or add text to review.
+    if (followUp && onlyFormatsBody(tx, doc.body)) {
+      tx.meta.set(FORMATTING, true);
       return;
     }
-    const edits = splices(event);
-    if (!edits.length) return;
+    if (!before || followUp) {
+      if (isPending(doc)) session.followEdit(() => {
+        if (addsBodyItem(doc, tx, item => item.countable)) {
+          for (const { at, added } of splices(doc, event)) if (added) traceNew(doc, textAt(doc, at, added.length), session.id);
+        }
+        finish(doc);
+      });
+      return;
+    }
+    const edits = splices(doc, event);
     const swapId = tx.meta.get(SWAPPED_ALTERNATIVE);
-    const time = Date.now(), body = doc.body.toString();
+    const patch = before.disjoint && !swapId && edits.length <= 1 && tx.changed.size === 1 &&
+      doc.ydoc._transactionCleanups.length === 1 && doc.changedRange(before.paragraphs, doc.paragraphs());
+    const remember = (record?: Typing["record"]) => {
+      const { back, own, author, complete, earlier } = before;
+      pending = { tx, record, back, own, author, length: doc.body.length, complete, earlier };
+    };
+    if (!edits.length) {
+      if (patch && !addsBodyItem(doc, tx, item => item.countable)) remember();
+      return;
+    }
+    const time = Date.now();
     recording = true;
     try { session.followEdit(() => {
-      const list = swapId ? edits.map((edit): Step => ({ edit, parts: [edit] })) : steps(before, edits, time, body);
-      for (const { edit, parts, merged } of list) {
+      const list = swapId ? edits.map((edit): Step => ({ edit, parts: [edit] })) : steps(before, edits, time, doc);
+      for (const step of list) {
+        const { edit, parts, merged } = step;
         const start = merged?.start ?? edit.at, end = merged?.end ?? edit.at + edit.added.length;
-        const added = body.slice(start, end);
-        const removed = merged?.removed ?? fragment(before.paragraphs, edit.from, edit.to);
+        const added = doc.bodySlice(start, end);
+        const deleted = fragment(before.paragraphs, edit.from, edit.to);
+        const removed = merged?.removed ?? deleted;
         const removedText = fragmentText(removed);
         const sources = originalSources(parts, merged?.previous);
         const written = joinTyped(doc, [...merged?.previous.flatMap(c => c.written ?? []) ?? [], ...textAt(doc, start, added.length)]);
-        const breaks = added.includes("\n") ? fragment(doc.paragraphs(), start, end).paragraphs.map(p => p.id) : [];
-        const id = merged?.previous[0]?.id ?? newId(), deleted = fragment(before.paragraphs, edit.from, edit.to);
+        const breaks = added.includes("\n") ? breakIds(doc, start, end) : [];
+        const id = merged?.previous[0]?.id ?? newId();
         for (const old of merged?.previous ?? []) if (old.id !== id) forget(doc, old.id);
         if (removedText === added && !breaks.length && !removed.paragraphs.length) {
-          if (!added) traceNew(doc, written, session.id, GONE);
+          const trace = !added ? traceNew(doc, written, session.id, GONE) : undefined;
           doc.meta.delete(CHANGE + id);
+          if (patch && advanceProposals(doc, before, step, patch)) return remember({ id, trace });
           continue;
         }
         const proposed: Edit = {
@@ -696,7 +1277,9 @@ export function watchChanges(session: DocumentSession, name: () => string): () =
           paragraphId: (removed.runs.length && !deleted.runs.length && deleted.paragraphs[0]?.id) || (doc.positionAt(start)?.paragraphId ?? ""),
           ...(swapId ? { swapId } : {}),
         };
+        localProposals.add(proposed);
         doc.meta.set(CHANGE + id, proposed);
+        if (patch && advanceProposals(doc, before, step, patch, proposed)) return remember({ id, proposal: proposed });
       }
       finish(doc);
     }); } finally { recording = false; }
@@ -709,6 +1292,7 @@ export function watchChanges(session: DocumentSession, name: () => string): () =
     return followMove(doc, ranges, anchor, tracking(doc) ? { author: name().trim() || "Writer", sessionId: session.id } : undefined);
   };
   doc.ydoc.on("beforeTransaction", beforeEdit);
+  doc.ydoc.on("afterAllTransactions", settle);
   doc.body.observe(observe);
   doc.moveListeners.add(beforeMove);
   const afterMove = (typing: readonly MoveKnowledge[], unwanted: readonly Unwanted[], withdrawn: WithdrawnMove[]) => {
@@ -740,12 +1324,30 @@ export function watchChanges(session: DocumentSession, name: () => string): () =
   const afterUndo = (tx: Y.Transaction) => { if (tx.origin === session.undo) reanchor(doc, tx); };
   doc.ydoc.on("afterTransaction", afterUndo);
   return () => {
+    pendingReview.delete(session);
     session.moveFollowers.delete(afterMove);
     doc.ydoc.off("afterTransaction", afterUndo);
     doc.moveListeners.delete(beforeMove);
     doc.ydoc.off("beforeTransaction", beforeEdit);
+    doc.ydoc.off("afterAllTransactions", settle);
     doc.body.unobserve(observe);
   };
+}
+
+// Compare original character IDs, even when two proposals now occupy
+// different lines. Separate cuts need no pairwise checks during Reject All.
+function separateSources(current: Map<string, Change>): boolean {
+  const spans: Source[] = [];
+  for (const edit of current.values()) for (const span of edit.sources ?? []) {
+    if (span[2] <= 0 || !Number.isSafeInteger(span[1] + span[2])) return false;
+    spans.push(span);
+  }
+  spans.sort(([a, i], [b, j]) => a - b || i - j);
+  for (let i = 1; i < spans.length; i++) {
+    const [client, start, length] = spans[i - 1]!, next = spans[i]!;
+    if (client === next[0] && start + length > next[1]) return false;
+  }
+  return true;
 }
 
 // Two writers can replace the same source while apart. After sync their insertions sit side by side.
@@ -794,27 +1396,49 @@ function resolveSharedDeletions(doc: ScreenplayDoc, chosen: Change[], current: M
  * Put the original text of these edits back. What was changed inside a deletion can only follow once that is back.
  * Returns which characters came back as which.
  */
-function restore(doc: ScreenplayDoc, chosen: readonly Change[]): ReturnType<typeof pair> {
+function restore(doc: ScreenplayDoc, chosen: readonly Change[], list: Change[], closingReview = false): ReturnType<typeof pair> {
   const left = new Map(chosen.map(c => [c.id, c.removed])), restored: ReturnType<typeof pair> = [];
   if (chosen.some(c => !c.range && !c.inside)) throw new Error(CHANGED);
   while (left.size) {
-    const list = edits(doc), spot = spots(doc), ready = list.filter((c): c is Located => !!c.range && left.has(c.id));
-    const copies = ready.filter(c => !c.sources?.length && list.some(other => other.inside === c.id)), now = copies.length ? copies : ready;
+    const spot = spots(doc), ready = list.filter((c): c is Located => !!c.range && left.has(c.id));
+    const outer = new Set(list.map(c => c.inside));
+    const copies = ready.filter(c => !c.sources?.length && outer.has(c.id)), now = copies.length ? copies : ready;
+    const restoring = new Set(now);
     if (!now.length) throw new Error(CHANGED);
     const placed: (Range & { edit: Change })[] = [], starts = new Map<string, number>();
     let shift = 0;
     for (const edit of list) if (edit.range) {
       const from = edit.range.from + shift, removed = left.get(edit.id);
-      if (removed && now.includes(edit as Located)) {
+      if (removed && restoring.has(edit as Located)) {
         starts.set(edit.id, from);
         shift += fragmentText(removed).length - (edit.range.to - edit.range.from);
       } else placed.push({ edit, from, to: edit.range.to + shift });
     }
     // What ends in text that goes back now goes on its new characters.
-    const hidden = list.filter(c => !c.range).sort((a, b) => textOrder(a, b, spot)).flatMap((edit, rank) => now.flatMap(cut => {
+    const hidden = sortEdits(list.filter(c => !c.range), spot).flatMap((edit, rank) => now.flatMap(cut => {
       const [from, to] = within(doc, cut, edit, spot), end = edit.added || from !== fragmentText(cut.removed).length ? undefined : from;
       return from === undefined && to === undefined ? [] : [{ edit, rank, start: starts.get(cut.id)!, from, to: to ?? end }];
     }));
+    // Adjacent additions leave one empty gap, even when the writer pressed
+    // Return many times. Never span intervening text or reorder overlaps.
+    const additions = now.length > 1 && now.every(({ range, swapId, id }, i) => {
+      const removed = left.get(id)!;
+      return !swapId && !removed.runs.length && !removed.paragraphs.length && range.from < range.to &&
+        (!i || now[i - 1]!.range.to <= range.from);
+    });
+    const together = additions || now.length > 1 && now.every(({ range, swapId, breaks, id }, i) =>
+      !swapId && !breaks.length && !left.get(id)!.paragraphs.length && (!i || now[i - 1]!.range.to < range.from));
+    if (together) {
+      const parts: (Range & { fragment: BodyFragment })[] = [];
+      for (const { id, range } of now) {
+        forget(doc, id);
+        const last = parts.at(-1);
+        if (additions && last?.to === range.from) last.to = range.to;
+        else parts.push({ ...range, fragment: left.get(id)! });
+      }
+      doc.replaceFragments(parts);
+    }
+    const keepTrace = !closingReview || !together || isPending(doc);
     for (const item of now.reverse()) {
       const removed = left.get(item.id)!;
       left.delete(item.id);
@@ -828,12 +1452,19 @@ function restore(doc: ScreenplayDoc, chosen: readonly Change[]): ReturnType<type
           throw new Error("The alternate line or the line it belongs to changed. Review both versions before swapping them back.");
         }
         swapAlternative(doc, take);
-      } else doc.replaceFragment(item.range.from, item.range.to, removed);
-      if (fragmentText(removed)) {
-        trace(doc, item.sources ?? [], item.range.from, HOME);
-        restored.push(...pair(item.sources ?? [], textAt(doc, item.range.from, fragmentText(removed).length)));
+        forget(doc, item.id);
+      } else if (!together) {
+        // Include the old record's deletion in the line patch. The writes
+        // that follow it only record where the restored characters went.
+        forget(doc, item.id);
+        doc.replaceFragment(item.range.from, item.range.to, removed);
       }
-      forget(doc, item.id);
+      if (fragmentText(removed)) {
+        const at = together ? starts.get(item.id)! : item.range.from;
+        // When the review ends, finish() would immediately delete this trace.
+        if (keepTrace) trace(doc, item.sources ?? [], at, HOME);
+        restored.push(...pair(item.sources ?? [], textAt(doc, at, fragmentText(removed).length)));
+      }
     }
     tie(doc, placed);
     for (const { edit, rank, start, from, to } of hidden) {
@@ -844,68 +1475,174 @@ function restore(doc: ScreenplayDoc, chosen: readonly Change[]): ReturnType<type
       if (to === undefined) delete ends.end, delete ends.right;
       retie(doc, edit, { ...ends, rank });
     }
+    if (left.size) list = edits(doc);
   }
   return restored;
 }
 
-function review(doc: ScreenplayDoc, selected: readonly Change[], decision: "accept" | "reject"): void {
-  const current = new Map(edits(doc).map(c => [c.id, c])), pending = moves(doc);
+type Choice = Pick<Change, "id" | "revision" | "move">;
+
+function review(doc: ScreenplayDoc, selected: readonly Choice[], decision: "accept" | "reject"): void {
+  const { list } = collectEdits(doc, { tied: new Set() });
+  const current = new Map(list.map(c => [c.id, c])), pending = moves(doc);
   for (const { id, revision, move } of selected) {
     if ((move ? pending.find(m => m.id === id) : current.get(id))?.revision !== revision) throw new Error("The change was updated. Review it again.");
   }
-  const chosen = selected.flatMap(c => c.move ? [] : [current.get(c.id)!]), earlier = new Set(current.keys());
+  // A shared cut may have its replacement cleared for this decision.
+  // Keep the original list for locating text until the first change to it.
+  const chosen = selected.filter(c => !c.move).map(c => {
+    const edit = current.get(c.id)!;
+    return decision === "reject" ? { ...edit } : edit;
+  });
+  const earlier = new Set(current.keys());
   if (decision === "accept") {
     // What was changed in text that is now gone for good went with it. A line that the released version moved is still
     // in the script, or in a later cut.
     const all = [...current.values()], takes = (cut: Change, line: string) => cut.removed.paragraphs.some(p => p.id === line);
-    for (const item of chosen) chosen.push(...all.filter(c => c.inside === item.id && !chosen.includes(c) && (c.added && !takes(item, c.paragraphId) ||
-      !doc.has(c.paragraphId) && !all.some(cut => cut !== c && takes(cut, c.paragraphId) && !chosen.includes(cut)))));
+    const inside = new Map<string, Change[]>();
+    for (const change of all) if (change.inside !== undefined) {
+      const children = inside.get(change.inside) ?? [];
+      children.push(change);
+      inside.set(change.inside, children);
+    }
+    const accepted = new Set(chosen);
+    for (const item of chosen) {
+      const children = inside.get(item.id);
+      if (!children) continue;
+      const included = children.filter(c => !accepted.has(c) && (c.added && !takes(item, c.paragraphId) ||
+        !doc.has(c.paragraphId) && !all.some(cut => cut !== c && takes(cut, c.paragraphId) && !accepted.has(cut))));
+      for (const child of included) {
+        accepted.add(child);
+        chosen.push(child);
+      }
+    }
     // A heading that goes for good may be all that says where a scene was.
-    learn(doc);
+    if (pending.length) learn(doc);
     // Accepted text can stand on either side of what a rejection puts back beside it.
     traceNew(doc, chosen.flatMap(c => c.written ?? []), "", OVER);
   }
   if (new Set([...current.values()].map(c => c.sessionId)).size > 1) doc.meta.set(SHARED, true);
-  const updates = resolveSharedDeletions(doc, chosen, current, decision);
+  const separate = decision === "reject" && chosen.length > 1 && separateSources(current);
+  const updates = separate ? new Map(chosen.map(item => [item.id, null])) : resolveSharedDeletions(doc, chosen, current, decision);
   for (const [id, edit] of updates) if (edit) doc.meta.set(CHANGE + id, { ...edit, revision: newId() });
   // Two identical deletions clear two review entries but only one restores text.
   const back = decision === "reject" ? chosen.filter(c => !c.kept && (c.added || c.removed.runs.length || c.removed.paragraphs.length)) : [];
   // Moves newest first, each on the script as that move left it: with the deleted scenes, and before added headings go.
-  const isNew = (c: Change) => !c.removed.runs.length && !c.removed.paragraphs.length && !back.some(b => b.inside === c.id);
-  const restored = restore(doc, back.filter(c => !isNew(c)));
-  const added = back.filter(isNew).map(c => c.id);
-  for (const [id, edit] of updates) if (!edit && !added.includes(id)) forget(doc, id);
+  // Once every edit is verified, a saved draft with one change per line
+  // can also put the words back in one pass. Keep move and shared history
+  // on the ordered path, including the traces needed to check the original.
+  const independentLines = separate && !pending.length && !doc.meta.has(SHARED) && !doc.meta.has(SETTLED) && !doc.lead() &&
+    list.length === back.length && updates.size === list.length && list.every(c => !c.sources || c.ordered) && separateLines(doc, list);
+  const parents = new Set(back.map(c => c.inside));
+  const isNew = (c: Change) => !independentLines && !c.removed.runs.length && !c.removed.paragraphs.length && !parents.has(c.id);
+  const restored = restore(doc, back.filter(c => !isNew(c)), list, independentLines);
+  const added = new Set(back.filter(isNew).map(c => c.id));
+  for (const [id, edit] of updates) if (!edit && !added.has(id)) forget(doc, id);
   for (const { id } of pending.reverse()) if (selected.some(c => c.id === id)) decideMove(doc, id, decision);
   // Not what a move has taken elsewhere since: Undo of this decision would leave the changes tied to it there.
   recordRestored(doc, restored.flatMap(([from, to]) => follow(doc, [to]).flatMap(part => part.live ? pair([partOf(from, to, part.from)], [part.to]) : [])));
   // A move splits an addition it takes a part of.
-  if (added.length) restore(doc, edits(doc).flatMap(c =>
-    added.some(id => c.id === id || !earlier.has(c.id) && c.id.startsWith(id + ".")) ? { ...c, removed: { runs: [], paragraphs: [] } } : []));
+  if (added.size) {
+    const remaining = !pending.length && added.size === updates.size ? list : edits(doc);
+    restore(doc, remaining.flatMap(c =>
+      added.has(c.id) || !earlier.has(c.id) && [...added].some(id => c.id.startsWith(id + ".")) ? { ...c, removed: { runs: [], paragraphs: [] } } : []), remaining);
+  }
+}
+
+function separateLines(doc: ScreenplayDoc, edits: readonly Change[]): boolean {
+  let end = -1;
+  for (const edit of edits) {
+    if (!edit.range || edit.swapId || edit.breaks.length || edit.removed.paragraphs.length ||
+      edit.added.includes("\n") || fragmentText(edit.removed).includes("\n") || !doc.has(edit.paragraphId) ||
+      doc.meta.has(MOVED + edit.id) || doc.meta.has(PLACED + edit.id)) return false;
+    const line = doc.range(edit.paragraphId);
+    if (line.start <= end || edit.range.from < line.start || edit.range.to > line.end) return false;
+    end = line.end;
+  }
+  return true;
+}
+
+/** Only this window's own edits on separate lines can skip the trial on a copy. */
+function isolatedTextEdits(session: DocumentSession, selected: Change[]): boolean {
+  const { doc } = session;
+  if (!selected.length || doc.meta.has(SHARED) || doc.meta.has(SETTLED) || moves(doc).length || doc.lead()) return false;
+  const revisions = new Map<string, string>();
+  for (const { id, revision, move } of selected) {
+    if (move || !localProposals.has(doc.meta.get(CHANGE + id) as Edit)) return false;
+    revisions.set(id, revision);
+  }
+  const pending = edits(doc);
+  if (pending.some(edit => !edit.range || edit.sessionId !== session.id)) return false;
+  const chosen = pending.filter(c => revisions.get(c.id) === c.revision);
+  if (chosen.length !== selected.length || !separateLines(doc, chosen)) return false;
+  if (selected.length > 1) return pending.length === selected.length;
+  const edit = chosen[0]!, line = doc.range(edit.paragraphId);
+  return !pending.some(other => other !== edit && other.range && other.range.to >= line.start && other.range.from <= line.end);
+}
+
+/** Facts from the live draft needed to try a rejection on a disposable replica. */
+export interface Rejection {
+  choices: Choice[];
+  splits: { paragraphId: string; left: number[]; right: number[] }[];
+  lead: number;
+  compareOriginal: boolean;
+}
+
+function rejection(doc: ScreenplayDoc, selected: Change[]): Rejection {
+  const splits = selected.flatMap(({ id, breaks, paragraphId, right }) => {
+    if (!breaks?.length || !right || doc.has(paragraphId)) return [];
+    const left = (doc.meta.get(CHANGE + id) as Edit | undefined)?.left;
+    return [{ paragraphId, left: left ?? [], right }];
+  });
+  const compareOriginal = selected.some(c => c.breaks?.length || c.sources && !c.ordered) &&
+    !!(traces(doc).length || recordedMoves(doc).length) || !!moves(doc).length;
+  return { choices: selected.map(({ id, revision, move }) => ({ id, revision, move })), splits, lead: doc.lead(), compareOriginal };
+}
+
+export function checkRejection(state: Uint8Array | [Uint8Array, Uint8Array], { choices, splits, lead, compareOriginal }: Rejection): void {
+  const copy = ScreenplayDoc.fromUpdate(state);
+  // Use the same transaction boundary as the decision in the editor.
+  copy.ydoc.transact(() => review(copy, choices, "reject"));
+  // The end of a split line would join another one when the start of it is gone.
+  const body = splits.length ? copy.body.toString() : "";
+  for (const { paragraphId, left, right } of splits) if (!copy.has(paragraphId)) {
+    const at = position(copy, right) ?? 0;
+    if (!attached(copy, left) && (body[at] ?? "\n") !== "\n" && body[at - 1] !== "\n") throw new Error(CHANGED);
+  }
+  const unsure = compareOriginal || copy.meta.has(SHARED) || copy.meta.has(SETTLED);
+  const before = unsure ? original(ScreenplayDoc.fromUpdate(state)) : undefined, after = before && original(copy);
+  if (copy.lead() > lead || before && (after?.script !== before.script || after.misplaced > before.misplaced)) throw new Error(CHANGED);
+}
+
+/** A co-writer can edit elsewhere while a check runs. Check the newer draft too, a few times in the background and then here. */
+async function rejectWhenChecked(session: DocumentSession, selected: Change[], inBackground: (check: Rejection) => Promise<void>, commit: () => void): Promise<void> {
+  const { doc } = session;
+  for (let tries = 0; tries < 3; tries++) {
+    const { version } = session;
+    await inBackground(rejection(doc, selected));
+    if (session.version === version) return commit();
+  }
+  checkRejection(doc.encodeState(), rejection(doc, selected));
+  commit();
 }
 
 /** Decide exactly the changes shown to the writer. */
-export function decide(session: DocumentSession, selected: Change[], decision: "accept" | "reject"): void {
-  // On a copy first: a decision that can't be carried out to the end changes nothing here.
-  if (decision === "reject") {
-    const state = session.doc.encodeState(), copy = ScreenplayDoc.fromUpdate(state);
-    review(copy, selected, decision);
-    // The end of a split line would join another one when the start of it is gone.
-    const body = copy.body.toString();
-    for (const { id, breaks, paragraphId, right } of selected) if (breaks?.length && right && ![session.doc, copy].some(doc => doc.has(paragraphId))) {
-      const at = position(copy, right) ?? 0, { left } = session.doc.meta.get(CHANGE + id) as Edit;
-      if (!attached(copy, left ?? []) && (body[at] ?? "\n") !== "\n" && body[at - 1] !== "\n") throw new Error(CHANGED);
-    }
-    // Without a scene that moved, a second writer or a line added beside accepted text, what goes back has never been in doubt.
-    const unsure = selected.some(c => c.breaks?.length || c.sources && !c.ordered) && (traces(session.doc).length || recordedMoves(session.doc).length) || moves(session.doc).length || [SHARED, SETTLED].some(key => copy.meta.has(key));
-    const before = unsure ? original(ScreenplayDoc.fromUpdate(state)) : undefined, after = before && original(copy);
-    if (copy.lead() > session.doc.lead() || before && (after?.script !== before.script || after.misplaced > before.misplaced)) throw new Error(CHANGED);
-  }
-  session.undo.stopCapturing();
-  reviewing.add(session);
-  try {
-    session.edit(() => { review(session.doc, selected, decision); finish(session.doc); });
-  } finally {
-    reviewing.delete(session);
+export function decide(session: DocumentSession, selected: Change[], decision: "accept" | "reject",
+  inBackground?: (check: Rejection) => Promise<void>): void | Promise<void> {
+  const { doc } = session;
+  const commit = () => {
     session.undo.stopCapturing();
+    reviewing.add(session);
+    try {
+      session.edit(() => { review(doc, selected, decision); finish(doc); });
+    } finally {
+      reviewing.delete(session);
+      session.undo.stopCapturing();
+    }
+  };
+  if (decision === "reject" && !isolatedTextEdits(session, selected)) {
+    if (inBackground) return rejectWhenChecked(session, selected, inBackground, commit);
+    checkRejection(doc.encodeState(), rejection(doc, selected));
   }
+  commit();
 }

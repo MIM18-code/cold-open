@@ -23,6 +23,7 @@ interface TestApi {
 const mockModules: Record<string, string> = {
   react: `
     export const useState = (value) => globalThis.hooks.useState(value);
+    export const useDeferredValue = (value) => value;
     export const useMemo = (fn) => fn();
     export const useEffect = () => {};
     export const useLayoutEffect = () => {};

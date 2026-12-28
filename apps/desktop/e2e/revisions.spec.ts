@@ -422,6 +422,34 @@ test("Revision Mode follows the open document: a document opened in its place is
   await close(electronApp, page);
 });
 
+test("the first Show Revision Marks toggle after opening a marked draft clears the margin too", async () => {
+  const { electronApp, page } = await launch();
+  try {
+    await page.waitForSelector(".editor-pm");
+    await runCommand(page, "revisions.mode");
+    await page.evaluate(() => {
+      const app = (window as any).__app;
+      const next = app.session.constructor.untitled();
+      next.doc.load({ titlePage: [], paragraphs: [
+        { id: "a", type: "action", runs: [{ text: "Rain falls.", fdx: { RevisionID: "1" } }] },
+      ] });
+      next.doc.meta.set("revisions", structuredClone(app.session.doc.meta.get("revisions")));
+      app.setSession(next);
+    });
+    const stars = page.locator(".editor-pm .rev-line"), colors = page.locator(".editor-pm .rev-text");
+    await expect(stars).toHaveCount(1);
+    await expect.poll(() => tinted(page, "a")).toBe("Rain falls.");
+    await runCommand(page, "revisions.showMarks");
+    await expect(colors).toHaveCount(0);
+    await expect(stars).toHaveCount(0);
+    await runCommand(page, "revisions.showMarks");
+    await expect(stars).toHaveCount(1);
+    await expect.poll(() => tinted(page, "a")).toBe("Rain falls.");
+  } finally {
+    await close(electronApp, page);
+  }
+});
+
 test("a read-only script cannot change Revision Mode, revision sets or locks", async () => {
   const { electronApp, page } = await launch();
   await page.waitForSelector(".editor-pm");

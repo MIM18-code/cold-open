@@ -8,8 +8,9 @@
 import {
   cutRuns, follow, MARKS, plainText, rangesOf, returnKeyFlow, storedFdx, type ElementType, type Mark, type Marks, type Paragraph, type Run, type ScreenplayDoc, type TextPosition,
 } from "@screenplay/engine";
-import { Fragment, type Node as PMNode } from "prosemirror-model";
+import type { Node as PMNode } from "prosemirror-model";
 import { EditorState, Selection as PMSelection, TextSelection, type Transaction } from "prosemirror-state";
+import { ReplaceStep } from "prosemirror-transform";
 import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
 import * as Y from "yjs";
 
@@ -24,14 +25,15 @@ import {
   CLIPBOARD_TYPE, clipboardJson, clipboardText, leavesDualBlock, pasteTarget, readClipboard, readClipboardWithMeta, selectedParagraphs,
   type Pasted, type RichClipboardData,
 } from "./clipboard.ts";
-import { indexDecorations } from "./decoration-index.ts";
+import { indexDecorations, replaceSource, type DecorationBatch } from "./decoration-index.ts";
+import { groupView, updateGroups } from "./group-view.ts";
 import { charactersAt, holdSelection, relativeAt, selectionNow, type Held } from "./positions.ts";
 import { deleteInDocument, replaceInDocument } from "./replace.ts";
 import {
   EMPTY_ENTER, enterContext, nextElement, parentheticalInput, suggestions, tabAction, typedText, unwrapParenthetical, type Suggestions,
 } from "./rules.ts";
 import {
-  bodyIndexOf, buildDoc, continues, movedBlock, paragraphPositions, sameDisplay, sameToken, schema, tokensBetween, topNodes, topRange, type Token,
+  bodyIndexOf, buildDoc, continues, drawingChange, drawingRanges, movedBlock, paragraphPositions, paragraphStart, sameDisplay, sameToken, schema, tokensBetween, type Token,
 } from "./schema.ts";
 
 /** Marks transactions that redraw from the engine, so they are not replayed back onto it. */
@@ -118,6 +120,8 @@ const SAFE_COLOR = /^(#[0-9a-f]{3,8}|[a-z]{3,20}|(rgb|hsl)a?\([\d\s.,%]+\))$/i;
 export interface EditorOptions {
   /** Commands whose accelerators the editor runs itself while it has focus. */
   commands: () => Command[];
+  /** Prefer marks from the open panel when several features underline the same text. */
+  activePanel?: () => string | null;
 }
 
 export class EditorController implements EditorBridge {
@@ -131,8 +135,9 @@ export class EditorController implements EditorBridge {
   private drawnDoc!: PMNode;
   /** The length of the first paragraph's lead as drawn (see bodyOffset). */
   private drawnLead = 0;
-  private positions: { doc: PMNode; map: Map<string, number> } | null = null;
   private decorations = DecorationSet.empty;
+  private batches: DecorationBatch[] = [];
+  private drawTimer?: ReturnType<typeof setTimeout>;
   /** Re-pagination can preserve every boundary; avoid expensive unchanged widget redraws. */
   private pageBreakSnapshot: string | null = null;
   private pageBreakCount = 0;
@@ -171,6 +176,7 @@ export class EditorController implements EditorBridge {
     this.options = options;
     this.view = new EditorView(mount, {
       state: EditorState.create({ schema }),
+      nodeViews: { group: groupView },
       dispatchTransaction: (tr) => this.dispatch(tr),
       handleTextInput: (_view, from, to, text) => this.textInput(from, to, text),
       handleKeyDown: (_view, event) => this.keyDown(event),
@@ -225,6 +231,7 @@ export class EditorController implements EditorBridge {
     this.drawn = doc.paragraphs().length ? doc.paragraphs() : [EMPTY_LINE];
     this.drawnState = null;
     const pmDoc = buildDoc(this.drawn);
+    this.cancelDrawing();
     this.decorations = DecorationSet.empty;
     this.pageBreakSnapshot = null;
     this.printMarks = null;
@@ -271,6 +278,7 @@ export class EditorController implements EditorBridge {
     this.offFlush();
     this.unbind?.();
     window.removeEventListener("mouseup", this.mouseUp);
+    this.cancelDrawing();
     this.view.destroy();
     this.selectionListeners.clear();
     this.plainTextPasteListeners.clear();
@@ -348,12 +356,15 @@ export class EditorController implements EditorBridge {
     const patch = doc.patchedRange(this.drawn, next);
     if (!patch && this.drawn !== next) this.liftMoved(next);
     const tr = this.view.state.tr;
-    if (this.drawn !== next) this.redraw(tr, this.drawn, next, patch);
+    if (patch && patch.to - patch.from > 2) {
+      // Draw from the end so later changes in text length leave the earlier positions alone.
+      for (const part of drawingRanges(this.drawn, next, patch.from, patch.to).reverse()) this.redraw(tr, this.drawn, next, part);
+    } else if (this.drawn !== next) this.redraw(tr, this.drawn, next, patch);
     this.drawn = next;
     this.drawnLead = doc.lead();
     // A caret this editor's own edit chose; otherwise the caret follows the text it was in (co-writing,
     // undo, another feature's replaceText).
-    const target: TargetSelection | null = this.pending ?? (this.held && selectionNow(doc.ydoc, this.held)) ?? previous;
+    const target: TargetSelection | null = this.pending ?? (this.held && selectionNow(doc, this.held)) ?? previous;
     if (target) this.applySelection(tr, target);
     if (this.pending) tr.scrollIntoView();
     tr.setMeta(SYNC, true);
@@ -369,8 +380,9 @@ export class EditorController implements EditorBridge {
 
   /** Whether the writer has the caret in view. */
   private showsCaret(): boolean {
+    if (!this.hasFocus()) return false;
     const area = (this.view.dom.closest(".editor-scroll") ?? this.view.dom).getBoundingClientRect(), caret = this.view.coordsAtPos(this.view.state.selection.head);
-    return this.hasFocus() && caret.bottom > area.top && caret.top < area.bottom;
+    return caret.bottom > area.top && caret.top < area.bottom;
   }
 
   /**
@@ -382,12 +394,13 @@ export class EditorController implements EditorBridge {
     const moved = movedBlock(this.drawn, next);
     if (!moved) return;
     const [start, end] = moved, { state } = this.view;
-    const tr = state.tr.delete(...topRange(state.doc, start, end));
-    this.decorations = this.decorations.map(tr.mapping, tr.doc);
+    const tr = state.tr, remaining = [...this.drawn.slice(0, start), ...this.drawn.slice(end)];
+    this.redraw(tr, this.drawn, remaining);
+    this.mapDecorations(tr);
     // Not dispatch(): the caret is not where it goes yet, so nobody hears of it.
     this.view.updateState(state.apply(tr));
     this.drawnDoc = this.view.state.doc;
-    this.drawn = [...this.drawn.slice(0, start), ...this.drawn.slice(end)];
+    this.drawn = remaining;
   }
 
   /**
@@ -410,16 +423,17 @@ export class EditorController implements EditorBridge {
       if (tail > 0 && (continues(previous, previous.length - tail) || continues(next, next.length - tail))) (tail--, (moved = true));
     }
     const doc = tr.doc;
-    const [from, to] = topRange(doc, head, previous.length - tail);
+    const { from, to, after } = drawingChange(doc, next, head, previous.length - tail, tail);
     const before = doc.slice(from, to).content;
-    const after = Fragment.from(topNodes(next.slice(head, next.length - tail)));
     const start = before.findDiffStart(after);
     if (start === null) return;
     let { a: endA, b: endB } = before.findDiffEnd(after)!;
     const overlap = start - Math.min(endA, endB);
     if (overlap > 0) (endA += overlap, endB += overlap);
     const replacement = schema.topNodeType.create(null, after).slice(start, endB);
-    tr.replace(from + start, from + endA, replacement);
+    // This slice comes from the exact target document. Letting ProseMirror fit it
+    // like a paste can split dual dialogue when both columns changed together.
+    tr.step(new ReplaceStep(from + start, from + endA, replacement));
   }
 
   // View to engine.
@@ -430,10 +444,12 @@ export class EditorController implements EditorBridge {
     // During IME composition ProseMirror keeps its own text; it reaches the engine when composition ends.
     if (!sync && tr.docChanged && !this.view.composing) return this.commit(state.apply(tr));
     if (tr.docChanged) {
-      this.decorations = this.decorations.map(tr.mapping, tr.doc);
+      this.mapDecorations(tr);
       this.dropEditedPrintMarks(tr);
     }
-    this.view.updateState(state.apply(tr));
+    const next = state.apply(tr);
+    if (sync && tr.docChanged && !tr.scrolledIntoView) updateGroups(this.view, next, "text");
+    else this.view.updateState(next);
     if (!sync && tr.selectionSet) {
       this.storedMarks = null;
       this.closeSmart();
@@ -470,14 +486,13 @@ export class EditorController implements EditorBridge {
     // composition, they are carried onto today's text as relative positions taken in the document as drawn, and the
     // replaced text is the characters that were drawn there, so a co-writer's text typed in between since is kept.
     const state = this.drawnState;
-    const ydoc = this.session.doc.ydoc;
     const lead = this.drawnLead;
     const drawnOffset = (offset: number) => (offset <= index ? offset : Math.max(index + count, offset - inserts.length + count));
     // Undo puts the caret where the composition began.
     this.held = this.holdDrawn(drawnOffset(selection.anchor), drawnOffset(selection.head));
     const anchors = state ? [this.drawnAt(index), this.held.anchor, this.held.head] : null;
     const replaced = state && count ? bodyRanges(index, index + count, lead).flatMap(([from, to]) => charactersAt(this.session.doc.body, state, from, to)) : [];
-    const absolute = (position: Y.RelativePosition) => Y.createAbsolutePositionFromRelativePosition(position, ydoc)?.index ?? 0;
+    const absolute = (position: Y.RelativePosition) => this.session.doc.absolutePosition(position)?.index ?? 0;
     const syncs = this.syncs;
     this.change((doc) => {
       if (!anchors) {
@@ -506,7 +521,7 @@ export class EditorController implements EditorBridge {
   /** A body offset that counts in the drawing (see bodyOffset), tied to the character that was drawn before it. */
   private drawnAt(offset: number): Y.RelativePosition {
     const { body } = this.session.doc, at = bodyOffset(offset, this.drawnLead);
-    return this.drawnState ? relativeAt(body, this.drawnState, at) : Y.createRelativePositionFromTypeIndex(body, at, -1);
+    return this.drawnState ? relativeAt(body, this.drawnState, at) : this.session.doc.relativePosition(at, -1);
   }
 
   private holdDrawn(anchor: number, head: number): Held {
@@ -600,15 +615,10 @@ export class EditorController implements EditorBridge {
 
   // Positions.
 
-  private positionMap(doc: PMNode): Map<string, number> {
-    if (this.positions?.doc !== doc) this.positions = { doc, map: paragraphPositions(doc) };
-    return this.positions.map;
-  }
-
   private pmPosition(doc: PMNode, target: Target): number | null {
     const at = typeof target === "number" ? this.session.doc.positionAt(target) : target;
     if (!at) return null;
-    const start = this.positionMap(doc).get(at.paragraphId);
+    const start = paragraphStart(doc, at.paragraphId);
     if (start === undefined) return null;
     const node = doc.nodeAt(start)!;
     return start + 1 + Math.max(0, Math.min(at.offset, node.content.size));
@@ -672,7 +682,7 @@ export class EditorController implements EditorBridge {
 
   // Input.
 
-  /** Typed text, already in the DOM; the engine gets it with caps and parentheses applied, and the paragraph is redrawn. */
+  /** Typed text goes through the same caps and parenthesis rules before or after the browser inserts it. */
   textInput(from: number, to: number, text: string): boolean {
     if (this.session.readOnly) return true;
     // Composition text stays in ProseMirror until the input method commits it; then the whole change is
@@ -739,7 +749,27 @@ export class EditorController implements EditorBridge {
     return true;
   }
 
+  /**
+   * Letting Chromium insert a letter first makes it walk the script to locate the caret. In revised
+   * text the redraw can move the caret again. Take over only when the browser and editor agree on
+   * the insertion point. Leave composition, spelling, replacements and punctuation to the browser.
+   */
+  private insertLetter(event: InputEvent): boolean {
+    const { view } = this, { doc, selection } = view.state;
+    if (!isDesktop || doc.firstChild?.type !== schema.nodes.group || this.session.readOnly) return false;
+    if (!event.isTrusted || !event.cancelable || event.defaultPrevented || event.isComposing || this.compositionTimers.size) return false;
+    if (!selection.empty || !event.data || !/^[a-zA-Z0-9]$/.test(event.data)) return false;
+    const [at, more] = event.getTargetRanges();
+    if (more || !at?.collapsed || at.startContainer.nodeType !== Node.TEXT_NODE || !view.dom.contains(at.startContainer)) return false;
+    const pos = view.posAtDOM(at.startContainer, at.startOffset);
+    return pos === selection.head && this.textInput(pos, pos, event.data);
+  }
+
   private beforeInput(event: InputEvent): boolean {
+    if (event.inputType === "insertText" && this.insertLetter(event)) {
+      event.preventDefault();
+      return true;
+    }
     if (event.inputType === "historyUndo" || event.inputType === "historyRedo") {
       event.preventDefault();
       // The same read-only rule as the Undo command.
@@ -967,7 +997,7 @@ export class EditorController implements EditorBridge {
   private async pasteWhenRead<T>(reading: T | Promise<T>, paste: (read: T) => void): Promise<void> {
     const { session } = this, held = this.hold(), focused = this.hasFocus();
     const where = (held: Held | null) => {
-      const at = held && selectionNow(session.doc.ydoc, held);
+      const at = held && selectionNow(session.doc, held);
       return at && { ...at, text: session.doc.body.toString().slice(Math.min(at.anchor, at.head), Math.max(at.anchor, at.head)) };
     };
     const text = where(held)?.text, read = await reading;
@@ -1044,10 +1074,10 @@ export class EditorController implements EditorBridge {
     if (!pasted) return false;
     const content = pasted;
     this.change((engine) => {
-      const anchor = Y.createRelativePositionFromTypeIndex(engine.body, engine.bodyIndex(target));
+      const anchor = engine.relativePosition(engine.bodyIndex(target), 0);
       const leaves = !!range && !range.collapsed && leavesDualBlock(engine.paragraphs(), range.from, range.to);
       if (range && !range.collapsed) engine.deleteRange(range.from, range.to);
-      const index = Y.createAbsolutePositionFromRelativePosition(anchor, engine.ydoc)?.index;
+      const index = engine.absolutePosition(anchor)?.index;
       const at = index === undefined ? null : engine.positionAt(index);
       // Dropped on the line the move just joined outside text onto: it stays at the drop point, as a paste does.
       return at ? this.insertPasted(engine, at, content, leaves && at.paragraphId === range!.from.paragraphId) : undefined;
@@ -1203,30 +1233,67 @@ export class EditorController implements EditorBridge {
   }
 
   private click(pos: number): boolean {
-    const [hit] = this.decorations.find(pos, pos, (spec) => typeof spec.onClick === "function");
+    const hits = this.decorations.find(pos, pos, (spec) => typeof spec.onClick === "function");
+    const panel = this.options.activePanel?.();
+    const hit = hits.find(d => d.spec.source === panel) ?? hits[0];
     if (hit) (hit.spec.onClick as () => void)();
     return false;
   }
 
-  private replaceDecorations(source: string, decorations: Decoration[]): void {
+  private mapDecorations(tr: Transaction): void {
+    this.decorations = this.decorations.map(tr.mapping, tr.doc);
+    // An edit or Undo between paints moves the marks still waiting to be drawn, too.
+    for (const batch of this.batches) {
+      batch.remove = batch.remove.map(tr.mapping, tr.doc);
+      batch.add = batch.add.map(tr.mapping, tr.doc);
+    }
+  }
+
+  private cancelDrawing(): void {
+    clearTimeout(this.drawTimer);
+    this.drawTimer = undefined;
+    this.batches = [];
+  }
+
+  private scheduleDrawing(): void {
+    if (this.drawTimer !== undefined || !this.batches.length) return;
+    this.drawTimer = setTimeout(() => {
+      this.drawTimer = undefined;
+      if (!this.composed()) {
+        this.takeCaret();
+        const batch = this.batches.shift();
+        if (batch) {
+          this.decorations = this.decorations.remove(batch.remove.find()).add(this.view.state.doc, batch.add.find());
+          updateGroups(this.view, this.view.state, "highlights");
+        }
+      }
+      this.scheduleDrawing();
+    }, this.composed() ? 50 : 0);
+  }
+
+  private replaceDecorations(source: string, decorations: Decoration[], draw?: "gradual"): void {
     this.takeCaret();
-    const old = this.decorations.find(undefined, undefined, (spec) => spec.source === source);
-    this.decorations = this.decorations.remove(old).add(this.view.state.doc, decorations);
+    // Compare with what is actually on screen if a newer check overtakes an earlier one.
+    if (this.batches.length) this.batches = this.batches.filter(batch => batch.source !== source);
+    const next = replaceSource(this.view.state.doc, this.decorations, source, decorations, draw && this.batches);
+    this.scheduleDrawing();
+    if (next === this.decorations) return;
+    this.decorations = next;
     this.view.updateState(this.view.state);
   }
 
-  setDecorations(source: string, list: Highlight[]): void {
+  setDecorations(source: string, list: Highlight[], draw?: "gradual"): void {
     // Switching views takes the editor away before what is drawn in it is cleared.
     if (this.view.isDestroyed) return;
     const doc = this.view.state.doc;
-    const map = this.positionMap(doc);
+    const map = paragraphPositions(doc);
     const decorations: Decoration[] = [];
     for (const item of list) {
-      const start = map.get(item.paragraphId);
-      if (start === undefined) continue;
-      const node = doc.nodeAt(start)!;
+      const line = map.get(item.paragraphId);
+      if (!line) continue;
+      const { start, node } = line;
       const attrs = { class: item.className, ...(item.title ? { title: item.title } : {}) };
-      const spec = { source, onClick: item.onClick, look: `${item.className}\n${item.title ?? ""}` };
+      const spec = { source, onClick: item.onClick };
       if (item.from === undefined || item.to === undefined) {
         decorations.push(Decoration.node(start, start + node.nodeSize, attrs, spec));
         continue;
@@ -1235,12 +1302,7 @@ export class EditorController implements EditorBridge {
       const a = start + 1 + Math.max(0, Math.min(item.from, size)), b = start + 1 + Math.max(0, Math.min(item.to, size));
       if (b > a) decorations.push(Decoration.inline(a, b, attrs, spec));
     }
-    // Drawn highlights follow edits by themselves. A source that sends the same ones again after each pause in
-    // typing costs no redraw, and one that mapping dropped (a split line) is missing here, so it is drawn again.
-    const key = (d: Decoration) => `${d.from}-${d.to}-${d.spec.look}`;
-    const drawn = new Map(this.decorations.find(undefined, undefined, (s) => s.source === source).map((d) => [key(d), d.spec.onClick]));
-    if (drawn.size === decorations.length && decorations.every((d) => drawn.has(key(d)) && drawn.get(key(d)) === d.spec.onClick)) return;
-    this.replaceDecorations(source, decorations);
+    this.replaceDecorations(source, decorations, draw);
   }
 
   setRemoteCursors(cursors: RemoteCursor[]): void {
@@ -1273,23 +1335,31 @@ export class EditorController implements EditorBridge {
       && this.decorations.find(undefined, undefined, (spec) => spec.source === PAGE_SOURCE).length === this.pageBreakCount) return;
     this.pageBreakSnapshot = snapshot;
     const doc = this.view.state.doc;
-    const map = this.positionMap(doc);
+    const map = paragraphPositions(doc);
     const decorations: Decoration[] = [];
     for (const mark of breaks) {
-      const start = map.get(mark.paragraphId);
-      if (start === undefined) continue;
-      const node = doc.nodeAt(start)!;
+      const line = map.get(mark.paragraphId);
+      if (!line) continue;
+      const { start, node } = line;
       const inline = mark.offset > 0 && mark.offset < node.content.size;
       const $start = doc.resolve(start);
       // A break before a paragraph in a dual block goes above the whole block.
-      const pos = inline ? start + 1 + mark.offset : $start.depth > 0 ? $start.before(1) : start;
+      const pos = inline ? start + 1 + mark.offset : $start.parent.type === schema.nodes.column ? $start.before($start.depth - 1) : start;
       const key = JSON.stringify([mark, inline ? node.attrs.type : "block"]);
-      decorations.push(Decoration.widget(pos, () => pageBreak(mark, inline), { side: -1, key, source: PAGE_SOURCE, ignoreSelection: true }));
+      // A surviving widget must not retain this update's caret and its entire document.
+      decorations.push(Decoration.widget(pos, pageBreak.bind(null, mark, inline), { side: -1, key, source: PAGE_SOURCE, ignoreSelection: true }));
     }
     this.pageBreakCount = decorations.length;
-    const showsCaret = this.showsCaret();
+    const caret = this.showsCaret() ? this.view.state.selection : null;
     this.replaceDecorations(PAGE_SOURCE, decorations);
-    if (showsCaret && !this.showsCaret()) this.view.dispatch(this.view.state.tr.scrollIntoView());
+    // Let the browser lay out all the new page breaks together. Don't pull someone back to a
+    // caret they've moved, or scroll an editor they've since left.
+    if (caret) requestAnimationFrame(() => {
+      const { view } = this;
+      if (!view.isDestroyed && view.hasFocus() && view.state.selection === caret && !this.showsCaret()) {
+        view.dispatch(view.state.tr.scrollIntoView());
+      }
+    });
   }
 
   setPrintMarks(marks: PrintMarks): void {
@@ -1298,25 +1368,27 @@ export class EditorController implements EditorBridge {
     if (snapshot === this.printMarks?.snapshot
       && this.decorations.find(undefined, undefined, (spec) => spec.source === PRINT_SOURCE).length === this.printMarks.count) return;
     const doc = this.view.state.doc;
-    const map = this.positionMap(doc);
+    const map = paragraphPositions(doc);
     const decorations: Decoration[] = [];
     for (const { paragraphId, text } of marks.continued) {
-      const start = map.get(paragraphId);
-      if (start === undefined) continue;
-      const node = doc.nodeAt(start)!;
+      const line = map.get(paragraphId);
+      if (!line) continue;
+      const { start, node } = line;
       // Printing drops spaces after the name, so one typed there stands in for the mark's own.
       const shown = node.textContent.endsWith(" ") ? text.trimStart() : text;
       // An attribute that CSS draws (editor.css): with no text in the page there is nothing to select, copy or find.
       decorations.push(Decoration.node(start, start + node.nodeSize, { "data-continued": shown }, { source: PRINT_SOURCE }));
     }
     for (const { paragraphId, offset } of marks.hanging) {
-      const start = map.get(paragraphId);
-      if (start === undefined || offset >= doc.nodeAt(start)!.content.size) continue;
+      const line = map.get(paragraphId);
+      if (!line || offset >= line.node.content.size) continue;
+      const { start } = line;
       decorations.push(Decoration.inline(start + 1 + offset, start + 2 + offset, { class: "editor-hang" }, { source: PRINT_SOURCE }));
     }
     for (const { paragraphId, from, to } of marks.notes) {
-      const start = map.get(paragraphId);
-      if (start === undefined || to > doc.nodeAt(start)!.content.size) continue;
+      const line = map.get(paragraphId);
+      if (!line || to > line.node.content.size) continue;
+      const { start } = line;
       const at = start + 1 + from, end = start + 1 + to, text = doc.textBetween(at, end);
       decorations.push(Decoration.inline(at, end, { class: "editor-note-fold" }, { source: PRINT_SOURCE, note: true }));
       decorations.push(Decoration.widget(at, (view, getPos) => {
@@ -1336,9 +1408,9 @@ export class EditorController implements EditorBridge {
       }, { side: -1, source: PRINT_SOURCE, noteMarker: true, ignoreSelection: true, key: `note-${text}` }));
     }
     for (const { paragraphId, starts, tall } of marks.wraps) {
-      const start = map.get(paragraphId);
-      if (start === undefined) continue;
-      const node = doc.nodeAt(start)!;
+      const line = map.get(paragraphId);
+      if (!line) continue;
+      const { start, node } = line;
       const spec = { source: PRINT_SOURCE, wrap: true };
       decorations.push(Decoration.node(start, start + node.nodeSize, { class: "editor-print-wrap" }, spec));
       for (const offset of starts) {
@@ -1403,13 +1475,13 @@ export class EditorController implements EditorBridge {
   }
 
   restore(held: Held | null | undefined): void {
-    const at = held && selectionNow(this.session.doc.ydoc, held);
+    const at = held && selectionNow(this.session.doc, held);
     if (at) this.select(at);
   }
 
   revealParagraph(paragraphId: string, options: { select?: boolean; offset?: number; ifNeeded?: boolean } = {}): void {
     if (options.select) this.setSelection({ paragraphId, offset: options.offset ?? 0 });
-    const start = this.positionMap(this.view.state.doc).get(paragraphId);
+    const start = paragraphStart(this.view.state.doc, paragraphId);
     if (start === undefined) return;
     if (options.ifNeeded) {
       const scroll = this.view.dom.closest(".editor-scroll");

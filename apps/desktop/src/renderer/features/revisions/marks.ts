@@ -5,7 +5,7 @@
 // mark column (7.75" from the paper's edge) beside it.
 import {
   ELEMENT_LAYOUT, deletionMarks, importedDeletionMarks, pageRevisions, plainText, revisedRanges, revisionLabel,
-  type ElementType, type Pagination, type Paragraph, type RevisionState, type Script,
+  type ElementType, type Pagination, type Paragraph, type RevisionSource, type RevisionState,
 } from "@screenplay/engine";
 
 import type { Decoration } from "../../core/editor-bridge.ts";
@@ -17,7 +17,7 @@ export function setClass(id: string): string {
 }
 
 /** Decorations for every revised paragraph. Nothing when marks are hidden. */
-export function revisionDecorations(script: Pick<Script, "paragraphs" | "fdx">, state: RevisionState): Decoration[] {
+export function revisionDecorations(script: RevisionSource, state: RevisionState): Decoration[] {
   if (!state.showMarks) return [];
   const sets = new Map(state.sets.map((set) => [set.id, set]));
   const title = (id: string) => {
@@ -26,7 +26,7 @@ export function revisionDecorations(script: Pick<Script, "paragraphs" | "fdx">, 
   };
   const imported = importedDeletionMarks(script);
   const out: Decoration[] = [];
-  for (const paragraph of script.paragraphs as readonly Paragraph[]) {
+  for (const paragraph of script.paragraphs) {
     const ranges = revisedRanges(paragraph);
     const deletions = [...deletionMarks(paragraph).filter((mark) => mark.setId !== "0"), ...(imported.get(paragraph.id) ?? [])];
     if (!ranges.length && !deletions.length) continue;
@@ -63,7 +63,7 @@ function markEnd(text: string, from: number, to: number, lineEnd: number): numbe
  * drawn at the end of a decorated stretch of the line's revised text, or of the line when only a deletion marks it.
  * Stretches meet where revised lines follow each other: every extra piece of text slows typing in a long script.
  */
-export function revisionLineDecorations(script: Pick<Script, "paragraphs" | "fdx">, pagination: Pagination, state: RevisionState): Decoration[] {
+export function revisionLineDecorations(script: RevisionSource, pagination: Pagination, state: RevisionState): Decoration[] {
   if (!state.showMarks) return [];
   const paragraphs = new Map(script.paragraphs.map((paragraph) => [paragraph.id, paragraph]));
   const out: Decoration[] = [];

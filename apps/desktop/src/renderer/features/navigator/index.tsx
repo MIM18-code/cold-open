@@ -1,7 +1,7 @@
 // The Scenes panel on the left: every scene with its number, heading, synopsis and length. Click to jump to it in
 // the script, drag to reorder, filter by text. Also the Go to Scene command and the Number Scenes commands.
 import { formatEighths, numberScenes, removeSceneNumbers, type OtherNames, type SceneSummary } from "@screenplay/engine";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { app, type Feature, type ModalProps } from "../../core/app.ts";
 import { useSession, useSessionState, useSessionValue } from "../../core/hooks.ts";
@@ -29,6 +29,19 @@ const SceneRow = memo(function SceneRow({ scene, active, draggable, tabStop }: {
   useEffect(() => {
     if (active) ref.current?.scrollIntoView({ block: "nearest" });
   }, [active, ref]);
+  // Reordering across a group boundary remounts the row. Keep the keyboard on that scene.
+  useLayoutEffect(() => {
+    const row = ref.current!;
+    return () => {
+      if (row !== document.activeElement) return;
+      const list = row.closest(".navigator-list");
+      queueMicrotask(() => {
+        if (document.activeElement === document.body) {
+          list?.querySelector<HTMLElement>(`[data-scene-id="${CSS.escape(scene.sceneId)}"]`)?.focus();
+        }
+      });
+    };
+  }, [ref, scene.sceneId]);
   const { place, when } = headingLines(scene);
   return (
     <div ref={ref} role="option" aria-selected={active} tabIndex={tabStop ? 0 : -1} data-scene-id={scene.sceneId}
@@ -54,6 +67,19 @@ function SectionLabel({ id, title, level }: { id: string; title: string; level: 
       {title || "Untitled section"}
     </div>
   );
+}
+
+// A thousand rows can take a whole frame to lay out. Keep them all addressable by keyboard,
+// but let the browser skip groups outside the panel until they scroll into view.
+function sceneGroups(rows: ReactNode[]) {
+  const size = 32;
+  if (rows.length <= 3 * size) return rows;
+  const groups: ReactNode[] = [];
+  for (let i = 0; i < rows.length; i += size) {
+    const group = rows.slice(i, i + size);
+    groups.push(<div className="navigator-group" key={i} style={{ containIntrinsicBlockSize: `auto ${group.length * 38}px` }}>{group}</div>);
+  }
+  return groups;
 }
 
 function Navigator() {
@@ -121,13 +147,13 @@ function Navigator() {
             if (scene) revealScene(scene.headingId);
           }
         }}>
-        {rows.map((item) => {
+        {sceneGroups(rows.map((item) => {
           if (item.kind === "section") {
             return <SectionLabel key={item.section.id} id={item.section.id} title={item.section.title} level={item.level} />;
           }
           const scene = structure.scenes.get(item.sceneId);
           return scene ? <SceneRow key={scene.sceneId} scene={scene} active={scene.sceneId === caret} draggable={!filtering && !readOnly} tabStop={scene.sceneId === tabStop} /> : null;
-        })}
+        }))}
         {listEnd.active ? <div className="navigator-drop-end" aria-hidden="true" /> : null}
         {!rows.length ? (
           <div className="empty-note">{filtering ? "No scene matches." : "No scenes yet. Add a scene heading in the script to see it here."}</div>

@@ -41,16 +41,22 @@ let productionSession: typeof app.session | undefined;
 let productionSet: string | null = null;
 let productionVersion = -1;
 let productionResult: ReturnType<typeof productionChanges>;
-let productionBaseline: Paragraph[] | undefined;
+let productionBaseline: readonly Paragraph[] | undefined;
 let productionTags: ReturnType<typeof tagDefinitions> | undefined;
 
-function production() {
+/** A phone paired later still sees which scenes changed since the script opened. */
+export function rememberProductionBaseline() {
     const session = app.session, set = revisionState(session.doc).currentSetId;
     if (productionSession !== session || productionSet !== set) {
         productionSession = session; productionSet = set; productionVersion = -1;
-        productionBaseline = structuredClone([...session.doc.paragraphs()]);
+        productionBaseline = session.doc.paragraphs();
         productionTags = tagDefinitions(session.script());
     }
+}
+
+function production() {
+    rememberProductionBaseline();
+    const session = app.session;
     if (productionVersion !== session.version) {
         productionResult = productionChanges(session.doc, productionBaseline, productionTags);
         productionVersion = session.version;

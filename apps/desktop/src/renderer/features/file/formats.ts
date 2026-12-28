@@ -48,7 +48,7 @@ export function readSession(file: OpenedFile): { session: DocumentSession; warni
   const warnings: string[] = [];
   let session: DocumentSession;
   if (format === "screenplay") {
-    const { doc, historyId } = decodeNative(file.data);
+    const { doc, historyId } = decodeNative(file.data, { forEditing: true });
     session = new DocumentSession(doc, { path: file.path, format, name, historyId });
     settleStoredCast(session);
   } else {

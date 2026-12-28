@@ -344,8 +344,21 @@ export function deletionMarks(paragraph: Paragraph): { offset: number; setId: st
     .map((node) => ({ offset: Number.parseInt(attrOf(node, "Offset") ?? "0", 10) || 0, setId: attrOf(node, "RevisionID") ?? "0" }));
 }
 
+export interface RevisionSource {
+  paragraphs: readonly Paragraph[];
+  fdx?: FdxDocumentExtras;
+}
+
+/** Editor marks need the live lines and Final Draft's deletion offsets.
+ * There is no need to export page locks, tags, notes or scene numbers to draw them. */
+export function revisionSource(doc: ScreenplayDoc): RevisionSource {
+  const removed = deletedText(doc);
+  const fdx = removed ? { ...DEFAULT_EXTRAS, after: [removed] } : storedFdx(doc);
+  return { paragraphs: doc.paragraphs(), fdx };
+}
+
 /** Deletion marks Final Draft wrote (its DeletedText element), placed on the paragraphs they now fall in. */
-export function importedDeletionMarks(script: Pick<Script, "paragraphs" | "fdx">): Map<string, { offset: number; setId: string }[]> {
+export function importedDeletionMarks(script: RevisionSource): Map<string, { offset: number; setId: string }[]> {
   const out = new Map<string, { offset: number; setId: string }[]>();
   const node = topNode(script.fdx, "DeletedText");
   if (!node) return out;
@@ -447,11 +460,12 @@ export interface PageRevision {
  * the set's place in the state's list (sets are added in order). An A-page is new paper even when the text on it
  * only moved there, so one without revisions of its own takes the revision of the page before it.
  */
-export function pageRevisions(script: Pick<Script, "paragraphs" | "fdx">, pagination: Pagination, state: RevisionState): PageRevision[] {
+export function pageRevisions(script: RevisionSource, pagination: Pagination, state: RevisionState): PageRevision[] {
   const order = new Map(state.sets.map((set, index) => [set.id, index]));
   const rank = (id: string) => order.get(id) ?? (Number.parseInt(id, 10) || 0) - 1000;
   const deletions = importedDeletionMarks(script);
   for (const paragraph of script.paragraphs) {
+    if (!paragraph.fdx?.after?.length) continue;
     const own = deletionMarks(paragraph).filter((mark) => mark.setId !== "0");
     if (own.length) deletions.set(paragraph.id, [...(deletions.get(paragraph.id) ?? []), ...own]);
   }
@@ -460,9 +474,9 @@ export function pageRevisions(script: Pick<Script, "paragraphs" | "fdx">, pagina
   // line where the next starts, and offsets in the spaces at a wrap are on no line, so the plain from-to test marked
   // both lines or neither. The last line takes the rest of the paragraph, trailing spaces included.
   const start = new Map<Line, number>(), last = new Map<string, Line>();
-  for (const page of pagination.pages) {
+  if (deletions.size) for (const page of pagination.pages) {
     for (const line of page.lines) {
-      if (line.generated) continue;
+      if (line.generated || !deletions.has(line.paragraphId)) continue;
       start.set(line, last.get(line.paragraphId)?.to ?? 0);
       last.set(line.paragraphId, line);
     }
@@ -574,7 +588,7 @@ export function locksFromFdx(script: Pick<Script, "paragraphs" | "fdx">): PageLo
 /** A Yjs relative position on the character at a text position, as plain JSON for the meta. */
 function anchorAt(doc: ScreenplayDoc, paragraphId: string, offset: number): unknown {
   if (!doc.has(paragraphId)) return undefined;
-  const position = Y.createRelativePositionFromTypeIndex(doc.body, doc.bodyIndex({ paragraphId, offset }));
+  const position = doc.relativePosition(doc.bodyIndex({ paragraphId, offset }), 0);
   return JSON.parse(JSON.stringify(Y.relativePositionToJSON(position)));
 }
 
@@ -598,14 +612,14 @@ function anchorAlive(doc: ScreenplayDoc, position: Y.RelativePosition): boolean 
   return item instanceof Y.Item && !item.deleted;
 }
 
-/** A stored anchor as a relative position, or undefined when it is not one. */
+// asStoredLock owns the sanitized anchor. Its character ID stays the same
+// even when a co-writer changes the page above it.
+const positions = new WeakMap<object, Y.RelativePosition | undefined>();
 function anchorPosition(anchor: unknown): Y.RelativePosition | undefined {
   if (anchor === undefined) return undefined;
-  try {
-    return Y.createRelativePositionFromJSON(anchor);
-  } catch {
-    return undefined;
-  }
+  return readOnce(positions, anchor, value => {
+    try { return Y.createRelativePositionFromJSON(value); } catch { return undefined; }
+  });
 }
 
 /**
@@ -622,8 +636,8 @@ function resolveLock(doc: ScreenplayDoc, lock: StoredPageLock): PageLock {
   if (!stored) return plain;
   const position = movedAnchor(doc, stored);
   // Not through undone deletions: Item.redone exists only on the replica that ran the Undo.
-  const absolute = Y.createAbsolutePositionFromRelativePosition(position, doc.ydoc, false);
-  const at = absolute && absolute.type === doc.body ? doc.positionAt(absolute.index) : null;
+  const index = position.item ? doc.characterIndex(position.item, position.assoc) : position.assoc < 0 ? 0 : doc.body.length;
+  const at = index === undefined ? null : doc.positionAt(index);
   if (!at) return plain;
   if (at.paragraphId !== lock.paragraphId && doc.has(lock.paragraphId) && !anchorAlive(doc, position)) return plain;
   return at.paragraphId === lock.paragraphId && at.offset === lock.offset ? plain : { ...plain, paragraphId: at.paragraphId, offset: at.offset };
@@ -752,7 +766,7 @@ export function anchorFdxLocks(
     if (deleted(start + 1 + lock.offset) && doc.has(lock.paragraphId) && doc.positionAt(at)?.paragraphId !== lock.paragraphId) {
       at = doc.bodyIndex({ paragraphId: lock.paragraphId, offset: lock.offset });
     }
-    const position = Y.createRelativePositionFromTypeIndex(doc.body, at);
+    const position = doc.relativePosition(at, 0);
     return { ...lock, anchor: JSON.parse(JSON.stringify(Y.relativePositionToJSON(position))) };
   });
   doc.meta.set("pageLocks", { pages } satisfies PageLocks);

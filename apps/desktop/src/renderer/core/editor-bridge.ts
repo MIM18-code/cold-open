@@ -107,7 +107,8 @@ export interface EditorBridge {
   replaceText(paragraphId: string, from: number, to: number, text: string): void;
   /** Delete whole paragraphs as one undoable edit. */
   deleteParagraphs(paragraphIds: readonly string[]): void;
-  setDecorations(source: string, decorations: Decoration[]): void;
+  /** Use gradual drawing for large sets of highlights that leave line heights and wrapping unchanged. */
+  setDecorations(source: string, decorations: Decoration[], draw?: "gradual"): void;
   setRemoteCursors(cursors: RemoteCursor[]): void;
   /** Show or clear a suggestion. → accepts it while the caret sits at its position, as one undoable edit. */
   setGhostText(ghost: GhostText | null): void;
