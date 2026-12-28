@@ -14,7 +14,7 @@ import { errorMessage } from "../../core/errors.ts";
 import { useDocVersion, useSession, useSessionState } from "../../core/hooks.ts";
 import { EditableText, PlanHeader, PlanningNotice, ReadOnlyNotice } from "../navigator/shared.tsx";
 import { useOtherNames } from "../characters/use-names.ts";
-import { revealScene, useCaretScene } from "../navigator/structure-data.ts";
+import { keptViews, revealScene, useCaretScene, useKept, useKeptScroll } from "../navigator/structure-data.ts";
 import { structureOf } from "../navigator/structure-model.ts";
 import type { PaginatedScript } from "../print/latest.ts";
 import { usePaginatedScript } from "../print/live.ts";
@@ -293,12 +293,12 @@ function Timeline({ layout }: { layout: PaginatedScript }) {
   const points = useMemo(() => structurePoints(session.doc), [session, version]);
   const cast = useMemo(() => characterPresence(structure.script, structure.names), [structure]);
 
-  const [zoomMode, setZoomMode] = useState<"fit" | number>("fit");
+  const [zoomMode, setZoomMode] = useKept<"fit" | number>("storyMap.zoom", "fit");
   const [view, setView] = useState({ width: 0, height: 0 });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [focusId, setFocusId] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ id: string; position: number } | null>(null);
-  const scroll = useRef<HTMLDivElement>(null);
+  const scroll = useRef<HTMLDivElement>(null), scrollRef = useKeptScroll("storyMap", scroll);
   const rows = useRef(new Map<string, HTMLDivElement>());
   const drag = useRef<{ id: string; x: number; start: number; position: number; moved: boolean; pointerId: number } | null>(null);
 
@@ -339,13 +339,18 @@ function Timeline({ layout }: { layout: PaginatedScript }) {
   useLayoutEffect(() => {
     const element = scroll.current;
     if (!element) return;
+    const views = keptViews(session);
     // Fit shows both ends of the script, so there is nothing to scroll to.
-    if (zoomMode === "fit") { element.scrollLeft = 0; return; }
-    if (!playScene) return;
+    if (zoomMode === "fit") { element.scrollLeft = 0; views.delete("storyMap.shown"); return; }
+    if (!playScene || !view.width) return;
+    // Brought into view once for each scene and zoom, so the map comes back where the writer had scrolled it.
+    const shown = `${playScene.sceneId} ${zoomMode}`;
+    if (views.get("storyMap.shown") === shown) return;
+    views.set("storyMap.shown", shown);
     const x = playScene.start * pixelsPerPage;
     const seen = element.clientWidth - gutter;
     if (x < element.scrollLeft || x > element.scrollLeft + seen - 48) element.scrollLeft = Math.max(0, x - seen / 3);
-  }, [playScene, zoomMode, pixelsPerPage, gutter]);
+  }, [session, playScene, zoomMode, pixelsPerPage, gutter, view.width]);
 
   const select = useCallback((id: string) => {
     setSelectedId(id);
@@ -438,7 +443,7 @@ function Timeline({ layout }: { layout: PaginatedScript }) {
     setPreview(null);
   };
 
-  const sceneCount = map.scenes.length;
+  const sceneCount = structure.summaries.filter((scene) => !scene.omitted).length;
   const grid = (
     <div className="story-map-grid" aria-hidden="true">
       {ticks.map((index) => <span key={index} style={{ left: `${index * pixelsPerPage}px` }} />)}
@@ -469,7 +474,7 @@ function Timeline({ layout }: { layout: PaginatedScript }) {
       <ReadOnlyNotice />
       <PlanningNotice />
       <div className="story-map-body">
-        <div className="story-map-scroll" ref={scroll}>
+        <div className="story-map-scroll" ref={scrollRef}>
           <div className="story-map-canvas" style={{ width: `${gutter + trackWidth + 16}px`, "--gutter": `${gutter}px`, "--track": `${trackWidth}px` } as CSSProperties}>
             <div className="story-map-row story-map-ruler-row" aria-hidden="true">
               <span className="story-map-gutter">Page</span>

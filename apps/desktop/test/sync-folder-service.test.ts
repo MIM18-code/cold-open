@@ -495,3 +495,15 @@ test("a new device ID taken by one script's sync is kept in the settings", async
   assert.equal(readLog(ctx, path), "Start. Mine.");
   await call(SYNC.folderStop, path, subscription);
 });
+
+test("a sync folder deleted while the script is open is reported in plain words", async () => {
+  const { ctx, call, errors } = fakeContext();
+  registerFolderSync(ctx);
+  const path = join(temp, "Deleted folder.screenplay");
+  const { state, type } = typing("INT. BARN");
+  const { subscription } = await call(SYNC.folderStart, path, state) as { subscription: string };
+  rmSync(join(temp, "Deleted folder.screenplay-sync"), { recursive: true });
+  await call(SYNC.folderAppend, path, subscription, type(9, " - DAY"));
+  for (let i = 0; i < 100 && !errors.length; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(errors[0], "The sync folder is missing. Click Retry folder sync to recreate it.");
+});

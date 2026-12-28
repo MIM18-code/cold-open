@@ -6,7 +6,7 @@ import { app, matchesAccelerator } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useDocVersion, useScript, useSession, useSessionState, useSetting } from "../../core/hooks.ts";
 import { messageBox } from "../../core/platform.ts";
-import { revealScene } from "../navigator/structure-data.ts";
+import { caretParagraph, revealScene } from "../navigator/structure-data.ts";
 import { usePagination } from "../print/live.ts";
 import {
   applyDialogueDrafts, dialogueDraft, discardDialogueDraft, saveDialogueDraft, unappliedDrafts, type DraftTarget, type DraftVersion,
@@ -221,7 +221,7 @@ export function DialogueDesk({ initial, escape }: { initial?: string; escape?: E
   const { readOnly, format } = useSessionState();
   const others = useOtherNames(script);
   const all = useMemo(() => transcripts(script.paragraphs, others), [script, others]);
-  const [caret] = useState(() => speechAt(script.paragraphs, app.editor?.currentParagraphId() ?? null, others));
+  const [caret] = useState(() => speechAt(script.paragraphs, caretParagraph(session), others));
   const [character, setCharacter] = useState(() => firstCharacter(all, initial, caret?.character));
   const [open, setOpen] = useState<{ id: string; hint?: Hint } | null>(null);
   const [needle, setNeedle] = useState<Needle | null>(null);
@@ -321,7 +321,7 @@ export function DialogueDesk({ initial, escape }: { initial?: string; escape?: E
 
   return <section className="dialogue-desk" onKeyDown={findKey}>
     <div className="dialogue-bar">
-      <select aria-label="Character" value={character} onChange={(event) => {
+      <select aria-label="Character" title={character} value={character} onChange={(event) => {
         const name = event.target.value;
         setCharacter(name);
         setOpen(null);

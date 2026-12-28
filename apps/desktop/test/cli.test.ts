@@ -203,6 +203,13 @@ test("unreadable inputs and undeliverable scripts have their own exit codes", as
   await rejects(runExport({ ...duplicates.options, input: "Dup.fountain" }, duplicates.deps), EXIT.script, /Duplicate scene numbers: 1\. Fix them/);
 });
 
+test("a UTF-16 script exports, with the change of encoding in the warnings", async () => {
+  const { options, deps, dir } = setup({ fountain: "out.fountain" }, new Uint8Array(Buffer.from("\ufeffINT. CAF\u00c9 - DAY\n", "utf16le")), "wide.txt");
+  const { warnings } = await runExport({ ...options, input: "wide.txt" }, deps);
+  assert.equal(readFileSync(join(dir, "out.fountain"), "utf8"), "INT. CAF\u00c9 - DAY\n");
+  assert.match(warnings[0]!, /Opened as UTF-16 text/);
+});
+
 test("a .screenplay file exports, and what FDX and Fountain can't keep is named", async () => {
   const doc = ScreenplayDoc.fromScript(script(2));
   putRecord(doc, createRecord("note", "", "A note"));

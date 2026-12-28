@@ -86,10 +86,11 @@ export function productionReviewOf(value: unknown): ProductionReviewRow[] | unde
 }
 /** Cap on any one Backlot reply. check() reads single fields through /project?path=, so this does not limit project size. */
 const MAX_RESPONSE = 16000000;
+const MISSING_FILE = "A Backlot file is missing. Open the project in Backlot and try again.";
 export async function readBounded(path: string, max: number): Promise<string> { const opened = await openForRead(path); if (!opened)
-    throw new Error("Required local file is missing."); try {
+    throw new Error(MISSING_FILE); try {
     if (opened.info.size > max)
-        throw new Error("Local file exceeds the allowed size.");
+        throw new Error("A Backlot file is too large to read.");
     return new TextDecoder().decode(await opened.read(max));
 }
 finally {
@@ -115,7 +116,7 @@ export class BacklotClient {
         token: string;
         pid?: number;
     }, request: typeof fetch = fetch) { if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(connection.url))
-        throw new Error("Backlot must be a loopback service."); this.url = connection.url; this.token = connection.token; this.pid = connection.pid; this.request = request; }
+        throw new Error("Backlot must be running on this Mac."); this.url = connection.url; this.token = connection.token; this.pid = connection.pid; this.request = request; }
     async call(path: "/health" | "/project" | "/production-state" | `/project?path=${string}` | "/breakdown/import", body?: unknown, timeoutMs = 120000): Promise<any> {
         let response: Response;
         try {
@@ -212,7 +213,7 @@ export function validateOptions(input: unknown): ImportOptions { const o = input
 } return { castMode: o.castMode, revisionLabel: o.revisionLabel.trim(), omitSceneIds: [...new Set(o.omitSceneIds)] as string[], sceneDecisions: o.sceneDecisions.map((d: any) => ({ incomingNumber: d.incomingNumber, action: d.action, ...(d.action === "match" ? { sceneId: d.sceneId } : {}) })) }; }
 function assertDraft(xml: string): void {
     if (typeof xml !== "string" || Buffer.byteLength(xml) > 8000000 || !/<FinalDraft[\s>]/.test(xml) || /<!DOCTYPE|<!ENTITY/i.test(xml))
-        throw new Error("A handoff needs a bounded Final Draft document without external entities.");
+        throw new Error("This script couldn’t be prepared for Backlot.");
 }
 
 /** Let Backlot inspect the draft without putting a copy into a shared project. */
@@ -244,7 +245,7 @@ export async function stageDraft(project: string, xml: string): Promise<string> 
         return path;
     }
     catch (e) {
-        if (!(e instanceof Error && e.message === "Required local file is missing."))
+        if (!(e instanceof Error && e.message === MISSING_FILE))
             throw e;
     }
     let total = 0;
@@ -269,7 +270,7 @@ export async function runRecord(project: string): Promise<ReturnType<typeof vali
         raw = await readBounded(runFileFor(project), 10000);
     }
     catch (error) {
-        if (error instanceof Error && error.message === "Required local file is missing.")
+        if (error instanceof Error && error.message === MISSING_FILE)
             throw new RunFileMissingError();
         throw error;
     }

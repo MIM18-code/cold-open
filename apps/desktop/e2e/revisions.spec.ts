@@ -253,6 +253,9 @@ test("Omit Scene leaves the act title in place, and Restore Omitted Scene brings
   await runCommand(page, "revisions.omitScene");
   expect(await outline()).toEqual(["sceneHeading OMITTED", "section ACT TWO", "sceneHeading EXT. YARD - DAY", "action The dog barks."]);
   await expect(page.locator(".toast", { hasText: "Scene 1 is omitted." })).toHaveCount(1);
+  // Gray in the scene list, and in neither the scene count nor the page count.
+  await expect(page.locator(".navigator-row.structure-omitted")).toHaveText("1OMITTED");
+  await expect(page.locator(".navigator-foot")).toContainText("1 scene · 1/8 pp");
 
   const omitted = await page.evaluate(() => {
     const app = (window as any).__app;
@@ -508,4 +511,132 @@ test("a number a merge duplicated is renumbered, and the writer can open the not
 
   expect(errors).toEqual([]);
   await close(electronApp, page);
+});
+
+test("locked scene numbers: deleting, cutting, typing or pasting over whole scenes keeps every number with its scene", async () => {
+  const { electronApp, page } = await launch();
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.waitForSelector(".editor-pm");
+  const outline = () => page.evaluate(() => (window as any).__app.session.doc.paragraphs()
+    .map((p: any) => `${p.type === "sceneHeading" ? `${p.sceneNumber ?? "-"}/${p.sceneId} ` : ""}${p.runs.map((r: any) => r.text).join("").slice(0, 18)}`));
+  const select = (from: [string, number], to: [string, number]) => page.evaluate(([from, to]) => {
+    const { editor, session } = (window as any).__app;
+    session.undo.stopCapturing();
+    editor.focus();
+    editor.setSelection({ paragraphId: from[0], offset: from[1] }, { paragraphId: to[0], offset: to[1] });
+  }, [from, to] as const);
+  const clipboard = (type: "cut" | "paste", text = "") => page.evaluate(([type, text]) => {
+    const data = new DataTransfer();
+    if (text) data.setData("text/plain", text);
+    document.querySelector(".editor-pm")!.dispatchEvent(new ClipboardEvent(type!, { clipboardData: data, bubbles: true, cancelable: true }));
+  }, [type, text]);
+  const undo = () => page.evaluate(() => (window as any).__app.session.undo.undo());
+  const scene = (n: number) => [`${n}/s${n} INT. ROOM ${n} - DAY`, "Sentence 0 is righ", "ANNA", "Sentence 0 is righ"];
+
+  // Scene 2 from the start of its heading to the start of scene 3's.
+  for (const locked of [true, false]) {
+    await load(page, 3);
+    if ((await page.evaluate(() => !!(window as any).__app.commands.find((c: any) => c.id === "revisions.lockScenes").checked((window as any).__app))) !== locked) await runCommand(page, "revisions.lockScenes");
+    const before = await outline(), gone = locked ? ["2/s2 OMITTED"] : [];
+    const ways: [string, () => Promise<void>, string[]][] = [
+      ["Delete", () => page.keyboard.press("Backspace"), scene(3)],
+      ["Cut", () => clipboard("cut"), scene(3)],
+      ["type over", () => page.keyboard.type("X"), ["3/s3 XINT. ROOM 3 - DAY", ...scene(3).slice(1)]],
+      ["paste over", () => clipboard("paste", "X"), ["3/s3 XINT. ROOM 3 - DAY", ...scene(3).slice(1)]],
+    ];
+    for (const [name, act, third] of ways) {
+      await select(["h2", 0], ["h3", 0]);
+      await act();
+      expect(await outline(), `${name}, ${locked ? "locked" : "unlocked"}`).toEqual([...scene(1), ...gone, ...third]);
+      await undo();
+      expect(await outline(), `${name}, undone`).toEqual(before);
+    }
+  }
+
+  // Select Current Scene. The emptied heading keeps its number for a new title; without it, OMITTED holds the number.
+  for (const revising of [false, true]) {
+    await load(page, 3);
+    await runCommand(page, "revisions.lockScenes");
+    if (revising) await runCommand(page, "revisions.mode");
+    const before = await outline();
+    for (const [name, act, next] of [["Delete twice", () => page.keyboard.press("Backspace"), "Backspace"], ["Cut, then Forward Delete", () => clipboard("cut"), "Delete"]] as const) {
+      await select(["a2", 3], ["a2", 3]);
+      await runCommand(page, "writing.selectScene");
+      await act();
+      expect(await outline(), name).toEqual([...scene(1), "2/s2 ", ...scene(3)]);
+      await page.evaluate(() => (window as any).__app.session.undo.stopCapturing());
+      await page.keyboard.press(next);
+      expect(await outline(), name).toEqual([...scene(1), "2/s2 OMITTED", ...scene(3)]);
+      await undo();
+      expect(await outline(), `${name}, undone once`).toEqual([...scene(1), "2/s2 ", ...scene(3)]);
+      await undo();
+      expect(await outline(), `${name}, undone twice`).toEqual(before);
+    }
+    if (!revising) await runCommand(page, "revisions.lockScenes");
+  }
+
+  expect(errors).toEqual([]);
+  await close(electronApp, page);
+});
+
+test("Omit Scene leaves the caret on the OMITTED heading, ready for Restore Omitted Scene", async () => {
+  const { electronApp, page } = await launch();
+  await page.waitForSelector(".editor-pm");
+  await load(page, 3);
+  await typeAt(page, "a2", 3, "");
+  await runCommand(page, "revisions.omitScene");
+  const enabled = (id: string) => page.evaluate((id) => { const app = (window as any).__app; return app.commands.find((c: any) => c.id === id).enabled(app); }, id);
+  expect(await page.evaluate(() => { const app = (window as any).__app; return app.session.doc.paragraph(app.editor.currentParagraphId()).runs[0].text; })).toBe("OMITTED");
+  expect([await enabled("revisions.omitScene"), await enabled("revisions.restoreScene")]).toEqual([false, true]);
+  await runCommand(page, "revisions.restoreScene");
+  expect(await page.evaluate(() => (window as any).__app.session.doc.paragraphs().map((p: any) => p.id))).toEqual((paragraphs(3) as { id: string }[]).map((p) => p.id));
+  await close(electronApp, page);
+});
+
+test("the new revision set form has one way to confirm and a Cancel", async () => {
+  const { electronApp, page } = await launch();
+  try {
+    await runCommand(page, "revisions.newSet");
+    const dialog = page.getByRole("dialog", { name: "Revisions" });
+    await expect(dialog.locator(".button.primary")).toHaveText(["Create revision set"]);
+    await expect(dialog.getByRole("button", { name: "Done" })).toHaveCount(0);
+    await dialog.getByRole("button", { name: "Create revision set" }).click();
+    await expect(dialog.getByRole("button", { name: "Done" })).toBeFocused();
+    // With a set to go back to, Cancel closes only the form.
+    await dialog.getByRole("button", { name: "New revision set…" }).click();
+    await expect(dialog.locator(".button.primary")).toHaveText(["Create revision set"]);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog.locator(".revisions-row")).toHaveCount(1);
+    await dialog.getByRole("button", { name: "Done" }).click();
+    await expect(dialog).toHaveCount(0);
+  } finally { await close(electronApp, page); }
+});
+
+test("typing in a long heading keeps its scene number and revision mark clear of the words", async () => {
+  const { electronApp, page } = await launch();
+  try {
+    await page.waitForSelector(".editor-pm");
+    await page.evaluate(() => {
+      const app = (window as any).__app;
+      app.session.edit(() => app.session.doc.load({ titlePage: [], paragraphs: [{ id: "h1", type: "sceneHeading", sceneId: "h1", sceneNumber: "12", runs: [{ text: "INT. ".padEnd(59, "X"), fdx: { RevisionID: "1" } }] }] }));
+    });
+    await runCommand(page, "revisions.newSet");
+    await page.getByRole("button", { name: "Create revision set" }).click();
+    await page.getByRole("button", { name: "Done" }).click();
+    /** Gaps after the text and after the number, in characters. */
+    const gaps = () => page.locator('.editor-p[data-id="h1"]').evaluate((node) => {
+      const range = document.createRange(), mark = node.querySelector(".rev-line");
+      range.selectNodeContents(node);
+      const box = node.getBoundingClientRect(), character = range.getBoundingClientRect().width / node.textContent!.length;
+      const number = getComputedStyle(node, "::after"), end = box.left + parseFloat(number.left);
+      return [(end - parseFloat(number.width) - range.getBoundingClientRect().right) / character, mark ? (box.left + parseFloat(getComputedStyle(mark, "::after").left) - end) / character : 0];
+    });
+    await expect.poll(async () => (await gaps()).every((gap) => gap > 0.9)).toBe(true);
+    await page.evaluate(() => { const { editor } = (window as any).__app; editor.setSelection({ paragraphId: "h1", offset: 59 }); editor.focus(); });
+    await page.keyboard.type("X");
+    // Before the pages are laid out again it may be a character nearer, but never back over the words.
+    expect((await gaps())[0]).toBeGreaterThan(-0.1);
+    await expect.poll(async () => (await gaps()).every((gap) => gap > 0.9)).toBe(true);
+  } finally { await close(electronApp, page); }
 });

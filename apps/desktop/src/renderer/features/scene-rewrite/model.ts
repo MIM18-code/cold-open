@@ -187,17 +187,8 @@ export function applyRewrite(session: DocumentSession, target: RewriteTarget, re
   let lastId = removed.length < end ? original[end - 1]!.id : null;
   session.undo.stopCapturing();
   session.edit(() => {
-    // Delete contiguous spans from the bottom up, leaving Fountain notes and synopses on their own markers.
-    for (let i = stop - 1; i > 0; i--) {
-      if (!printed(scene[i]!)) continue;
-      const last = scene[i]!;
-      while (i > 1 && printed(scene[i - 1]!)) i--;
-      const before = scene[i - 1]!;
-      doc.deleteRange(
-        { paragraphId: before.id, offset: plainText(before.runs).length },
-        { paragraphId: last.id, offset: plainText(last.runs).length },
-      );
-    }
+    // Leave Fountain notes and synopses on their own markers.
+    for (const p of scene.slice(1, stop).filter(printed)) doc.deleteParagraph(p.id);
     // Leave the heading's identity, number and SceneProperties in place, even if the writer changed its wording.
     if (changedHeading) {
       doc.deleteText(heading.id, 0, plainText(heading.runs).length);

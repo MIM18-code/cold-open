@@ -149,8 +149,12 @@ test("a rewrite saves separately and Draft History keeps the prior script after 
   const rewrite = await popOut();
   await rewrite.keyboard.type("A brake light flickers.");
   const alternateCase = join(userData, "night bus.screenplay");
+  await electronApp.evaluate(() => {
+    const g = globalThis as any;
+    g.e2eMessageBox = (options: any) => ((g.refused = options.message), options.cancelId);
+  });
   await saveTo(rewrite, existsSync(alternateCase) ? alternateCase : original);
-  await expect(rewrite.getByText(/choose a different file for this scene/i)).toBeVisible();
+  expect(await electronApp.evaluate(() => { const g = globalThis as any; delete g.e2eMessageBox; return g.refused; })).toMatch(/choose a different file for this scene/i);
   expect(readFileSync(original)).toEqual(onDisk);
   await saveTo(rewrite, copy);
   expect(decodeNative(readFileSync(copy)).doc.paragraphs().map(p => p.runs[0]?.text))

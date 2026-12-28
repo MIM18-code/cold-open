@@ -68,14 +68,13 @@ export function applyPaste(session: DocumentSession, replaced: string, inId: str
     let ids: string[] = [];
     session.undo.stopCapturing();
     session.edit(() => {
-        if (from!.paragraphId !== to!.paragraphId || from!.offset !== to!.offset)
-            doc.deleteRange(from!, to!);
+        const at = doc.deleteRange(from!, to!);
         if (mode === "plain") {
-            doc.replaceText(from!.paragraphId, from!.offset, from!.offset, value);
-            ids = [from!.paragraphId];
+            doc.replaceText(at.paragraphId, at.offset, at.offset, value);
+            ids = [at.paragraphId];
         }
         else
-            ids = doc.insertParagraphsAt(from!, paragraphs);
+            ids = doc.insertParagraphsAt(at, paragraphs);
     });
     session.undo.stopCapturing();
     return ids;

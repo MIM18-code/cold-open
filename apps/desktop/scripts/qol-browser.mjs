@@ -323,7 +323,8 @@ try {
     const controls = ax.nodes.filter(node => !node.ignored && ["button", "textbox", "combobox", "checkbox"].includes(node.role?.value));
     const unnamed = controls.filter(node => !String(node.name?.value ?? "").trim()).map(node => ({ role: node.role.value, id: node.backendDOMNodeId }));
     assert.deepEqual(unnamed, [], "Exposed controls should have an accessible name");
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    // The toolbars fit themselves a frame after the window changes.
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
     if (output) {
       await page.screenshot({ path: join(output, "large-text-high-contrast.png") });
       await (await import("node:fs/promises")).writeFile(join(output, "accessibility-tree.json"), JSON.stringify({ scope: "Chromium accessibility names; not a VoiceOver or WCAG conformance audit", controls: controls.map(node => ({ role: node.role.value, name: node.name?.value })) }, null, 2));

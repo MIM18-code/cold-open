@@ -7,9 +7,16 @@
 //   refused);
 // - create new files with O_CREAT | O_EXCL, which never follows a link and never reuses a file someone planted.
 // No Electron here, so tests drive it directly.
-import { constants, lstatSync, realpathSync, type Stats } from "node:fs";
-import { open, rename, rm, type FileHandle } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { constants, lstatSync, realpath, realpathSync, type Stats } from "node:fs";
+import { access, lstat, open, rename, rm, type FileHandle } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+// Not the one in fs/promises: that spells a name as the disk does, while realpathSync keeps the letter case and accents
+// it was given, and grants compare the two.
+const realpathLater = promisify(realpath);
 
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
 const NONBLOCK = constants.O_NONBLOCK ?? 0;
@@ -210,6 +217,46 @@ export async function replaceFile(destination: string, temp: string, data: Uint8
   }
 }
 
+/**
+ * Replace a script the writer saved. An existing file is copied first and its contents replaced, so its Finder tags,
+ * creation date and permissions stay with it. A file the writer locked or set to Read only is refused (EPERM, EACCES):
+ * the rename alone needs only the folder. The new contents reach the drive before they take the old file's place, and
+ * `check` can still refuse at that point.
+ */
+export async function replaceScript(destination: string, temp: string, data: Uint8Array | string, check?: () => Promise<void>): Promise<void> {
+  const old = await lstat(destination).catch(() => null);
+  let handle: FileHandle | null = null;
+  if (old?.isFile()) {
+    await access(destination, constants.W_OK);
+    // Node's own copy keeps neither the tags nor the date.
+    if (process.platform === "darwin") {
+      try {
+        await run("/bin/cp", ["-c", "-p", "-n", destination, temp], { timeout: 10_000 });
+        // The old text may have been in another encoding. Other apps believe this note of it over the text itself.
+        await run("/usr/bin/xattr", ["-d", "com.apple.TextEncoding", temp], { timeout: 10_000 }).catch(() => undefined);
+        handle = await openRegular(temp, constants.O_WRONLY | constants.O_TRUNC, false);
+      } catch { /* Saved below as a new file, which is better than not saving. */ }
+    }
+  }
+  try {
+    if (!handle) {
+      await rm(temp, { force: true });
+      handle = await open(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW, old?.isFile() ? old.mode & 0o777 : 0o666);
+    }
+    try {
+      await handle.writeFile(data);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await check?.();
+    await rename(temp, destination);
+  } catch (error) {
+    await rm(temp, { force: true });
+    throw error;
+  }
+}
+
 /** A random suffix for temporary names, so nobody can plant a file at the name before it is written. */
 export function randomSuffix(): string {
   return [...crypto.getRandomValues(new Uint8Array(8))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -243,8 +290,19 @@ export function realOrNull(path: string): string | null {
   }
 }
 
+/** realOrNull without holding up the main process on a slow drive. */
+export async function realOrNullLater(path: string): Promise<string | null> {
+  return realpathLater(path).catch(() => null);
+}
+
 /** Where the path itself sits on disk: its folder's real path plus its own name. A link here is not followed. */
 export function realLocation(path: string): string | null {
   const folder = realOrNull(dirname(path));
+  return folder === null ? null : join(folder, basename(path));
+}
+
+/** realLocation without holding up the main process on a slow drive. */
+export async function realLocationLater(path: string): Promise<string | null> {
+  const folder = await realOrNullLater(dirname(path));
   return folder === null ? null : join(folder, basename(path));
 }

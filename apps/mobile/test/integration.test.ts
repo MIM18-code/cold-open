@@ -101,7 +101,7 @@ test("live edits and awareness reach the reader; retries survive desktop review 
     }
     assert.equal(doc.paragraphs().length, 2);
     await server.stop();
-    await until(() => state === "Host stopped sharing");
+    await until(() => state === "The Mac stopped sharing");
   } finally {
     leave(); host.stop(); doc.ydoc.destroy(); await server.stop(); await rm(dir, { recursive: true });
   }

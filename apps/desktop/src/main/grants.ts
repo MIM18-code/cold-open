@@ -5,7 +5,7 @@
 // when they opened the file keeps working. Kept apart from context.ts, which needs Electron, so tests can load it.
 import { resolve } from "node:path";
 
-import { realLocation, realOrNull } from "./safe-fs.ts";
+import { realLocation, realLocationLater, realOrNull, realOrNullLater } from "./safe-fs.ts";
 
 interface Pin {
   /** Where the path itself sat (its folder's real path plus its name), or null if that folder was missing. */
@@ -28,10 +28,26 @@ export class PathGrants {
   /** Whether `path` was granted and still leads where it did then, or to a regular file of its own at the same place. */
   allows(path: string, access: "read" | "write" = "write"): boolean {
     const full = resolve(path);
+    return this.granted.has(full) && this.permits(full, pinOf(full), access);
+  }
+
+  /** The same check, without holding up the main process while a slow drive answers. */
+  async allowsLater(path: string): Promise<boolean> {
+    const full = resolve(path);
+    if (!this.granted.has(full)) return false;
+    const [location, target] = await Promise.all([realLocationLater(full), realOrNullLater(full)]);
+    return this.permits(full, { location, target }, "write");
+  }
+
+  /** Where a granted path sat when it was granted. */
+  location(path: string): string | null {
+    return this.granted.get(resolve(path))?.pin.location ?? null;
+  }
+
+  private permits(full: string, now: Pin, access: "read" | "write"): boolean {
     const grant = this.granted.get(full);
     if (!grant || access === "write" && !grant.writable) return false;
     const { pin } = grant;
-    const now = pinOf(full);
     if (pin.location === null) {
       // Granted before its folder existed: the first time the folder is there pins it.
       if (now.location !== null) this.granted.set(full, { ...grant, pin: now });

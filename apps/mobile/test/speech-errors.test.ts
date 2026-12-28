@@ -4,7 +4,7 @@ import { speechError } from "../src/speech-errors.ts";
 
 test("speech failures lead with what to do and keep Apple's text only for the generic fallback", () => {
   const message = speechError("Failed to initialize recognizer");
-  assert.match(message, /^Dictation stopped\. Check that Dictation is on in Settings → General → Keyboard, then try again\./);
+  assert.match(message, /^Dictation stopped\. Check that Dictation is on in Settings > General > Keyboard, then try again\./);
   assert.match(message, /\(Failed to initialize recognizer\)$/);
   const permission = speechError("Allow microphone and speech access in Settings.");
   assert.match(permission, /^Dictation needs the microphone/);

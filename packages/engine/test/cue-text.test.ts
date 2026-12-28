@@ -71,9 +71,9 @@ test("the cue helpers give the regexes' results on every generated string", () =
   }
 });
 
-test("characterName and parseHeading give the old results on every generated string", () => {
+test("characterName and parseHeading give the old results on every generated string, with accents joined", () => {
   for (const text of STRINGS) {
-    assert.equal(characterName(text), oldCharacterName(text), JSON.stringify(text));
+    assert.equal(characterName(text), oldCharacterName(text).normalize("NFC"), JSON.stringify(text));
     assert.deepEqual(parseHeading(text), oldParseHeading(text), JSON.stringify(text));
     assert.deepEqual(parseHeading(`INT. ${text} - DAY`), oldParseHeading(`INT. ${text} - DAY`), JSON.stringify(text));
   }

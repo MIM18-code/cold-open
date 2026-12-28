@@ -1,7 +1,7 @@
 // One record per proposed edit. The draft always contains the new wording. Only the review record holds
 // deleted text, including formatting and any paragraph breaks needed to put it back.
 import {
-  addsBodyItem, asParagraph, asRun, currentAnchor, cutParts, cutRuns, deleteSetOf, follow, indexAfter, isOmitted, joinSpans, MOVE_KNOWLEDGE_PREFIX, newId, OMITTED, onlyFormatsBody, pair, partOf, plainText, recordedMoves, recordRestored, ScreenplayDoc, type BodyFragment, type MoveKnowledge, type Paragraph, type Unwanted,
+  addsBodyItem, asParagraph, asRun, currentAnchor, cutParts, cutRuns, deleteSetOf, follow, indexAfter, isOmitted, joinSpans, MOVE_KNOWLEDGE_PREFIX, newId, OMITTED, onlyFormatsBody, pair, partOf, plainText, recordedMoves, recordRestored, sceneNumbersLocked, ScreenplayDoc, type BodyFragment, type MoveKnowledge, type Paragraph, type Unwanted,
 } from "@screenplay/engine";
 import * as Y from "yjs";
 
@@ -49,8 +49,12 @@ interface Edit {
   /** In a restored draft: the change that deleted this one too, and where in the text of that one its ends are. */
   within?: { id: string; ends: [number, number] };
   paragraphId: string;
+  /** Each line it went on that became another element, as it was and as the edit left it: a paste takes over an empty or emptied line. */
+  lines?: TakenLine[];
   swapId?: string;
 }
+
+type TakenLine = [was: Paragraph, now: Paragraph];
 
 /** Where Undo put a change's text. Undo can return to an earlier revision, so those keep their places too. */
 type Anchors = Partial<Edit> & { of?: string; older?: Anchors[] };
@@ -112,7 +116,7 @@ export function split(doc: ScreenplayDoc, edit: Located, paragraphs: number, len
   }
   const parts: [Located, Located] = [
     { ...edit, removed: first, sources: before, added: edit.added.slice(0, length), breaks: edit.breaks.slice(0, breaks), range: { from, to: middle } },
-    { ...edit, id: `${edit.id}.${newId()}`, removed: { runs: [], paragraphs: removed.paragraphs.slice(paragraphs) }, sources: after,
+    { ...edit, id: `${edit.id}.${newId()}`, removed: { runs: [], paragraphs: removed.paragraphs.slice(paragraphs) }, sources: after, lines: undefined,
       added: edit.added.slice(length), breaks: edit.breaks.slice(breaks), range: { from: middle, to } },
   ];
   for (const part of parts) {
@@ -181,7 +185,12 @@ function readEdit(key: string, value: unknown): Edit | undefined {
   const runs = e.removed.runs.map(asRun).filter(r => !!r);
   const paragraphs = e.removed.paragraphs.map(asParagraph).filter(p => !!p);
   if (runs.length !== e.removed.runs.length || paragraphs.length !== e.removed.paragraphs.length) return;
-  return { ...e, removed: { runs, paragraphs } };
+  if (!e.lines) return { ...e, removed: { runs, paragraphs } };
+  const lines = (Array.isArray(e.lines) ? e.lines : []).flatMap((line): TakenLine[] => {
+    const [was, now] = Array.isArray(line) ? line.map(asParagraph) : [];
+    return was && now ? [[was, now]] : [];
+  });
+  return { ...e, removed: { runs, paragraphs }, lines };
 }
 
 // Cache the character ID and a slot in the writer's history. Neither keeps
@@ -306,10 +315,7 @@ function locate(doc: ScreenplayDoc, e: Edit): Range | undefined {
   if (!e.added && from < to) {
     // A locked scene leaves its own placeholder between the gap's anchors. Reject replaces just
     // those placeholders. Any other writing in the gap still prevents a destructive rejection.
-    const gap = fragment(doc.paragraphs(), from, to);
-    if (gap.runs.length || !gap.paragraphs.length || !gap.paragraphs.every(p =>
-      isOmitted(p) && plainText(p.runs) === OMITTED && e.removed.paragraphs.some(old =>
-        old.type === "sceneHeading" && old.sceneNumber === p.sceneNumber && (old.sceneId ?? old.id) === p.sceneId))) return;
+    if (!placeholders(e, fragment(doc.paragraphs(), from, to))) return;
   } else if (to - from !== e.added.length || doc.bodySlice(from, to) !== e.added) return;
   // A split or a join can take the gap into another paragraph, still between the very same letters. When only what
   // follows is still there and the line is elsewhere, it was moved away with these words in it, or else deleted later.
@@ -405,18 +411,30 @@ function within(doc: ScreenplayDoc, other: Edit, edit: Edit, spot: Spots): [from
   return [first === undefined ? undefined : first + 1, last];
 }
 
+const LEFT = "\n" + OMITTED;
+/** Whether a locked scene that a change deleted left these paragraphs in its place. */
+const placeholders = (edit: Edit, { runs, paragraphs }: BodyFragment) => !runs.length && paragraphs.length > 0 && paragraphs.every(p =>
+  isOmitted(p) && plainText(p.runs) === OMITTED && edit.removed.paragraphs.some(old =>
+    old.type === "sceneHeading" && old.sceneNumber === p.sceneNumber && (old.sceneId ?? old.id) === p.sceneId));
+
 /** Where deleted text goes back when others have written in its gap since. */
 function gap(doc: ScreenplayDoc, edit: Edit, list: readonly Change[], body: string, spot: Spots): Range | undefined {
   const from = position(doc, edit.start), end = position(doc, edit.end), { runs, paragraphs } = edit.removed;
   if (from === undefined || end === undefined || paragraphs.some(p => doc.has(p.id))) return;
   if (!runs.length && from < end && (body + "\n").indexOf("\n", from) === end) return { from: end, to: end };
   const others = list.filter(c => c.added && c.range && from <= c.range.from && c.range.to <= end);
-  if (from >= end || others.reduce((length, c) => length + c.added.length, 0) !== end - from) return;
-  let at = from;
-  for (const other of others) if (home(other, spot) <= home(edit, spot)) at = other.range!.to; else break;
+  if (from >= end) return;
+  // A locked scene left its placeholder there too. It shows where the scene was, and goes again with the rejection.
+  const isPlaceholder = (at: number) => body.startsWith(LEFT, at) && placeholders(edit, fragment(doc.paragraphs(), at, at + LEFT.length));
+  const left = [from, ...others.map(c => c.range!.to)].find(isPlaceholder);
+  let at = left ?? from;
+  if (left === undefined) for (const other of others) if (home(other, spot) <= home(edit, spot)) at = other.range!.to; else break;
+  let to = at;
+  while (isPlaceholder(to)) to += LEFT.length;
+  if (others.reduce((length, c) => length + c.added.length, to - at) !== end - from) return;
   // Both ends of what goes back would join other lines than they came from.
-  if (paragraphs.length && (runs.length && body.slice(from, at).includes("\n") || end < body.length && body[end] !== "\n" && body.slice(at, end).includes("\n"))) return;
-  return { from: at, to: at };
+  if (paragraphs.length && (runs.length && body.slice(from, at).includes("\n") || end < body.length && body[end] !== "\n" && body.slice(to, end).includes("\n"))) return;
+  return { from: at, to };
 }
 
 // A gap needs both neighbours in the line. Insertions point inward, so a
@@ -885,6 +903,60 @@ function continued(before: Before, edit: Splice, time: number): Located[] {
   });
 }
 
+/** The settings of a line that an edit changed: its type, scene number and so on. */
+function settings([was, now]: TakenLine): (keyof Paragraph)[] {
+  const fields = new Set([...Object.keys(was), ...Object.keys(now)] as (keyof Paragraph)[]);
+  fields.delete("runs");
+  return [...fields].filter(field => JSON.stringify(was[field]) !== JSON.stringify(now[field]));
+}
+
+/** The line an edit wrote on, without its text, when the edit gave it another type, scene number or other setting. */
+function takenLine(doc: ScreenplayDoc, before: Before, edit: Splice): TakenLine[] {
+  const id = edit.added ? doc.positionAt(edit.at)?.paragraphId : undefined, was = before.paragraphs.find(p => p.id === id);
+  const now = was && doc.paragraphs().find(p => p.id === id);
+  if (!was || !now) return [];
+  const line: TakenLine = [{ ...was, runs: [] }, { ...now, runs: [] }];
+  return settings(line).length ? [line] : [];
+}
+
+/** With locked numbers, the app numbers a pasted heading right after the edit. Count that number as the edit's own. */
+function noteNumbers({ doc, id }: DocumentSession): void {
+  if (!sceneNumbersLocked(doc)) return;
+  const noted: Edit[] = [];
+  doc.meta.forEach((value, key) => {
+    if (!key.startsWith(CHANGE)) return;
+    const edit = value as Edit;
+    if (!localProposals.has(edit) || edit.sessionId !== id || !edit.lines) return;
+    const lines = edit.lines.map((line): TakenLine => {
+      const [was, now] = line;
+      const sceneNumber = now.type === "sceneHeading" && now.sceneNumber === undefined && doc.has(now.id) ? doc.paragraph(now.id).sceneNumber : undefined;
+      return sceneNumber === undefined ? line : [was, { ...now, sceneNumber }];
+    });
+    if (lines.some((line, i) => line !== edit.lines![i])) noted.push({ ...edit, lines });
+  });
+  for (const edit of noted) {
+    localProposals.add(edit);
+    doc.meta.set(CHANGE + edit.id, edit);
+  }
+}
+
+/** One entry for each line that earlier and later edits took over. What each setting was first goes back on a rejection. */
+function joinLines(list: TakenLine[]): TakenLine[] {
+  const lines = new Map<string, TakenLine>();
+  for (const line of list) {
+    const first = lines.get(line[0].id);
+    if (!first) lines.set(line[0].id, line);
+    else {
+      const [was, now] = line, before = settings(first), later = settings(line);
+      const pick = (from: Paragraph, fields: (keyof Paragraph)[]) => Object.fromEntries(fields.map(field => [field, from[field]]));
+      // A line that was no heading at first got its scene number since.
+      if (first[0].type !== "sceneHeading") before.push("sceneNumber");
+      lines.set(was.id, [{ ...first[0], ...pick(was, later.filter(field => !before.includes(field))) }, { ...first[1], ...pick(now, later) }]);
+    }
+  }
+  return [...lines.values()];
+}
+
 /** Keep a typing run together. Correcting an earlier insertion by this writer updates its proposal too. */
 function combine(before: Before, edit: Splice, time: number) {
   const previous = continued(before, edit, time);
@@ -908,14 +980,13 @@ interface Step { edit: Splice; parts: Splice[]; merged?: ReturnType<typeof combi
 
 /**
  * The review records an edit makes or updates. Correcting one earlier insertion in several places at once (a rewritten
- * line, Replace All) updates that proposal, so those places are taken together. Whole paragraphs that move or go
- * along with other edits stay records of their own.
+ * line, Replace All) updates that proposal, so those places are taken together. Typing over whole lines is two places:
+ * the lines that go, and the new text after the break of the line that stays.
  */
 function steps(before: Before, edits: readonly Splice[], time: number, doc: ScreenplayDoc): Step[] {
   const groups: { edit: Splice; parts: Splice[]; previous: Located[] }[] = [];
   for (const edit of edits) {
-    const alone = edits.length > 1 && (edit.added.includes("\n") || fragment(before.paragraphs, edit.from, edit.to).paragraphs.length > 0);
-    const previous = alone ? [] : continued(before, edit, time), last = groups.at(-1);
+    const previous = continued(before, edit, time), last = groups.at(-1);
     if (last && previous.some(c => last.previous.includes(c))) {
       last.edit = { ...last.edit, to: edit.to, added: doc.bodySlice(last.edit.at, edit.at + edit.added.length) };
       last.parts.push(edit);
@@ -1222,9 +1293,11 @@ export function watchChanges(session: DocumentSession, name: () => string): () =
     // A revision mark cannot withdraw a moved scene or add text to review.
     if (followUp && onlyFormatsBody(tx, doc.body)) {
       tx.meta.set(FORMATTING, true);
+      noteNumbers(session);
       return;
     }
     if (!before || followUp) {
+      if (followUp) noteNumbers(session);
       if (isPending(doc)) session.followEdit(() => {
         if (addsBodyItem(doc, tx, item => item.countable)) {
           for (const { at, added } of splices(doc, event)) if (added) traceNew(doc, textAt(doc, at, added.length), session.id);
@@ -1277,6 +1350,8 @@ export function watchChanges(session: DocumentSession, name: () => string): () =
           paragraphId: (removed.runs.length && !deleted.runs.length && deleted.paragraphs[0]?.id) || (doc.positionAt(start)?.paragraphId ?? ""),
           ...(swapId ? { swapId } : {}),
         };
+        const lines = joinLines([...(merged?.previous ?? []).toSorted((a, b) => a.time - b.time).flatMap(c => c.lines ?? []), ...parts.flatMap(part => takenLine(doc, before, part))]);
+        if (lines.length) proposed.lines = lines;
         localProposals.add(proposed);
         doc.meta.set(CHANGE + id, proposed);
         if (patch && advanceProposals(doc, before, step, patch, proposed)) return remember({ id, proposal: proposed });
@@ -1387,7 +1462,10 @@ function resolveSharedDeletions(doc: ScreenplayDoc, chosen: Change[], current: M
         updates.set(other.id, remaining);
       }
     }
-    if (restoreElsewhere) item.removed = { runs: [], paragraphs: [] };
+    if (restoreElsewhere) {
+      item.removed = { runs: [], paragraphs: [] };
+      delete item.lines;
+    }
   }
   return updates;
 }
@@ -1546,6 +1624,15 @@ function review(doc: ScreenplayDoc, selected: readonly Choice[], decision: "acce
     const remaining = !pending.length && added.size === updates.size ? list : edits(doc);
     restore(doc, remaining.flatMap(c =>
       added.has(c.id) || !earlier.has(c.id) && [...added].some(id => c.id.startsWith(id + ".")) ? { ...c, removed: { runs: [], paragraphs: [] } } : []), remaining);
+  }
+  // The words are back on the line a paste took over. Put back what that paste changed, latest first, and not what has changed since.
+  for (const line of back.sort((a, b) => b.time - a.time).flatMap(c => c.lines ?? [])) if (doc.has(line[0].id)) {
+    const [was, now] = line, current = doc.paragraph(was.id);
+    const fields = settings(line).filter(field => JSON.stringify(current[field]) === JSON.stringify(now[field]));
+    const target: Paragraph = { ...current, ...Object.fromEntries(fields.map(field => [field, was[field]])) };
+    // The OMITTED line that stood in for the scene has its ID, and goes once the number is back.
+    if (target.type === was.type && target.sceneNumber === was.sceneNumber && was.sceneId !== undefined) target.sceneId = was.sceneId;
+    doc.matchParagraph(was.id, target);
   }
 }
 

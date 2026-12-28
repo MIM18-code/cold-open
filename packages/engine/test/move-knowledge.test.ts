@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as Y from "yjs";
 import { ScreenplayDoc, ScriptUndoManager, moveScenes, strandedByMove, writeFdx, writeFountain, type StructuralMoveConflict } from "../src/index.ts";
-import { linkMoves, MOVE_KNOWLEDGE_LIMIT, newMoves, recordedMoves, recordMove, type MoveKnowledge } from "../src/move-knowledge.ts";
+import { linkMoves, MOVE_KNOWLEDGE_LIMIT, newMoves, recordedMoves, recordMove, recordRestored, type MoveKnowledge } from "../src/move-knowledge.ts";
 
 const script = () => ({ titlePage: [], paragraphs: ["a", "b", "c"].flatMap(id => [
   { id, sceneId: id, type: "sceneHeading" as const, runs: [{ text: `INT. ${id} - DAY` }] },
@@ -93,6 +93,15 @@ test("a damaged record is dropped", () => {
   try {
     a.meta.set("move.7", [good, ...bad.map(part => ({ ...good, ...part }))]);
     assert.deepEqual(recordedMoves(a).map(({ chars, mover }) => [chars, mover]), [[good.chars, 7]]);
+  } finally { a.ydoc.destroy(); }
+});
+
+test("a character restored in place of two deleted ones is recorded for both", () => {
+  const a = ScreenplayDoc.fromScript(script()), { clientID } = a.ydoc;
+  try {
+    // The record needs as many characters on one side as on the other, or co-writers drop it.
+    recordRestored(a, [[[clientID, 0, 2], [clientID, 4, 2]], [[clientID, 2, 2], [clientID, 4, 2]]]);
+    assert.deepEqual(recordedMoves(a, true).map(({ chars, copy }) => [chars, copy]), [[[[clientID, 0, 4]], [[clientID, 4, 2], [clientID, 4, 2]]]]);
   } finally { a.ydoc.destroy(); }
 });
 

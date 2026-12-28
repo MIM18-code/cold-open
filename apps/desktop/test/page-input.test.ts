@@ -1,6 +1,8 @@
 // What the page sends to the main process is read as data: a tampered page can send anything.
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -45,10 +47,78 @@ test("a write that waited in the queue checks its destination again before it wr
     allowed = false;
     await assert.rejects(second, /Save dialog/);
     assert.equal(readFileSync(path, "utf8"), "one", "the refused write left the file alone");
-    assert.throws(() => write(null, path, "three"), /Save dialog/);
+    await assert.rejects(write(null, path, "three"), /Save dialog/);
     allowed = true;
     await write(null, path, "four");
     assert.equal(readFileSync(path, "utf8"), "four");
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test("a save stops when another app changes the file while the new one is being written", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "file-writer-")), path = join(folder, "Script.screenplay");
+  try {
+    writeFileSync(path, "opened");
+    let checks = 0;
+    // The second look at the folder comes after the first look at the file.
+    const write = fileWriter(() => { if (++checks === 2) writeFileSync(path, "theirs"); return true; });
+    await assert.rejects(write(null, path, "mine", createHash("sha256").update("opened").digest("hex")), /FILE_CHANGED/);
+    assert.equal(readFileSync(path, "utf8"), "theirs");
+    assert.deepEqual(readdirSync(folder), ["Script.screenplay"]);
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+const mac = { skip: process.platform !== "darwin" };
+
+test("a save keeps the file's Finder tags, creation date and permissions", mac, async () => {
+  const folder = mkdtempSync(join(tmpdir(), "file-writer-")), path = join(folder, "Script.screenplay");
+  const tag = "com.apple.metadata:_kMDItemUserTags";
+  try {
+    writeFileSync(path, "a longer first draft", { mode: 0o600 });
+    execFileSync("/usr/bin/xattr", ["-w", tag, "red", path]);
+    execFileSync("/usr/bin/xattr", ["-w", "com.apple.TextEncoding", "utf-16;256", path]);
+    const made = new Date("2020-01-02T10:00:00Z");
+    utimesSync(path, made, made);
+    const saved = Date.now() - 1000;
+    await fileWriter(() => true)(null, path, "second");
+    const info = statSync(path);
+    assert.equal(readFileSync(path, "utf8"), "second");
+    assert.equal(info.mode & 0o777, 0o600);
+    assert.equal(info.birthtimeMs, made.getTime());
+    assert.ok(info.mtimeMs > saved);
+    assert.equal(execFileSync("/usr/bin/xattr", ["-p", tag, path], { encoding: "utf8" }).trim(), "red");
+    assert.doesNotMatch(execFileSync("/usr/bin/xattr", [path], { encoding: "utf8" }), /TextEncoding/, "the note of the old text's encoding is gone");
+    assert.deepEqual(readdirSync(folder), ["Script.screenplay"]);
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test("a read-only or locked file is refused and left as it was", mac, async () => {
+  const folder = mkdtempSync(join(tmpdir(), "file-writer-")), path = join(folder, "Script.screenplay");
+  const write = fileWriter(() => true);
+  try {
+    writeFileSync(path, "delivered");
+    chmodSync(path, 0o444);
+    await assert.rejects(write(null, path, "changed"), { code: "EACCES" });
+    assert.equal(statSync(path).mode & 0o777, 0o444);
+    chmodSync(path, 0o644);
+    execFileSync("/usr/bin/chflags", ["uchg", path]);
+    await assert.rejects(write(null, path, "changed"), { code: "EPERM" });
+    assert.equal(readFileSync(path, "utf8"), "delivered");
+    assert.deepEqual(readdirSync(folder), ["Script.screenplay"]);
+  } finally {
+    execFileSync("/usr/bin/chflags", ["nouchg", path]);
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("a link at the destination is replaced, never written through", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "file-writer-")), path = join(folder, "Script.screenplay"), other = join(folder, "other");
+  try {
+    writeFileSync(other, "private");
+    symlinkSync(other, path);
+    await fileWriter(() => true)(null, path, "script");
+    assert.equal(readFileSync(other, "utf8"), "private");
+    assert.equal(lstatSync(path).isSymbolicLink(), false);
+    assert.equal(readFileSync(path, "utf8"), "script");
   } finally { rmSync(folder, { recursive: true, force: true }); }
 });
 

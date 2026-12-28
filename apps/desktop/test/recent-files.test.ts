@@ -19,18 +19,20 @@ after(() => rmSync(temp, { recursive: true, force: true }));
 /** One run of the app: a fresh allow list over the same settings file, as after a restart. */
 function launch(settingsFile: string) {
   const handlers = new Map<string, Handler>();
-  const allowed = new Set<string>();
+  const allowed = new Map<string, string | null>();
   const documents: string[] = [];
   const settings = new Settings(settingsFile);
   const ctx = {
     handle: (channel: string, handler: Handler) => void handlers.set(channel, handler),
     settings,
-    allowPath: (path: string) => void allowed.add(resolve(path)),
+    allowPath: (path: string) => void allowed.set(resolve(path), realLocation(resolve(path))),
     isAllowedPath: (path: string) => typeof path === "string" && !!path && allowed.has(resolve(path)),
+    isAllowedPathLater: async (path: string) => typeof path === "string" && !!path && allowed.has(resolve(path)),
+    allowedLocation: (path: string) => allowed.get(resolve(path)) ?? null,
   } as unknown as ServiceContext;
   registerRecentFiles(ctx, (path) => void documents.push(path));
   const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!({} as never, ...args);
-  return { ctx, settings, documents, addRecent: (path: unknown) => call(CHANNELS.addRecent, path), recent: () => call(CHANNELS.recentFiles) as string[] };
+  return { ctx, settings, documents, addRecent: (path: unknown) => call(CHANNELS.addRecent, path) as Promise<void>, recent: () => call(CHANNELS.recentFiles) as string[] };
 }
 
 function file(name: string, text = "INT. ROOM - DAY\n"): string {
@@ -39,12 +41,12 @@ function file(name: string, text = "INT. ROOM - DAY\n"): string {
   return path;
 }
 
-test("a page cannot add a file it was never given to the recent list, so a restart does not grant it", () => {
+test("a page cannot add a file it was never given to the recent list, so a restart does not grant it", async () => {
   const settingsFile = join(mkdtempSync(join(temp, "run-")), "settings.json");
   const secret = file("private-notes.txt", "not chosen by the writer");
   const first = launch(settingsFile);
-  assert.throws(() => first.addRecent(secret), /not opened through the app/);
-  assert.throws(() => first.addRecent(42));
+  await assert.rejects(first.addRecent(secret), /not opened through the app/);
+  await assert.rejects(first.addRecent(42));
   assert.deepEqual(first.settings.get(RECENT_KEY), undefined);
   assert.deepEqual(first.documents, []);
   const second = launch(settingsFile);
@@ -52,15 +54,15 @@ test("a page cannot add a file it was never given to the recent list, so a resta
   assert.deepEqual(second.recent(), []);
 });
 
-test("a chosen script stays reachable after a restart, and only while it is still a screenplay file", () => {
+test("a chosen script stays reachable after a restart, and only while it is still a screenplay file", async () => {
   const settingsFile = join(mkdtempSync(join(temp, "run-")), "settings.json");
   const script = file("Pilot.fdx", "<FinalDraft/>");
   const fountain = file("Notes.fountain");
   const first = launch(settingsFile);
   first.ctx.allowPath(script);
   first.ctx.allowPath(fountain);
-  first.addRecent(fountain);
-  first.addRecent(script);
+  await first.addRecent(fountain);
+  await first.addRecent(script);
   assert.deepEqual(first.documents, [fountain, script]);
   assert.deepEqual(first.recent(), [script, fountain]);
 
@@ -90,12 +92,12 @@ test("entries already in the settings file that are not screenplay files are not
   assert.deepEqual(run.recent(), [script]);
 });
 
-test("a granted file of another type is opened but not kept as a recent file", () => {
+test("a granted file of another type is opened but not kept as a recent file", async () => {
   const settingsFile = join(mkdtempSync(join(temp, "run-")), "settings.json");
   const pdf = file("Pilot.pdf", "%PDF-1.7");
   const run = launch(settingsFile);
   run.ctx.allowPath(pdf);
-  run.addRecent(pdf);
+  await run.addRecent(pdf);
   assert.deepEqual(run.recent(), []);
   assert.deepEqual(run.documents, []);
 });
@@ -118,11 +120,11 @@ function sharedScript() {
   return { root, script, swap, settingsFile: join(root, "settings.json") };
 }
 
-test("a recent file whose folder was swapped for a link while the app was closed is not granted again", () => {
+test("a recent file whose folder was swapped for a link while the app was closed is not granted again", async () => {
   const { script, swap, settingsFile } = sharedScript();
   const first = launch(settingsFile);
   first.ctx.allowPath(script);
-  first.addRecent(script);
+  await first.addRecent(script);
   assert.equal(launch(settingsFile).ctx.isAllowedPath(script), true, "unchanged, it is still granted after a restart");
 
   swap();

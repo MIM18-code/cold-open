@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { ScreenplayDoc } from "@screenplay/engine";
 import * as Y from "yjs";
-import { decodeNative, encodeForSave, encodeNative, nativeContents } from "../src/renderer/core/fileformat.ts";
+import { decodeNative, encodeForSave, encodeNative, nativeContents, sharesHistory } from "../src/renderer/core/fileformat.ts";
 import { packDraft, type CapturedDraft } from "../src/renderer/core/native-state.ts";
 import { readSession } from "../src/renderer/features/file/formats.ts";
 
@@ -214,4 +214,18 @@ test("matching text with different offline records or profiles needs separate wo
     try { assert.equal(reopened.previousWrites.get(peer.ydoc.clientID), 1); }
     finally { reopened.ydoc.destroy(); }
   }
+});
+
+test("a half-written file is damaged, and never counts as another copy to merge", () => {
+  const doc = script();
+  try {
+    const data = encodeNative(doc);
+    assert.equal(sharesHistory(doc, data), true);
+    // Cut in the script, and in the header.
+    for (const length of [data.length - 60, 20]) {
+      const half = data.slice(0, length);
+      assert.throws(() => decodeNative(half), /This file is damaged and can't be opened\./);
+      assert.equal(sharesHistory(doc, half), false);
+    }
+  } finally { doc.ydoc.destroy(); }
 });

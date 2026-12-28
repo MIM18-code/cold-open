@@ -23,7 +23,7 @@ import { isScreenplayFile, reopenable, SCREENPLAY_EXTENSIONS } from "./recent-fi
 import { attachDocumentTab, loadNativeTabState, performTabAction, TabGroups } from "./native-tabs.ts";
 import { registerSystemAccent } from "./system-accent.ts";
 import { registerServices } from "./services/index.ts";
-import { allowDocumentOpen, canOpenDocument, resetRecoveryOffer } from "./services/files.ts";
+import { allowDocumentOpen, canOpenDocument, recoveryInUse, resetRecoveryOffer } from "./services/files.ts";
 import { openTakesFile } from "./services/phone.ts";
 import { checkForUpdatesWithoutWindow } from "./services/updates.ts";
 import { isTakesFileName } from "./phone/takes.ts";
@@ -190,14 +190,11 @@ function createWindow(path?: string, mode: WindowMode = "open", tabParent?: Brow
   });
   // A tab attached before its window was shown, or a tab bar AppKit restored, gets its layout when the window appears.
   window.on("show", () => { if (nativeTabState || tabGroups.visible(windowId)) updateTabBar(windowId); });
-  const query: Record<string, string> = {
-    ...(mode === "rewrite" ? { rewrite: "1" } : {}),
-    ...(path ? { [mode]: path } : {}),
-    ...(template ? { template } : {}),
+  const load = (script: Record<string, string>) => {
+    const query = new URLSearchParams({ ...(mode === "rewrite" ? { rewrite: "1" } : {}), ...script });
+    void window.loadURL((devUrl || APP_PAGE) + (query.size ? `?${query}` : ""));
   };
-  const withQuery = Object.keys(query).length > 0;
-  if (devUrl) void window.loadURL(devUrl + (withQuery ? `?${new URLSearchParams(query)}` : ""));
-  else void window.loadURL(APP_PAGE + (withQuery ? `?${new URLSearchParams(query)}` : ""));
+  load({ ...(path ? { [mode]: path } : {}), ...(template ? { template } : {}) });
   // End-to-end tests run hidden so they don't take over the screen.
   window.once("ready-to-show", () => {
     // Attaching hidden NSWindows may make them visible. Tests verify the adapter separately.
@@ -223,7 +220,8 @@ function createWindow(path?: string, mode: WindowMode = "open", tabParent?: Brow
   window.webContents.on("before-input-event", (event, input) => {
     if (recording.active(id) || input.type !== "keyDown" || (!input.meta && !input.control)) return;
     const press = { key: input.key, code: input.code, meta: input.meta, control: input.control, alt: input.alt, shift: input.shift, composing: input.isComposing };
-    const command = commands.get(id)?.find((c) => c.accelerator && c.enabled !== false && matchesKey(press, c.accelerator, process.platform === "darwin"));
+    // A greyed Undo still takes its key, or Chromium would run its own, which can rewrite the script.
+    const command = commands.get(id)?.find((c) => c.accelerator && (c.enabled !== false || c.group === "undo") && matchesKey(press, c.accelerator, process.platform === "darwin"));
     if (!command) return;
     event.preventDefault();
     ctx.send(window, CHANNELS.runCommand, command.id);
@@ -232,14 +230,22 @@ function createWindow(path?: string, mode: WindowMode = "open", tabParent?: Brow
     console.error(`Renderer for window ${id} exited: ${details.reason} (${details.exitCode})`);
     // A gone renderer cannot answer a close request or receive messages.
     ready.delete(id); closing.delete(id); recording.stop(id);
+    recoveryInUse.delete(id);
     if (details.reason !== "clean-exit" && !window.isDestroyed()) {
-      resetRecoveryOffer();
       void dialog.showMessageBox(window, {
         type: "error",
         message: "This window stopped working.",
         detail: "Your last recovery copy is kept. Click Reload to reopen this window and choose whether to recover unsaved work.",
         buttons: ["Reload"],
-      }).then(() => !window.isDestroyed() && window.reload());
+      }).then(() => {
+        if (window.isDestroyed()) return;
+        resetRecoveryOffer();
+        // The page's address says how the window started, which may not be the script it holds now. Only a window
+        // still opening its first file goes back to it.
+        const current = windowPaths.get(id);
+        if (openingWindows.has(id)) window.reload();
+        else load(current ? { open: current } : {});
+      });
     }
   });
   window.webContents.on("did-fail-load", (_event, code, description, url) => console.error(`Window ${id} failed to load ${url}: ${description} (${code})`));
@@ -267,6 +273,7 @@ function createWindow(path?: string, mode: WindowMode = "open", tabParent?: Brow
     queuedErrors.delete(id);
     openingWindows.delete(id);
     openerOf.delete(id);
+    recoveryInUse.delete(id);
     rebuildMenu();
     if (quitRequested) setImmediate(() => app.quit());
   });
@@ -328,6 +335,8 @@ function rebuildMenu(): void {
       { role: "about" },
       {
         label: "Check for Updates…",
+        // Its answer is a dialog, so it waits for an open one, as Settings does.
+        enabled: settingsCommand?.enabled !== false,
         click: () => {
           const window = BrowserWindow.getFocusedWindow();
           // A scene rewrite window has no Settings and no update dialog, so it takes the native one too.
@@ -441,11 +450,15 @@ ctx.handle(CHANNELS.recordShortcut, (event, on: unknown) => {
   if (on === true) recording.start(event.sender);
   else recording.stop(event.sender.id);
 });
-ctx.handle(CHANNELS.setWindowState, (event, state: { title: string; edited: boolean; path?: string }) => {
+ctx.handle(CHANNELS.setWindowState, (event, state: { title: string; edited: boolean; path?: string; recovery?: string[] }) => {
   const window = ctx.windowOf(event.sender);
   if (!window) return;
   window.setTitle(state.title);
   window.setDocumentEdited(state.edited);
+  // Revert to Saved keeps the path and starts another recovery copy.
+  recoveryInUse.set(event.sender.id, state.recovery ?? []);
+  // The first edit after each save comes here. The same script needs no look at a drive that may be slow to answer.
+  if (state.path && state.path === windowPaths.get(event.sender.id) && state.path === window.getRepresentedFilename()) return;
   const path = state.path && ctx.isAllowedPath(state.path) && isScreenplayFile(state.path) ? state.path : "";
   if (state.edited || state.path) openingWindows.delete(event.sender.id);
   window.setRepresentedFilename(path);

@@ -50,8 +50,13 @@ test("rejected items are terminal and cannot starve later batches; transient cap
   assert.equal(items.filter(i => i.outcome === "delivered").length, 4);
   t.mock.method(globalThis, "fetch", async () => Response.json({ error: "Inbox full" }, { status: 409 }));
   const pending = { ...take };
-  await assert.rejects(sendPending(pair, [pending], new AbortController().signal, update), /Inbox full/);
-  assert.equal(pending.outcome, "pending");
+  const seen: unknown[] = [];
+  assert.equal(await sendPending(pair, [pending, { ...pending, id: "receipt-saved-123", outcome: "saved" }], new AbortController().signal,
+    (...change) => { seen.push(change); }), "Inbox full");
+  assert.deepEqual(seen, [["receipt-saved-123", "saved", "Inbox full"], [take.id, "pending", "Inbox full"]],
+    "each item keeps waiting where it was, with the Mac's reason");
+  t.mock.method(globalThis, "fetch", async () => Response.json({ error: "The paired script is not open on the Mac. Keep queueing." }, { status: 503 }));
+  await assert.rejects(sendPending(pair, [pending], new AbortController().signal, update), /not open on the Mac/);
 });
 
 test("a scene suggestion the Mac refuses as unsigned is rejected alone and later takes still go", async t => {

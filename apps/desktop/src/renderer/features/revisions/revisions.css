@@ -7,7 +7,8 @@
 .editor-pm .rev-line::after {
   content: var(--rev-mark, "*");
   position: absolute;
-  left: calc(var(--editor-in) * var(--rev-mark-x, 6.25));
+  /* One character past a scene number that a long heading pushed out. */
+  left: calc(var(--editor-in) * max(var(--rev-mark-x, 6.25), var(--editor-number-right, 0) + 0.0975 - var(--editor-left, 1.5)));
   color: color-mix(in oklab, var(--rev-line-color, var(--accent)) 45%, var(--ink));
   font-weight: 700;
   font-style: normal;

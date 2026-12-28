@@ -31,6 +31,10 @@ export function permanentFailure(e: unknown): e is DeliveryError {
     // The Mac refuses this one take's signature; the pairing itself is fine.
     || e.status === 403 && e.message.includes("scene suggestion signature"));
 }
+/** The Mac answered and said why it can't take this yet, such as a full Review inbox. The item keeps waiting. */
+export function macRefused(e: unknown): e is DeliveryError {
+  return e instanceof DeliveryError && [409, 503].includes(e.status) && !e.message.includes("not open on the Mac");
+}
 /**
  * The Mac's own answer that this pairing is over. Its other 403s (Host or Origin refused) come from a request the
  * Mac did not recognise as this pairing's, such as a changed address, so they are retried like an unreachable Mac.
@@ -56,16 +60,20 @@ export async function folderItem(pair: Pairing, item: Take, hash?: Sha256) {
   return JSON.stringify({ v: item.kind.startsWith("scene-") ? 2 : 1, deviceId: pair.deviceId, scriptId: pair.scriptId, ...inboxBody(item),
     sig: await signTake(pair.token, pair.deviceId, pair.scriptId, item, hash) });
 }
+/** Returns the Mac's reason when it answered but wouldn't take an item. */
 export async function sendPending(pair: Pairing, items: Take[], signal: AbortSignal,
-  update: (id: string, state: Outcome, error?: string) => void, hash?: Sha256) {
+  update: (id: string, state: Outcome, error?: string) => void, hash?: Sha256): Promise<string> {
+  let refused = "";
   for (const item of [...items].reverse().filter(t => t.room === pair.invite.room
       && (t.outcome === "pending" || t.outcome === "saved" || t.outcome === "airdropped")).slice(0, 8)) {
     try { await deliver(pair, item, signal, hash); update(item.id, "delivered"); }
     catch (e) {
       if (permanentFailure(e)) { update(item.id, "rejected", e.message); continue; }
-      throw e;
+      if (!macRefused(e)) throw e;
+      refused = e.message; update(item.id, item.outcome, refused);
     }
   }
+  return refused;
 }
 /**
  * Ask the Mac to forget this remembered iPhone, for Disconnect. Best effort: a Mac that is out of reach, or an older

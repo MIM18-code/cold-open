@@ -84,3 +84,15 @@ test("Higher contrast strengthens quiet text and lines in every theme", async ()
     }
   } finally { await close(electronApp, page); }
 });
+
+test("the Mac's Increase contrast setting turns on higher contrast", async () => {
+  const { electronApp, page } = await launch();
+  try {
+    const root = page.locator("html");
+    await expect(root).toHaveAttribute("data-high-contrast", "false");
+    await page.emulateMedia({ contrast: "more" });
+    await expect(root).toHaveAttribute("data-high-contrast", "true");
+    await page.emulateMedia({ contrast: "no-preference" });
+    await expect(root).toHaveAttribute("data-high-contrast", "false");
+  } finally { await close(electronApp, page); }
+});

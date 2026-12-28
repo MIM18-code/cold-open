@@ -1,6 +1,6 @@
 // Reading a script file of any supported format into a session, and writing a script as FDX or Fountain. Shared
 // by the File feature and `cold-open export` in the main process, so no DOM and no app state in here.
-import { ScreenplayDoc, XmlError, parseFdx, parseFountain, withCastNames, writeFdx, writeFountain, type Script } from "@screenplay/engine";
+import { ScreenplayDoc, XmlError, decodeScriptFile, parseFdx, parseFountain, withCastNames, writeFdx, writeFountain, type Script } from "@screenplay/engine";
 
 import { editorFormat } from "../../../shared/import-formats.ts";
 import type { OpenedFile } from "../../../shared/api.ts";
@@ -36,7 +36,8 @@ export function formatOf(name: string, data: Uint8Array): SourceFormat {
   // A .screenplay file must decode as one; a damaged one is an error, never re-read as Fountain.
   if (isNative(data) || name.toLowerCase().endsWith(`.${NATIVE_EXTENSION}`)) return "screenplay";
   if (/\.fdx$/i.test(name)) return "fdx";
-  const head = new TextDecoder().decode(data.subarray(0, 400));
+  // Compare looks at the first 400 characters too. One can take four bytes.
+  const head = decodeScriptFile(data.subarray(0, 1600)).text.slice(0, 400);
   if (/<FinalDraft[\s>]/.test(head)) return "fdx";
   return "fountain";
 }
@@ -52,7 +53,8 @@ export function readSession(file: OpenedFile): { session: DocumentSession; warni
     session = new DocumentSession(doc, { path: file.path, format, name, historyId });
     settleStoredCast(session);
   } else {
-    const text = new TextDecoder().decode(file.data);
+    const { text, warning } = decodeScriptFile(file.data);
+    if (warning) warnings.push(warning);
     const script = format === "fdx" ? readFdx(text, warnings) : parseFountain(text);
     const doc = format === "fdx" ? openDialogueAlts(script, warnings) : ScreenplayDoc.fromScript(script);
     session = new DocumentSession(doc, { path: file.path, format, name });

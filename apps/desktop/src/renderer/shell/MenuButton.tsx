@@ -1,6 +1,6 @@
 // A button that opens a menu, with the keyboard behavior a Mac menu has. The panel picker, the view switcher in a
-// narrow window and the navigator's scene menu all use it.
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+// narrow window and the navigator's scene menu all use it. A popup drawn its own way takes useMenu.
+import { useEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import { onEscape } from "../core/escape.ts";
 
@@ -22,17 +22,8 @@ export interface MenuGroup {
 
 const ITEMS = '[role="menuitem"]:not([aria-disabled="true"]), [role="menuitemradio"]:not([aria-disabled="true"])';
 
-export function MenuButton({ children, label, menuLabel, title, className, align = "left", groups, disabled }: {
-  children: ReactNode;
-  /** The button's accessible name, when its text isn't enough. */
-  label?: string;
-  menuLabel: string;
-  title?: string;
-  className?: string;
-  align?: "left" | "right";
-  groups: MenuGroup[];
-  disabled?: boolean;
-}) {
+/** Open state, focus and keys for a button and its popup. The items are the menuitem buttons inside `root`. */
+export function useMenu() {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -52,6 +43,8 @@ export function MenuButton({ children, label, menuLabel, title, className, align
 
   const close = () => { setOpen(false); trigger.current?.focus(); };
   const onKeyDown = (event: KeyboardEvent) => {
+    // Option+arrow moves the scene a menu belongs to.
+    if (event.altKey) return;
     if (!open) {
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
       event.preventDefault();
@@ -68,9 +61,9 @@ export function MenuButton({ children, label, menuLabel, title, className, align
     let next: number | undefined;
     if (event.key === "Home") next = 0;
     else if (event.key === "End") next = all.length - 1;
-    else if (event.key === "ArrowDown") next = (at + 1) % all.length;
-    else if (event.key === "ArrowUp") next = (at - 1 + all.length) % all.length;
-    else if (/^\S$/.test(event.key) && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    else if (event.key === "ArrowDown" || event.key === "ArrowRight") next = (at + 1) % all.length;
+    else if (event.key === "ArrowUp" || event.key === "ArrowLeft") next = (at - 1 + all.length) % all.length;
+    else if (/^\S$/.test(event.key) && !event.metaKey && !event.ctrlKey) {
       const after = [...all.slice(at + 1), ...all.slice(0, at + 1)];
       const match = after.find((item) => item.dataset.label?.toLowerCase().startsWith(event.key.toLowerCase()));
       if (!match) return;
@@ -79,11 +72,25 @@ export function MenuButton({ children, label, menuLabel, title, className, align
     event.preventDefault();
     all[next]?.focus();
   };
+  const onBlur = (event: FocusEvent) => { if (open && !root.current?.contains(event.relatedTarget as Node | null)) setOpen(false); };
+  return { open, root, trigger, close, toggle: () => { fromEnd.current = false; setOpen(!open); }, onKeyDown, onBlur };
+}
 
-  return <div className="menu-button" ref={root} onKeyDown={onKeyDown}
-    onBlur={(event) => { if (open && !root.current?.contains(event.relatedTarget as Node | null)) setOpen(false); }}>
+export function MenuButton({ children, label, menuLabel, title, className, align = "left", groups, disabled }: {
+  children: ReactNode;
+  /** The button's accessible name, when its text isn't enough. */
+  label?: string;
+  menuLabel: string;
+  title?: string;
+  className?: string;
+  align?: "left" | "right";
+  groups: MenuGroup[];
+  disabled?: boolean;
+}) {
+  const { open, root, trigger, close, toggle, onKeyDown, onBlur } = useMenu();
+  return <div className="menu-button" ref={root} onKeyDown={onKeyDown} onBlur={onBlur}>
     <button ref={trigger} type="button" className={className} aria-label={label} title={title} disabled={disabled}
-      aria-haspopup="menu" aria-expanded={open} onClick={() => { fromEnd.current = false; setOpen(!open); }}>{children}</button>
+      aria-haspopup="menu" aria-expanded={open} onClick={toggle}>{children}</button>
     {open && <div className={`menu menu-${align}`} role="menu" aria-label={menuLabel}>
       {groups.filter((group) => group.items.length).map((group, index) => <div key={group.label ?? index} role="group" aria-label={group.label} className="menu-group">
         {group.label ? <div className="menu-group-label" aria-hidden="true">{group.label}</div> : null}

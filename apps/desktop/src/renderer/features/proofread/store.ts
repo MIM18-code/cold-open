@@ -83,6 +83,8 @@ export class ProofreadStore {
   /** What "Check with AI" covers. A run started from the Commands palette sets it too, so the panel shows what ran. */
   aiScope: AiScope = "scene";
   version = 0;
+  /** False until the open script's first check is done. */
+  checked = false;
   /** The script the findings were computed from. */
   paragraphs = new Map<string, Paragraph>();
   /** What the shown findings were drawn from: each one's paragraph, and the selected finding. */
@@ -150,7 +152,10 @@ export class ProofreadStore {
       this.localLearned.clear();
       this.formatReview = null;
       this.selectedId = null;
-      this.runNow();
+      this.finish([], []);
+      this.checked = false;
+      this.emit();
+      this.schedule(0);
       // Taking the new document cleared the marks. Draw them again even when the check finds the same things.
       this.decoratedSession = null;
     });
@@ -165,7 +170,7 @@ export class ProofreadStore {
       }
       if (this.app.editor !== this.decorated || this.app.session !== this.decoratedSession) this.decorate();
     });
-    this.runNow();
+    this.schedule(0);
     return () => {
       offChange();
       offSession();
@@ -316,6 +321,10 @@ export class ProofreadStore {
     this.base = findings;
     this.aiFindings = this.aiFindings.filter((finding) => this.aiStillHolds(finding));
     this.refresh();
+    if (!this.checked) {
+      this.checked = true;
+      this.emit();
+    }
   }
 
   private aiStillHolds(finding: Finding): boolean {
@@ -435,7 +444,7 @@ export class ProofreadStore {
     if (session.readOnly) this.localLearned.add(word.toLowerCase());
     else if (!list.includes(word.toLowerCase())) writeList(session, LEARNED_KEY, [...list, word.toLowerCase()]);
     desktop.spelling.addToDictionary(word);
-    this.spell.clear();
+    this.spell.forget(word);
     this.runNow();
   }
 

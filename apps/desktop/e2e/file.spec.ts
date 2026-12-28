@@ -1,11 +1,11 @@
-import { _electron as electron, expect, test } from "@playwright/test";
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { _electron as electron, expect, test, type ElectronApplication, type Page } from "@playwright/test";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { plainText } from "@screenplay/engine";
-import { decodeNative, nativeContents } from "../src/renderer/core/fileformat.ts";
-import { close, launch } from "./helpers.ts";
+import { plainText, ScreenplayDoc } from "@screenplay/engine";
+import { decodeNative, encodeNative, nativeContents } from "../src/renderer/core/fileformat.ts";
+import { close, launch, quit, runCommand } from "./helpers.ts";
 
 const write = `
   const s = window.__app.session;
@@ -268,7 +268,7 @@ test("closing with unsaved changes asks, and Cancel keeps the window", async () 
   await electronApp.close();
 });
 
-test("a save that fails while closing shows the error and the window can still close", async () => {
+test("a save that fails while closing says why, offers Save As, and the window can still close", async () => {
   const dir = mkdtempSync(join(tmpdir(), "screenplay-file-"));
   const native = join(dir, "Kitchen.screenplay");
   const { electronApp, page } = await launch();
@@ -286,9 +286,16 @@ test("a save that fails while closing shows the error and the window can still c
       const s = (window as any).__app.session;
       s.edit(() => s.doc.insertText(s.doc.toScript().paragraphs[1].id, 0, "Later, "));
     });
-    await electronApp.evaluate(() => { (globalThis as any).e2eMessageBox = () => 0; });
+    // Save, then Cancel in the sheet about the failed save.
+    await electronApp.evaluate(() => {
+      const g = globalThis as any;
+      g.sheets = [];
+      g.e2eMessageBox = (options: any) => (g.sheets.push([options.message, options.buttons]), options.buttons[0] === "Save" ? 0 : options.cancelId);
+    });
     await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
-    await expect(page.locator(".toast.toast-error")).toHaveCount(1);
+    await expect.poll(() => electronApp.evaluate(() => (globalThis as any).sheets[1])).toEqual([
+      "Kitchen.screenplay wasn't saved because the file or its folder is locked or read-only.", ["Save As…", "Cancel"]]);
+    await expect(page.locator(".toast.toast-error")).toHaveCount(0);
     expect(await windows()).toBe(1);
     // Don't Save on the next try closes the window instead of being ignored.
     await electronApp.evaluate(() => { (globalThis as any).e2eMessageBox = () => 1; });
@@ -299,6 +306,174 @@ test("a save that fails while closing shows the error and the window can still c
     // A window stuck in a close request would also stop the app from quitting.
     await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.destroy()));
     await electronApp.close();
+  }
+});
+
+/** A saved Cold Open file holding one line of action. */
+function writeNative(path: string, title: string, text: string): void {
+  const doc = new ScreenplayDoc();
+  doc.load({ titlePage: [], paragraphs: [{ id: "h", sceneId: "s1", type: "sceneHeading", runs: [{ text: "INT. BUS - NIGHT" }] }, { id: "a", type: "action", runs: [{ text }] }] });
+  writeFileSync(path, encodeNative(doc, title));
+  doc.ydoc.destroy();
+}
+const typeFirst = (page: Page, text: string) => page.evaluate((text) => {
+  const s = (window as any).__app.session;
+  s.edit(() => s.doc.insertText(s.doc.paragraphs().at(-1).id, 0, text));
+}, text);
+
+for (const extension of ["screenplay", "fountain"]) {
+  test(`Save offers Save As when the open .${extension} file was renamed in Finder, and the old name can be used again`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "screenplay-moved-"));
+    const path = join(dir, `Night Bus.${extension}`);
+    if (extension === "fountain") writeFileSync(path, "INT. BUS - NIGHT\n\nRain.\n");
+    else writeNative(path, "Night Bus", "Rain.");
+    const { electronApp, page } = await launch([path]);
+    const dirty = () => page.evaluate(() => (window as any).__app.session.dirty);
+    try {
+      await expect(page.locator(".titlebar-name")).toHaveText("Night Bus");
+      renameSync(path, join(dir, `Moved.${extension}`));
+      await typeFirst(page, "Later, ");
+      await electronApp.evaluate(({ dialog }, path) => {
+        const g = globalThis as any;
+        g.e2eMessageBox = (options: any) => ((g.sheet = options), options.cancelId);
+        dialog.showSaveDialog = (async () => ({ canceled: false, filePath: path })) as any;
+      }, path);
+      await runCommand(page, "file.save");
+      expect(await electronApp.evaluate(() => (globalThis as any).sheet)).toMatchObject({
+        message: `Night Bus.${extension} wasn't saved because it was moved, renamed or deleted, or its drive isn't connected.`,
+        detail: "Your edits are still open in this window. Use Save As to keep them in another file.",
+        buttons: ["Save As…", "Cancel"],
+      });
+      expect(await dirty()).toBe(true);
+      expect(existsSync(path)).toBe(false);
+      await electronApp.evaluate(() => { (globalThis as any).e2eMessageBox = () => 0; });
+      await runCommand(page, "file.save");
+      expect(await dirty()).toBe(false);
+      expect(readFileSync(path).includes("Later, ")).toBe(true);
+    } finally {
+      await close(electronApp, page);
+    }
+  });
+}
+
+test("Save offers a copy when the open script's file on disk is half-written", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "screenplay-half-"));
+  const path = join(dir, "Night Bus.screenplay"), copy = join(dir, "Night Bus copy.screenplay");
+  writeNative(path, "Night Bus", "Rain on the windows.");
+  const { electronApp, page } = await launch([path]);
+  try {
+    await expect(page.locator(".titlebar-name")).toHaveText("Night Bus");
+    const half = readFileSync(path).subarray(0, -60);
+    writeFileSync(path, half);
+    await typeFirst(page, "Later, ");
+    await electronApp.evaluate(({ dialog }, copy) => {
+      const g = globalThis as any;
+      g.e2eMessageBox = (options: any) => ((g.sheet = options), 0);
+      dialog.showSaveDialog = (async () => ({ canceled: false, filePath: copy })) as any;
+    }, copy);
+    await runCommand(page, "file.save");
+    expect(await electronApp.evaluate(() => (globalThis as any).sheet.buttons[0])).toBe("Save a Copy…");
+    expect(plainText(decodeNative(readFileSync(copy)).doc.paragraphs().at(-1)!.runs)).toBe("Later, Rain on the windows.");
+    expect(readFileSync(path).equals(half)).toBe(true);
+  } finally {
+    await close(electronApp, page);
+  }
+});
+
+/** Crash a window's page, let its sheet answer Reload, and read what the new page holds. Playwright can't use a crashed page again. */
+async function crashAndReload(electronApp: ElectronApplication, title: string) {
+  return electronApp.evaluate(async ({ BrowserWindow, dialog }, title) => {
+    dialog.showMessageBox = (async () => ({ response: 0, checkboxChecked: false })) as any;
+    const contents = BrowserWindow.getAllWindows().find((w) => w.getTitle().includes(title))!.webContents;
+    const loaded = new Promise<void>((done) => contents.once("did-finish-load", () => done()));
+    contents.forcefullyCrashRenderer();
+    await loaded;
+    await new Promise((done) => setTimeout(done, 2000));
+    return contents.executeJavaScript(`(() => { const a = window.__app; return {
+      path: a.session.path, text: a.session.doc.paragraphs().at(-1).runs.map(r => r.text).join(""),
+      offered: (a.ui.modal?.props?.files ?? []).map(f => f.split("/").pop()).sort() }; })()`) as Promise<{ path: string | null; text: string; offered: string[] }>;
+  }, title);
+}
+
+for (const start of ["opened in its window", "saved from the launch window", "moved to another file with Save As"]) {
+  test(`after a crash, Reload brings back a script ${start}`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "screenplay-crash-"));
+    const old = join(dir, "Old draft.screenplay"), current = join(dir, "New draft.screenplay");
+    writeNative(old, "Old draft", "Old text.");
+    const fromLaunch = start === "saved from the launch window";
+    const { electronApp, page } = await launch(fromLaunch ? [] : [old]);
+    try {
+      if (!fromLaunch) await expect(page.locator(".titlebar-name")).toHaveText("Old draft");
+      await typeFirst(page, "NEW WORK ");
+      await electronApp.evaluate(({ dialog }, path) => { dialog.showSaveDialog = (async () => ({ canceled: false, filePath: path })) as any; }, current);
+      const opened = start === "opened in its window";
+      await runCommand(page, opened ? "file.save" : "file.saveAs");
+      await expect.poll(() => page.evaluate(() => (window as any).__app.session.dirty)).toBe(false);
+      expect(await crashAndReload(electronApp, "draft")).toEqual({ path: opened ? old : current, text: fromLaunch ? "NEW WORK " : "NEW WORK Old text.", offered: [] });
+    } finally {
+      await quit(electronApp);
+    }
+  });
+}
+
+test("recovery copies stay with the window using them until it crashes, and Reload then offers the newest", async () => {
+  const { electronApp, page, userData } = await launch();
+  const autosave = join(userData, "autosave");
+  const original = "0b5c43a2-5d0e-4c55-9d1f-2f6a4a3c9e11.screenplay";
+  mkdirSync(autosave, { recursive: true });
+  writeNative(join(autosave, original), "Lost", "Recovered text.");
+  // Stands in for the 30-second backup.
+  const backUp = (target: Page) => target.evaluate(async () => {
+    const s = (window as any).__app.session, name = `${s.id}.screenplay`;
+    const dir = await (window as any).desktop.invoke("files:autosave-dir");
+    const data = await (window as any).desktop.invoke("files:read", s.recoveredFrom ?? `${dir}/0b5c43a2-5d0e-4c55-9d1f-2f6a4a3c9e11.screenplay`);
+    await (window as any).desktop.invoke("files:write", `${dir}/${name}`, data.data);
+    return name;
+  });
+  const listed = (target: Page) => target.evaluate(async () => {
+    const files: string[] = await (window as any).desktop.invoke("files:list-all-autosaves");
+    return files.map((file) => file.split("/").pop()!).sort();
+  });
+  try {
+    await typeFirst(page, "Launch window. ");
+    const [second] = await Promise.all([
+      electronApp.waitForEvent("window"),
+      page.evaluate((path) => (window as any).desktop.invoke("shell:new-window", path, "recover"), join(autosave, original)),
+    ]);
+    await expect(second!.locator(".titlebar-name")).toHaveAttribute("title", "Lost (recovered)");
+    await typeFirst(second!, "TWO MORE HOURS. ");
+    const launchCopy = await backUp(page), newer = await backUp(second!);
+    expect(await listed(page)).toEqual([]);
+    expect(await listed(second!)).toEqual([]);
+    const after = await crashAndReload(electronApp, "Lost");
+    expect(after).toMatchObject({ path: null, text: "", offered: [original, newer].sort() });
+    expect(await listed(page)).toEqual([original, newer].sort());
+    expect(readdirSync(autosave).sort()).toEqual([original, newer, launchCopy].sort());
+  } finally {
+    await quit(electronApp);
+  }
+});
+
+test("autosave tries again after a folder was briefly locked", async () => {
+  test.setTimeout(150_000);
+  const dir = mkdtempSync(join(tmpdir(), "screenplay-retry-"));
+  const path = join(dir, "Night Bus.screenplay");
+  writeNative(path, "Night Bus", "Rain.");
+  const { electronApp, page } = await launch([path]);
+  try {
+    await expect(page.locator(".titlebar-name")).toHaveText("Night Bus");
+    chmodSync(dir, 0o555);
+    await page.evaluate(() => (window as any).__app.setSetting("file.nativeAutosave", true));
+    await typeFirst(page, "Later, ");
+    const failed = page.getByRole("button", { name: "Autosave failed · review" });
+    await expect(failed).toBeVisible({ timeout: 45_000 });
+    chmodSync(dir, 0o755);
+    await expect.poll(() => page.evaluate(() => (window as any).__app.session.dirty), { timeout: 45_000 }).toBe(false);
+    await expect(failed).toHaveCount(0);
+    expect(readFileSync(path).includes("Later, ")).toBe(true);
+  } finally {
+    chmodSync(dir, 0o755);
+    await close(electronApp, page);
   }
 });
 
@@ -538,13 +713,14 @@ test(`typing while an earlier save holds the queue, after Save is answered, keep
     await electronApp.evaluate(() => {
       const g = globalThis as any;
       g.asked = 0;
-      g.e2eMessageBox = (options: { detail?: string }) => (g.asked++, g.detail = options?.detail, 0);
+      // Cancel the sheet about a failed save.
+      g.e2eMessageBox = (options: { detail?: string; buttons: string[] }) => options.buttons[0] === "Save As…" ? (g.failed = true, 1) : (g.asked++, g.detail = options.detail, 0);
     });
     if (next === "fails") {
       // The writer answers Save and the write fails: the window stays, and the close after that still asks.
       await electronApp.evaluate(() => { (globalThis as any).failWrites = true; });
       await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
-      await expect(page.locator(".toast.toast-error")).toHaveCount(1);
+      await expect.poll(() => electronApp.evaluate(() => (globalThis as any).failed)).toBe(true);
       expect(await windows()).toBe(1);
       expect(await electronApp.evaluate(() => (globalThis as any).asked)).toBe(1);
       await electronApp.evaluate(() => {
@@ -1220,4 +1396,49 @@ test("a failed open leaves no empty Untitled window or tab and keeps the error v
   } finally {
     await electronApp.close();
   }
+});
+
+test("an older Windows text file opens with its accents, says so, and saves what is on the page with its comments", async () => {
+  const path = join(mkdtempSync(join(tmpdir(), "screenplay-file-")), "Cafe.txt");
+  writeFileSync(path, Buffer.from("INT. CAF\xc9 - DAY\n\n/* fix */ Jos\xe9 waits. It\x92s \x93fine\x94. /*\n\nINT. CUT - DAY\n*/\n\nHe sits.\n", "latin1"));
+  const { electronApp, page } = await launch([path]);
+  try {
+    await expect(page.locator(".toast", { hasText: "Opened as Windows text. Check accents and quotes. Saving changes the file to UTF-8." })).toBeVisible();
+    const lines = () => page.evaluate(() => (window as any).__app.session.doc.paragraphs().map((p: any) => `${p.type}: ${p.runs.map((r: any) => r.text).join("")}`));
+    expect(await lines()).toEqual(["sceneHeading: INT. CAFÉ - DAY", "note:  fix ", "action: José waits. It’s “fine”.", "note: \nINT. CUT - DAY", "action: He sits."]);
+    await page.evaluate(() => {
+      const app = (window as any).__app, { session } = app, last = session.doc.paragraphs().at(-1);
+      session.edit(() => session.doc.insertText(last.id, 0, "Then "));
+      return app.runCommand("file.save");
+    });
+    await expect.poll(() => readFileSync(path, "utf8")).toBe(
+      "INT. CAFÉ - DAY\n\n/*\n fix \n*/\n\nJosé waits. It’s “fine”.\n\n/*\n\nINT. CUT - DAY\n*/\n\nThen He sits.\n");
+  } finally {
+    await close(electronApp, page);
+  }
+});
+
+test("after Revert to Saved, the script's own new recovery copy is not offered as a lost draft", async () => {
+  const { electronApp, page } = await launch();
+  const file = join(mkdtempSync(join(tmpdir(), "revert-recovery-")), "Ferry.fountain");
+  writeFileSync(file, "INT. FERRY - DAY\n\nRain.\n");
+  try {
+    await electronApp.evaluate(({ dialog }, path) => { dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [path] })) as unknown as typeof dialog.showOpenDialog; }, file);
+    await runCommand(page, "file.open");
+    await expect(page.locator(".editor-pm")).toContainText("FERRY");
+    const id = () => page.evaluate(() => (window as any).__app.session.id as string);
+    const first = await id();
+    await page.evaluate(() => { const { session } = (window as any).__app; session.edit(() => session.doc.insertText(session.doc.paragraphs()[1].id, 0, "Wet. ")); });
+    await electronApp.evaluate(() => { (globalThis as { e2eMessageBox?: unknown }).e2eMessageBox = (options: { buttons?: string[] }) => Math.max(0, options.buttons?.indexOf("Revert") ?? 0); });
+    await runCommand(page, "file.revert");
+    await expect.poll(id).not.toBe(first);
+    const listed = await page.evaluate(async () => {
+      const { desktop, __app: { session } } = window as any;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const copy = `${await desktop.invoke("files:autosave-dir")}/${session.id}.screenplay`;
+      await desktop.invoke("files:write", copy, new Uint8Array([1]));
+      return desktop.invoke("files:list-all-autosaves");
+    });
+    expect(listed).toEqual([]);
+  } finally { await close(electronApp, page); }
 });

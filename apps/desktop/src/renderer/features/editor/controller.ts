@@ -58,9 +58,8 @@ interface TargetSelection {
 
 export interface SmartTypeState extends Suggestions {
   paragraphId: string;
+  /** The chosen item, or -1 while what is typed is already complete. */
   index: number;
-  left: number;
-  top: number;
 }
 
 interface Range {
@@ -158,6 +157,8 @@ export class EditorController implements EditorBridge {
   /** The document as last drawn, kept while a composition is open and the document has moved on since. */
   private drawnState: Y.Snapshot | null = null;
   private storedMarks: Marks | null = null;
+  /** The line the caret went to when a co-writer removed its own. Until the caret moves, typing starts a new line there. */
+  private leftLine: string | null = null;
   private readonly selectionListeners = new Set<(selection: Selection | null) => void>();
   private readonly plainTextPasteListeners = new Set<(text: string) => boolean>();
   private readonly smartListeners = new Set<() => void>();
@@ -212,6 +213,7 @@ export class EditorController implements EditorBridge {
         },
         mousedown: (_view, event) => {
           this.hasInput = true;
+          this.leftLine = null;
           if ((event as MouseEvent).button === 0) this.mouseSelecting = true;
           return false;
         },
@@ -241,8 +243,9 @@ export class EditorController implements EditorBridge {
     this.closeSmart();
     // A Bold or Italic turned on for the next letters belongs to the script it was turned on in.
     this.storedMarks = null;
+    this.leftLine = null;
 
-    const onBody = () => this.sync();
+    const onBody = (_event: Y.YTextEvent, transaction: Y.Transaction) => this.sync(!transaction.local);
     const offState = session.onState(() => {
       this.view.setProps({});
       // Writable again with an empty script: give it its first line now.
@@ -322,7 +325,7 @@ export class EditorController implements EditorBridge {
   }
 
   /** Redraw what changed in the Y.Text and put the caret back. */
-  private sync(): void {
+  private sync(remote = false): void {
     if (this.composed()) {
       // Redrawing now would draw over the composed text. It commits first, then the redraw follows; a confirmed
       // composition commits on the timer compositionend started, and this one makes sure a commit comes.
@@ -360,6 +363,11 @@ export class EditorController implements EditorBridge {
       // Draw from the end so later changes in text length leave the earlier positions alone.
       for (const part of drawingRanges(this.drawn, next, patch.from, patch.to).reverse()) this.redraw(tr, this.drawn, next, part);
     } else if (this.drawn !== next) this.redraw(tr, this.drawn, next, patch);
+    if (remote && this.held && this.hasFocus()) {
+      const left = this.lineLeft(this.held.head);
+      if (left && !this.leftLine) app.toast("A co-writer removed the line you were on. Keep typing to start a new line.", "info");
+      this.leftLine = left ?? this.leftLine;
+    }
     this.drawn = next;
     this.drawnLead = doc.lead();
     // A caret this editor's own edit chose; otherwise the caret follows the text it was in (co-writing,
@@ -436,6 +444,26 @@ export class EditorController implements EditorBridge {
     tr.step(new ReplaceStep(from + start, from + endA, replacement));
   }
 
+  /**
+   * The line a caret has gone to, when a co-writer removed the one it is still drawn in and typing there would add to
+   * someone else's words: at the end of the line above, or before the first line.
+   */
+  private lineLeft(position: Y.RelativePosition): string | null {
+    const { doc } = this.session, selection = this.view.state.selection, id = this.currentParagraphId();
+    if (!selection.empty || !position.item || !id || doc.has(id) || !Y.getItem(doc.ydoc.store, position.item).deleted) return null;
+    const index = doc.absolutePosition(position)?.index;
+    const at = index === undefined ? null : doc.positionAt(index);
+    const length = at ? plainText(doc.paragraph(at.paragraphId).runs).length : 0;
+    return at && length && (at.offset === length || !at.offset && !doc.indexOf(at.paragraphId)) ? at.paragraphId : null;
+  }
+
+  /** Where text for `at` goes: into a new line of its own when a co-writer removed the caret's line. */
+  private ownLine(doc: ScreenplayDoc, at: TextPosition): TextPosition {
+    if (this.leftLine !== at.paragraphId) return at;
+    const target = pasteTarget(doc.paragraphs(), at);
+    return { paragraphId: doc.insertParagraph(doc.indexOf(target.paragraphId) + (at.offset ? 1 : 0), { type: "action" }), offset: 0 };
+  }
+
   // View to engine.
 
   private dispatch(tr: Transaction): void {
@@ -452,6 +480,7 @@ export class EditorController implements EditorBridge {
     else this.view.updateState(next);
     if (!sync && tr.selectionSet) {
       this.storedMarks = null;
+      if (!tr.docChanged) this.leftLine = null;
       this.closeSmart();
     }
     // A redraw that leaves the caret and its line as they were is no news of the caret.
@@ -498,8 +527,9 @@ export class EditorController implements EditorBridge {
       if (!anchors) {
         const from = doc.positionAt(bodyOffset(index, lead));
         if (!from) return;
-        if (count) doc.deleteRange(from, doc.positionAt(bodyOffset(index + count, lead))!);
-        this.insertTokens(doc, from, inserts);
+        const at = count ? doc.deleteRange(from, doc.positionAt(bodyOffset(index + count, lead))!) : this.ownLine(doc, from);
+        const end = this.insertTokens(doc, at, inserts);
+        if (!count && at !== from) return end;
         // The caret counts in the new drawing, which is the engine's text now.
         const now = doc.lead();
         return { anchor: bodyOffset(selection.anchor, now), head: bodyOffset(selection.head, now) };
@@ -509,7 +539,8 @@ export class EditorController implements EditorBridge {
       for (const { start, end } of now.reverse()) doc.deleteRange(doc.positionAt(start)!, doc.positionAt(end)!);
       const from = doc.positionAt(absolute(anchors[0]!));
       if (!from) return;
-      const end = this.insertTokens(doc, from, inserts);
+      this.leftLine ??= this.lineLeft(anchors[1]!);
+      const end = this.insertTokens(doc, this.ownLine(doc, from), inserts);
       // A caret after the committed text stays after it, also when a co-writer's text now follows it.
       const place = (offset: number, drawn: Y.RelativePosition) => (offset === index + inserts.length ? end : absolute(drawn));
       return { anchor: place(selection.anchor, anchors[1]!), head: place(selection.head, anchors[2]!) };
@@ -609,6 +640,7 @@ export class EditorController implements EditorBridge {
     } finally {
       this.changing = false;
       this.pending = null;
+      this.leftLine = null;
     }
     if (this.syncs === syncs && target) this.select(target);
   }
@@ -650,6 +682,7 @@ export class EditorController implements EditorBridge {
   }
 
   private select(target: TargetSelection, scroll = true): void {
+    this.leftLine = null;
     const tr = this.view.state.tr;
     if (!this.applySelection(tr, target)) return;
     if (scroll) tr.scrollIntoView();
@@ -693,8 +726,7 @@ export class EditorController implements EditorBridge {
     if (!a || !b || !this.session.doc.has(a.paragraphId) || !this.session.doc.has(b.paragraphId)) return false;
     const marks = this.storedMarks;
     this.change((engine) => {
-      if (!samePosition(a, b)) engine.deleteRange(a, b);
-      return this.typeAt(engine, a, text, marks);
+      return this.typeAt(engine, engine.deleteRange(a, b), text, marks);
     });
     this.storedMarks = null;
     this.refreshSmart(true);
@@ -702,6 +734,7 @@ export class EditorController implements EditorBridge {
   }
 
   private typeAt(doc: ScreenplayDoc, at: TextPosition, text: string, marks: Marks | null): TextPosition {
+    at = this.ownLine(doc, at);
     const paragraph = doc.paragraph(at.paragraphId);
     const typed = text === "\n" ? text : typedText(paragraph.type, text);
     if (paragraph.type === "parenthetical") {
@@ -735,9 +768,9 @@ export class EditorController implements EditorBridge {
         this.tab(event.shiftKey);
         return true;
       case "Backspace":
-        return modified ? false : this.backspace();
+        return modified && this.insideLine(0) ? false : this.backspace();
       case "Delete":
-        return modified ? false : this.forwardDelete();
+        return modified && this.insideLine(1) ? false : this.forwardDelete();
     }
     if (!event.metaKey && !event.ctrlKey) return false;
     // In the app a real key press for a menu command never gets here: the main process takes it first and runs
@@ -778,6 +811,7 @@ export class EditorController implements EditorBridge {
       else this.session.undo.redo();
       return true;
     }
+    if (/^delete((Word|SoftLine|HardLine)Backward|(Word|SoftLine)Forward)$/.test(event.inputType)) return this.deleteUnit(event);
     // Native formatting would change the DOM behind the engine's back; the Format menu does it instead.
     if (event.inputType.startsWith("format")) {
       event.preventDefault();
@@ -786,14 +820,42 @@ export class EditorController implements EditorBridge {
     return false;
   }
 
+  /**
+   * Whether the caret has text of its line on the deleting side, for a word or line delete to reach. ProseMirror stops
+   * those keys at the edge of a line and over a selection of several lines.
+   */
+  private insideLine(side: 0 | 1): boolean {
+    const { empty, $head } = this.view.state.selection;
+    return empty && $head.parentOffset !== (side ? $head.parent.content.size : 0);
+  }
+
+  /**
+   * Option+Delete and Command+Delete, either way. ProseMirror takes any deletion before the caret for a plain Backspace,
+   * which removes one character, and finds the others by comparing text, which can pick the wrong one of two equal words.
+   */
+  private deleteUnit(event: InputEvent): boolean {
+    const range = this.range(), [target] = event.getTargetRanges(), { view } = this;
+    if (view.composing || !range || !target) return false;
+    event.preventDefault();
+    const forward = event.inputType.endsWith("Forward"), { paragraphId: id, offset } = range.from;
+    const edge = forward ? view.posAtDOM(target.endContainer, target.endOffset, -1) : view.posAtDOM(target.startContainer, target.startOffset, 1);
+    const at = this.textPosition(view.state.doc, edge, forward ? -1 : 1);
+    // Never past the line.
+    const end = at?.paragraphId === id ? at.offset : forward ? plainText(this.session.doc.paragraph(id).runs).length : 0;
+    if (!range.collapsed || end === offset || this.leftLine) return forward ? this.forwardDelete() : this.backspace();
+    const from = Math.min(offset, end);
+    this.change((doc) => (doc.deleteText(id, from, Math.abs(end - offset)), { paragraphId: id, offset: from }));
+    this.refreshSmart(!forward);
+    return true;
+  }
+
   /** Return: a new paragraph of the next element, Final Draft style. */
   enter(): void {
     const range = this.range();
     if (!range) return;
     const overrides = { ...returnKeyFlow({ fdx: storedFdx(this.session.doc) }), ...app.setting<Partial<Record<ElementType, ElementType>>>("editor.nextElement", {}) };
     this.change((doc) => {
-      if (!range.collapsed) doc.deleteRange(range.from, range.to);
-      const at = range.from, id = at.paragraphId;
+      const at = doc.deleteRange(range.from, range.to), id = at.paragraphId;
       const paragraph = doc.paragraph(id);
       const text = plainText(paragraph.runs), length = text.length;
       const { empty, atEnd } = enterContext(paragraph.type, text, at.offset);
@@ -825,8 +887,7 @@ export class EditorController implements EditorBridge {
     const range = this.range();
     if (!range) return;
     this.change((doc) => {
-      if (!range.collapsed) doc.deleteRange(range.from, range.to);
-      return this.typeAt(doc, range.from, "\n", null);
+      return this.typeAt(doc, doc.deleteRange(range.from, range.to), "\n", null);
     });
   }
 
@@ -877,10 +938,11 @@ export class EditorController implements EditorBridge {
     const range = this.range();
     if (!range) return false;
     if (!range.collapsed) {
-      this.change((doc) => (doc.deleteRange(range.from, range.to), range.from));
+      this.change((doc) => doc.deleteRange(range.from, range.to));
       this.closeSmart();
       return true;
     }
+    if (this.dropLeftLine()) return true;
     const at = range.from, id = at.paragraphId;
     const doc = this.session.doc;
     if (at.offset > 0) {
@@ -904,6 +966,7 @@ export class EditorController implements EditorBridge {
     const range = this.range();
     if (!range) return false;
     if (!range.collapsed) return this.backspace();
+    if (this.dropLeftLine()) return true;
     const at = range.from, id = at.paragraphId;
     const doc = this.session.doc;
     const paragraphs = doc.paragraphs();
@@ -923,6 +986,13 @@ export class EditorController implements EditorBridge {
     return true;
   }
 
+  /** The first delete after a co-writer removed the caret's line was meant for that line, not for the one the caret went to. */
+  private dropLeftLine(): boolean {
+    const left = this.leftLine !== null;
+    this.leftLine = null;
+    return left;
+  }
+
   // Clipboard.
 
   private copy(event: ClipboardEvent, cut: boolean): boolean {
@@ -932,7 +1002,7 @@ export class EditorController implements EditorBridge {
     const paragraphs = selectedParagraphs(this.session.doc.paragraphs(), range.from, range.to);
     event.clipboardData.setData("text/plain", clipboardText(paragraphs));
     event.clipboardData.setData(CLIPBOARD_TYPE, clipboardJson(paragraphs));
-    if (cut) this.change((doc) => (doc.deleteRange(range.from, range.to), range.from));
+    if (cut) this.change((doc) => doc.deleteRange(range.from, range.to));
     return true;
   }
 
@@ -983,8 +1053,7 @@ export class EditorController implements EditorBridge {
       if (!text || !range) return;
       const normalized = text.replace(/\r\n?/g, "\n");
       this.change((doc) => {
-        if (!range.collapsed) doc.deleteRange(range.from, range.to);
-        return this.insertRuns(doc, range.from, [{ text: normalized }]);
+        return this.insertRuns(doc, doc.deleteRange(range.from, range.to), [{ text: normalized }]);
       });
       this.closeSmart();
     });
@@ -1023,8 +1092,7 @@ export class EditorController implements EditorBridge {
     if (!pasted || !range) return;
     this.change((doc) => {
       const stay = !range.collapsed && leavesDualBlock(doc.paragraphs(), range.from, range.to);
-      if (!range.collapsed) doc.deleteRange(range.from, range.to);
-      return this.insertPasted(doc, range.from, pasted, stay);
+      return this.insertPasted(doc, doc.deleteRange(range.from, range.to), pasted, stay);
     });
     this.closeSmart();
   }
@@ -1086,6 +1154,7 @@ export class EditorController implements EditorBridge {
   }
 
   private insertRuns(doc: ScreenplayDoc, at: TextPosition, runs: Run[]): TextPosition {
+    at = this.ownLine(doc, at);
     const paragraph = doc.paragraphs()[doc.indexOf(at.paragraphId)]!, type = paragraph.type;
     // Plain text pasted inside a note or a breakdown tag joins it, as typed text does.
     const around: Partial<Run> = (at.offset > 0 ? cutRuns(paragraph.runs, at.offset - 1, at.offset)[0] : undefined) ?? {};
@@ -1114,17 +1183,9 @@ export class EditorController implements EditorBridge {
     const doc = this.session.doc;
     const paragraphs = doc.paragraphs();
     const paragraph = paragraphs[doc.indexOf(range.from.paragraphId)]!;
-    const result = suggestions(paragraph.type, plainText(paragraph.runs), range.from.offset, paragraphs, doc.meta.get("editor.smartType.v1"));
+    const result = suggestions(paragraph.type, plainText(paragraph.runs), range.from.offset, paragraphs.filter((p) => p !== paragraph), doc.meta.get("editor.smartType.v1"));
     if (!result) return this.closeSmart();
-    let left = 0, top = 0;
-    try {
-      const coords = this.view.coordsAtPos(this.view.state.selection.head);
-      left = coords.left;
-      top = coords.bottom;
-    } catch {
-      // No layout yet; the popup shows at the corner.
-    }
-    this.smart = { ...result, paragraphId: paragraph.id, index: 0, left, top };
+    this.smart = { ...result, paragraphId: paragraph.id, index: result.exact ? -1 : 0 };
     this.emitSmart();
   }
 
@@ -1172,12 +1233,13 @@ export class EditorController implements EditorBridge {
     const smart = this.smart!;
     if (event.metaKey || event.ctrlKey || event.altKey) return false;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      const step = event.key === "ArrowDown" ? 1 : -1;
-      this.smart = { ...smart, index: (smart.index + step + smart.items.length) % smart.items.length };
+      const last = smart.items.length - 1;
+      const index = event.key === "ArrowDown" ? (smart.index < last ? smart.index + 1 : 0) : smart.index > 0 ? smart.index - 1 : last;
+      this.smart = { ...smart, index };
       this.emitSmart();
       return true;
     }
-    if (event.key === "Enter" || event.key === "Tab") {
+    if ((event.key === "Enter" || event.key === "Tab") && smart.index >= 0) {
       this.acceptSmart(smart.index);
       return true;
     }
@@ -1385,6 +1447,12 @@ export class EditorController implements EditorBridge {
       const { start } = line;
       decorations.push(Decoration.inline(start + 1 + offset, start + 2 + offset, { class: "editor-hang" }, { source: PRINT_SOURCE }));
     }
+    for (const { paragraphId, right } of marks.numbers) {
+      const line = map.get(paragraphId);
+      if (!line) continue;
+      const { start, node } = line;
+      decorations.push(Decoration.node(start, start + node.nodeSize, { style: `--editor-number-right: ${right.toFixed(4)}` }, { source: PRINT_SOURCE, number: true }));
+    }
     for (const { paragraphId, from, to } of marks.notes) {
       const line = map.get(paragraphId);
       if (!line || to > line.node.content.size) continue;
@@ -1446,7 +1514,8 @@ export class EditorController implements EditorBridge {
       // Editing outside the note must not make a folded note flash open on every key.
       const noteChanged = this.decorations.find($from.pos, $to.pos, spec => spec.note || spec.noteMarker).length > 0;
       if (start <= end) stale.push(...this.decorations.find(start, end, spec =>
-        spec.source === PRINT_SOURCE && (noteChanged || !spec.note && !spec.noteMarker)));
+        // A pushed-out scene number stays put while its heading is typed, rather than jumping back onto the text.
+        spec.source === PRINT_SOURCE && !spec.number && (noteChanged || !spec.note && !spec.noteMarker)));
     }));
     if (stale.length) this.decorations = this.decorations.remove(stale);
   }

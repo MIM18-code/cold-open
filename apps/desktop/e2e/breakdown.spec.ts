@@ -120,3 +120,40 @@ test("review scene suggestions, tag checked elements together, undo, and export 
     await expect(panel.locator(".breakdown-row")).toHaveCount(0);
   } finally { await close(electronApp, page); await mock.close(); }
 });
+
+test("Breakdown stays on the caret's scene in a planning view with its choices, and Next scene opens the script there", async () => {
+  const { electronApp, page } = await launch();
+  try {
+    await loadScript(page, [
+      { id: "h1", type: "sceneHeading", text: "INT. ROOM - DAY" }, { id: "c1", type: "character", text: "ELI" }, { id: "d1", type: "dialogue", text: "Wait." },
+      { id: "h2", type: "sceneHeading", text: "EXT. ROAD - NIGHT" }, { id: "c2", type: "character", text: "MAYA" }, { id: "d2", type: "dialogue", text: "Go." },
+      { id: "h3", type: "sceneHeading", text: "INT. CAR - NIGHT" }, { id: "c3", type: "character", text: "DANA" }, { id: "d3", type: "dialogue", text: "Drive." },
+    ]);
+    const setView = (view: string) => page.evaluate((id) => (window as any).__app.setView(id), view);
+    await page.evaluate(() => (window as any).__app.editor.setSelection({ paragraphId: "d2", offset: 0 }));
+    await openPanel(page, "breakdown");
+    const panel = page.getByRole("tabpanel", { name: "Breakdown", exact: true }), scene = panel.locator(".breakdown-scene");
+    const name = panel.getByLabel("Element name for MAYA", { exact: true });
+    const kept = async () => {
+      await expect(scene).toContainText("EXT. ROAD - NIGHT");
+      await expect(name).toHaveValue("Maya Ruiz");
+      await expect(panel.getByRole("checkbox")).not.toBeChecked();
+    };
+    await name.fill("Maya Ruiz");
+    await panel.getByRole("checkbox").uncheck();
+    await setView("cards");
+    await expect(page.locator(".cards-card")).toHaveCount(3);
+    await kept();
+    await setView("script");
+    await page.waitForSelector(".editor-pm");
+    await page.waitForTimeout(400);
+    await kept();
+
+    await setView("cards");
+    await expect(page.locator(".cards-card")).toHaveCount(3);
+    await panel.getByRole("button", { name: "Next scene", exact: true }).click();
+    await expect(scene).toContainText("INT. CAR - NIGHT");
+    await expect(panel.getByLabel("Tag DANA", { exact: true })).toBeChecked();
+    await expect.poll(() => page.evaluate(() => (window as any).__app.editor?.currentParagraphId())).toBe("h3");
+  } finally { await close(electronApp, page); }
+});

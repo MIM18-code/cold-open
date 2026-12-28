@@ -271,3 +271,26 @@ test("spacing-only differences are not changes", () => {
   spaced.paragraphs[3]!.runs = [{ text: " Hello there." }];
   assert.equal(compareScripts(base, spaced).identical, true);
 });
+
+test("scenes that share a heading pair by what is in them", () => {
+  const scene = (heading: string, line: string) => `${heading}\n\n${line} waits by the door.\n\nMARA\nIs that the ${line}?\n\n`;
+  const kitchen = "INT. KITCHEN - DAY";
+  const all = [scene(kitchen, "plumber"), scene("EXT. YARD - DAY", "gardener"), scene(kitchen, "doctor"), scene("INT. CAR - DAY", "driver"), scene(kitchen, "neighbor")];
+  const cut = compareScripts(parseFountain(all.join("")), parseFountain(all.slice(1).join("")));
+  assert.deepEqual(cut.scenes.map((s) => s.status), ["omitted", "unchanged", "unchanged", "unchanged", "unchanged"]);
+  assert.equal(cut.scenes[0]!.changes.length, 4);
+  // With nothing else in common they pair in order.
+  const bare = compareScripts(parseFountain(`${kitchen}\n\n${kitchen}\n\n`), parseFountain(`${kitchen}\n\n${kitchen}\n\n`));
+  assert.ok(bare.identical);
+});
+
+test("scenes with one heading and the same numbers keep them, so swapped action is no scene move", () => {
+  const draft = (lines: string[]) => parseFountain(lines.map((line, i) => `INT. KITCHEN - DAY #${i + 1}#\n\n${line}\n\n`).join(""));
+  const [one, two, three] = ["The plumber waits by the door.", "The doctor reads a chart.", "A cat sleeps."] as const;
+  const swapped = compareScripts(draft([one, two]), draft([two, one]));
+  assert.deepEqual(swapped.scenes.map((s) => [s.baseNumber, s.revisedNumber, !!s.moved]), [["1", "1", false], ["2", "2", false]]);
+  assert.equal(swapped.counts.scenes.moved, 0);
+  // A scene added in front renumbers the rest, and they still pair by what is in them.
+  const added = compareScripts(draft([one, two]), draft([three, one, two]));
+  assert.deepEqual(added.scenes.map((s) => [s.baseNumber, s.revisedNumber]), [[undefined, "1"], ["1", "2"], ["2", "3"]]);
+});

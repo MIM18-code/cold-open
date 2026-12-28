@@ -160,7 +160,7 @@ function HostInvites({ state }: { state: CollabState }) {
           <label><input type="radio" name="invite-location" disabled={!state.lan && !!state.tailscale} checked={state.inviteRoute === "lan"} onChange={() => collab.chooseRoute("lan")} /> {state.lan || state.tailscale ? "On the same Wi-Fi or local network" : "On this Mac only"}</label>
         </fieldset>}
       {state.inviteRoute === "remote" && <RemoteSetup tailscale={state.tailscale} />}
-      {state.inviteRoute && state.status !== "connected" && <p className="collab-note" role="status">{relay ? "Waiting for your team's relay. If this continues, stop sharing and check the relay address in Settings > Co-writing." : "Waiting for the session to connect."}</p>}
+      {state.inviteRoute && state.status !== "connected" && <p className="collab-note" role="status">{relay ? "Waiting for your team's relay. If this continues, leave the session and check the relay address in Settings > Co-writing." : "Waiting for the session to connect."}</p>}
       {invites && <>
         {state.inviteRoute !== "remote" && <p className="collab-note">Send one invite privately. Your co-writer can open the link or paste it into <strong>File &gt; Join Co-writing Session…</strong></p>}
         <InviteField label="Editing invite" value={invites.invite} className="collab-invite-write" note="Anyone with this invite can change the script." />
@@ -183,7 +183,7 @@ function FolderSection() {
   if (!isDesktop) return null;
   return (
     <section className="collab-section" aria-label="Folder sync">
-      {state.folder.active ? (
+      {state.folder.active ? !state.folder.error && (
         <p className="collab-note">Syncing to <span className="collab-path">{state.folder.folder?.split("/").pop()}</span> next to the script.</p>
       ) : (
         <p className="collab-note">{eligible ? "Use iCloud Drive or Dropbox to sync a folder next to the script." : path ? "Save as a Cold Open file to sync through a folder." : "Save the script first to sync through a folder."}</p>

@@ -15,11 +15,8 @@ export function Status({ pair, status, takes, folderError: syncFolderError = "",
 }) {
   const [folderChosen, setFolderChosen] = useState(() => phoneFolder.configured());
   const [folderError, setFolderError] = useState("");
-  const [history, showHistory] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendNote, setSendNote] = useState(""), [sendError, setSendError] = useState("");
-  const current = takes.filter(t => t.room === pair.invite.room || t.room === UNPAIRED);
-  const previous = takes.filter(t => t.room !== pair.invite.room && t.room !== UNPAIRED);
   const unsent = unsentTakes(pair, takes), resend = resendableTakes(pair, takes);
   const terminal = pairingEnded(status);
   async function send() {
@@ -42,8 +39,8 @@ export function Status({ pair, status, takes, folderError: syncFolderError = "",
       <View style={{ padding: 16, gap: 6, backgroundColor: c.group, borderRadius: 14 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
           <Symbol name="laptopcomputer" /><Label style={{ fontWeight: "600", flex: 1 }}>{status}</Label><StatusDot status={status} />
-        </View><Warning legacy={pair.legacy} />
-        {pair.remembered && <Caption>Remembered until revoked on the Mac. This iPhone follows the script it was paired with.</Caption>}
+        </View>{(!terminal || pair.legacy) && <Warning legacy={pair.legacy} />}
+        {!terminal && pair.remembered && <Caption>Remembered until revoked on the Mac. This iPhone follows the script it was paired with.</Caption>}
         {!terminal && !pair.remembered && <Caption>Pairing ends {new Date(pair.expiresAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.</Caption>}
       </View>
       {terminal && disconnect}
@@ -66,28 +63,41 @@ export function Status({ pair, status, takes, folderError: syncFolderError = "",
         {sendNote && <Label>{sendNote}</Label>}
         {sendError && <Label accessibilityRole="alert" style={{ color: c.danger }}>{sendError}</Label>}
       </View>}
-      <Label accessibilityRole="header" style={{ fontWeight: "700", fontSize: 22 }}>Activity</Label>
-      {!current.length && <Caption>Notes, writing and dictation appear here after you send them.</Caption>}
-      {previous.length > 0 && <Action label={history ? "Hide earlier pairings" : `Earlier pairings (${previous.length})`}
-        press={() => showHistory(!history)} />}
-      {(history ? [...current, ...previous] : current).map(t => {
-        const kind = t.kind.startsWith("scene-") ? "Scene suggestion" : t.kind === "note" ? "Note" : t.kind === "draft" ? "Writing" : "Dictation";
-        const outcome = t.outcome === "saved" ? "Saved to iCloud" : t.outcome === "airdropped" ? "Sent by AirDrop" : t.outcome === "rejected" ? "Rejected" : t.outcome[0].toUpperCase() + t.outcome.slice(1);
-        const where = [t.room === UNPAIRED ? "Waiting for a Mac" : t.room !== pair.invite.room ? "Earlier pairing" : "", t.scene,
-          new Date(t.created).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })].filter(Boolean).join(" · ");
-        const text = shownText(t.kind, t.text);
-        // One VoiceOver stop per take, read as "Note, Delivered, <text>. Scene 1 · 7:17 PM".
-        return <View key={t.id} accessible accessibilityLabel={`${kind}, ${outcome}, ${text.trimEnd()}${/[.!?…]$/.test(text.trimEnd()) ? "" : "."} ${where}${t.error ? `. ${t.error}` : ""}`}
-          style={{ paddingBottom: 14, gap: 6, borderBottomWidth: 0.5, borderColor: c.line }}>
-        <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
-          <Label style={{ flex: 1, fontWeight: "600" }}>{kind}</Label>
-          <Caption>{outcome}</Caption>
-        </View>
-        <Label selectable>{text}</Label><Caption>{where}</Caption>
-        {t.error && <Caption>{t.error}</Caption>}
-        {t.outcome === "pending" && t.room !== UNPAIRED && (t.room !== pair.invite.room || terminal) &&
-          <Caption>This pairing has ended. Copy the text to send it with a new pairing.</Caption>}
-      </View>; })}
+      <Activity takes={takes} room={pair.invite.room} ended={terminal} />
       {!terminal && disconnect}
     </ScrollView></>;
+}
+
+const when = (time: number) => new Date(time).toLocaleString([], { hour: "numeric", minute: "2-digit",
+  ...(new Date(time).toDateString() === new Date().toDateString() ? {} : { month: "short", day: "numeric" }) });
+
+/** Everything this iPhone has written. With no Mac paired there is no `room`, and every take is listed. */
+export function Activity({ takes, room, ended }: { takes: Take[]; room?: string; ended?: boolean }) {
+  const [history, showHistory] = useState(false);
+  const current = room ? takes.filter(t => t.room === room || t.room === UNPAIRED) : takes;
+  const previous = takes.filter(t => !current.includes(t));
+  return <>
+    <Label accessibilityRole="header" style={{ fontWeight: "700", fontSize: 22 }}>Activity</Label>
+    {!current.length && <Caption>Notes, writing and dictation appear here after you send them.</Caption>}
+    {previous.length > 0 && <Action label={history ? "Hide earlier pairings" : `Earlier pairings (${previous.length})`}
+      press={() => showHistory(!history)} />}
+    {(history ? [...current, ...previous] : current).map(t => {
+      const kind = t.kind.startsWith("scene-") ? "Scene suggestion" : t.kind === "note" ? "Note" : t.kind === "draft" ? "Writing" : "Dictation";
+      const outcome = t.outcome === "saved" ? "Saved to iCloud" : t.outcome === "airdropped" ? "Sent by AirDrop" : t.outcome === "ignored" ? "Discarded" : t.outcome[0].toUpperCase() + t.outcome.slice(1);
+      const where = [t.room === UNPAIRED ? "Waiting for a Mac" : t.room !== room ? "Earlier pairing" : "", t.scene,
+        when(t.created)].filter(Boolean).join(" · ");
+      const text = shownText(t.kind, t.text);
+      // One VoiceOver stop per take, read as "Note, Delivered, <text>. Scene 1 · 7:17 PM".
+      return <View key={t.id} accessible accessibilityLabel={`${kind}, ${outcome}, ${text.trimEnd()}${/[.!?…]$/.test(text.trimEnd()) ? "" : "."} ${where}${t.error ? `. ${t.error}` : ""}`}
+        style={{ paddingBottom: 14, gap: 6, borderBottomWidth: 0.5, borderColor: c.line }}>
+      <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
+        <Label style={{ flex: 1, fontWeight: "600" }}>{kind}</Label>
+        <Caption>{outcome}</Caption>
+      </View>
+      <Label selectable>{text}</Label><Caption>{where}</Caption>
+      {t.error && <Caption>{t.error}</Caption>}
+      {t.outcome === "pending" && t.room !== UNPAIRED && (t.room !== room || ended) &&
+        <Caption>This pairing has ended. Copy the text to send it with a new pairing.</Caption>}
+    </View>; })}
+  </>;
 }

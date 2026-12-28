@@ -75,7 +75,7 @@
 
 /* The box AI setup and voice packs use for each choice. */
 .rewrite-item { padding: 12px; border: 1px solid var(--line); background: var(--paper); border-radius: 7px; overflow-wrap: anywhere; }
-.rewrite-item h3 { margin: 0 0 5px; font-size: 14px; }
+.rewrite-item h3 { margin: 0 0 5px; font-size: calc(var(--text-m) + 1px); }
 .rewrite-item small { color: var(--ink-2); }
 .rewrite-item p { white-space: pre-wrap; margin: 8px 0; user-select: text; }
-.modal-body .rewrite-excerpt { font: 13px/1.5 var(--script-font); white-space: pre-wrap; max-height: 220px; overflow: auto; user-select: text; }
+.modal-body .rewrite-excerpt { font: var(--text-m)/1.5 var(--script-font); white-space: pre-wrap; max-height: 220px; overflow: auto; user-select: text; }

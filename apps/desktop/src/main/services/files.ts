@@ -9,6 +9,7 @@ import { importOnly } from "../../shared/import-formats.ts";
 import { saveDialogName } from "../../shared/file-name.ts";
 import type { ServiceContext } from "../context.ts";
 import { registerRecentFiles } from "../recent-files.ts";
+import { readError, saveError } from "../file-errors.ts";
 import { fileWriter } from "../file-writer.ts";
 import { openForRead, readChosenFile } from "../safe-fs.ts";
 import { checkRewriteDestination } from "../scene-rewrite.ts";
@@ -20,6 +21,9 @@ let offeredRecovery = false;
 export function resetRecoveryOffer(): void {
   offeredRecovery = false;
 }
+
+/** The recovery copies each open window keeps, by web contents ID. They belong to that window, so no list offers them. */
+export const recoveryInUse = new Map<number, string[]>();
 
 const MAX_CLIPBOARD_RICH = 10_000_000;
 const MAX_CLIPBOARD_TEXT = 2_000_000;
@@ -84,8 +88,9 @@ async function readLimited(path: string, maximum: number): Promise<Uint8Array> {
   });
 }
 
-function readDocument(path: string, readOnly = false): Promise<Uint8Array> {
-  return readOnly || importOnly(path) ? readLimited(path, MAX_READ_ONLY_OPEN_BYTES) : readChosenFile(path);
+async function readDocument(path: string, readOnly = false): Promise<Uint8Array> {
+  try { return await (readOnly || importOnly(path) ? readLimited(path, MAX_READ_ONLY_OPEN_BYTES) : readChosenFile(path)); }
+  catch (error) { throw readError(error, path); }
 }
 
 /** An import can travel to a fresh tab, but only an explicit Save dialog makes it writable. */
@@ -146,10 +151,11 @@ export function register(ctx: ServiceContext): void {
     return { path, name: basename(path), data, fileHash: digest(data) };
   });
 
-  const write = fileWriter((path) => ctx.isAllowedPath(path));
-  ctx.handle(CHANNELS.writeFile, (event, path: string, data: Uint8Array | string, hash?: string) => {
+  const write = fileWriter(ctx.isAllowedPathLater);
+  ctx.handle(CHANNELS.writeFile, async (event, path: string, data: Uint8Array | string, hash?: string) => {
     checkRewriteDestination(event.sender, path);
-    return write(event, path, data, hash);
+    try { return await write(event, path, data, hash); }
+    catch (error) { throw await saveError(error, path, dirname(resolve(path)) === autosaveDir ? "The recovery copy" : undefined); }
   });
 
   // Crash-recovery copies. Backups found at launch belong to a previous run, so only the first request sees them;
@@ -157,7 +163,8 @@ export function register(ctx: ServiceContext): void {
   const autosaveDir = join(ctx.paths.userData, "autosave");
   const listAutosaves = async (): Promise<string[]> => {
     try {
-      return (await readdir(autosaveDir)).filter((name) => name.endsWith(".screenplay")).map((name) => join(autosaveDir, name));
+      const inUse = new Set([...recoveryInUse.values()].flat());
+      return (await readdir(autosaveDir)).filter((name) => name.endsWith(".screenplay") && !inUse.has(name)).map((name) => join(autosaveDir, name));
     } catch {
       return [];
     }

@@ -87,11 +87,13 @@ export class SpellCache {
     if (batch.length) yield batch;
   }
 
-  /** Call after the checker's dictionary changes. */
-  clear(): void {
+  /** Call after a word joins the checker's dictionary, which can also change the answer for its capitals and possessive. */
+  forget(word: string): void {
     this.script = undefined;
-    this.bad.clear();
-    this.options.clear();
+    for (const key of [...this.bad.keys(), ...this.options.keys()]) if (ownerOf(key) === ownerOf(word)) {
+      this.bad.delete(key);
+      this.options.delete(key);
+    }
   }
 }
 
@@ -133,10 +135,13 @@ export function scriptFindings(paragraphs: readonly Paragraph[], kinds: Readonly
   return found;
 }
 
+/** A word in lower case, without a possessive. */
+const ownerOf = (word: string): string => word.toLowerCase().replace(/'s$/, "");
+
 /** Words the script or the writer vouches for, with or without a possessive. */
 function knownWords(learned: ReadonlySet<string>, vocabulary: ReadonlySet<string>): (word: string) => boolean {
   return (word) => {
-    const lower = word.toLowerCase(), owner = lower.replace(/'s$/, "");
+    const lower = word.toLowerCase(), owner = ownerOf(word);
     return vocabulary.has(lower) || learned.has(lower) || vocabulary.has(owner) || learned.has(owner);
   };
 }

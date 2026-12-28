@@ -5,6 +5,9 @@ private func storageError(_ message: String) -> NSError {
   NSError(domain: "InklotPhoneFolder", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
 }
 
+private let unreadable = "The script copy in the iCloud Drive folder couldn’t be read."
+private let tooLarge = "The script copy in the iCloud Drive folder is too large."
+
 enum PhoneFolderStorage {
   /// False when the folder is missing and `create` is off: a read runs under a reading coordinator and must not make one.
   @discardableResult
@@ -32,9 +35,8 @@ enum PhoneFolderStorage {
     if fd < 0 { return nil }
     defer { close(fd) }
     var info = stat()
-    guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= 2_000_000 else {
-      throw storageError("Invalid production snapshot.")
-    }
+    guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw storageError(unreadable) }
+    guard info.st_size <= 2_000_000 else { throw storageError(tooLarge) }
     var bytes = [UInt8](repeating: 0, count: Int(info.st_size) + 1)
     // One read may return less than the whole file, or be interrupted by a signal; read until end of file.
     var count = 0
@@ -43,11 +45,11 @@ enum PhoneFolderStorage {
       if got == 0 { break }
       if got < 0 {
         if errno == EINTR { continue }
-        throw storageError("Cannot read production snapshot.")
+        throw storageError(unreadable)
       }
       count += got
     }
-    guard count <= 2_000_000 else { throw storageError("Cannot read production snapshot.") }
+    guard count <= 2_000_000 else { throw storageError(tooLarge) }
     return String(bytes: bytes.prefix(count), encoding: .utf8)
   }
   static func write(root: URL, deviceId: String, receiptId: String, json: String) throws {

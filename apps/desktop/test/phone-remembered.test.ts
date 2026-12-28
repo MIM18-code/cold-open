@@ -90,7 +90,7 @@ test("remembered rooms share a stable port, follow their script after restart an
     assert.equal((await syncReceipts(pair, new AbortController().signal, [take])).get(take.id), "accepted");
     assert.equal(plainText(doc.paragraphs()[0]!.runs), "Resumed. Original script.");
     await devices.revoke(first.device.id); await server.stop(true);
-    await until(() => status === "Refused");
+    await until(() => status === "The Mac refused this pairing");
     // Until the Mac parks the revoked iPhone, nothing answers it, and the iPhone does not take that as final.
     await assert.rejects(deliver(pair, take, new AbortController().signal),
       (e: unknown) => e instanceof Error && "status" in e && e.status === 502);

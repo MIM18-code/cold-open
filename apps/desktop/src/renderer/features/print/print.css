@@ -5,6 +5,7 @@
   display: flex; align-items: center; gap: 8px; position: sticky; top: calc(-1 * var(--modal-pad-y)); z-index: 1;
   background: var(--bg-raised); padding: 4px 0 10px; border-bottom: 1px solid var(--line);
 }
+.print-toolbar .check { margin: 0; }
 .print-count { color: var(--ink-2); font-size: var(--text-s); font-variant-numeric: tabular-nums; }
 .print-spacer { flex: 1; }
 .print-pages {

@@ -317,3 +317,23 @@ test("restoring one scene from Draft History tracks only the words that differ",
   await panel.getByRole("button", { name: "Reject", exact: true }).click();
   await expect(editor).toContainText("Amber lights blink.");
 });
+
+test("Reject puts back a word taken with Option+Delete and whole paragraphs deleted up to the next one", async () => {
+  const panel = page.locator(".track-review");
+  const script = () => page.evaluate(() => window.__app.session.doc.paragraphs().map((p) => [p.id, p.type, p.runs.map((run) => run.text).join("")]));
+  const before = await script();
+  await select("action", 10, 10);
+  await page.keyboard.press("Alt+Backspace");
+  expect((await script())[1]).toEqual(["action", "action", "Red  blink."]);
+  await expect(panel.locator("del").first()).toHaveText("lights");
+  await page.evaluate(() => {
+    const { editor } = window.__app;
+    editor!.setSelection({ paragraphId: "slug", offset: 0 }, { paragraphId: "speech", offset: 0 });
+  });
+  await page.keyboard.press("Backspace");
+  expect(await script()).toEqual([before[3]]);
+  await expect(panel.locator("del").first()).toContainText("EXT. CITY PIER - NIGHT");
+  await panel.getByRole("button", { name: "Reject", exact: true }).click();
+  await expect(panel).toContainText("No changes to review");
+  expect((await script()).map(([, ...rest]) => rest)).toEqual(before.map(([, ...rest]) => rest));
+});

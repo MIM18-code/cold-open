@@ -3,7 +3,7 @@ import { Image, Keyboard, KeyboardAvoidingView, Linking, ScrollView, TextInput, 
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { Action, c, Caption, Heading, Label, NavBar, Symbol } from "./ui";
-import { decodePairing } from "./pairing";
+import { decodePairing, NOT_A_CODE } from "./pairing";
 import { linkCrypto } from "./link-crypto";
 
 export function Pair({ scan, initialError, back }: { scan(raw: string): Promise<void>; initialError: string; back?(): void }) {
@@ -27,7 +27,7 @@ export function Pair({ scan, initialError, back }: { scan(raw: string): Promise<
       decodePairing(value, linkCrypto);
       showCamera(false);
       await scan(value);
-    } catch (e) { setError(e instanceof SyntaxError || e instanceof TypeError ? "Use the QR code or Copy app pairing code in the Mac’s Phone Companion." : e instanceof Error ? e.message : "Couldn’t pair. Start pairing again on the Mac."); }
+    } catch (e) { setError(e instanceof SyntaxError || e instanceof TypeError ? NOT_A_CODE : e instanceof Error ? e.message : "Couldn’t pair. Start pairing again on the Mac."); }
     finally { locked.current = false; }
   }
   async function start() {
@@ -44,7 +44,7 @@ export function Pair({ scan, initialError, back }: { scan(raw: string): Promise<
       {!manual && <Image accessible={false} accessibilityElementsHidden importantForAccessibility="no"
         source={require("../assets/mark.png")} style={{ height: 66, width: 66, marginLeft: -7 }} />}
       <View><Heading>Pair with your Mac</Heading>
-        <Label style={{ color: c.sub }}>On your Mac, open Tools → Phone Companion and click Start phone pairing.{manual ? " Choose Copy app pairing code." : ""}</Label>
+        <Label style={{ color: c.sub }}>On your Mac, open Tools &gt; Phone Companion and click Start phone pairing.{manual ? " Choose Copy app pairing code." : ""}</Label>
         <Caption>For your own phone, check Remember this iPhone before pairing. Otherwise the connection expires after two hours.</Caption>
       </View>
       {!manual && <View style={{ backgroundColor: c.group, minHeight: 220, justifyContent: "center", alignItems: "center",

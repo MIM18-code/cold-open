@@ -146,7 +146,7 @@ test("a poll cut off by the relay ending the pairing leaves the ended status and
     new Promise((_, fail) => options.signal!.addEventListener("abort", () => fail(new Error("Aborted")))));
   hook.folder.chosen = true; hook.folder.reads = 0;
   await paired();
-  hook.relay.status("Refused");
+  hook.relay.status("The Mac refused this pairing");
   await flush();
   assert.equal(render().status, "This Mac revoked the pairing");
   assert.equal(hook.folder.reads, 0);
@@ -256,9 +256,55 @@ test("the relay coming back doesn't show Live while the Mac's inbox still can't 
     await flush();
     assert.match(render().status, /^Can’t reach the Mac/);
     hook.relay.status("Live");
+    await flush();
     assert.match(render().status, /^Can’t reach the Mac/, "the relay alone doesn't make notes deliverable");
     offline = false;
     assert.equal((await poll()).status, "Live", "a poll that gets through puts Live back");
+  } finally { hook.unmount(); }
+});
+
+test("a full Review inbox says so on the item and in the status, and later items still go", async t => {
+  const full = "Review the 100 saved phone items on the Mac before sending more.";
+  let blocked = true;
+  t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
+    if (!url.endsWith("/api/inbox")) return answer(200, url.endsWith("/api/device") ? { open: true } : {});
+    const { id } = JSON.parse(options.body as string);
+    return blocked && id === "receipt-first-123" ? answer(409, { error: full }) : answer(200, { id });
+  });
+  hook.folder.chosen = true;
+  try {
+    await paired();
+    hook.relay.status("Live");
+    for (const [i, id] of ["receipt-first-123", "receipt-later-123"].entries()) hook.takes.push({ id, room, kind: "note", text: "Lamp.",
+      paragraphId: "p", sourceText: "", scene: "Scene 1", created: Date.now() + i, outcome: "pending" });
+    const now = await poll();
+    assert.equal(now.status, full);
+    assert.deepEqual(hook.takes.map((t: any) => [t.outcome, t.error]), [["pending", full], ["delivered", undefined]]);
+    blocked = false;
+    assert.equal((await poll()).status, "Live");
+    assert.equal(hook.takes[0].outcome, "delivered");
+    assert.equal(hook.takes[0].error, undefined);
+  } finally { hook.folder.chosen = false; hook.unmount(); }
+});
+
+test("the live link coming back sends what is waiting at once, not after the last retry's wait", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let offline = true;
+  t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
+    if (offline) throw new TypeError("Network request failed");
+    return answer(200, url.endsWith("/api/device") ? { open: true } : url.endsWith("/api/inbox") ? { id: JSON.parse(options.body as string).id } : {});
+  });
+  try {
+    await paired();
+    hook.takes.push({ id: "receipt-123456789", room, kind: "note", text: "Lamp.", paragraphId: "p", sourceText: "",
+      scene: "Scene 1", created: Date.now(), outcome: "pending" });
+    for (let i = 0; i < 5; i++) { t.mock.timers.tick(30000); await flush(); }
+    assert.match(render().status, /^Can’t reach the Mac/);
+    offline = false;
+    hook.relay.status("Live");
+    await flush();
+    assert.equal(hook.takes[0].outcome, "delivered");
+    assert.equal(render().status, "Live");
   } finally { hook.unmount(); }
 });
 
@@ -285,7 +331,7 @@ test("iCloud folder read errors stay on folderError and never leak onto Pair aft
 test("Wi-Fi unreachable status hints at iOS Local Network permission and macOS Firewall", async () => {
   const { reachStatus } = await import("../src/reach.ts");
   const status = reachStatus("unreachable", { tailnet: false, folder: false });
-  assert.match(status, /Settings > Cold Open > Local Network/);
+  assert.match(status, /Settings > Privacy & Security > Local Network/);
   assert.match(status, /macOS Firewall/);
 });
 

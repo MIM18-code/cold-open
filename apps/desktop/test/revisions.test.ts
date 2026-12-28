@@ -8,11 +8,12 @@ import { build } from "esbuild";
 import * as engine from "@screenplay/engine";
 import {
   ScreenplayDoc, deletionMarks, lockPages, moveScene, newRevisionSet, omitScene, pageLocks, pageRevisions, paginate, parseFdx, plainText, revisedRanges,
-  revisionState, setSceneNumbersLocked, unlockPages, updateRevisionState, writeFdx, type Paragraph, type RevisionState,
+  revisionState, setSceneNumbersLocked, unlockPages, unomitScene, updateRevisionState, writeFdx, type Paragraph, type RevisionState,
 } from "@screenplay/engine";
 import * as Y from "yjs";
 
 import { DocumentSession, LOCAL_ORIGIN } from "../src/renderer/core/session.ts";
+import { restoreScene } from "../src/renderer/features/history/restore.ts";
 import { revisionDecorations, revisionLineDecorations, revisionStyles } from "../src/renderer/features/revisions/marks.ts";
 import { trackSession } from "../src/renderer/features/revisions/tracking.ts";
 import { changes, setTracking, watchChanges } from "../src/renderer/features/track-changes/model.ts";
@@ -481,6 +482,33 @@ test("Omit Scene in Revision Mode marks the OMITTED heading, not the scene befor
   const omitted = s.doc.paragraphs().find((p) => plainText(p.runs) === "OMITTED")!;
   assert.deepEqual([omitted.sceneNumber, revisedRanges(omitted)], ["2", [{ from: 0, to: 7, setId: "1" }]]);
   stop();
+});
+
+test("a scene omitted and restored in one revision keeps its earlier marks; restored in a later one it is new", () => {
+  for (const later of [false, true]) {
+    const s = session(script());
+    const stop = trackSession(s);
+    startTracking(s);
+    s.edit(() => s.doc.insertText("a2", 0, "Now "));
+    s.edit(() => omitScene(s.doc, "s2"));
+    const omitted = s.doc.paragraphs().find((p) => plainText(p.runs) === "OMITTED")!;
+    if (later) s.edit(() => updateRevisionState(s.doc, (state) => {
+      const set = newRevisionSet(state, { date: "11/30/26" });
+      return { sets: [...state.sets, set], currentSetId: set.id, tracking: true };
+    }));
+    // Words added to the OMITTED line are new either way.
+    s.edit(() => s.doc.insertText(omitted.id, 7, " A cat."));
+    s.edit(() => unomitScene(s.doc, omitted.id));
+    const marks = s.doc.paragraphs().slice(2, 5).map((p) => [plainText(p.runs), revisedRanges(p)]);
+    const setId = later ? "2" : "1";
+    assert.deepEqual(marks, [
+      ["EXT. YARD - DAY", later ? [{ from: 0, to: 15, setId }] : []],
+      ["Now The dog barks.", later ? [{ from: 0, to: 18, setId }] : [{ from: 0, to: 4, setId }]],
+      ["A cat.", [{ from: 0, to: 6, setId }]],
+    ]);
+    assert.deepEqual(s.doc.paragraphs().flatMap(deletionMarks), []);
+    stop();
+  }
 });
 
 test("decorations: revised stretches, deletion marks, a paragraph class, and per-set styles", () => {
@@ -1148,5 +1176,22 @@ test("idle revisions activation skips body scans and timers during ordinary typi
   } finally {
     stop();
     s.destroy();
+  }
+});
+
+test("a scene omitted in this revision and restored from Draft History marks the lines that differ from the issued ones", () => {
+  for (const shorter of [false, true]) {
+    const s = session(script().map(({ sceneNumber: _, ...p }) => p));
+    const version = ScreenplayDoc.fromScript(s.doc.toScript());
+    if (shorter) s.edit(() => s.doc.insertParagraph(4, { id: "a4", type: "action", runs: [{ text: "A cat." }] }));
+    else s.edit(() => s.doc.insertText("a2", 0, "Now "));
+    const stop = trackSession(s);
+    startTracking(s);
+    s.edit(() => omitScene(s.doc, "s2"));
+    restoreScene(s, version, "s2");
+    const marks = s.doc.paragraphs().slice(2, 4).map((p) => [plainText(p.runs), revisedRanges(p).map(({ from, to }) => [from, to])]);
+    // Nothing in the scene shows where a missing line was, so all of it is marked.
+    assert.deepEqual(marks, [["EXT. YARD - DAY", shorter ? [[0, 15]] : []], ["The dog barks.", [[0, 14]]]]);
+    stop();
   }
 });

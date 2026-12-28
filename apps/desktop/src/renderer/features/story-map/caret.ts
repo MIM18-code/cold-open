@@ -1,3 +1,4 @@
+import { app } from "../../core/app.ts";
 import type { DocumentSession } from "../../core/session.ts";
 
 export interface CaretMark {
@@ -8,8 +9,10 @@ export interface CaretMark {
 /** The scene the writer was in when they left the script view, kept so the map has a playhead. */
 let lastCaret: CaretMark | null = null;
 
-export function getLastCaret(): CaretMark | null {
-  return lastCaret;
+/** The caret's paragraph, or while a planning view stands in for the editor, the one the writer left it in. */
+export function caretParagraph(session: DocumentSession): string | null {
+  if (app.editor) return app.editor.currentParagraphId();
+  return lastCaret?.session === session ? lastCaret.paragraphId : null;
 }
 
 export function setLastCaret(next: CaretMark | null): void {

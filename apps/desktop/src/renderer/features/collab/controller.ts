@@ -14,7 +14,7 @@ import { desktop, isDesktop, messageBox } from "../../core/platform.ts";
 import { DocumentSession } from "../../core/session.ts";
 import { FolderSyncClient, type FolderState } from "./folder.ts";
 import { ProductionScript } from "./production-script.ts";
-import { backlotProductionsFrom, colorFor, cursorOf, hostDocName, participantsFrom, remoteCursorsFrom, type BacklotLiveProduction, type Participant, type PresenceState } from "./presence.ts";
+import { backlotProductionsFrom, colorFor, cursorOf, hostDocName, ownColor, participantsFrom, remoteCursorsFrom, type BacklotLiveProduction, type Participant, type PresenceState } from "./presence.ts";
 
 export type Mode = "idle" | "host" | "guest";
 
@@ -56,6 +56,8 @@ interface Live {
   embedded: boolean;
   /** A guest waiting for the host's script: failures go back to the Join dialog instead of a toast. */
   joining: boolean;
+  /** It has connected once, so a lost connection is one to get back. */
+  connected: boolean;
   cleanup: (() => void)[];
   production?: { client: RelayClient; awareness: Awareness; room: string; readKey: string; stop(): void };
   publishing?: Promise<void>;
@@ -393,7 +395,7 @@ export class CollabController {
       relay: invite.relay, room: invite.room, key: invite.key, doc: session.doc.ydoc, awareness, readOnly: invite.readOnly,
       applyUpdate: (update, origin) => session.doc.applyUpdate(update, origin),
     });
-    const live: Live = { session, client, awareness, embedded, joining: false, cleanup: [] };
+    const live: Live = { session, client, awareness, embedded, joining: false, connected: false, cleanup: [] };
     this.live = live;
     // A read-only guest's edits could never reach the others, so the editor refuses them while connected.
     if (invite.readOnly) {
@@ -425,7 +427,8 @@ export class CollabController {
     // A relay can also turn a writer away mid-session, or a host whose script is past its size limit as it starts
     // sharing; neither is a refused invite.
     const wasConnected = this.state.status === "connected" || this.state.status === "reconnecting";
-    this.set({ status });
+    live.connected ||= status === "connected";
+    this.set({ status: status === "reconnecting" && !live.connected ? "connecting" : status });
     if (live.joining) return;
     if (status === "connected" && live.client.forgotten) this.app.toast("The relay lost this session while you were disconnected. The other writers’ latest changes may be missing here.", "error");
     if (status === "ended") void this.stop(this.state.mode === "guest" ? "The host stopped sharing. The script stays open here." : "The session ended.");
@@ -443,6 +446,9 @@ export class CollabController {
     // Carets move constantly; the production list keeps its identity until Backlot publishes a different one.
     const same = JSON.stringify(production) === JSON.stringify(this.state.backlotProduction);
     const participants = participantsFrom(states, self);
+    const me = participants.find((person) => person.self), color = me && ownColor(participants, me);
+    // Publishing the new color comes back here with it.
+    if (color && color !== me.color) return live.awareness.setLocalStateField("user", { ...live.awareness.getLocalState()!.user, color });
     if (!this.state.readOnly && participants.some(p => p.olderWriter) && !this.state.participants.some(p => p.olderWriter)) {
       this.app.toast("A co-writer has an older version of Cold Open. Wait to move scenes until everyone has updated.");
     }

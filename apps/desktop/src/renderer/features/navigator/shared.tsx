@@ -7,6 +7,7 @@ import { app } from "../../core/app.ts";
 import { plans, showBesideScript } from "../plan/choices.ts";
 import { useApp, useScript, useSession, useSessionState } from "../../core/hooks.ts";
 import type { DocumentSession } from "../../core/session.ts";
+import { useMenu } from "../../shell/MenuButton.tsx";
 import { listed, planningLoss } from "./planning-loss.ts";
 
 import "./structure.css";
@@ -180,36 +181,22 @@ export function SynopsisField({ value, onCommit, label, className, placeholder =
 
 /** The scene color: a swatch that opens Final Draft's palette. */
 export function ColorButton({ color, onChange, label }: { color: string | undefined; onChange(color: string | null): void; label: string }) {
-  const [open, setOpen] = useState(false);
+  const { open, root, trigger, close, toggle, onKeyDown, onBlur } = useMenu();
   const { readOnly } = useSessionState();
-  const root = useRef<HTMLSpanElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const away = (event: MouseEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
-    };
-    const escape = (event: KeyboardEvent) => event.key === "Escape" && setOpen(false);
-    window.addEventListener("mousedown", away, true);
-    window.addEventListener("keydown", escape, true);
-    return () => {
-      window.removeEventListener("mousedown", away, true);
-      window.removeEventListener("keydown", escape, true);
-    };
-  }, [open]);
   return (
-    <span className="structure-color" ref={root}>
-      <button className={`structure-swatch ${color ? "set" : ""}`} style={color ? { background: color } : undefined} aria-label={label}
-        aria-haspopup="true" aria-expanded={open && !readOnly} title="Scene color" disabled={readOnly} onClick={() => setOpen(!open)} />
+    <div className="structure-color" ref={root} onKeyDown={onKeyDown} onBlur={onBlur}>
+      <button ref={trigger} className={`structure-swatch ${color ? "set" : ""}`} style={color ? { background: color } : undefined} aria-label={label}
+        aria-haspopup="menu" aria-expanded={open && !readOnly} title="Scene color" disabled={readOnly} onClick={toggle} />
       {open && !readOnly ? (
-        <span className="structure-palette" role="menu">
+        <div className="structure-palette" role="menu" aria-label={label}>
           {SCENE_COLORS.map((c) => (
-            <button key={c.value} role="menuitem" className={`structure-swatch set ${c.value === color ? "on" : ""}`} style={{ background: c.value }}
-              title={c.name} aria-label={c.name} onClick={() => (onChange(c.value), setOpen(false))} />
+            <button key={c.value} role="menuitemradio" aria-checked={c.value === color} tabIndex={-1} data-label={c.name} className={`structure-swatch set ${c.value === color ? "on" : ""}`} style={{ background: c.value }}
+              title={c.name} aria-label={c.name} onClick={() => (onChange(c.value), close())} />
           ))}
-          <button role="menuitem" className="structure-palette-none" onClick={() => (onChange(null), setOpen(false))}>None</button>
-        </span>
+          <button role="menuitem" tabIndex={-1} data-label="None" className="structure-palette-none" onClick={() => (onChange(null), close())}>None</button>
+        </div>
       ) : null}
-    </span>
+    </div>
   );
 }
 

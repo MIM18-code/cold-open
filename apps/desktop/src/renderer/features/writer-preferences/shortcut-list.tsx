@@ -10,7 +10,7 @@ import { errorMessage } from "../../core/errors.ts";
 import { useApp, useSetting } from "../../core/hooks.ts";
 import { desktop, messageBox } from "../../core/platform.ts";
 import {
-  bindShortcut, elementPreset, heldModifiers, recordedAccelerator, sameShortcut, validateBindings, withElementPreset,
+  bindShortcut, elementPreset, heldModifiers, keepOwnDualKey, recordedAccelerator, sameShortcut, validateBindings, withElementPreset,
   type BindingMap, type ElementPreset,
 } from "../../core/shortcuts.ts";
 import { beginRecording, captureEscape, endRecording } from "./recorder.ts";
@@ -131,13 +131,14 @@ export function ShortcutList({ autoFocus = false }: { autoFocus?: boolean }) {
   const importMap = async () => {
     const [file] = await desktop.invoke<OpenedFile[]>(CHANNELS.openDialog, { title: "Import Keyboard Shortcuts", filters: [{ name: "JSON", extensions: ["json"] }] });
     if (!file) return;
-    const invalid = () => new Error("That file is not a valid Cold Open shortcut map (.json).");
-    if (file.data.length > 100_000) throw new Error("This shortcut map is too large.");
+    const invalid = () => new Error("That isn’t a Cold Open shortcuts file (.json).");
+    if (file.data.length > 100_000) throw new Error("This shortcuts file is too large.");
     let data: { version?: unknown; bindings?: unknown } | null;
     try { data = JSON.parse(new TextDecoder().decode(file.data)); } catch { throw invalid(); }
     if (!data || typeof data !== "object" || data.version !== 1 || !data.bindings || typeof data.bindings !== "object" || Array.isArray(data.bindings)) throw invalid();
-    validateBindings(defaults(), data.bindings as BindingMap);
-    await save(data.bindings as BindingMap);
+    const imported = keepOwnDualKey(data.bindings) as BindingMap;
+    validateBindings(defaults(), imported);
+    await save(imported);
   };
   const resetAll = async () => {
     if (await messageBox({ type: "question", message: "Reset all shortcuts to their defaults?", buttons: ["Cancel", "Reset All"], defaultId: 1, cancelId: 0 }) === 1) await save({});

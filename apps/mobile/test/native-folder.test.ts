@@ -33,7 +33,8 @@ verify(try PhoneFolderStorage.read(root: root, deviceId: device) == "snapshot")
 try Data(repeating: 120, count: 2_000_000).write(to: production)
 verify(try PhoneFolderStorage.read(root: root, deviceId: device)?.utf8.count == 2_000_000)
 try Data(String(repeating: "字", count: 700_000).utf8).write(to: production)
-do { _ = try PhoneFolderStorage.read(root: root, deviceId: device); fatalError("Oversize UTF-8 read succeeded") } catch {}
+do { _ = try PhoneFolderStorage.read(root: root, deviceId: device); fatalError("Oversize UTF-8 read succeeded") }
+catch { verify(error.localizedDescription == "The script copy in the iCloud Drive folder is too large.") }
 try fm.removeItem(at: production)
 try fm.createSymbolicLink(at: production, withDestinationURL: destination)
 verify(try PhoneFolderStorage.read(root: root, deviceId: device) == nil)

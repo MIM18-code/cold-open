@@ -2,7 +2,7 @@
   border: 0;
   background: none;
   color: var(--ink-2);
-  font-size: 11px;
+  font-size: var(--text-xs);
   cursor: pointer;
 }
 

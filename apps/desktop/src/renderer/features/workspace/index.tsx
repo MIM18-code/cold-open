@@ -96,7 +96,7 @@ const dynamicCommands = (): Command[] => [
 const feature: Feature = {
   id: "workspace",
   commands: [
-    { id: "workspace.palette", label: "Command Palette…", menu: "Tools", group: "palette", accelerator: "CmdOrCtrl+K", hidden: true,
+    { id: "workspace.palette", label: "Command Palette…", menu: "Tools", group: "palette", accelerator: "CmdOrCtrl+K", hidden: true, inDialogs: true, enabled: (a) => !a.ui.modal,
       run: (a) => a.setPalette(!a.ui.paletteOpen) },
     { id: "workspace.palette2", label: "Command Palette", accelerator: "CmdOrCtrl+Shift+P", hidden: true, run: (a) => a.setPalette(!a.ui.paletteOpen) },
     { id: "workspace.settings", label: "Settings…", menu: "Tools", group: "settings", accelerator: "CmdOrCtrl+,", run: (a) => a.openModal("workspace.settings") },

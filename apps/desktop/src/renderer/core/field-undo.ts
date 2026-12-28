@@ -56,12 +56,18 @@ function onInput(event: Event): void {
 
 const onCompositionEnd = () => { before = null; };
 
+function focusedHistory(): { field: Field; history: History } | null {
+  const field = asField(document.activeElement), history = field && histories.get(field);
+  return field && history && !field.readOnly && !field.disabled && history.value === field.value ? { field, history } : null;
+}
+
+export const canUndoInField = (action: "undo" | "redo"): boolean => !!focusedHistory()?.history[action].length;
+
 /** Undo or redo in the field that has focus. False when there is nothing to do. */
 export function undoInField(action: "undo" | "redo"): boolean {
-  const field = asField(document.activeElement), history = field && histories.get(field);
-  if (!field || !history || field.readOnly || field.disabled || history.value !== field.value) return false;
-  const next = history[action].pop();
-  if (!next) return false;
+  const { field, history } = focusedHistory() ?? {};
+  const next = history?.[action].pop();
+  if (!field || !history || !next) return false;
   history[action === "undo" ? "redo" : "undo"].push(moment(field));
   // React only hears a change made through the element's own setter.
   const prototype = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;

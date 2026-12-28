@@ -6,8 +6,8 @@
 .layout-form h3 { margin: 0 0 10px; font-size: var(--text-m); font-weight: 600; }
 .layout-form h3 small { margin-left: 4px; color: var(--ink-3); font-size: var(--text-s); font-weight: 400; }
 .layout-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-.layout-field { display: grid; gap: 4px; align-content: start; }
-.layout-field > span { color: var(--ink-2); font-size: var(--text-s); white-space: nowrap; }
+.layout-field { display: grid; gap: 4px; align-content: end; }
+.layout-field > span { color: var(--ink-2); font-size: var(--text-s); }
 .layout-field > .input { min-width: 0; font-variant-numeric: tabular-nums; }
 .layout-wide { max-width: 280px; }
 .layout-two { grid-column: span 2; }

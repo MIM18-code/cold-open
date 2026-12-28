@@ -464,23 +464,47 @@ function pairScenes(a: Side, b: Side, revMatch: number[]): ScenePairing {
     const g = group.sceneId ? byScene.get(group.sceneId) : undefined;
     if (g !== undefined && !taken.has(g)) pair(g, h);
   });
-  b.groups.forEach((group, h) => {
-    if (pairOf.has(h) || !group.sceneId) return;
-    const g = a.groups.findIndex((other, i) => !taken.has(i) && other.sceneId && normalizeHeading(other.heading) === normalizeHeading(group.heading));
-    if (g >= 0) pair(g, h);
-  });
-  // Scenes whose headings were rewritten still match when most of their paragraphs do.
+  // Scenes that share a heading keep their numbers when both drafts have the same ones: swapped action is no move.
+  const numbered = (side: Side) => {
+    const found = new Map<string, Map<string, number>>(), unclear = new Set<string>();
+    side.groups.forEach((group, i) => {
+      if (!group.sceneId) return;
+      const heading = normalizeHeading(group.heading);
+      if (!found.has(heading)) found.set(heading, new Map());
+      if (!group.number || found.get(heading)!.has(group.number)) unclear.add(heading);
+      else found.get(heading)!.set(group.number, i);
+    });
+    for (const heading of unclear) found.delete(heading);
+    return found;
+  };
+  const revisedNumbers = numbered(b);
+  for (const [heading, base] of numbered(a)) {
+    const revised = revisedNumbers.get(heading);
+    if (revised?.size !== base.size || ![...base.keys()].every((number) => revised.has(number))) continue;
+    for (const [number, g] of base) if (!taken.has(g) && !pairOf.has(revised.get(number)!)) pair(g, revised.get(number)!);
+  }
+  // Scenes with one heading pair with the scene whose paragraphs they have, then in order. A scene whose heading was
+  // rewritten still matches when most of its paragraphs do. The headings themselves do not count toward that.
   const overlap = new Map<string, number>();
   b.items.forEach((item, y) => {
     const x = revMatch[y]!;
-    if (x < 0) return;
+    if (x < 0 || item.type === "sceneHeading") return;
     const key = `${a.items[x]!.group}:${item.group}`;
     overlap.set(key, (overlap.get(key) ?? 0) + 1);
   });
-  [...overlap].map(([key, n]) => ({ g: Number(key.split(":")[0]), h: Number(key.split(":")[1]), n })).sort((p, q) => q.n - p.n).forEach(({ g, h, n }) => {
-    if (taken.has(g) || pairOf.has(h) || !a.groups[g]!.sceneId || !b.groups[h]!.sceneId) return;
-    if (n * 2 >= Math.min(a.groups[g]!.items.length, b.groups[h]!.items.length)) pair(g, h);
+  const shared = [...overlap].map(([key, n]) => ({ g: Number(key.split(":")[0]), h: Number(key.split(":")[1]), n })).sort((p, q) => q.n - p.n);
+  const sameHeading = (g: number, h: number) => normalizeHeading(a.groups[g]!.heading) === normalizeHeading(b.groups[h]!.heading);
+  const pairByParagraphs = (allowed: (g: number, h: number) => boolean) => shared.forEach(({ g, h, n }) => {
+    if (taken.has(g) || pairOf.has(h) || !a.groups[g]!.sceneId || !b.groups[h]!.sceneId || !allowed(g, h)) return;
+    if (n * 2 >= Math.min(a.groups[g]!.items.length, b.groups[h]!.items.length) - 1) pair(g, h);
   });
+  pairByParagraphs(sameHeading);
+  b.groups.forEach((group, h) => {
+    if (pairOf.has(h) || !group.sceneId) return;
+    const g = a.groups.findIndex((other, i) => !taken.has(i) && other.sceneId && sameHeading(i, h));
+    if (g >= 0) pair(g, h);
+  });
+  pairByParagraphs(() => true);
 
   // Scenes that left the longest in-order run moved.
   const matched = [...pairOf].filter(([h]) => b.groups[h]!.sceneId).sort((p, q) => p[0] - q[0]);

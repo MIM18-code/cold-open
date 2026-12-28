@@ -506,7 +506,7 @@ test("a scene that comes back leaves text a writer put on its OMITTED line", () 
   assert.equal(plainText(doc.paragraph(line.id).runs), "OMITTED Until Monday");
 });
 
-test("a scene that comes back takes its OMITTED placeholder away; empty headings and numbers given out today leave none", () => {
+test("a scene that comes back takes its OMITTED placeholder away; numbers given out today leave none", () => {
   const doc = docOf(scenes(3));
   const before = doc.paragraphs();
   doc.setType("h2", "action");
@@ -527,10 +527,13 @@ test("a scene that comes back takes its OMITTED placeholder away; empty headings
   const withHall = doc.paragraphs();
   doc.deleteParagraph(empty);
   assert.equal(keepOmittedScenes(doc, withHall, new Set(["1A"])), 0, "a number given out in this sitting");
-  const blank = doc.insertParagraph(2, { type: "sceneHeading", sceneNumber: "1B" });
-  const withBlank = doc.paragraphs();
-  doc.deleteParagraph(blank);
-  assert.equal(keepOmittedScenes(doc, withBlank), 0, "an empty heading");
+  // Its text went first, in an edit before: the number was printed all the same, and there is nothing to restore.
+  doc.deleteText("h2", 0, plainText(doc.paragraph("h2").runs).length);
+  const emptied = doc.paragraphs();
+  doc.deleteParagraph("h2");
+  assert.equal(keepOmittedScenes(doc, emptied), 1);
+  assert.deepEqual(headings(), ["1 INT. ROOM 1 - DAY", "2 OMITTED", "3 INT. ROOM 3 - DAY"]);
+  assert.deepEqual(omittedParagraphs(doc.paragraphs().find(isOmitted)!), []);
 });
 
 test("production settings never write the shared FDX value, so an earlier title page edit can still be undone", () => {

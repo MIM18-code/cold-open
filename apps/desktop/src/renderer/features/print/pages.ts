@@ -65,6 +65,37 @@ export function markColumn(state: RevisionState): number {
   return Number.isFinite(location) && location > 0 ? location : 7.75;
 }
 
+/**
+ * Where a heading line's right scene number ends, in inches from the paper's left edge. A line long enough to reach
+ * the number pushes it out to one character past the text.
+ */
+function sceneNumberRight(line: Line, number: string, page: PageLayout): number {
+  return Math.max(SCENE_NUMBER_RIGHT, line.x + (lineText(line).length + 1 + number.length) / page.charsPerInch);
+}
+
+/**
+ * Where a heading line's right scene number prints: beside the line, or, when the paper has no room there for it and
+ * a revision mark, at its usual place on the first line below that is clear of text and other numbers.
+ */
+function sceneNumberPlaces(lines: readonly Line[], numberOf: (line: Line) => string | undefined, page: PageLayout): Map<Line, { right: number; y: number }> {
+  const places = new Map<Line, { right: number; y: number }>(), below: [Line, string][] = [];
+  for (const line of lines) {
+    const number = numberOf(line);
+    if (!number) continue;
+    const right = sceneNumberRight(line, number, page);
+    if (right + 2 / page.charsPerInch <= page.width) places.set(line, { right, y: line.y });
+    else below.push([line, number]);
+  }
+  for (const [line, number] of below) {
+    const left = SCENE_NUMBER_RIGHT - (number.length + 1) / page.charsPerInch;
+    let y = line.y + 1;
+    while (lines.some((other) => Math.abs(other.y - y) < 1 && other.x + lineText(other).length / page.charsPerInch > left) ||
+      [...places.values()].some((other) => Math.abs(other.y - y) < 1)) y++;
+    places.set(line, { right: SCENE_NUMBER_RIGHT, y });
+  }
+  return places;
+}
+
 export function pitch(page: PageLayout): number {
   return POINTS / page.charsPerInch;
 }
@@ -129,11 +160,17 @@ export function drawPages(script: Script, pagination: Pagination, options: DrawO
       const room = index > 0 ? numberLabel.length + 4 : 0;
       if (label) items.push({ text: label, x: PAGE_NUMBER_RIGHT * POINTS - (label.length + room) * step, y: headerBaseline });
     }
+    const numberOf = (line: Line) => line.type === "sceneHeading" && line.from === 0 && !line.generated ? numbers.get(line.paragraphId) : undefined;
+    const rightNumbers = options.sceneNumbers === "both" || options.sceneNumbers === "right";
+    const places = rightNumbers ? sceneNumberPlaces(sheet.lines, numberOf, page) : new Map<Line, { right: number; y: number }>();
     if (revisions?.marks && revision?.marked.length) {
       const mark = revision.set?.mark || "*";
-      const x = markColumn(revisions.state) * POINTS;
+      const column = markColumn(revisions.state);
       for (const lineIndex of revision.marked) {
-        items.push({ text: mark, x, y: lineTop(page, sheet.lines[lineIndex]!.y) + BASELINE });
+        const line = sheet.lines[lineIndex]!, end = places.get(line)?.right ?? 0;
+        // A number pushed out by its heading pushes the mark out too.
+        const x = end > SCENE_NUMBER_RIGHT ? Math.max(column, end + 1 / page.charsPerInch) : column;
+        items.push({ text: mark, x: x * POINTS, y: lineTop(page, line.y) + BASELINE });
       }
     }
     for (const line of sheet.lines) {
@@ -143,12 +180,14 @@ export function drawPages(script: Script, pagination: Pagination, options: DrawO
       const runs = runItems(line.runs, line.x * POINTS, baseline, step, style);
       if (runs.length && rtl.has(line.paragraphId)) items.push({ text: runs.map((r) => r.text).join(""), x: line.x * POINTS, y: baseline, rtl: runs.map(({ x: _x, y: _y, ...run }) => run) });
       else items.push(...runs);
-      const number = line.type === "sceneHeading" && line.from === 0 && !line.generated ? numbers.get(line.paragraphId) : undefined;
+      const number = numberOf(line);
       if (number && (options.sceneNumbers === "both" || options.sceneNumbers === "left")) {
         items.push({ text: number, x: SCENE_NUMBER_LEFT * POINTS, y: baseline });
       }
-      if (number && (options.sceneNumbers === "both" || options.sceneNumbers === "right")) {
-        items.push({ text: number, x: SCENE_NUMBER_RIGHT * POINTS - number.length * step, y: baseline });
+      const place = places.get(line);
+      if (number && place) {
+        const { right, y } = place;
+        items.push({ text: number, x: right * POINTS - number.length * step, y: y === line.y ? baseline : lineTop(page, y) + BASELINE });
       }
     }
     const background = isRevised && revisions?.colors ? revision.set?.color : undefined;
@@ -216,8 +255,10 @@ const lineText = (line: Line) => line.runs.length === 1 ? line.runs[0]!.text : p
 
 /** What the printed pages add to the script's own lines, for the editor to draw the same. */
 export function printMarks(pagination: Pagination, script?: { paragraphs: readonly Paragraph[] }): PrintMarks {
-  const marks: PrintMarks = { continued: [], hanging: [], notes: [], wraps: [] };
+  const marks: PrintMarks = { continued: [], hanging: [], notes: [], numbers: [], wraps: [] };
+  const sceneNumbers = new Map<string, string>();
   for (const p of script?.paragraphs ?? []) {
+    if (p.sceneNumber) sceneNumbers.set(p.id, p.sceneNumber);
     for (const [from, to] of inlineNoteGaps(p)) marks.notes.push({ paragraphId: p.id, from, to });
   }
   const fallback = new Set<string>();
@@ -236,6 +277,9 @@ export function printMarks(pagination: Pagination, script?: { paragraphs: readon
         if (line.tall) wrap.tall.push(line.from);
       }
       first = false;
+      const number = line.type === "sceneHeading" && line.from === 0 ? sceneNumbers.get(line.paragraphId) : undefined;
+      const right = number ? sceneNumberRight(line, number, page) : 0;
+      if (right > SCENE_NUMBER_RIGHT) marks.numbers.push({ paragraphId: line.paragraphId, right });
       if (line.suffix) marks.continued.push({ paragraphId: line.paragraphId, text: line.suffix });
       const element = pagination.layout.elements[line.type];
       const own = line.column ? dualElement(element, line.column) : element;

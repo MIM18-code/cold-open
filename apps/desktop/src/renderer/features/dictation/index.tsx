@@ -74,13 +74,13 @@ function ToolbarButton() {
       <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v9M4 7l4 4 4-4M2.5 14.5h11" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
       <span>Go to end</span>
     </button>
-    <button className={`button dictation-toolbar ${recording ? "on" : ""}`} aria-pressed={recording}
+    <button className={`button dictation-toolbar ${recording ? "on" : ""}`} aria-pressed={recording} aria-label={selected && !recording ? "Dictate selection" : undefined}
       aria-keyshortcuts={shortcut ? ariaKeyShortcuts(shortcut) : undefined}
       disabled={busy || (!recording && (readOnly || !editor))}
       title={shortcut ? `${label} (${formatAccelerator(shortcut)})` : label}
       onMouseDown={event => event.preventDefault()}
       onClick={() => void controller.toggleRecording()}>
-      <MicIcon /><span>{recording ? "Stop" : selected ? "Dictate selection" : "Dictate"}</span>
+      <MicIcon /><span>{recording ? "Stop" : "Dictate"}</span>
     </button>
     {recording || busy ? <span className="dictation-toolbar-status" role="status">{recording
       ? `Listening ${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}${replacing ? " · selected text" : " · end of script"}`
@@ -93,6 +93,8 @@ const feature: Feature = {
   id: "dictation",
   commands: [
     { id: "dictation.toggle", label: "Start/Stop Dictation", menu: "Tools", group: "dictation", accelerator: SHORTCUT,
+      // A dialog must not keep the microphone on, but a take starts only on the page.
+      inDialogs: () => store.state.phase === "recording",
       checked: () => store.state.phase === "recording", run: () => controller.toggleRecording() },
     { id: "dictation.continue", label: "Go to End of Script", menu: "Tools", group: "dictation",
       enabled: a => !!a.editor && a.ui.view === "script" && !a.session.readOnly && !a.ui.modal,

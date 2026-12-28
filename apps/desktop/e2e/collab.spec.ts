@@ -1,7 +1,7 @@
 // Co-writing and folder sync between hidden app instances: one shares, another joins with the invite, both edit,
 // and the scripts match. Every test also checks that no window ever became visible on screen.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from "@playwright/test";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 
@@ -206,6 +206,20 @@ test("a clicked relay invite opens a separate preview and joins only after confi
     await quit(guest.electronApp);
     await relay.close();
   }
+});
+
+test("a team relay that can't be reached reads as connecting, with help that names the button on screen", async () => {
+  const { electronApp, page } = await launch();
+  try {
+    await page.evaluate(() => (window as any).__app.setSetting("collab.relayUrl", "ws://127.0.0.1:9"));
+    await page.evaluate(() => { const w = window as any; w.tries = 0; const W = WebSocket; w.WebSocket = class extends W { constructor(url: string, p?: string) { super(url, p); w.tries++; } }; });
+    await runCommand(page, "collab.share");
+    // A second try is what used to read as Reconnecting.
+    await expect.poll(() => page.evaluate(() => (window as any).tries)).toBeGreaterThan(1);
+    await expect(page.locator(".collab-status-text")).toHaveText("Connecting");
+    await expect(page.getByText("If this continues, leave the session and check the relay address")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Leave session" })).toBeVisible();
+  } finally { await quit(electronApp); }
 });
 
 for (const lan of [true, false]) {
@@ -600,6 +614,14 @@ test("two Macs sync a saved script through a shared folder", async () => {
     }, { timeout: 15_000 }).toBe(true);
     const logs = readdirSync(joinPath(dir, "Shared Draft.screenplay-sync")).filter((name) => name.endsWith(".ylog"));
     expect(logs).toHaveLength(2);
+    // The folder is deleted while the script is open.
+    rmSync(joinPath(dir, "Shared Draft.screenplay-sync"), { recursive: true });
+    await appendParagraph(a.page, "action", "Typed after the folder went.");
+    await expect(folder.getByRole("alert")).toHaveText("The sync folder is missing. Click Retry folder sync to recreate it.", { timeout: 15_000 });
+    await expect(folder).not.toContainText("Syncing to");
+    await folder.getByRole("button", { name: "Retry folder sync" }).click();
+    await expect(folder).toContainText("Syncing to");
+    await expect(folder.getByRole("alert")).toHaveCount(0);
     await expectHidden(a.electronApp);
     await expectHidden(b.electronApp);
   } finally {

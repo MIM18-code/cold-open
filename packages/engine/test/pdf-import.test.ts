@@ -77,3 +77,27 @@ test("PDF speech continues across a second page break even when the first cue al
   );
   assert.deepEqual(elements(s), [["sceneHeading", "EXT. TRACKS - DAWN"], ["character", "ANA (CONT'D)"], ["dialogue", "Still talking across the page."]]);
 });
+
+test("a centered line in a PDF stays centered, and short names over speech stay names", () => {
+  const middle = (y: number, text: string) => span(324 - text.length * 3.5, y, text);
+  const s = script(page(span(108, 90, "INT. DEPOT - NIGHT"), middle(114, "SUPER: BASED ON"), middle(126, "a true story"),
+    span(252, 150, "BILL"), span(180, 162, "Heading east."), middle(186, "FIN"), span(108, 210, "The lights go out."), span(252, 234, "ANA"), span(180, 246, "Wait."),
+    middle(270, "THE END"), span(417, 294, "CUT TO:")));
+  assert.deepEqual(s.paragraphs.map((p) => [p.type, plainText(p.runs), p.alignment]), [
+    ["sceneHeading", "INT. DEPOT - NIGHT", undefined], ["action", "SUPER: BASED ON\na true story", "Center"],
+    ["character", "BILL", undefined], ["dialogue", "Heading east.", undefined], ["action", "FIN", "Center"], ["action", "The lights go out.", undefined],
+    ["character", "ANA", undefined], ["dialogue", "Wait.", undefined], ["action", "THE END", "Center"], ["transition", "CUT TO:", undefined],
+  ]);
+});
+
+test("a long name over speech in a PDF is a name even when both lines look centered", () => {
+  const speech = "Please put your bags on the counter.";
+  const s = script(page(span(108, 90, "INT. DEPOT - NIGHT"), span(252, 114, "WOMAN AT THE COUNTER"), span(190, 126, speech)));
+  assert.deepEqual(s.paragraphs.map((p) => [p.type, plainText(p.runs), p.alignment]), [
+    ["sceneHeading", "INT. DEPOT - NIGHT", undefined], ["character", "WOMAN AT THE COUNTER", undefined], ["dialogue", speech, undefined]]);
+  const card = script(page(span(108, 90, "INT. DEPOT - NIGHT"), span(252, 114, "THE END OF THE WORLD"), span(295, 126, "Part One")));
+  assert.deepEqual(card.paragraphs.map((p) => [p.type, p.alignment]), [["sceneHeading", undefined], ["action", "Center"]]);
+  // Names that start elsewhere in the file do so here too.
+  const other = script(page(span(108, 90, "INT. DEPOT - NIGHT"), span(266, 114, "BILL"), span(180, 126, "Hi."), span(266, 150, "WOMAN AT COUNTER"), span(190, 162, speech)));
+  assert.deepEqual(other.paragraphs.map((p) => p.type), ["sceneHeading", "character", "dialogue", "character", "dialogue"]);
+});

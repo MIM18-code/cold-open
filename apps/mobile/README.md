@@ -1,6 +1,6 @@
 # Cold Open Remote
 
-Open **Tools → Phone Companion** on the Mac. For use away from home, choose
+Open **Tools > Phone Companion** on the Mac. For use away from home, choose
 **Tailscale · works away from home**, save the script, select **Remember this iPhone**,
 and start pairing. Install Tailscale on the iPhone and sign into the same tailnet.
 In Cold Open Remote, scan the QR code, or use **Copy app pairing code** on the Mac and
@@ -19,7 +19,7 @@ connected at least once. A home pairing does not satisfy it, because it never re
 Mac off its own network, and neither does a code that was never scanned. Each unfinished step says what to do and
 names the button to press, with a download or admin-console link where one helps.
 **Check again** runs the checks again. The checklist shows no addresses, ports or file
-paths. The iPhone's pairing screen lists the same setup under **Away from home?**, and a
+paths. The iPhone's pairing screen lists the same setup under **Connect away from home**, and a
 remembered home pairing that cannot reach the Mac says to pair through Tailscale once
 the writer is back at the Mac. Below the checklist, **Keep this Mac awake while it shares
 with an iPhone** (off by default) holds Electron's `powerSaveBlocker` in
@@ -68,9 +68,9 @@ may upload later. The Mac watches and rescans every five seconds, checks remembe
 device/script identities and each take's HMAC-SHA256 signature, and imports each receipt
 once. Folder access alone cannot authorize a take. Signing uses the raw SHA-256 digest
 of the pairing token; the key stays on the paired devices. A duplicate arriving live is
-harmless, even after the Mac has reviewed it. Accepted/Ignored return through the live
+harmless, even after the Mac has reviewed it. Accepted/Discarded return through the live
 link when reachable, with a content hash that must match the queued take. A mismatched
-or missing hash keeps the take pending and shows **Receipt conflict** in Status. There
+or missing hash keeps the take pending, and Status says the Mac's record of the item differs. There
 are no decision files. The phone caches the reader for selecting passages offline. The
 app retries on return to foreground, with no guaranteed background delivery.
 
@@ -97,14 +97,15 @@ Notes go straight into the script's Notes on the Mac, tagged Phone, without revi
 because they never change the script. Writing and dictation still wait for the writer to
 accept them. A note whose passage has since changed is kept, unattached. Notes written
 before pairing, or after a pairing ended, wait on the iPhone ("Waiting for a Mac" in
-Activity) and go to the next script this iPhone pairs with.
+Activity) and go to the next script this iPhone pairs with. With no Mac paired, the line
+under the note opens Activity, where you can read and copy every saved item.
 
 Swipe left on the note screen, or tap **Script** (**Pair** before pairing), to open the
 reader. **Note** in the reader's toolbar comes back.
 
 ## Reading, writing and dictating
 
-Use the list button to jump to a scene or search paragraph text. **Follow the writer**
+Use the list button to jump to a scene or search paragraph text. **Follow**
 tracks the host caret. Select a paragraph, choose **Dictate**, hold to record, release to
 finish, and review the transcript before tapping **Send**. **Send** asks where the text
 goes: as a take to review (dictation), after the attached passage (writing), after the

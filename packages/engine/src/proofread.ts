@@ -2,6 +2,7 @@
 // Every finding has an ID built from its rule, its paragraph and the text it points at, so the same
 // problem gets the same ID on every run and an "ignore" stored in the document keeps working.
 import { type Paragraph, plainText } from "./model.ts";
+import { isOmitted } from "./revisions.ts";
 
 export const FINDING_KINDS = ["name", "structure", "punctuation", "spacing", "repeat", "capital", "spelling", "ai"] as const;
 export type FindingKind = (typeof FINDING_KINDS)[number];
@@ -239,7 +240,7 @@ const HEADING_PREFIX = /^\s*(INT\.?\s*\/\s*EXT|EXT\.?\s*\/\s*INT|I\/E|INT|EXT|ES
 const TIME_SEPARATOR = /\s[-–—]\s*\S/;
 
 function headingFindings(paragraph: Paragraph, text: string): Finding[] {
-  if (!text.trim()) return [];
+  if (!text.trim() || isOmitted(paragraph)) return [];
   const out: Finding[] = [];
   const prefix = HEADING_PREFIX.exec(text);
   if (!prefix) {

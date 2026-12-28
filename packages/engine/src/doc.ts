@@ -1602,13 +1602,23 @@ export class ScreenplayDoc {
   /**
    * Delete everything from one text position to another, across paragraphs (a selection deleted with
    * Backspace, cut, or typing over it). The paragraph at `from` keeps its ID and type and takes the
-   * text after `to`; the paragraphs in between go. Only characters and line breaks are deleted, so a
+   * text after `to`; the paragraphs in between go. From the start of one paragraph to the start of a later
+   * one, whole paragraphs go and the later one stays as it is, so a deleted scene does not hand its number
+   * to the next. Returns where the range was. Only characters and line breaks are deleted, so a
    * co-writer's concurrent typing outside the range survives, and typing inside it is kept.
    */
-  deleteRange(from: TextPosition, to: TextPosition): void {
+  deleteRange(from: TextPosition, to: TextPosition): TextPosition {
     this.mend();
     let a = this.bodyIndex(from), b = this.bodyIndex(to);
-    if (b < a) [a, b] = [b, a];
+    if (b < a) ([a, b] = [b, a], [from, to] = [to, from]);
+    if (from.offset === 0 && to.offset === 0 && from.paragraphId !== to.paragraphId) {
+      this.ydoc.transact(() => {
+        if (this.indexOf(from.paragraphId) === 0) this.absorbLead();
+        const { start } = this.locate(from.paragraphId);
+        this.body.delete(start, this.locate(to.paragraphId).start - start);
+      });
+      return to;
+    }
     const lead = this.lead();
     // A range that ends at the end of the first paragraph's lead stops before the line break after it.
     if (lead && b === lead + 1) b = lead;
@@ -1619,9 +1629,10 @@ export class ScreenplayDoc {
         this.absorbLead();
         this.deleteRange(from, to);
       });
-      return;
+      return from;
     }
     if (b > a) this.body.delete(a, b - a);
+    return from;
   }
 
   /**
@@ -1746,11 +1757,15 @@ export class ScreenplayDoc {
         const at = breaks.get(entry.start);
         return at && insertedWith(this.ydoc, at, "id");
       };
+      // A co-writer can have deleted a heading's own ID marker with the heading, while Undo here brought the heading
+      // back. It then reads the ID of the line after it, but its scene ID is still the ID it had.
+      const sceneIdOf = ({ paragraph: { id, type, sceneId } }: Entry) =>
+        type === "sceneHeading" && sceneId !== id && scenes.get(sceneId!)?.length === 1 ? sceneId : undefined;
       const claimed = new Set([...renamed].map(original));
       const restored = new Map<number, string>(), used = new Set(groups.keys());
       for (const id of claimed) if (id) {
         for (const holder of groups.get(id) ?? []) {
-          const own = original(holder);
+          const own = original(holder) ?? sceneIdOf(holder);
           if (own && !used.has(own)) {
             restored.set(holder.start, own);
             used.add(own);
@@ -1787,6 +1802,13 @@ export class ScreenplayDoc {
         const own = entry.paragraph.id && entry.paragraph.id !== sceneId ? entry.paragraph.id : made.get(entry.start);
         if (entry !== keeper && own) nextScenes.set(entry, own);
       }
+    }
+    // One Mac can give a heading back its ID while another one names it as a copy. The heading that keeps the ID
+    // takes the scene ID back too, or no line would have it once the copies are renamed.
+    for (const [id, list] of groups) {
+      const keeper = list.length > 1 ? list.find((entry) => !nextIds.has(entry)) : undefined;
+      if (!id || keeper?.paragraph.type !== "sceneHeading" || keeper.paragraph.sceneId === id || keeper.paragraph.sceneId !== made.get(keeper.start)) continue;
+      if (scenes.get(id)?.every((entry) => entry.paragraph.id === id && nextIds.has(entry))) nextScenes.set(keeper, id);
     }
     // A paragraph that lost its type takes it from another copy of itself, or from its structure (see the top of
     // this file). Every peer reads the same text, so every peer sets the same type.

@@ -39,6 +39,7 @@
 
 .structure-length { color: var(--ink-3); font-size: var(--text-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .structure-number { color: var(--ink-3); font-variant-numeric: tabular-nums; font-size: var(--text-xs); min-width: 1.6em; }
+.structure-omitted :is(.navigator-heading, .navigator-goto-heading, .outline-heading, h3) { color: var(--ink-3); }
 
 .structure-drop-before, .structure-drop-after { position: relative; }
 .structure-drop-before::before, .structure-drop-after::after {

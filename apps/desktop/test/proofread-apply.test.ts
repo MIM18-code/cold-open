@@ -199,8 +199,11 @@ test("a new name or a learned word can change spelling on a line the writer neve
   assert.equal(await flagged(), true);
 });
 
-test("after the document is swapped, the marks are drawn on the new one once the editor has drawn it", () => {
-  const first = session([{ id: "a", type: "action", runs: [{ text: "Rain." }] }]);
+test("a swapped document drops the old marks at once and is checked in the background", async (t) => {
+  const { spelling } = window.desktop!, asked: string[] = [];
+  window.desktop!.spelling = { ...spelling, isMisspelled: (word) => (asked.push(word), false) };
+  t.after(() => { window.desktop!.spelling = spelling; });
+  const first = session([{ id: "a", type: "action", runs: [{ text: "Rain falls on on Nell." }] }]);
   const sessionListeners: ((next: DocumentSession) => void)[] = [];
   const appListeners: (() => void)[] = [];
   let marks: unknown[] = [];
@@ -212,13 +215,21 @@ test("after the document is swapped, the marks are drawn on the new one once the
   } as unknown as App & { session: DocumentSession };
   const store = new ProofreadStore(app);
   const stop = store.start();
+  const until = async (done: () => boolean) => { while (!done()) await new Promise((resolve) => setTimeout(resolve, 1)); };
+  assert.deepEqual([store.checked, asked], [false, []]);
+  await until(() => store.checked);
+  assert.equal(store.findings.length, 1);
+  asked.length = 0;
   // The editor follows swaps too, and drawing a new document clears its marks. It registers after the store.
   sessionListeners.push(() => void (marks = []));
   // As App.setSession does it: the session, then the listeners, then the app's own change.
   app.session = session([{ id: "b", type: "action", runs: [{ text: "Nell sees the the dog." }] }]);
   for (const listener of sessionListeners) listener(app.session);
   for (const listener of appListeners) listener();
+  assert.deepEqual([store.findings, marks, store.checked, asked], [[], [], false, []]);
+  await until(() => store.checked);
   assert.equal(marks.length, 1);
+  assert.ok(asked.includes("Nell"));
   stop();
 });
 
@@ -292,4 +303,20 @@ test("duplicate AI typo findings on the same span as a spelling finding are hidd
     desktop.invoke = originalInvoke;
     desktop.on = originalOn;
   }
+});
+
+test("Learn asks the spell checker about no other word again", (t) => {
+  const { spelling } = window.desktop!, asked: string[] = [], added: string[] = [];
+  window.desktop!.spelling = {
+    isMisspelled: (word) => (asked.push(word), /^zorp|^quark/i.test(word)), suggestions: (word) => (asked.push(word), []),
+    addToDictionary: (word) => void added.push(word),
+  };
+  t.after(() => { window.desktop!.spelling = spelling; });
+  const s = session([{ id: "a", type: "action", runs: [{ text: "The zorp sees a quark." }] }]);
+  const store = new ProofreadStore(fakeApp(s));
+  store.runNow();
+  assert.deepEqual(store.findings.map((f) => f.message), ['"zorp" may be misspelled.', '"quark" may be misspelled.']);
+  asked.length = 0;
+  store.learn(store.findings[0]!);
+  assert.deepEqual([store.findings.map((f) => f.message), added, asked], [['"quark" may be misspelled.'], ["zorp"], []]);
 });

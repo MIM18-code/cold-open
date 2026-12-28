@@ -2,7 +2,7 @@
 // marks, locked pages and locked scene numbers. The rules live in the engine (revisions.ts, pagination.ts and the
 // scene numbering in structure.ts); tracking.ts marks changes as they are made, marks.ts draws them.
 import {
-  clearRevisionMarks, currentRevisionSet, isOmitted, lockPages, newRevisionSet, omitScene, omittedParagraphs, pageLocks,
+  OMITTED, clearRevisionMarks, currentRevisionSet, isOmitted, lockPages, newRevisionSet, omitScene, omittedParagraphs, pageLocks,
   revisionColor, revisionDate, revisionLabel, revisionSource, revisionState, sceneNumbersLocked, setSceneNumbersLocked, unlockPages, unomitScene,
   updateRevisionState, type Paragraph, type RevisionSet, type RevisionState, type Scene, type ScreenplayDoc,
 } from "@screenplay/engine";
@@ -202,6 +202,9 @@ function omitSceneAtCaret(target: App): void {
   const scene = sceneAtCaret(target);
   if (!scene || isOmitted(target.session.doc.paragraph(scene.headingId))) return;
   target.session.edit(() => omitScene(target.session.doc, scene.sceneId));
+  // On the OMITTED heading, so that Restore Omitted Scene is at hand and typing does not go into the scene before.
+  const heading = target.session.doc.scenes().find(({ sceneId }) => sceneId === scene.sceneId);
+  if (heading) target.editor?.setSelection({ paragraphId: heading.headingId, offset: OMITTED.length });
   const name = scene.number ? `Scene ${scene.number}` : "The scene";
   target.toast(`${name} is omitted. Its text stays with the OMITTED heading. Restore Omitted Scene brings it back.`, "info");
 }
@@ -211,7 +214,7 @@ function omitSceneAtCaret(target: App): void {
 /** Colors for the picker: White, the first round and the second. */
 const COLOR_CHOICES = Array.from({ length: 17 }, (_, index) => revisionColor(index));
 
-function NewSetForm({ state, readOnly, onCreate, onCancel }: { state: RevisionState; readOnly: boolean; onCreate: (set: RevisionSet) => void; onCancel?: () => void }) {
+function NewSetForm({ state, readOnly, onCreate, onCancel }: { state: RevisionState; readOnly: boolean; onCreate: (set: RevisionSet) => void; onCancel: () => void }) {
   const suggested = useMemo(() => newRevisionSet(state), [state]);
   const [color, setColor] = useState(COLOR_CHOICES.findIndex((choice) => choice.value === suggested.color && suggested.name.startsWith(choice.name)));
   const [name, setName] = useState(suggested.name);
@@ -248,7 +251,7 @@ function NewSetForm({ state, readOnly, onCreate, onCancel }: { state: RevisionSt
         <input name="mark" value={mark} maxLength={2} onChange={(event) => setMark(event.target.value)} />
       </label>
       <div className="modal-actions" style={{ gridColumn: "1 / -1", marginTop: 0 }}>
-        {onCancel ? <button type="button" className="button" onClick={onCancel}>Cancel</button> : null}
+        <button type="button" className="button" onClick={onCancel}>Cancel</button>
         <button type="submit" className="button primary" disabled={readOnly}>Create revision set</button>
       </div>
     </form>
@@ -292,12 +295,12 @@ function RevisionsModal({ close, props }: ModalProps<{ mode?: "new" | "clear" } 
       ) : <p className="revisions-empty">No revision sets yet.</p>}
       {adding
         ? <NewSetForm state={state} readOnly={readOnly} onCreate={(set) => (addSet(app, set), setAdding(false))}
-            onCancel={state.sets.length ? () => setAdding(false) : undefined} />
+            onCancel={state.sets.length ? () => setAdding(false) : close} />
         : <button type="button" className="button" disabled={readOnly} onClick={() => setAdding(true)}>New revision set…</button>}
-      <div className="modal-actions">
+      {adding ? null : <div className="modal-actions">
         {state.sets.length ? <button type="button" className="button" disabled={readOnly} onClick={() => clear(null)}>Clear all marks</button> : null}
-        <button type="button" className="button primary" autoFocus={!adding} onClick={close}>Done</button>
-      </div>
+        <button type="button" className="button primary" autoFocus onClick={close}>Done</button>
+      </div>}
     </div>
   );
 }

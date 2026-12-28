@@ -35,6 +35,10 @@ export interface ServiceContext {
    */
   allowPath(path: string): void;
   isAllowedPath(path: string): boolean;
+  /** isAllowedPath for work that repeats while the writer types, so a slow drive cannot hold up the main process. */
+  isAllowedPathLater(path: string): Promise<boolean>;
+  /** Where an allowed path sat when it was allowed, or null for one that needed no choice. */
+  allowedLocation(path: string): string | null;
   /** Search can read chosen files without granting permission to overwrite them. */
   allowReadPath(path: string): void;
   isReadablePath(path: string): boolean;
@@ -45,6 +49,9 @@ export function createContext(isTrusted: (sender: WebContents, frame: WebFrameMa
   const settings = new Settings(join(userData, "settings.json"));
   const quitTasks: (() => unknown)[] = [];
   const grants = new PathGrants();
+  // Only the autosave copies in userData: settings, API keys and the dictation helper list there are the main
+  // process's own, and a page must not be able to rewrite them.
+  const inAutosave = (path: string) => resolve(path).startsWith(resolve(userData, "autosave") + sep);
   const appRoot = app.isPackaged ? app.getAppPath() : join(import.meta.dirname, "../..");
   const ctx: ServiceContext = {
     handle(channel, handler) {
@@ -81,15 +88,11 @@ export function createContext(isTrusted: (sender: WebContents, frame: WebFrameMa
     allowReadPath: (path) => grants.allow(path, "read"),
     isReadablePath: (path) => {
       if (typeof path !== "string" || !path) return false;
-      return grants.allows(path, "read") || resolve(path).startsWith(resolve(userData, "autosave") + sep);
+      return grants.allows(path, "read") || inAutosave(path);
     },
-    isAllowedPath: (path) => {
-      if (typeof path !== "string" || !path) return false;
-      const full = resolve(path);
-      // Only the autosave copies in userData: settings, API keys and the dictation helper list there are the
-      // main process's own, and a page must not be able to rewrite them.
-      return grants.allows(full) || full.startsWith(resolve(userData, "autosave") + sep);
-    },
+    isAllowedPath: (path) => typeof path === "string" && !!path && (inAutosave(path) || grants.allows(path)),
+    isAllowedPathLater: async (path) => typeof path === "string" && !!path && (inAutosave(path) || grants.allowsLater(path)),
+    allowedLocation: (path) => grants.location(path),
   };
   ctx.onQuit(() => settings.flushPositions());
   settings.onChange((key, value) => ctx.broadcast(CHANNELS.settingsChanged, key, value));

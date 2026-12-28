@@ -76,7 +76,7 @@ export function ProofreadPanel({ store }: { store: ProofreadStore }) {
       </div>}
       <div className="proofread-list">
         {groups.length === 0 && (store.formatReview || (!ai.running && !ai.error)) ?
-          <div className="empty-note">{store.formatReview ? "No formatting issues to review." : "No suggestions to review."}</div> : null}
+          <div className="empty-note">{store.formatReview ? "No formatting issues to review." : store.checked ? "No suggestions to review." : "Checking…"}</div> : null}
         {groups.map((group) => (
           <section key={group.kind}>
             <h3>{FINDING_KIND_LABELS[group.kind]} <span>{group.items.length}</span></h3>

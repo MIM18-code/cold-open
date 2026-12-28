@@ -2,6 +2,7 @@
 // from the top left. Normalize to US Letter so the same indentation bands also work for A4 and scaled PDFs.
 import { newId } from "./ids.ts";
 import { type ElementType, type Paragraph, type Script, type TitleField } from "./model.ts";
+import { ELEMENT_LAYOUT } from "./layout.ts";
 import { isLikelyCharacterCue, isSceneHeadingText, isTransitionText } from "./paste.ts";
 
 export interface PdfText { text: string; x: number; y: number; width: number; height: number }
@@ -107,6 +108,10 @@ export type InspectedPdf = ReturnType<typeof inspectPdf>;
 
 const follows = (a: PdfText, b: PdfText) => b.y > a.y && b.y - a.y <= Math.max(17, a.height * 1.45);
 const parenthetical = (text: string) => text.startsWith("(") && text.endsWith(")");
+/** How wide a line of action is, in points. */
+const COLUMN = (ELEMENT_LAYOUT.action.right - ELEMENT_LAYOUT.action.left) * 72;
+/** How far right of action a character name usually starts, in points. */
+const CUE_INDENT = (ELEMENT_LAYOUT.character.left - ELEMENT_LAYOUT.action.left) * 72;
 const joined = (a: string, b: string) => a + (a.endsWith("-") ? "" : " ") + b;
 
 /** Two character cues on one baseline, followed by two columns of dialogue. Read down each column. */
@@ -140,6 +145,10 @@ export function scriptFromPdf(pdf: InspectedPdf, useTitle = pdf.titlePage, remov
   const titlePage = useTitle ? titleFields(pages.shift() ?? []) : [];
   const headings = pages.flatMap(page => page.flatMap(line => heading(line)?.x ?? [])).sort((a, b) => a - b);
   const left = headings[Math.floor(headings.length / 2)] ?? 108;
+  const inMiddle = (line: Line) => Math.abs(line.x + line.width / 2 - left - COLUMN / 2) <= 10;
+  // Where names start: the usual place, and wherever names that aren't themselves centered do.
+  const names = [left + CUE_INDENT, ...pages.flatMap(lines => lines.flatMap((line, i) =>
+    isLikelyCharacterCue(line.text) && !inMiddle(line) && lines[i + 1] && follows(line, lines[i + 1]!) ? line.x : []))];
   const paragraphs: Paragraph[] = [];
   let lastCue = "", continuation = false;
   for (const [page, lines] of pages.entries()) {
@@ -159,11 +168,16 @@ export function scriptFromPdf(pdf: InspectedPdf, useTitle = pdf.titlePage, remov
       const indent = line.x - left;
       const nextLine = lines[i + 1];
       const inSpeech = prev && !prev.dual && ["dialogue", "character", "parenthetical"].includes(prev.type);
+      const tight = i > 0 && follows(lines[i - 1]!, line);
+      // Words over a centered line are more of it. Over a line of dialogue, or where names start and a wider line follows, they are a name.
+      const cue = isLikelyCharacterCue(text) && !!nextLine && follows(line, nextLine) && (!inMiddle(nextLine) || nextLine.x < line.x - 10 && names.some(x => Math.abs(line.x - x) <= 4));
+      const centered = inMiddle(line) && indent > 60 && !cue && !(inSpeech && tight);
       let type: ElementType = "action";
       if (slug) type = "sceneHeading";
-      else if (isTransitionText(text)) type = "transition";
       else if (/^(?:ACT (?:[IVX]+|\d+|ONE|TWO|THREE|FOUR|FIVE)|TEASER|COLD OPEN)$/i.test(text)) type = "newAct";
       else if (/^END OF (?:ACT |TEASER|SHOW)/i.test(text)) type = "endOfAct";
+      else if (centered) type = "action";
+      else if (isTransitionText(text)) type = "transition";
       else if (inSpeech && (parenthetical(text) || text.startsWith("(") && indent > 60 && !!nextLine && follows(line, nextLine))) type = "parenthetical";
       else if (prev?.type === "parenthetical" && !prev.runs[0]!.text.endsWith(")") && i && follows(lines[i - 1]!, line)) type = "parenthetical";
       else if (isLikelyCharacterCue(text) && (indent >= 115 ||
@@ -172,7 +186,12 @@ export function scriptFromPdf(pdf: InspectedPdf, useTitle = pdf.titlePage, remov
         lastCue = text;
       } else if (inSpeech && (indent > 28 || prev.type === "character" && i && follows(lines[i - 1]!, line))) type = "dialogue";
       if (type === "action" || type === "sceneHeading") lastCue = "";
-      const wrap = i > 0 && follows(lines[i - 1]!, line) && Math.abs(lines[i - 1]!.x - line.x) < 9;
+      const alignment = type === "action" && centered ? "Center" : undefined;
+      if (alignment && prev?.alignment && tight) {
+        prev.runs[0]!.text += `\n${text}`;
+        continue;
+      }
+      const wrap = !alignment && !prev?.alignment && tight && Math.abs(lines[i - 1]!.x - line.x) < 9;
       if (prev && !prev.dual && prev.type === type &&
         (type === "action" || type === "dialogue" || type === "parenthetical" && !prev.runs[0]!.text.endsWith(")")) && (wrap || continuation)) {
         const run = prev.runs[0]!;
@@ -180,7 +199,7 @@ export function scriptFromPdf(pdf: InspectedPdf, useTitle = pdf.titlePage, remov
       } else {
         const id = newId();
         paragraphs.push({ id, type, runs: [{ text: slug?.text ?? text }],
-          ...(slug ? { sceneId: id, ...(slug.number ? { sceneNumber: slug.number } : {}) } : {}) });
+          ...(alignment ? { alignment } : {}), ...(slug ? { sceneId: id, ...(slug.number ? { sceneNumber: slug.number } : {}) } : {}) });
       }
       continuation = false;
     }

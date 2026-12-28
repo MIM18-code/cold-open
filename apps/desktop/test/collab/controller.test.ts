@@ -223,6 +223,19 @@ test("the host's name for the script does not replace the name this writer saved
   assert.deepEqual([ben.app.session.name, ben.app.session.dirty], ["My Copy", false]);
 }));
 
+test("a writer with a co-writer's color takes another, and tells them", () => together(async (ana, ben, wires) => {
+  const me = () => ben.collab.state.participants[0]!;
+  const { color, clientId } = me();
+  // Someone with a lower client ID than any real one.
+  const { awareness } = (ben.collab as unknown as { live: { awareness: Room["peers"][0]["awareness"] } }).live;
+  awareness.states.set(1, { user: { name: "Cy", color } });
+  awareness.emit("change", [{ added: [1], updated: [], removed: [] }, "remote"]);
+  await pass(100, ...wires);
+  assert.notEqual(me().color, color);
+  assert.equal(ana.awareness.getStates().get(clientId)!.user.color, me().color);
+  assert.equal(ben.collab.state.participants.find((person) => person.name === "Cy")!.color, color);
+}));
+
 test("a writer whose last changes did not get out hears it when the session ends", () => together(async (ana, ben, wires, room) => {
   await pass(2_000, ...wires);
   assert.equal(ben.collab.undelivered, false);

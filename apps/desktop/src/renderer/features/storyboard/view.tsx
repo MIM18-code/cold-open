@@ -94,7 +94,7 @@ const Frame = memo(function Frame({ shot, number, scenes, previous, next, readOn
     <SynopsisField className="shot-note" value={shot.note} label={`Description of shot ${number}`} placeholder="Action, lens or camera movement"
       maxLength={MAX_NOTE} onCommit={change => edit(session, doc => captionShot(doc, id, change))} />
     <div className="shot-row">
-      <select className="input" value={shot.sceneId} aria-label={`Scene of shot ${number}`} disabled={readOnly}
+      <select className="input" value={shot.sceneId} aria-label={`Scene of shot ${number}`} title={scene?.heading || undefined} disabled={readOnly}
         onFocus={() => setChoosing(true)} onPointerDown={() => setChoosing(true)} onBlur={() => setChoosing(false)}
         onChange={e => edit(session, doc => linkShot(doc, id, e.target.value))}>
         {(choosing || !shot.sceneId) && <option value="">Unassigned</option>}

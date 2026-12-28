@@ -38,6 +38,6 @@
 .history-text { padding: 10px 16px 14px; font-size: var(--text-s); }
 .history-text summary { width: fit-content; color: var(--ink-2); cursor: default; }
 .history-text summary:focus-visible { outline: var(--focus-ring); border-radius: var(--radius-s); }
-.history-text pre { margin: 10px 0; white-space: pre-wrap; font: 13px/1.5 var(--script-font); user-select: text; }
+.history-text pre { margin: 10px 0; white-space: pre-wrap; font: var(--text-m)/1.5 var(--script-font); user-select: text; }
 .history-restore { display: flex; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--line); }
 .history-restore select { flex: 1; min-width: 0; max-width: 360px; }

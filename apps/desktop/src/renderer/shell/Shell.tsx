@@ -71,7 +71,7 @@ export function Shell({ titleBar }: { titleBar?: ReactNode }) {
         <WritingBar />
         <div className="shell-body" ref={body}>
           <SidePanel side="left" collapsed={collapsed} onWidthChange={setLeftWidth} />
-          <main className="shell-main" id="main-view" role="region" aria-label={active?.title}>
+          <main className="shell-main" id="main-view" aria-label={active?.title}>
             <PageRoomContext.Provider value={setPageRoom}>
               {ActiveView ? <ErrorBoundary key={active.id} name={active.title}><ActiveView /></ErrorBoundary>
                 : <div className="shell-empty">No views are installed.</div>}
@@ -84,6 +84,7 @@ export function Shell({ titleBar }: { titleBar?: ReactNode }) {
       <ModalHost />
       <CommandPalette />
       <Toasts />
+      <div id="announcer" className="visually-hidden" role="status" />
     </div>
   );
 }
@@ -248,9 +249,12 @@ function StatusBar() {
 /** Keep Tab inside a dialog; background chrome is inert while it is open. */
 function useDialogFocus(ref: RefObject<HTMLDivElement | null>, open: boolean, close: () => void) {
   const onClose = useRef(close); onClose.current = close;
+  // Noted while rendering, because an autoFocus field in the dialog takes the focus before any effect runs.
+  const previous = useRef<Element | null>(null), wasOpen = useRef(false);
+  if (open !== wasOpen.current) { wasOpen.current = open; if (open) previous.current = document.activeElement; }
   useLayoutEffect(() => {
     if (!open) return;
-    const previous = document.activeElement as HTMLElement | null;
+    const from = previous.current as HTMLElement | null;
     const frame = requestAnimationFrame(() => {
       if (ref.current?.contains(document.activeElement)) return;
       // The header's Close button comes first in the DOM; landing there means Return or Space dismisses the dialog.
@@ -279,7 +283,9 @@ function useDialogFocus(ref: RefObject<HTMLDivElement | null>, open: boolean, cl
         // may already have focused its own field, and pulling focus back would send typing into the script.
         const now = document.activeElement;
         if (now && now !== document.body && !dialog?.contains(now)) return;
-        if (previous?.isConnected && !previous.closest('[inert]')) previous.focus();
+        if (from?.isConnected && !from.closest("[inert], .editor-pm")) from.focus();
+        // The script had it, or the control that did is gone.
+        if (!document.activeElement || document.activeElement === document.body) app.editor?.focus();
       });
     };
   }, [open, ref]);
@@ -313,10 +319,20 @@ function ModalHost() {
   </div>;
 }
 
+const nothingToDo: Record<string, string> = {
+  "editor.undo": "Nothing to undo.",
+  "editor.redo": "Nothing to redo.",
+  "locations.back": "No earlier location to go back to.",
+  "locations.forward": "No later location to go forward to.",
+  "tableRead.stop": "Table Read is not playing.",
+  "tableRead.toggle": "Table Read is not playing.",
+};
 function unavailableReason(command: Command): string {
   if (app.session.opening) return `${fileName(app.session.opening)} is still opening.`;
   if (app.session.readOnly) return "This script is read-only.";
+  if (nothingToDo[command.id]) return nothingToDo[command.id]!;
   if (!app.editor || app.ui.view !== "script") return "Open the Write view first.";
+  if (command.id === "editor.findNext" || command.id === "editor.findPrevious") return "Use Find first.";
   if (command.id === "draftFormat.run") return "Close any active text field or wait for formatting to finish.";
   if (command.id === "scenes.rewrite") return "Place the cursor in a scene that hasn't been omitted.";
   return "Not available right now.";
@@ -370,7 +386,7 @@ function PaletteDialog() {
   const selected = Math.min(index, Math.max(0, matches.length - 1));
   useDialogFocus(ref, true, () => app.setPalette(false));
   const dismiss = useBackdropDismiss(() => app.setPalette(false));
-  // Before the next key can land in the script. useDialogFocus has noted where the caret was by now.
+  // Before the next key can land in the script. useDialogFocus has noted where the caret was.
   useLayoutEffect(() => input.current?.focus(), []);
   useEffect(() => { list.current?.children[selected]?.scrollIntoView({ block: "nearest" }); }, [selected]);
   const choose = (item: (typeof matches)[number] | undefined) => {

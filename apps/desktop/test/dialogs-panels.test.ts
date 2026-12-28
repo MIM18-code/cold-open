@@ -276,7 +276,8 @@ test("a Revisions dialog left open stops writing when the writer becomes a read-
   const open = () => {
     const tree = render(Revisions, { close() {}, props: { mode: "new" } });
     const form = all(tree, (e) => typeof e.type === "function")[0]!;
-    return [tree, (form.type as Component)(form.props)];
+    // Clear all marks shows only while the form is closed.
+    return [tree, (form.type as Component)(form.props), render(Revisions, { close() {}, props: undefined })];
   };
   const writers = (tree: unknown) => [
     ...all(tree, (e) => e.type === "input" && ["tracking", "showMarks", "current"].includes(e.props.name)),
@@ -284,7 +285,7 @@ test("a Revisions dialog left open stops writing when the writer becomes a read-
     // The two Clear buttons never wrote for a guest, but they threw with nothing shown; they are off as well.
     ...all(tree, (e) => e.type === "button" && typeof e.props.children === "string" && e.props.children.startsWith("Clear")),
   ];
-  assert.equal(writers(open()).length, 6);
+  assert.equal(writers(open()).length, 9);
   assert.equal(writers(open()).filter((e) => e.props.disabled).length, 0);
   session.setReadOnly(true);
   assert.equal(writers(open()).filter((e) => !e.props.disabled).length, 0);

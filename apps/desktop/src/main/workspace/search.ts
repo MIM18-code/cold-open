@@ -1,4 +1,4 @@
-import { parseFdx, parseFountain, plainText, type Script } from "@screenplay/engine";
+import { decodeScriptFile, parseFdx, parseFountain, plainText, type Script } from "@screenplay/engine";
 import { NATIVE_DRAFT_BYTES, SEARCH_TEXT_BYTES } from "../../shared/draft-limits.ts";
 import { decodeNative, isNative } from "../../renderer/core/fileformat.ts";
 export interface ScriptHit {
@@ -31,7 +31,7 @@ export function scriptFromBytes(data: Uint8Array): Script {
         }
     }
     if (data.byteLength > SEARCH_TEXT_BYTES) throw new Error("Search supports script files up to 8 MB.");
-    const text = new TextDecoder().decode(data);
+    const { text } = decodeScriptFile(data);
     return /<FinalDraft[\s>]/.test(text.slice(0, 3000)) ? parseFdx(text) : parseFountain(text);
 }
 /** Literal search: no regular expressions, indexing service, recursive folder walk or cloud requests. */

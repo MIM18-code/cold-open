@@ -217,7 +217,8 @@ test("a failed save commits no consent and a second failed save leaves the last 
     await runCommand(page, "file.save");
     expect(await page.evaluate(() => (window as any).__app.session.dirty)).toBe(true);
     await runCommand(page, "file.save");
-    expect(await asked(electronApp)).toHaveLength(2);
+    // The loss, the failed save, then the loss again.
+    expect((await asked(electronApp)).map((sheet) => /Simulated write failure/.test(sheet.message))).toEqual([false, true, false]);
     await expect(page.locator(".save-state")).toHaveText("Text saved · Fountain");
     const folder = join(userData, "autosave");
     const files = () => readdirSync(folder).filter(file => file.endsWith(".exchange.screenplay"));

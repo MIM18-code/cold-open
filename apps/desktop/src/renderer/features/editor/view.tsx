@@ -291,6 +291,27 @@ function WritingTip({ hide }: { hide(): void }) {
 
 function SmartTypePopup({ controller }: { controller: EditorController }) {
   const smart = useSyncExternalStore((listener) => controller.onSmartChange(listener), () => controller.smart);
+  const list = useRef<HTMLUListElement>(null);
+  // Under the line being typed, or above it when there is no room, and with that line while the page scrolls.
+  useLayoutEffect(() => {
+    const popup = list.current, scroll = controller.view.dom.closest(".editor-scroll");
+    if (!smart || !popup || !scroll) return;
+    const place = () => {
+      const area = scroll.getBoundingClientRect(), caret = controller.view.coordsAtPos(controller.view.state.selection.head);
+      if (caret.bottom <= area.top || caret.top >= area.bottom) return controller.closeSmart();
+      const { offsetWidth: width, offsetHeight: height } = popup;
+      const below = caret.bottom + 4;
+      popup.style.top = `${below + height <= area.bottom ? below : Math.max(area.top, caret.top - 4 - height)}px`;
+      popup.style.left = `${Math.max(4, Math.min(caret.left, window.innerWidth - width - 4))}px`;
+    };
+    place();
+    scroll.addEventListener("scroll", place);
+    window.addEventListener("resize", place);
+    return () => {
+      scroll.removeEventListener("scroll", place);
+      window.removeEventListener("resize", place);
+    };
+  }, [controller, smart]);
   // Keep focus in the script. The active-descendant relationship lets VoiceOver discover the currently
   // highlighted suggestion without moving focus away from the typing position.
   useEffect(() => {
@@ -300,7 +321,7 @@ function SmartTypePopup({ controller }: { controller: EditorController }) {
       editor.setAttribute("aria-haspopup", "listbox");
       editor.setAttribute("aria-expanded", "true");
       editor.setAttribute("aria-controls", "editor-smarttype-options");
-      editor.setAttribute("aria-activedescendant", `editor-smarttype-item-${smart.index}`);
+      if (smart.index >= 0) editor.setAttribute("aria-activedescendant", `editor-smarttype-item-${smart.index}`);
     } else {
       for (const name of ["aria-autocomplete", "aria-haspopup", "aria-expanded", "aria-controls", "aria-activedescendant"]) editor.removeAttribute(name);
     }
@@ -310,7 +331,7 @@ function SmartTypePopup({ controller }: { controller: EditorController }) {
   }, [controller, smart]);
   if (!smart) return null;
   return (
-    <ul id="editor-smarttype-options" className="editor-smarttype" role="listbox" aria-label="Suggestions" style={{ left: smart.left, top: smart.top + 4 }}>
+    <ul ref={list} id="editor-smarttype-options" className="editor-smarttype" role="listbox" aria-label="Suggestions">
       {smart.items.map((item, i) => (
         <li key={item} id={`editor-smarttype-item-${i}`} role="option" aria-selected={i === smart.index} className={i === smart.index ? "on" : ""}
           onMouseDown={(event) => (event.preventDefault(), controller.acceptSmart(i))}>{item}</li>
@@ -325,7 +346,7 @@ function useFind() {
 
 function FindBar() {
   const state = useFind();
-  const input = useRef<HTMLInputElement>(null);
+  const input = useRef<HTMLInputElement>(null), replacement = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState(false);
   useEffect(() => {
     if (state.open) input.current?.select();
@@ -334,11 +355,15 @@ function FindBar() {
   const count = state.matches.length;
   const position = state.current >= 0 ? `${state.current + 1} of ${count}` : `${count} match${count === 1 ? "" : "es"}`;
   const keys = (event: KeyboardEvent, enter: () => void) => {
-    if (event.key === "Escape") (event.preventDefault(), find.close());
-    else if (event.key === "Enter") (event.preventDefault(), event.shiftKey ? find.next(true) : enter());
+    if (event.key === "Enter") (event.preventDefault(), event.shiftKey ? find.next(true) : enter());
+  };
+  // With nothing left to replace, the button that was clicked goes dead and would take the keyboard with it.
+  const replace = (run: () => void) => {
+    run();
+    if (!find.state.matches.length) replacement.current?.focus();
   };
   return (
-    <div className="editor-find" role="search">
+    <div className="editor-find" role="search" onKeyDown={(event) => { if (event.key === "Escape") (event.preventDefault(), find.close()); }}>
       <div className="editor-find-row">
         <input ref={input} className="input editor-find-input" placeholder="Find" aria-label="Find" value={state.query}
           onChange={(event) => find.update({ query: event.target.value })} onKeyDown={(event) => keys(event, () => find.next())} />
@@ -353,15 +378,18 @@ function FindBar() {
           <option value="all">Whole script</option><option value="scene">This scene</option>{state.hasSelectionScope ? <option value="selection">Selected text</option> : null}<option value="dialogue">Dialogue</option><option value="character">One character’s dialogue</option><option value="action">Action</option>
         </select>
         {state.scope === "character" && <input className="input" aria-label="Search character" placeholder="Character" value={state.character} onChange={(e) => find.update({ character: e.target.value })} />}
-        <button className="icon-button" aria-expanded={state.replacing} onClick={() => find.update({ replacing: !state.replacing })}>Replace</button>
+        <button className="icon-button editor-find-toggle" aria-expanded={state.replacing} onClick={() => find.update({ replacing: !state.replacing })}>
+          <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+            <path d="M3 1l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>Replace</button>
         <button className="icon-button" aria-label="Close find" title="Close" onClick={() => find.close()}>×</button>
       </div>
       {state.replacing ? <>
         <div className="editor-find-row">
-          <input className="input editor-find-input" placeholder="Replace with" aria-label="Replace with" value={state.replacement}
+          <input ref={replacement} className="input editor-find-input" placeholder="Replace with" aria-label="Replace with" value={state.replacement}
             onChange={(event) => find.update({ replacement: event.target.value })} onKeyDown={(event) => keys(event, () => find.replace())} />
-          <button className="button" disabled={!count} onClick={() => find.replace()}>Replace</button>
-          <button className="button" disabled={!count} onClick={() => find.replaceAll()}>Replace all</button>
+          <button className="button" disabled={!count} onClick={() => replace(() => find.replace())}>Replace</button>
+          <button className="button" disabled={!count} onClick={() => replace(() => find.replaceAll())}>Replace all</button>
           <button className="icon-button" aria-expanded={preview} aria-controls="replace-preview" disabled={!count} onClick={() => setPreview(!preview)}>{preview ? "Hide preview" : "Preview"}</button>
         </div>
         {preview && count ? <ReplacePreview /> : null}

@@ -105,6 +105,10 @@ test("SmartType offers names, scene prefixes, locations, times and transitions",
   assert.deepEqual(suggestions("sceneHeading", "INT. HALL - MO", 14, SCRIPT), { from: 12, to: 14, items: ["MORNING", "MOMENTS LATER"] });
   assert.deepEqual(suggestions("transition", "SM", 2, SCRIPT), { from: 0, to: 2, items: ["SMASH CUT TO:"] });
   assert.equal(suggestions("action", "MA", 2, SCRIPT), null);
+  // Complete as typed: a longer name is still offered, but not chosen.
+  const names = { names: ["MARA'S MOTHER"] };
+  assert.deepEqual(suggestions("character", "MARA", 4, SCRIPT, names), { from: 0, to: 4, items: ["MARA'S MOTHER"], exact: true });
+  assert.deepEqual(suggestions("character", "MAR", 3, SCRIPT, names), { from: 0, to: 3, items: ["MARA'S MOTHER", "MARA"] });
 });
 
 test("Make Dual Dialogue pairs neighbouring speeches and turns a pair back off", () => {
@@ -136,6 +140,8 @@ test("find honours match case and whole word", () => {
   assert.equal(findMatches(paragraphs, "mara", { matchCase: false, wholeWord: true }).length, 3);
   assert.deepEqual(findMatches(paragraphs, "Mara", { matchCase: true, wholeWord: true }), [{ paragraphId: "a", from: 0, to: 4 }]);
   assert.equal(findMatches(paragraphs, "(", { matchCase: false, wholeWord: false }).length, 0, "the query is literal text");
+  const quoted: Paragraph[] = [{ id: "q", type: "action", runs: [{ text: "Don't. Don’t. \"stop\" “stop”" }] }];
+  for (const query of ["don't", "don’t", '"stop"', "“stop”"]) assert.equal(findMatches(quoted, query, { matchCase: false, wholeWord: true }).length, 2, query);
 });
 
 test("copy writes Fountain and JSON; paste reads either back", () => {

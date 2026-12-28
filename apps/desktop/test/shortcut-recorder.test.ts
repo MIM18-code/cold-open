@@ -8,7 +8,7 @@ import type { KeyPress } from "../src/shared/accelerator.ts";
 import { matchesKey } from "../src/shared/accelerator.ts";
 import { CHANNELS } from "../src/shared/api.ts";
 import type { Command } from "../src/renderer/core/app.ts";
-import { bindShortcut, elementPreset, recordedAccelerator, sameShortcut, validateBindings, withElementPreset, WRITERDUET_ELEMENTS, type BindingMap } from "../src/renderer/core/shortcuts.ts";
+import { bindShortcut, elementPreset, keepOwnDualKey, recordedAccelerator, sameShortcut, validateBindings, withElementPreset, WRITERDUET_ELEMENTS, type BindingMap } from "../src/renderer/core/shortcuts.ts";
 
 const press = (key: string, code: string, mods = ""): KeyPress => ({
   key, code, meta: mods.includes("m"), control: mods.includes("c"), alt: mods.includes("a"), shift: mods.includes("s"),
@@ -90,6 +90,12 @@ test("editing one shortcut keeps entries this build does not know", () => {
   const result = bindShortcut(COMMANDS, { "windows.only": "Ctrl+J" }, "action", "CmdOrCtrl+Shift+9", true);
   assert("bindings" in result);
   assert.deepEqual(result.bindings, { "windows.only": "Ctrl+J", action: "CmdOrCtrl+Shift+9" });
+});
+
+test("Make Dual Dialogue leaves ⌘D to a command the writer gave it to, and ⌘⌥D belongs to the Dock", () => {
+  assert.deepEqual(keepOwnDualKey({ reports: "Command+D" }), { reports: "Command+D", "editor.dualDialogue": null });
+  for (const kept of [undefined, {}, { reports: "CmdOrCtrl+Shift+D" }, { "editor.dualDialogue": "CmdOrCtrl+Shift+2", reports: "CmdOrCtrl+D" }]) assert.equal(keepOwnDualKey(kept), kept);
+  assert.throws(() => recordedAccelerator(press("∂", "KeyD", "ma"), true), /reserved for hiding the Dock/);
 });
 
 test("presets change the element keys only, and Custom means neither", () => {

@@ -28,7 +28,7 @@ table.data.reports-table th { padding: 0; }
 
 .reports-tabs { flex-wrap: wrap; }
 .reports-export,.reports-filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.reports-filters { margin-bottom: 10px; font-size: 12px; }.reports-filters input[type=search] { flex: 1; min-width: 160px; }
-.reports-explainer { font-size: 11px; line-height: 1.5; color: var(--ink-2); margin: 4px 0 12px; }
+.reports-filters { margin: 10px 0; font-size: var(--text-s); }.reports-filters input[type=search] { flex: 1; min-width: 160px; }
+.reports-explainer { font-size: var(--text-xs); line-height: 1.5; color: var(--ink-2); margin: 4px 0 12px; }
 .reports-table td { max-width: 420px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .reports-table tr:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }

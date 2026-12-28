@@ -7,7 +7,7 @@ import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useDocVersion, useScript, useSession, useSessionState, useSetting } from "../../core/hooks.ts";
 import { EditableText, PlanHeader, PlanningNotice, ReadOnlyNotice, SynopsisField } from "../navigator/shared.tsx";
-import { revealScene } from "../navigator/structure-data.ts";
+import { revealScene, useKept, useKeptScroll } from "../navigator/structure-data.ts";
 import { edited } from "../rewrite/drafts.ts";
 import { RECORD_PREFIX, type ProjectRecord } from "../rewrite/records.ts";
 import { arriveAt, useArrival } from "./arrive.ts";
@@ -18,6 +18,11 @@ import {
 import "./canvas.css";
 
 const ZOOMS = [0.5, 0.75, 1, 1.25];
+/** How far to scroll the board this frame for a card held near or past its edge. */
+function edgeScroll(at: number, from: number, to: number): number {
+  const past = Math.min(0, at - from - 40) || Math.max(0, at - to + 40);
+  return Math.max(-16, Math.min(16, past / 4));
+}
 const STEPS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
 
 /** Run an edit as its own undo step. A refused one (read-only, a co-writer's change) says why. */
@@ -30,34 +35,34 @@ function edit<T>(change: () => T): T | undefined {
   }
 }
 
-/** The beat's lane. Written when focus leaves it, and on Save or Close while it is still being typed. */
+/** The beat's lane. Written when focus leaves it, and on Save, Close or a change of view while it is still being typed. */
 function LaneField({ name, position, disabled, onCommit }: { name: string; position: BeatPlacement; disabled: boolean; onCommit(lane: string): void }) {
-  const input = useRef<HTMLInputElement>(null), typed = useRef(false), startedFrom = useRef("");
+  const input = useRef<HTMLInputElement>(null), typed = useRef<string | null>(null), startedFrom = useRef("");
   const commit = useRef(() => {});
   commit.current = () => {
-    const value = input.current?.value;
-    if (!typed.current || value === undefined) return;
-    typed.current = false;
+    const value = typed.current;
+    if (value === null) return;
+    typed.current = null;
     // Typed in and put back: nothing to write, so the field takes the latest lane, which a co-writer may have changed.
-    if (value === startedFrom.current) input.current!.value = position.lane;
+    if (value === startedFrom.current) { if (input.current) input.current.value = position.lane; }
     else if (value !== position.lane) onCommit(value);
   };
   useEffect(() => {
     const off = app.onFlush(() => commit.current());
-    return () => { off(); };
+    return () => { off(); commit.current(); };
   }, []);
   // The field stays in place while it is being typed in, so a Save does not take the caret out of it. A lane changed
   // elsewhere (undo, a co-writer) shows at once unless the writer has typed here since the last write; only typed
   // text is ever written, so a field merely clicked into cannot put an old lane back.
   useEffect(() => {
-    if (input.current && !typed.current) input.current.value = position.lane;
+    if (input.current && typed.current === null) input.current.value = position.lane;
   }, [position.lane, position.revision]);
   return (
     <input ref={input} className="structure-text beats-lane" aria-label={`Lane for ${name}`} placeholder={disabled ? "" : "Lane"} title="Lane or storyline" maxLength={80}
       defaultValue={position.lane} disabled={disabled} spellCheck={false}
-      onInput={() => {
-        if (!typed.current) startedFrom.current = position.lane;
-        typed.current = true;
+      onInput={(event) => {
+        if (typed.current === null) startedFrom.current = position.lane;
+        typed.current = event.currentTarget.value;
       }}
       onBlur={() => commit.current()} onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} />
   );
@@ -81,29 +86,48 @@ const Beat = memo(function Beat({ record, stored, index, board, zoom, scenes, ba
   const position = placement(stored, index);
   const name = beatName(record);
   const [moving, setMoving] = useState<{ x: number; y: number } | null>(null);
-  const drag = useRef<{ x: number; y: number; from: BeatPlacement; moved: boolean } | null>(null);
+  const drag = useRef<{ x: number; y: number; pointer: { x: number; y: number }; area: HTMLElement; left: number; top: number; from: BeatPlacement; moved: boolean } | null>(null);
   const place = (next: BeatPlacement, expected = position.revision) => edit(() => placeBeat(app.session.doc, record.id, next, expected));
   const linked = scenes.find((scene) => scene.sceneId === position.sceneId);
 
-  const at = (event: PointerEvent) => {
-    const start = drag.current!;
-    return placement({ ...start.from, x: start.from.x + (event.clientX - start.x) / zoom, y: start.from.y + (event.clientY - start.y) / zoom });
+  const at = () => {
+    const { x, y, pointer, area, left, top, from } = drag.current!;
+    return placement({ ...from, x: from.x + (pointer.x - x + area.scrollLeft - left) / zoom, y: from.y + (pointer.y - y + area.scrollTop - top) / zoom });
   };
+  /** Each frame of a drag: scroll near an edge, and keep the card under the pointer however the board was scrolled. */
+  const follow = (seen: { left: number; top: number }) => {
+    if (!drag.current?.area.isConnected) return;
+    const { pointer, area } = drag.current, box = area.getBoundingClientRect();
+    area.scrollBy(edgeScroll(pointer.x, box.left, box.right), edgeScroll(pointer.y, box.top, box.bottom));
+    const now = { left: area.scrollLeft, top: area.scrollTop };
+    if (now.left !== seen.left || now.top !== seen.top) setMoving(at());
+    requestAnimationFrame(() => follow(now));
+  };
+  // A card that a co-writer removes, or that stops being draggable, never hears the pointer let go.
+  useEffect(() => () => { drag.current = null; setMoving(null); }, [board, readOnly]);
   const dragging = board && !readOnly ? {
     onPointerDown(event: PointerEvent<HTMLElement>) {
       if (event.button !== 0 || (event.target as HTMLElement).closest("input, textarea, select, button:not(.beats-move)")) return;
-      drag.current = { x: event.clientX, y: event.clientY, from: position, moved: false };
+      // Pressing here takes focus out of a field, which writes it. Written now, a new lane is part of what the drag starts from.
+      app.flushPending();
+      const area = event.currentTarget.closest<HTMLElement>(".beats-scroll")!, x = event.clientX, y = event.clientY;
+      drag.current = { x, y, pointer: { x, y }, area, left: area.scrollLeft, top: area.scrollTop, from: placement(app.session.doc.meta.get(CANVAS_PREFIX + record.id), index), moved: false };
       event.currentTarget.setPointerCapture(event.pointerId);
     },
     onPointerMove(event: PointerEvent<HTMLElement>) {
       const start = drag.current;
-      if (!start || (!start.moved && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 3)) return;
-      start.moved = true;
-      setMoving(at(event));
+      if (!start) return;
+      start.pointer = { x: event.clientX, y: event.clientY };
+      if (!start.moved) {
+        if (Math.hypot(event.clientX - start.x, event.clientY - start.y) < 3) return;
+        start.moved = true;
+        follow({ left: start.area.scrollLeft, top: start.area.scrollTop });
+      }
+      setMoving(at());
     },
-    onPointerUp(event: PointerEvent<HTMLElement>) {
+    onPointerUp() {
       const start = drag.current;
-      if (start?.moved) place(at(event), start.from.revision);
+      if (start?.moved) place(at(), start.from.revision);
       drag.current = null;
       setMoving(null);
     },
@@ -183,11 +207,12 @@ export function BeatsView() {
   const { readOnly } = useSessionState();
   const script = useScript(200);
   const [mode, setMode] = useSetting<"board" | "list">(MODE_SETTING, "board");
-  const [zoom, setZoom] = useState(1);
+  const [zoom, setZoom] = useKept("beats.zoom", 1);
   const [filter, setFilter] = useState("");
   const [focusId, setFocusId] = useState<string | null>(null);
   const scroll = useRef<HTMLDivElement>(null), main = useRef<HTMLDivElement>(null);
   const board = mode !== "list";
+  const scrollRef = useKeptScroll("beats.board", scroll);
   const scenes = useMemo(() => scenesOf(script.paragraphs), [script]);
   const bare = useMemo(() => new Set(scenes.filter((scene) => synopsisIsEmpty(script.paragraphs, scene)).map((scene) => scene.sceneId)), [scenes, script]);
   const all = useMemo(() => beatsInOrder(session.doc).map((record, index) => ({ record, index, stored: session.doc.meta.get(CANVAS_PREFIX + record.id), sourced: !!record.noteId && session.doc.meta.has(RECORD_PREFIX + record.noteId) })), [session, version]);
@@ -253,12 +278,12 @@ export function BeatsView() {
       <PlanningNotice />
       <div className="beats-main" ref={main}>
         {board ? (
-          <div className="beats-scroll" ref={scroll}>
+          <div key="board" className="beats-scroll" ref={scrollRef}>
             <div className="beats-surface" style={{ width: `${BOARD.width * zoom}px`, height: `${BOARD.height * zoom}px` }} onDoubleClick={addAt}>
               <div className="beats-plane" style={{ transform: `scale(${zoom})` }}>{beats}</div>
             </div>
           </div>
-        ) : <div className="beats-list">{beats}</div>}
+        ) : <div key="list" className="beats-list">{beats}</div>}
         {empty}
       </div>
     </section>

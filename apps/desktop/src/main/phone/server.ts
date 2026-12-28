@@ -12,6 +12,7 @@ import { digest, matchesToken } from "./devices.ts";
 import { serveLink, type PhoneLink, type PhoneReply } from "./link.ts";
 import type { RememberedPhone } from "./devices.ts";
 import type { PhoneHost } from "./host.ts";
+import { InboxFullError } from "./inbox.ts";
 import { phonePage } from "./web.ts";
 import { phoneContent, type PhoneSnapshot, type PhoneInbox, type RemoteCommand } from "../../shared/channels/phone.ts";
 const PHYSICAL_INTERFACE = /^(?:en(\d+)|(?:eth|wlan|enp|wlp)(\d+))$/i;
@@ -392,7 +393,7 @@ export class PhoneServer {
                 return reply(200, { id: saved.id });
             } catch (e) {
                 if (this.deliveries.get(body.id) === delivery) this.deliveries.delete(body.id);
-                if (e instanceof Error && e.message.includes("already used"))
+                if (e instanceof InboxFullError || e instanceof Error && e.message.includes("already used"))
                     return reply(409, { error: e.message });
                 return reply(503, { error: "The Review inbox could not be saved. Keep this text and retry." });
             }

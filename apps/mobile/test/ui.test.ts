@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 
 // Exercise native component props and handlers without a Simulator or a JS renderer dependency.
 const result = await build({ stdin: { contents: `export { Pair } from "./src/Pair";
-  export { Reader } from "./src/Reader"; export { Capture } from "./src/Capture"; export { Compose } from "./src/Compose";
+  export { Reader } from "./src/Reader"; export { Capture } from "./src/Capture"; export { Compose } from "./src/Compose"; export { Status } from "./src/Status";
   export { begin, reset } from "react";
   export { StatusDot } from "./src/ui";
   export { opened, keyboard, appState, alerts } from "react-native"; export { speech } from "expo";`, resolveDir: resolve(import.meta.dirname, "..") },
@@ -13,12 +13,14 @@ const result = await build({ stdin: { contents: `export { Pair } from "./src/Pai
   plugins: [{ name: "native-controls", setup(b) {
     b.onResolve({ filter: /^(react|react\/jsx-runtime|react-native|expo|expo-camera|expo-symbols|react-native-safe-area-context)$/ }, args =>
       ({ path: args.path, namespace: "controls" }));
+    // Status reaches the store and the iCloud folder, which need native modules.
+    b.onResolve({ filter: /^\.\/(store|folder|crypto)$/ }, args => ({ path: args.path, namespace: "controls" }));
     b.onResolve({ filter: /\.png$/ }, () => ({ path: "image", namespace: "controls" }));
     b.onLoad({ filter: /.*/, namespace: "controls" }, ({ path }) => ({ contents: path === "react" ? `
       let slots = [], cursor = 0;
       export function begin() { cursor = 0; }
       export function reset() { slots = []; begin(); }
-      export function useState(value) { const i = cursor++; if (!(i in slots)) slots[i] = value;
+      export function useState(value) { const i = cursor++; if (!(i in slots)) slots[i] = typeof value === "function" ? value() : value;
         return [slots[i], next => { slots[i] = typeof next === "function" ? next(slots[i]) : next; }]; }
       export function useRef(value) { return useState({ current: value })[0]; }
       export function useEffect(fn) { fn(); }
@@ -54,6 +56,9 @@ const result = await build({ stdin: { contents: `export { Pair } from "./src/Pai
     ` : path === "expo-camera" ? `export const CameraView = "CameraView";
       export const useCameraPermissions = () => [{ granted: true }, async () => ({ granted: true })];`
       : path === "expo-symbols" ? `export const SymbolView = "SymbolView";`
+      : path === "./store" ? `export const UNPAIRED = "";`
+      : path === "./folder" ? `export const phoneFolder = { configured: () => false };`
+      : path === "./crypto" ? `export const sha256 = undefined;`
       : path === "image" ? `export default {};`
       : `export const useSafeAreaInsets = () => ({ top: 20, bottom: 0 });` }));
   } }],
@@ -160,7 +165,8 @@ test("reader reuses unrevised line measurements when revision metadata arrives w
 });
 
 test("an ended pairing lets a writer read cached pages, keep taking notes, and pair again without writing into a dead inbox", () => {
-  for (const status of ["Pairing expired", "This Mac revoked the pairing", "Host stopped sharing", "Refused"]) {
+  for (const status of ["Pairing expired", "This Mac revoked the pairing", "The Mac stopped sharing", "The Mac refused this pairing",
+    "Host stopped sharing", "Refused"]) {
     ui.reset();
     const row = { id: "p", type: "action", runs: [{ text: "Cached." }], text: "Cached.", scene: "Scene 1" };
     let statusOpened = false;
@@ -194,7 +200,7 @@ test("the note screen keeps every keystroke, saves without a passage, saves on l
   const input = () => tree.find(n => n.type === "TextInput")!;
   assert.equal(input().props.autoFocus, true, "the keyboard is up on open");
   assert.ok(tree.some(n => n.type === "Text" && n.props.children === "For “The Last Crossing”"));
-  assert.ok(tree.some(n => n.type === "Text" && Array.isArray(n.props.children) && n.props.children.join("") === "2 notes are waiting for your Mac."));
+  assert.ok(tree.some(n => n.type === "Text" && n.props.children === "2 notes are waiting for your Mac."));
   assert.equal(button(tree, "Save").props.disabled, true);
   input().props.onChangeText("Eli should sound tired");
   assert.deepEqual(kept.at(-1), { text: "Eli should sound tired", row: null }, "kept on the first keystroke");
@@ -415,7 +421,7 @@ test("dictation whose last words never arrive returns to editing after 5 seconds
 
 test("the status dot is red for every ended pairing, orange while connecting and green when live", () => {
   const color = (status: string) => ui.StatusDot({ status }).props.style.backgroundColor;
-  for (const status of ["Pairing expired", "Refused", "Host stopped sharing", "This Mac revoked the pairing",
+  for (const status of ["Pairing expired", "The Mac refused this pairing", "The Mac stopped sharing", "This Mac revoked the pairing",
     "Pair again to encrypt this link"]) assert.equal(color(status), "systemRed", status);
   assert.equal(color("Connecting"), "systemOrange");
   assert.equal(color("Live"), "systemGreen");
@@ -426,7 +432,7 @@ test("Pair shows the two-hour limit once and keeps remote setup behind its own b
   const props = { scan: async () => {}, initialError: "" };
   const pairTree = render(ui.Pair, props);
   const instructions = pairTree.filter(n => n.type === "Text").map(n => String(n.props.children));
-  assert.ok(instructions.some(line => line.includes("Tools → Phone Companion") && line.includes("Start phone pairing")));
+  assert.ok(instructions.some(line => line.includes("Tools > Phone Companion") && line.includes("Start phone pairing")));
   assert.equal(instructions.filter(line => line.includes("Remember this iPhone") && line.includes("two hours")).length, 1);
   assert.ok(!button(pairTree, "Get Tailscale"));
   button(pairTree, "Connect away from home").props.onPress();
@@ -445,6 +451,55 @@ test("Reader labels Status visibly", () => {
   assert.ok(statusButton);
   assert.ok(nodes(statusButton.props.children).some(n => n.type === "Text" && n.props.children === "Status"),
     "Status button shows a visible Status label matching Open Status copy");
+});
+
+const texts = (tree: Node[]) => tree.filter(n => n.type === "Text").map(n => [n.props.children].flat(Infinity).join(""));
+const pairing = { invite: { room: "room" }, remembered: true, legacy: false, expiresAt: Number.MAX_SAFE_INTEGER };
+const saved = { id: "receipt-123456789", room: "room", kind: "note", text: "Lamp.", paragraphId: "", sourceText: "",
+  scene: "Scene 1", created: Date.now(), outcome: "accepted" };
+
+test("Status drops Encrypted and Remembered once the pairing ended, but still says why an old pairing must be made again", () => {
+  const shown = (status: string, legacy = false) => { ui.reset(); return texts(render(ui.Status, { pair: { ...pairing, legacy }, status, takes: [],
+    back() {}, forget: async () => {}, sendToMac: async () => 0, nextBatch: 0 })).join("\n"); };
+  assert.match(shown("Live"), /Encrypted\nRemembered until revoked/);
+  assert.doesNotMatch(shown("This Mac revoked the pairing"), /Encrypted|Remembered until revoked/);
+  assert.match(shown("Pair again to encrypt this link", true), /before Cold Open encrypted Wi-Fi links/);
+});
+
+test("Activity dates items from other days, in the text and to VoiceOver, and says Discarded as the Mac does", () => {
+  ui.reset();
+  const old = new Date(); old.setDate(old.getDate() - 21); old.setHours(19, 17, 0, 0);
+  const tree = render(ui.Status, { pair: pairing, status: "Live", back() {}, forget: async () => {}, sendToMac: async () => 0, nextBatch: 0,
+    takes: [saved, { ...saved, id: "receipt-987654321", created: old.getTime(), outcome: "ignored" }] });
+  const day = old.toLocaleDateString([], { month: "short", day: "numeric" });
+  const [today, earlier] = tree.filter(n => n.props.accessible && n.props.accessibilityLabel).map(n => n.props.accessibilityLabel);
+  assert.match(today, /Scene 1 · \d+:\d\d/);
+  assert.ok(earlier.startsWith("Note, Discarded, Lamp. Scene 1 · " + day), earlier);
+  assert.ok(texts(tree).some(line => line.startsWith(`Scene 1 · ${day}`)));
+  assert.ok(texts(tree).includes("Discarded"));
+  assert.ok(!texts(tree).includes("Ignored"));
+});
+
+test("the note screen gives the Mac's reason when it won't take notes, and doesn't call the Mac disconnected", () => {
+  ui.reset();
+  const props = { initial: { row: null, text: "Lamp" }, script: "Ferry", connected: false, refused: "Review the 100 saved phone items on the Mac before sending more.",
+    waiting: 0, keep() {}, save() { return "take-1"; }, delivery: () => "pending", reader() {}, readerLabel: "Script" };
+  button(render(ui.Capture, props), "Save").props.onPress();
+  const shown = texts(render(ui.Capture, props));
+  assert.ok(shown.includes(props.refused));
+  assert.ok(shown.includes("Saved on this iPhone."));
+  assert.ok(!shown.some(line => /disconnected|Sending/.test(line)));
+});
+
+test("a code that isn't a pairing code says so", async () => {
+  ui.reset();
+  const props = { scan: async () => assert.fail("Not a code"), initialError: "" };
+  button(render(ui.Pair, props), "Paste a pairing code").props.onPress();
+  for (const code of ["https://example.com", "12345", "x".repeat(4000)]) {
+    render(ui.Pair, props).find(n => n.type === "TextInput")!.props.onSubmitEditing({ nativeEvent: { text: code } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(render(ui.Pair, props).find(n => n.props.accessibilityRole === "alert")!.props.children, /^That isn’t a pairing code\. /, code);
+  }
 });
 
 test("Invalid codes point to Phone Companion on the Mac", async () => {

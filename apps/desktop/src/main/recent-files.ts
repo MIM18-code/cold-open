@@ -6,11 +6,12 @@
 // sat (its folder's real path plus its name) and is allowed again only while it still sits there. Kept apart from
 // files.ts so it can be tested without Electron.
 import { statSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { extname, isAbsolute } from "node:path";
 
 import { CHANNELS } from "../shared/api.ts";
 import type { ServiceContext } from "./context.ts";
-import { isLink, realLocation } from "./safe-fs.ts";
+import { isLink, realLocation, realLocationLater } from "./safe-fs.ts";
 
 export const RECENT_KEY = "files.recent";
 /** Path → where it really sat when it joined the recent list. Main-owned like every files.* setting. */
@@ -19,9 +20,12 @@ const RECENT_LIMIT = 15;
 /** File types the app opens as screenplays. */
 export const SCREENPLAY_EXTENSIONS: readonly string[] = ["screenplay", "fdx", "fountain", "spmd", "txt"];
 
+const isScreenplayName = (path: unknown): path is string =>
+  typeof path === "string" && isAbsolute(path) && SCREENPLAY_EXTENSIONS.includes(extname(path).slice(1).toLowerCase());
+
 /** A path that may be reopened from the recent list: an existing regular file of a type the app opens. */
 export function isScreenplayFile(path: unknown): path is string {
-  if (typeof path !== "string" || !isAbsolute(path) || !SCREENPLAY_EXTENSIONS.includes(extname(path).slice(1).toLowerCase())) return false;
+  if (!isScreenplayName(path)) return false;
   try {
     return statSync(path).isFile();
   } catch {
@@ -65,13 +69,14 @@ export function registerRecentFiles(ctx: ServiceContext, addRecentDocument: (pat
 
   // Only entries this run may open: a moved or deleted file, or one that was never a screenplay, is not offered.
   ctx.handle(CHANNELS.recentFiles, () => stored().filter((path) => ctx.isAllowedPath(path)));
-  ctx.handle(CHANNELS.addRecent, (_event, path: unknown) => {
-    if (typeof path !== "string" || !ctx.isAllowedPath(path)) throw new Error("That file was not opened through the app.");
-    if (!isScreenplayFile(path)) return;
+  ctx.handle(CHANNELS.addRecent, async (_event, path: unknown) => {
+    // Every save comes here, so nothing in it waits for the drive in the main process.
+    if (typeof path !== "string" || !(await ctx.isAllowedPathLater(path))) throw new Error("That file was not opened through the app.");
+    if (!isScreenplayName(path) || !(await stat(path).catch(() => null))?.isFile()) return;
+    // Where the writer chose the file, not where its folder leads by now.
+    const location = ctx.allowedLocation(path) ?? await realLocationLater(path);
     const paths = [path, ...stored().filter((p) => p !== path)].slice(0, RECENT_LIMIT);
-    ctx.settings.set(RECENT_KEY, paths);
-    // The grant was just checked, so this is the location the writer chose the file at.
-    const location = realLocation(path);
+    if (stored()[0] !== path) ctx.settings.set(RECENT_KEY, paths);
     const all = locations();
     if (location) all.set(path, location);
     else all.delete(path);

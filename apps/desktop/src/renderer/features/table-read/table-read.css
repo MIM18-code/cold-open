@@ -57,7 +57,7 @@
   justify-content: space-between;
   gap: 10px;
   align-items: center;
-  font-size: 12px;
+  font-size: var(--text-s);
 }
 
 .reader-now small,.reader-cast-row small {
@@ -66,7 +66,7 @@
 }
 
 .reader-line {
-  font: 12px/1.6 var(--script-font, monospace);
+  font: var(--text-s)/1.6 var(--script-font, monospace);
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -79,7 +79,7 @@
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 12px;
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .reader-options label {
@@ -90,7 +90,7 @@
 
 .table-reader summary {
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--text-s);
   padding: 7px 0;
 }
 
@@ -99,7 +99,7 @@
   flex-direction: column;
   gap: 9px;
   padding: 6px 0;
-  font-size: 12px;
+  font-size: var(--text-s);
 }
 
 .reader-checks label {
@@ -118,7 +118,7 @@
 
 .reader-cast-head h3 {
   margin: 0;
-  font-size: 14px;
+  font-size: calc(var(--text-m) + 1px);
 }
 
 .reader-cast-head span {
@@ -153,7 +153,7 @@
 .reader-cast-row select {
   min-width: 0;
   width: 100%;
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .reader-cast-row .reader-design {
@@ -164,7 +164,7 @@
 
 .reader-cast-row .reader-auditions {
   grid-column: 1/-1;
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .reader-auditions summary {
@@ -197,7 +197,7 @@
   gap: 8px;
   padding: 8px 10px;
   border-left: 2px solid var(--line-strong);
-  font-size: 11px;
+  font-size: var(--text-xs);
   line-height: 1.45;
 }
 
@@ -220,7 +220,7 @@
 .reader-error {
   border-left: 2px solid var(--line-strong);
   padding: 8px 10px;
-  font-size: 11px;
+  font-size: var(--text-xs);
   line-height: 1.5;
   margin: 0;
 }
@@ -248,7 +248,7 @@
   color: var(--ink);
   padding: 5px 24px 5px 8px;
   font: inherit;
-  font-size: 11px;
+  font-size: var(--text-xs);
   min-height: var(--control-height);
 }
 
@@ -309,5 +309,5 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--text-s);
 }

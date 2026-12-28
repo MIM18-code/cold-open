@@ -28,22 +28,22 @@ function layout() {
   return { root, shared, privateDir, secret, draft };
 }
 
-test("a granted script swapped for a link to another file is no longer granted", () => {
+test("a granted script swapped for a link to another file is no longer granted", async () => {
   const { secret, draft } = layout();
   const grants = new PathGrants();
   grants.allow(draft);
-  assert.equal(grants.allows(draft), true);
+  assert.deepEqual([grants.allows(draft), await grants.allowsLater(draft)], [true, true]);
   rmSync(draft);
   symlinkSync(secret, draft);
-  assert.equal(grants.allows(draft), false);
+  assert.deepEqual([grants.allows(draft), await grants.allowsLater(draft)], [false, false]);
   // Put back as a regular file (a save renames over the link), it is granted again.
   rmSync(draft);
   writeFileSync(draft, "SHARED PAGES");
-  assert.equal(grants.allows(draft), true);
-  assert.equal(grants.allows(join(draft, "..", "Other.fdx")), false);
+  assert.deepEqual([grants.allows(draft), await grants.allowsLater(draft)], [true, true]);
+  assert.deepEqual([grants.allows(join(draft, "..", "Other.fdx")), await grants.allowsLater(join(draft, "..", "Other.fdx"))], [false, false]);
 });
 
-test("a link the writer already had keeps working, and a save that replaces it with a file is fine", () => {
+test("a link the writer already had keeps working, and a save that replaces it with a file is fine", async () => {
   const { shared, privateDir } = layout();
   const real = join(privateDir, "Mine.fdx");
   writeFileSync(real, "MINE");
@@ -51,44 +51,44 @@ test("a link the writer already had keeps working, and a save that replaces it w
   symlinkSync(real, link);
   const grants = new PathGrants();
   grants.allow(link);
-  assert.equal(grants.allows(link), true);
+  assert.deepEqual([grants.allows(link), await grants.allowsLater(link)], [true, true]);
   // The file it points at is rewritten by its owner (a rename in place): still the same path, still granted.
   writeFileSync(`${real}.new`, "MINE, REVISED");
   renameSync(`${real}.new`, real);
-  assert.equal(grants.allows(link), true);
+  assert.deepEqual([grants.allows(link), await grants.allowsLater(link)], [true, true]);
   // Pointed somewhere else afterwards: refused.
   const other = join(privateDir, "Other.fdx");
   writeFileSync(other, "OTHER");
   rmSync(link);
   symlinkSync(other, link);
-  assert.equal(grants.allows(link), false);
+  assert.deepEqual([grants.allows(link), await grants.allowsLater(link)], [false, false]);
   // A save renames a file over the link: a regular file at the path itself is fine.
   rmSync(link);
   writeFileSync(link, "MINE, SAVED");
-  assert.equal(grants.allows(link), true);
+  assert.deepEqual([grants.allows(link), await grants.allowsLater(link)], [true, true]);
 });
 
-test("a folder above a granted script swapped for a link is no longer granted", () => {
+test("a folder above a granted script swapped for a link is no longer granted", async () => {
   const { root, shared, privateDir, draft } = layout();
   writeFileSync(join(privateDir, "Draft.fdx"), "SECRET IN THE SAME NAME");
   const grants = new PathGrants();
   grants.allow(draft);
   renameSync(shared, join(root, "moved"));
   symlinkSync(privateDir, shared);
-  assert.equal(grants.allows(draft), false);
+  assert.deepEqual([grants.allows(draft), await grants.allowsLater(draft)], [false, false]);
 });
 
-test("a Save As target is granted until someone plants a link there", () => {
+test("a Save As target is granted until someone plants a link there", async () => {
   const { shared, secret } = layout();
   const target = join(shared, "New.fdx");
   const grants = new PathGrants();
   grants.allow(target);
-  assert.equal(grants.allows(target), true);
+  assert.deepEqual([grants.allows(target), await grants.allowsLater(target)], [true, true]);
   symlinkSync(secret, target);
-  assert.equal(grants.allows(target), false);
+  assert.deepEqual([grants.allows(target), await grants.allowsLater(target)], [false, false]);
   rmSync(target);
   writeFileSync(target, "SAVED");
-  assert.equal(grants.allows(target), true);
+  assert.deepEqual([grants.allows(target), await grants.allowsLater(target)], [true, true]);
 });
 
 test("a save never writes through a link planted at its temporary name, and replaces a link at the destination", async () => {
@@ -219,4 +219,16 @@ test("search read grants cannot write until opened and reject a swapped link", (
   grants.allow(draft, "read");
   assert.equal(grants.allows(draft, "read"), true);
   assert.equal(grants.allows(draft), false, "a new search grant cannot inherit a stale write grant");
+});
+
+test("a script opened with another spelling of its name than the disk's can still be saved", { skip: process.platform !== "darwin" }, async () => {
+  const folder = mkdtempSync(join(tmpdir(), "spelling-")), onDisk = join(folder, "Caf\u00e9.screenplay");
+  try {
+    writeFileSync(onDisk, "x");
+    for (const path of [onDisk.normalize("NFD"), join(folder, "caf\u00e9.screenplay")]) {
+      const grants = new PathGrants();
+      grants.allow(path);
+      assert.deepEqual([grants.allows(path), await grants.allowsLater(path)], [true, true]);
+    }
+  } finally { rmSync(folder, { recursive: true, force: true }); }
 });

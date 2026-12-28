@@ -7,5 +7,6 @@
 .reports-sides-row .len { color: var(--ink-3); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .reports-sides-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: var(--text-s); }
 .reports-sides-bar .spacer { flex: 1; }
-.reports-sides-bar .field { margin: 0; display: flex; align-items: center; gap: 6px; }
-.reports-sides-bar .field select { width: auto; font-size: var(--text-s); padding-right: 22px; }
+.reports-sides-bar .field { margin: 0; display: flex; align-items: center; gap: 6px; min-width: 0; }
+.reports-sides-bar .field:last-child { flex: none; }
+.reports-sides-bar .field select { width: auto; min-width: 0; font-size: var(--text-s); padding-right: 22px; }

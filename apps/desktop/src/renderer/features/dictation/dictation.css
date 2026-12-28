@@ -57,7 +57,7 @@
 
 .dictation-script {
   background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px;
-  font: 12px/1.45 var(--script-font); box-shadow: var(--paper-shadow);
+  font: var(--text-s)/1.45 var(--script-font); box-shadow: var(--paper-shadow);
 }
 .dictation-el { margin-top: 0.9em; white-space: pre-wrap; overflow-wrap: anywhere; }
 .dictation-el:first-child { margin-top: 0; }
@@ -70,7 +70,7 @@
 }
 .dictation-suggestion.done { color: var(--ink-3); border-style: dashed; }
 .dictation-suggestion-title { font-weight: 600; font-size: var(--text-s); }
-.dictation-matches { margin: 0; padding: 0; list-style: none; display: grid; gap: 3px; font: 11.5px/1.4 var(--script-font); }
+.dictation-matches { margin: 0; padding: 0; list-style: none; display: grid; gap: 3px; font: calc(var(--text-xs) + 0.5px)/1.4 var(--script-font); }
 .dictation-matches del { background: color-mix(in srgb, var(--error) 16%, transparent); color: var(--error); text-decoration: line-through; border-radius: 2px; }
 .dictation-matches ins { background: color-mix(in srgb, var(--ok) 22%, transparent); color: var(--ok); text-decoration: none; margin-left: 2px; border-radius: 2px; }
 .dictation-context { color: var(--ink-3); font-size: var(--text-xs); }

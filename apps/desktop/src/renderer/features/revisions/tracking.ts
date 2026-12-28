@@ -16,7 +16,7 @@
 // anchored to text the undo brought back are moved onto it (reanchorPageLocks).
 import {
   DELETION_NODE, OMITTED, addDeletionMark, addsBodyItem, anchorFdxLocks, currentRevisionSet, deletionMarks, fdxLocksNeedAnchors, hasSceneNumbers, isOmitted,
-  keepOmittedScenes, markInserted, numberAddedScenes, plainText, reanchorPageLocks, restoreOmittedScenes, revisionState, sceneNumbersLocked,
+  keepOmittedScenes, markInserted, numberAddedScenes, omittedParagraphs, plainText, reanchorPageLocks, restoreOmittedScenes, revisedRanges, revisionState, sceneNumbersLocked,
   type Paragraph, type ScreenplayDoc,
 } from "@screenplay/engine";
 import * as Y from "yjs";
@@ -164,7 +164,7 @@ const text = (paragraph: Paragraph) => plainText(paragraph.runs).trim();
 function lostNumbers(before: readonly Paragraph[], headings: readonly Paragraph[], ignore: ReadonlySet<string>): boolean {
   if (!before.some((p) => p.type === "sceneHeading" && p.sceneNumber)) return false;
   const present = new Set(headings.map((p) => p.sceneNumber));
-  return before.some((p) => p.type === "sceneHeading" && p.sceneNumber && !present.has(p.sceneNumber) && !ignore.has(p.sceneNumber) && text(p));
+  return before.some((p) => p.type === "sceneHeading" && p.sceneNumber && !present.has(p.sceneNumber) && !ignore.has(p.sceneNumber));
 }
 
 function hasDeletionMarks(paragraphs: readonly Paragraph[]): boolean {
@@ -189,6 +189,24 @@ function marksFit(paragraph: Paragraph): boolean {
 function returned(headings: readonly Paragraph[]): boolean {
   const omitted = new Set(headings.filter((p) => p.sceneNumber && isOmitted(p) && text(p).toUpperCase() === OMITTED).map((p) => p.sceneNumber));
   return omitted.size > 0 && headings.some((p) => p.sceneNumber && omitted.has(p.sceneNumber) && !isOmitted(p));
+}
+
+/**
+ * Paragraphs back, word for word, from a scene omitted in this same set. The pages issued before the set have them as
+ * they are, so they keep the marks they had. Restoring a scene omitted in an earlier set changes those pages, and so
+ * can an older version of the scene from Draft History.
+ */
+function restoredInSet(doc: ScreenplayDoc, before: readonly Paragraph[], setId: string): Set<string> {
+  return new Set(before.filter((p) => isOmitted(p) && !doc.has(p.id)
+    && revisedRanges(p).some((range) => range.setId === setId && range.from === 0 && range.to >= OMITTED.length))
+    .flatMap((p) => {
+      const kept = omittedParagraphs(p);
+      if (!kept.every(({ id }) => doc.has(id))) return [];
+      return kept.filter((was) => {
+        const now = doc.paragraph(was.id);
+        return now.type === was.type && plainText(now.runs) === plainText(was.runs);
+      }).map(({ id }) => id);
+    }));
 }
 
 const TRACKING_META_KEYS = ["revisions", "sceneNumbersLocked", "pageLocks", "fdx"] as const;
@@ -273,7 +291,9 @@ export function trackSession(session: DocumentSession): () => void {
     }
     // Scene numbering compares headings in the two lists. Only marks and page anchors need the splices.
     const edits = set || anchorLocks || hadMarks ? editsOf(event.delta) : [];
-    const inserted = set ? edits.filter((edit) => edit.insert !== undefined && edit.revision !== set.id) : [];
+    const restored = set ? restoredInSet(doc, affected, set.id) : undefined;
+    const inserted = set ? edits.filter((edit) => edit.insert !== undefined && edit.revision !== set.id
+      && !(restored?.size && restored.has(doc.positionAt(edit.index)?.paragraphId ?? ""))) : [];
     if (followUp) {
       if (inserted.length) session.followEdit(() => markAll(inserted));
       return;

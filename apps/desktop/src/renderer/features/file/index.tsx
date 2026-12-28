@@ -165,18 +165,23 @@ async function confirmExchange(target: App, session: DocumentSession, format: So
 }
 
 /** A co-writer can add another kind of loss while this save waits for an earlier write. */
-async function writeNamingLosses(target: App, session: DocumentSession, path: string, format: SourceFormat, approved: Set<string>, tableReadKept = false): Promise<ExchangeAnswer> {
+async function writeNamingLosses(target: App, session: DocumentSession, path: string, format: SourceFormat, approved: Set<string>, { tableReadKept = false, chosen = false } = {}): Promise<ExchangeAnswer> {
   for (;;) {
     const answer = await confirmExchange(target, session, format, "save", approved, tableReadKept);
     if (answer !== "continue") return answer;
-    if (await saveTo(target, session, path, format, { approved, tableReadKept })) return answer;
+    if (await saveTo(target, session, path, format, { approved, tableReadKept, chosen })) return answer;
   }
 }
 /** Origin for disk state merged in before a save; like sync updates, it is not undoable. */
 const DISK_MERGE_ORIGIN = Symbol("disk-merge");
+/** The script's file could not be written, as opposed to a save that stopped before it got that far. */
+class WriteFailed extends Error {}
+const isConflict = (error: unknown) => String(error).includes("FILE_CHANGED:");
+const writeScript = (path: string, data: Uint8Array | string, expectedHash?: string): Promise<string> =>
+  desktop.invoke<string>(CHANNELS.writeFile, path, data, expectedHash).catch((error) => { throw new WriteFailed(errorMessage(error)); });
 const saveQueues = new WeakMap<DocumentSession, Promise<unknown>>();
 async function saveTo(target: App, session: DocumentSession, path: string, format: SourceFormat,
-  options: { approved: Set<string>; tableReadKept: boolean } | "autosave"): Promise<boolean> {
+  options: { approved: Set<string>; tableReadKept: boolean; chosen: boolean } | "autosave"): Promise<boolean> {
   const write = async () => {
     if (options === "autosave" && (target.session !== session || session.path !== path || session.format !== "screenplay" || session.readOnly)) return false;
     assertStillOpen(session, "save", target);
@@ -204,16 +209,20 @@ async function saveTo(target: App, session: DocumentSession, path: string, forma
         const full = encodeNative(session.doc, session.name, session.historyId);
         copy = await exchangeCopyPath();
         assertStillOpen(session, "save", target);
-        await desktop.invoke(CHANNELS.writeFile, copy, full);
+        await writeScript(copy, full);
         assertStillOpen(session, "save", target);
       }
-      hash = await desktop.invoke<string>(CHANNELS.writeFile, path, data, expectedHash);
+      hash = await writeScript(path, data, expectedHash).catch((error) => {
+        // Chosen again in Save As after the file there was moved or deleted: nothing is left to compare with.
+        if (options === "autosave" || !options.chosen || !expectedHash || isConflict(error)) throw error;
+        return writeScript(path, data);
+      });
     } catch (error) {
       if (copy) await removeExchangeCopy(copy);
       // Another Mac syncing through the same folder, or another window, saved this .screenplay since we last did.
       // When it shares our history, merge what it has and save over it; anything else still goes to the writer.
-      if (!String(error).includes("FILE_CHANGED:") || format !== "screenplay" || session.path !== path) throw error;
-      const disk = await desktop.invoke<OpenedFile>(CHANNELS.readFile, path);
+      if (!isConflict(error) || format !== "screenplay" || session.path !== path) throw error;
+      const disk = await desktop.invoke<OpenedFile>(CHANNELS.readFile, path).catch(() => { throw error; });
       if (options === "autosave" && target.session !== session) return false;
       if (!disk.fileHash || !sharesHistory(session.doc, disk.data)) throw error;
       // The merge brings in the other copy's deletions too, and the save then replaces the only file on disk, so
@@ -238,7 +247,7 @@ async function saveTo(target: App, session: DocumentSession, path: string, forma
       version = session.version;
       const data = await encodeForSave(session.doc, session.name, session.historyId);
       assertStillOpen(session, "save", target);
-      hash = await desktop.invoke<string>(CHANNELS.writeFile, path, data, disk.fileHash);
+      hash = await writeScript(path, data, disk.fileHash);
     }
     // A save represents a specific document version even if a collaborator changes the draft mid-write.
     const productionBaseline = sessionBaseline(session);
@@ -282,13 +291,13 @@ export async function save(target: App = app): Promise<boolean> {
     if (storage === "master") return saveAs(target, "screenplay");
     const last = session.exchangeSave;
     const approved = new Set(last?.path === session.path && last.format === session.format ? last.approved : []);
-    const answer = await writeNamingLosses(target, session, session.path, session.format, approved, keepsTableReadFile(session));
+    const answer = await writeNamingLosses(target, session, session.path, session.format, approved, { tableReadKept: keepsTableReadFile(session) });
     if (answer === "fdx" || answer === "screenplay") return saveAs(target, answer, approved);
     if (answer === "cancel") return false;
     await writeTableReadAfterSave(session, target);
     return true;
   } catch (error) {
-    if (!String(error).includes("FILE_CHANGED:")) throw error;
+    if (!isConflict(error)) return saveElsewhere(target, session, session.format, error);
     const choice = await messageBox({
       type: "warning", message: "This script was changed outside this window.",
       detail: "Your edits are still here. Save a separate copy to keep both versions, or reload the file from disk.",
@@ -330,6 +339,19 @@ export async function save(target: App = app): Promise<boolean> {
   }
 }
 
+/** Say why the file couldn't be written and offer another one, so a failed save never leaves the draft with nowhere to go. */
+async function saveElsewhere(target: App, session: DocumentSession, format: SourceFormat, error: unknown): Promise<boolean> {
+  if (!(error instanceof WriteFailed)) throw error;
+  const choice = await messageBox({
+    type: "warning", message: isConflict(error) ? "This script was changed outside this window." : error.message,
+    detail: "Your edits are still open in this window. Use Save As to keep them in another file.",
+    buttons: ["Save As…", "Cancel"], defaultId: 0, cancelId: 1,
+  });
+  if (choice !== 0) return false;
+  assertStillOpen(session, "save", target);
+  return saveAs(target, format);
+}
+
 export async function saveAs(target: App = app, format: SourceFormat = "screenplay", approved = new Set<string>()): Promise<boolean> {
   target.flushPending();
   const session = target.session;
@@ -349,7 +371,9 @@ export async function saveAs(target: App = app, format: SourceFormat = "screenpl
     filters: format === "screenplay" ? NATIVE_FILTER : [{ name: format === "fdx" ? "Final Draft" : "Fountain", extensions: [extension] }],
   }, "save", target);
   if (!path) return false;
-  const late = await writeNamingLosses(target, session, path, format, approved);
+  let late: ExchangeAnswer;
+  try { late = await writeNamingLosses(target, session, path, format, approved, { chosen: true }); }
+  catch (error) { return saveElsewhere(target, session, format, error); }
   if (late === "fdx" || late === "screenplay") return saveAs(target, late, approved);
   if (late === "cancel") return false;
   await writeTableReadAfterSave(session, target);
@@ -694,7 +718,7 @@ function RecoverModal({ close, props }: ModalProps<{ files: string[] }>) {
 const feature: Feature = {
   id: "file",
   commands: [
-    { id: "file.new", label: "New", menu: "File", group: "new", accelerator: "CmdOrCtrl+N", run: async (a) => {
+    { id: "file.new", label: "New", menu: "File", group: "new", accelerator: "CmdOrCtrl+N", inDialogs: true, run: async (a) => {
       a.flushPending();
       if (a.session.pristine) return;
       if (isDesktop) await desktop.invoke(CHANNELS.newWindow);
@@ -714,7 +738,7 @@ const feature: Feature = {
       });
       if (file) await openFile(file);
     } },
-    { id: "file.save", label: "Save", menu: "File", group: "save", accelerator: "CmdOrCtrl+S", run: (a) => save(a) },
+    { id: "file.save", label: "Save", menu: "File", group: "save", accelerator: "CmdOrCtrl+S", inDialogs: true, run: (a) => save(a) },
     { id: "file.saveAs", label: "Save As…", menu: "File", group: "save", accelerator: "CmdOrCtrl+Shift+S", run: (a) => saveAs(a) },
     // Its dialog and the templates themselves are in the document-style feature.
     { id: "template.save", label: "Save as Template…", menu: "File", group: "save", enabled: (a) => isDesktop && !a.session.opening, run: (a) => { a.flushPending(); a.openModal("template.save"); } },
@@ -740,13 +764,11 @@ const feature: Feature = {
     { id: "file.recover", label: "Recover Unsaved Scripts…", menu: "File", group: "save", enabled: () => isDesktop,
       run: async (a) => {
         const files = await desktop.invoke<string[]>("files:list-all-autosaves");
-        const own = new Set([`${a.session.id}.${NATIVE_EXTENSION}`, ...(a.session.recoveredFrom ? [a.session.recoveredFrom.split("/").pop() ?? ""] : [])]);
-        const other = files.filter((path) => !own.has(path.split("/").pop() ?? ""));
-        if (!other.length) {
+        if (!files.length) {
           a.toast("No unsaved recovery copies were found.", "info");
           return;
         }
-        a.openModal("file.recover", { files: other });
+        a.openModal("file.recover", { files });
       } },
     { id: "file.exportFdx", label: "Export Final Draft (.fdx)…", menu: "File", group: "export-primary", run: () => exportAs("fdx") },
     { id: "file.exportFountain", label: "Export Fountain…", menu: "File", group: "export-primary", run: () => exportAs("fountain") },
@@ -764,7 +786,8 @@ const feature: Feature = {
     // Window title, edited dot and proxy icon.
     const syncTitle = () => {
       const s = a.session;
-      void desktop.invoke(CHANNELS.setWindowState, { title: isDesktop ? windowTitle(s.name, s.path) : s.name, edited: s.dirty, ...(s.path ? { path: s.path } : {}) });
+      void desktop.invoke(CHANNELS.setWindowState, { title: isDesktop ? windowTitle(s.name, s.path) : s.name, edited: s.dirty, ...(s.path ? { path: s.path } : {}),
+        recovery: [`${s.id}.${NATIVE_EXTENSION}`, ...(s.recoveredFrom ? [s.recoveredFrom.split("/").pop()!] : [])] });
       a.refreshMenu();
     };
     let offState = a.session.onState(syncTitle);

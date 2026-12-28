@@ -334,6 +334,11 @@ function classify(message: string, status?: number): AiErrorCode {
   return "failed";
 }
 
+/** The provider is out of capacity for now, which says nothing about this account's limits. */
+function busyMessage(name: string, message: string, status?: number): string | undefined {
+  return status === 503 || status === 529 || /overloaded/i.test(message) ? `${name} is busy right now. Try again in a minute.` : undefined;
+}
+
 /** Read one streamed line (Ollama) or event (the others) into text, a finish or an error. */
 export function readDelta(provider: HttpProvider, event: string | SseEvent): Delta {
   const data = parse(typeof event === "string" ? event : event.data);
@@ -376,6 +381,8 @@ async function failureOf(response: Response, name: string): Promise<AiError> {
     // The body is only for the message.
   }
   const code = classify(detail, response.status);
+  const busy = busyMessage(name, detail, response.status);
+  if (busy) return new AiError(code, busy, response.status);
   const base = code === "unauthorized" ? `${name} did not accept the API key.` : code === "rate-limited" ? `${name} says the usage limit was reached.` : `${name} returned ${response.status}.`;
   return new AiError(code, detail ? `${base} ${detail}` : base, response.status);
 }
@@ -424,7 +431,7 @@ export async function streamChat(
     const events = provider === "ollama" ? readLines(response.body) : readSse(response.body);
     for await (const event of events) {
       const delta = readDelta(provider, event);
-      if (delta.error) throw new AiError(delta.error.code, delta.error.message);
+      if (delta.error) throw new AiError(delta.error.code, busyMessage(NAMES[provider], delta.error.message) ?? delta.error.message);
       if (delta.text) {
         // An endpoint that never stops would otherwise grow this text, and the page showing it, without limit.
         if (text.length + delta.text.length > MAX_ANSWER) throw new AiError("bad-response", `${NAMES[provider]} sent more than one answer can hold, so it was stopped.`);

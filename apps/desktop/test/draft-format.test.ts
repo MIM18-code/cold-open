@@ -54,6 +54,13 @@ test("reversed selection ending at next paragraph's start excludes that paragrap
   applyDraftFormatting(s, target, formatted);
   assert.equal(s.doc.paragraph("b").type, "sceneHeading");
 });
+test("a heading formatted together with an empty line below it keeps its scene", () => {
+  const s = session([{ ...paragraph("h", "int room day", "sceneHeading"), sceneId: "room" }, paragraph("rough", "Maya waits."), { id: "blank", type: "action", runs: [] }, paragraph("after", "Later.")]);
+  const target = captureDraftTarget(s, { anchor: { paragraphId: "h", offset: 0 }, head: { paragraphId: "after", offset: 0 } }, null);
+  applyDraftFormatting(s, target, [{ type: "sceneHeading", text: "INT. ROOM - DAY", uncertainty: "" }, { type: "action", text: "Maya waits.", uncertainty: "" }]);
+  assert.deepEqual(source(s), [["sceneHeading", "INT. ROOM - DAY"], ["action", "Maya waits."], ["action", "Later."]]);
+  assert.equal(s.doc.paragraphs()[0]!.sceneId, "room");
+});
 test("a changed source is rejected; changes in other paragraphs are safe", () => {
   const s = session([paragraph("rough", "Maya says, No."), paragraph("other", "A door.")]);
   const target = captureDraftTarget(s, null, "rough");

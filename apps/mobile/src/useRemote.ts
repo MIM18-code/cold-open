@@ -7,12 +7,12 @@ import { decodePairing, PAIR_AGAIN, type Pairing } from "./pairing";
 import { linkCrypto } from "./link-crypto";
 import { folderProduction } from "./production.ts";
 import { readScript, connect, type Presence, type Row } from "./live";
-import { sendPending, deviceStatus, forgetOnMac, permanentFailure, pairingRefused, validateTakeSize, DeliveryError, syncReceipts, type Take } from "./outbox";
+import { sendPending, deviceStatus, forgetOnMac, permanentFailure, macRefused, pairingRefused, validateTakeSize, DeliveryError, syncReceipts, type Take } from "./outbox";
 import { phoneFolder, saveToFolder } from "./folder";
 import { errorText } from "./errors";
 import { cacheProduction, cachedProduction, cacheRows, cachedRows, claimUnpairedNotes, endedPairing, listTakes, mark, rememberEnd,
   saveNote, saveTake, UNPAIRED, type Passage } from "./store";
-import { isTailnet, reachStatus, pairingEnded, type ReachReason } from "./reach.ts";
+import { isTailnet, reachStatus, pairingEnded, REFUSED, STOPPED, type ReachReason } from "./reach.ts";
 import { shareTakes } from "./share.ts";
 import { takesFile, takesFileName, takesBatch, unsentTakes } from "./takes-file.ts";
 
@@ -25,6 +25,8 @@ export function useRemote() {
   const [takes, setTakes] = useState(listTakes);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
+  // Why the Mac, though reached, won't take what is waiting. It stands in for the status until a poll gets through.
+  const [refused, setRefused] = useState("");
   const [folderError, setFolderError] = useState("");
   const wake = useRef<() => void>(() => {});
   // Tied to the pairing that shared it, so a share that finishes after pairing again cannot move the new position.
@@ -39,7 +41,7 @@ export function useRemote() {
   }, []);
   useEffect(() => {
     setRows(pair ? cachedRows(pair.invite.room) : []); setPeople({ title: "", writers: [], cursor: null, offset: 0,
-      production: pair ? cachedProduction(pair.invite.room) : undefined }); setStatus("Connecting"); setFolderError("");
+      production: pair ? cachedProduction(pair.invite.room) : undefined }); setStatus("Connecting"); setRefused(""); setFolderError("");
     // AirDrop again's position belongs to the previous pairing's takes.
     resendAfter.current = undefined;
     if (!pair) return;
@@ -54,10 +56,10 @@ export function useRemote() {
       stopped = true; clearTimeout(timer); clearTimeout(expiry);
       request?.abort(); disconnect?.(); disconnect = undefined;
       if (message !== "Pairing expired") rememberEnd(pair.invite.room, message, pair.expiresAt);
-      setStatus(message);
+      setRefused(""); setStatus(message);
     };
-    const unreachable = (reason: ReachReason) => setStatus(reachStatus(reason,
-      { tailnet: isTailnet(pair), folder: phoneFolder.configured() }));
+    const unreachable = (reason: ReachReason) => { setRefused(""); setStatus(reachStatus(reason,
+      { tailnet: isTailnet(pair), folder: phoneFolder.configured() })); };
     const tick = async () => {
       if (stopped || busy) return;
       if (Date.now() >= pair.expiresAt) return end("Pairing expired");
@@ -83,7 +85,8 @@ export function useRemote() {
           }
         }
         if (!device.open) throw new DeliveryError(503, "The paired script is not open on the Mac.");
-        await sendPending(pair, listTakes().filter(t => !conflicts.has(t.id)), signal, mark, sha256);
+        const reason = await sendPending(pair, listTakes().filter(t => !conflicts.has(t.id)), signal, mark, sha256);
+        if (!stopped) setRefused(reason);
         wait = 3500; pollFailed = false;
         // A failed poll replaced "Live" with "Can't reach the Mac"; the relay only reports changes, so put it back.
         if (relay === "Live" && !stopped) setStatus(relay);
@@ -91,11 +94,12 @@ export function useRemote() {
         // The pairing ended or the screen closed while this poll was out; its error is only the abort.
         if (stopped) return;
         if (pairingRefused(e)) {
-          end(pair.remembered ? "This Mac revoked the pairing" : e.status === 410 ? "Pairing expired" : "Refused");
+          end(pair.remembered ? "This Mac revoked the pairing" : e.status === 410 ? "Pairing expired" : REFUSED);
         } else {
           // Any pairing says why it can't reach the Mac, so "Live" never stands while deliveries fail.
           pollFailed = true;
-          unreachable(e instanceof DeliveryError && /not open on the Mac/.test(e.message) ? "script-closed" : "unreachable");
+          if (macRefused(e)) setRefused(e.message);
+          else unreachable(e instanceof DeliveryError && /not open on the Mac/.test(e.message) ? "script-closed" : "unreachable");
           if (pair.remembered && phoneFolder.configured() && !stopped) {
             try {
               const raw = await phoneFolder.read(pair.deviceId!);
@@ -135,13 +139,13 @@ export function useRemote() {
       }, s => {
         relay = s;
         if (stopped) return;
-        if (s === "Refused" || s === "Host stopped sharing") {
+        if (s === REFUSED || s === STOPPED) {
           end(pair.remembered ? "This Mac revoked the pairing"
             : Date.now() >= pair.expiresAt ? "Pairing expired" : s);
         } else if (s === "Reconnecting") unreachable("unreachable");
         else if (pair.remembered && s === "Paired script is not open on the Mac") unreachable("script-closed");
-        // The relay coming back says nothing about deliveries: "Live" waits for a poll that gets through, which puts it back.
-        else if (s === "Live" && pollFailed) return;
+        // The relay coming back says nothing about deliveries: "Live" waits for a poll that gets through, so poll now.
+        else if (s === "Live" && pollFailed) { wait = 1000; void tick(); }
         else setStatus(s);
       });
       if (!pair.remembered) expiry = setTimeout(() => end("Pairing expired"), pair.expiresAt - Date.now());
@@ -211,5 +215,5 @@ export function useRemote() {
   }
   // How many takes the next Send to Mac or AirDrop again shares.
   const nextBatch = pair ? takesBatch(pair, takes, resendFrom(pair)).length : 0;
-  return { pair, rows, people, status, takes, ready, error, folderError, scan, submit, note, forget, sendToMac, nextBatch };
+  return { pair, rows, people, status: refused || status, refused, takes, ready, error, folderError, scan, submit, note, forget, sendToMac, nextBatch };
 }

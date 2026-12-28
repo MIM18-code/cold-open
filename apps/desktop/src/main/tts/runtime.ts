@@ -314,7 +314,7 @@ export class ReaderRuntime {
     return this.enqueue("keep-design", async () => {
       const pending = this.pendingDesign;
       if (!pending || typeof id !== "string" || pending.reference.id !== id) throw new Error("Generate another audition before keeping this voice.");
-      if (this.savedDesign) throw new Error("Bind or discard the saved voice before keeping another design.");
+      if (this.savedDesign) throw new Error("First, keep or discard the last voice you designed.");
       this.savedDesign = pending;
       this.pendingDesign = undefined;
       const reference = { ...pending.reference, audioChecksum: createHash("sha256").update(pending.audio).digest("hex") };

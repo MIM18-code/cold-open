@@ -169,6 +169,18 @@ test("statistics", () => {
   assert.equal(stats.longestScene?.eighths, Math.max(...sceneReport(script).map((r) => r.eighths)));
 });
 
+test("an omitted scene stays in the scene list with no length, and is no location, scene or longest scene", () => {
+  const doc = ScreenplayDoc.fromScript(script), before = sceneReport(script);
+  omitScene(doc, scenesOf(doc.paragraphs())[0]!.sceneId);
+  const after = doc.toScript(), rows = sceneReport(after);
+  assert.deepEqual(rows.map((r) => [r.heading, r.eighths, r.omitted]), [["OMITTED", 0, true], ...before.slice(1).map((r) => [r.heading, r.eighths, undefined])]);
+  assert.deepEqual(sceneSummaries(after).map((s) => [s.eighths, s.omitted]), rows.map((r) => [r.eighths, r.omitted]));
+  assert.deepEqual(locationReport(after).map((r) => r.location), ["SHED", "ROAD"]);
+  const stats = scriptStatistics(after), total = before.slice(1).reduce((sum, r) => sum + r.eighths, 0);
+  assert.deepEqual([stats.scenes, stats.locations, stats.eighths, stats.averageSceneEighths], [3, 2, total, total / 3]);
+  assert.notEqual(stats.longestScene?.heading, "OMITTED");
+});
+
 test("cast list in order of first speech", () => {
   assert.deepEqual(castList(script), [
     { name: "NELL", speeches: 3, firstScene: "1" },
@@ -691,4 +703,39 @@ test("multi-camera sides preserve scene page breaks in pagination and FDX", () =
   assert.equal(sides.template, "multiCamera");
   assert.equal(paginate(sides).pages.length, 2);
   assert.equal(parseFdx(writeFdx(sides)).paragraphs.find((part) => part.id === "h2")?.startsNewPage, true);
+});
+
+test("a rename reaches names in letters without capitals", () => {
+  for (const [from, to, line, after] of [["שלום", "דוד", "שלום הולך.", "דוד הולך."], ["王芳", "李娜", "门开了, 王芳 走进来。", "门开了, 李娜 走进来。"], ["שלום", "Dana", "שלום הולך.", "Dana הולך."]] as const) {
+    const doc = ScreenplayDoc.fromScript(parseFountain(`\n${line}\n\n@${from}\n...\n`)), plan = planRename(doc.toScript(), from, to);
+    assert.deepEqual([plan.cues, plan.mentions], [1, 1]);
+    applyPlan(doc, plan);
+    assert.equal(plainText(doc.paragraphs()[0]!.runs), after);
+  }
+  // A number is no name to look for in the text.
+  assert.deepEqual(findMentions("Room 12 is open.", "12"), []);
+});
+
+test("a name is one character whether its accents are stored apart or not", () => {
+  const apart = "JOSE\u0301", source = `\nJose\u0301 waits. José smiles. Jose leaves.\n\n${apart}\nHi.\n\nJOSÉ\nYo.\n`;
+  const parsed = parseFountain(source);
+  // The script keeps the text as it was written.
+  assert.equal(plainText(parsed.paragraphs[1]!.runs), apart);
+  assert.deepEqual(characterReport(parsed, null).map((row) => [row.name, row.speeches]), [["JOSÉ", 2]]);
+  for (const from of ["JOSÉ", apart]) {
+    const doc = ScreenplayDoc.fromScript(parsed);
+    applyPlan(doc, planRename(doc.toScript(), from, "Émile"));
+    assert.deepEqual(doc.paragraphs().map((p) => plainText(p.runs)), ["Émile waits. Émile smiles. Jose leaves.", "ÉMILE", "Hi.", "ÉMILE", "Yo."]);
+  }
+  assert.deepEqual(findMentions(`${apart} waits.`, "Jose"), []);
+});
+
+test("a name is found when only some of its accents are stored apart", () => {
+  const cue = "QUY\u1ec0N", mixed = "Quy\u00ea\u0300n", apart = "Quye\u0302\u0300n";
+  const text = `${mixed} waits. ${apart} sits. Quy\u1ec1n goes.`;
+  assert.deepEqual(findMentions(text, cue).map(({ from, to, style }) => [text.slice(from, to), style]), [[mixed, "proper"], [apart, "proper"], ["Quy\u1ec1n", "proper"]]);
+  const doc = ScreenplayDoc.fromScript(parseFountain(`\nINT. A - DAY\n\n${text}\n\n${cue}\nHi.\n`));
+  applyPlan(doc, planRename(doc.toScript(), cue, "Dana"));
+  assert.deepEqual(doc.paragraphs().slice(1, 3).map((p) => plainText(p.runs)), ["Dana waits. Dana sits. Dana goes.", "DANA"]);
+  assert.deepEqual(findMentions("Quye\u0302\u0300n\u0300 waits.", cue), []);
 });

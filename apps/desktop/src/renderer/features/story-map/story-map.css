@@ -92,7 +92,7 @@
 .story-map-block.across { padding-inline: 6px; }
 .story-map-block.across .story-map-block-heading { word-break: keep-all; }
 .story-map-block.down, .story-map-block.down-all { align-items: center; }
-.story-map-block.down strong { font-size: 10px; line-height: 14px; }
+.story-map-block.down strong { font-size: calc(var(--text-xs) - 1px); line-height: 14px; }
 .story-map-block:is(.down, .down-all) .story-map-block-heading { writing-mode: vertical-rl; line-height: 12px; white-space: nowrap; text-overflow: ellipsis; }
 .story-map-empty {
   position: absolute; left: 16px; top: 16px; margin: 0; color: var(--ink-3); font-size: var(--text-s);
@@ -109,7 +109,7 @@
 /* Characters by scene. Rows are PRESENCE_ROW tall (presence.tsx). */
 .presence { flex: none; width: max-content; padding-bottom: 8px; }
 .presence-row { display: flex; height: 22px; }
-.presence-label { display: grid; grid-template-columns: minmax(0, 1fr) 34px 26px; align-items: center; column-gap: 4px; padding-top: 0; padding-bottom: 0; font-variant-numeric: tabular-nums; }
+.presence-label { display: grid; grid-template-columns: minmax(0, 1fr) calc(var(--text-xs) * 2 + 12px) calc(var(--text-xs) * 2 + 4px); align-items: center; column-gap: 4px; padding-top: 0; padding-bottom: 0; font-variant-numeric: tabular-nums; }
 .presence-label > :not(:first-child) { text-align: right; }
 .presence-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
 .presence-head { height: 26px; }

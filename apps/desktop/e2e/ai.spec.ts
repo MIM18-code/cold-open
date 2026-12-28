@@ -288,6 +288,12 @@ test("each kind of check can be switched off in Settings", async () => {
 
 test("spelling uses the macOS checker, skips names, and Learn remembers a word in the document", async () => {
   const { electronApp, page } = await launch();
+  // The Mac's dictionary is shared by every app and profile, so the word stops here.
+  await electronApp.evaluate(({ ipcMain }) => {
+    (globalThis as any).learned = [];
+    ipcMain.removeHandler("spelling:add-word");
+    ipcMain.handle("spelling:add-word", (_event, word) => void (globalThis as any).learned.push(word));
+  });
   const works = await page.evaluate(() => (window as any).desktop.spelling.isMisspelled("recieve"));
   test.skip(!works, "The spell checker has no dictionary in this environment.");
   await loadScript(page, [
@@ -311,6 +317,7 @@ test("spelling uses the macOS checker, skips names, and Learn remembers a word i
   await items.getByRole("button", { name: "Learn" }).click();
   await expect(items).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).__app.session.doc.meta.get("proofread.learned"))).toEqual(["definately"]);
+  expect(await electronApp.evaluate(() => (globalThis as any).learned)).toEqual(["definately"]);
   await closeApp(electronApp, page);
 });
 

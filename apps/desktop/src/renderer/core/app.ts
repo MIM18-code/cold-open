@@ -5,7 +5,7 @@ import type { ComponentType } from "react";
 
 import { matchesKey } from "../../shared/accelerator.ts";
 import { observeNavigation } from "./location-history.ts";
-import { resolveCommands } from "./shortcuts.ts";
+import { keepOwnDualKey, resolveCommands } from "./shortcuts.ts";
 import { CHANNELS, type MenuCommand, type MenuName } from "../../shared/api.ts";
 import type { EditorBridge } from "./editor-bridge.ts";
 import { errorMessage } from "./errors.ts";
@@ -25,6 +25,8 @@ export interface Command {
   run(app: App): unknown;
   enabled?(app: App): boolean;
   checked?(app: App): boolean;
+  /** Its menu item and keys keep working while a dialog or the palette is open. The others wait until it closes. */
+  inDialogs?: boolean | ((app: App) => boolean);
 }
 
 export interface PanelDef {
@@ -216,7 +218,7 @@ export class App {
   setEditor(editor: EditorBridge | null): void {
     this.releaseNavigation?.();
     this.editor = editor;
-    this.releaseNavigation = editor ? observeNavigation(() => this.session, editor) : undefined;
+    this.releaseNavigation = editor ? observeNavigation(() => this.session, editor, () => this.refreshMenu()) : undefined;
     this.emit();
   }
 
@@ -231,7 +233,23 @@ export class App {
     this.refreshMenu();
   }
 
+  /** Whether a command can run from the menu bar or its keys. A dialog's own buttons call runCommand. */
+  private menuEnabled(command: Command): boolean {
+    const { inDialogs } = command;
+    return ((!this.ui.modal && !this.ui.paletteOpen) || (typeof inDialogs === "function" ? inDialogs(this) : !!inDialogs)) && (!command.enabled || command.enabled(this));
+  }
+
+  /** Call before hiding a sidebar: if the keyboard focus is in it, the script gets the focus. */
+  private leaveSidebar(selector: string): void {
+    if (!globalThis.document?.activeElement?.closest(selector)) return;
+    requestAnimationFrame(() => {
+      const now = document.activeElement;
+      if (!now || now === document.body || now.closest(selector)) this.editor?.focus();
+    });
+  }
+
   setFocusMode(enabled: boolean): void {
+    if (enabled) this.leaveSidebar(".sidepanel");
     this.ui = { ...this.ui, focusMode: enabled };
     this.emit();
     this.refreshMenu();
@@ -259,6 +277,7 @@ export class App {
     const key = panel.side === "left" ? "leftPanel" : "rightPanel";
     const visible = this.ui[key] === panel.id;
     const opening = show ?? !visible;
+    if (!opening) this.leaveSidebar(`.sidepanel-${panel.side}`);
     this.ui = { ...this.ui, [key]: opening ? panel.id : null,
       ...(opening && panel.requiresScript ? { view: "script", focusMode: false } : {}) };
     this.emit();
@@ -285,6 +304,7 @@ export class App {
   setPalette(open: boolean): void {
     this.ui = { ...this.ui, paletteOpen: open };
     this.emit();
+    this.refreshMenu();
   }
 
   toast(message: string, kind: Toast["kind"] = "info"): void {
@@ -357,7 +377,7 @@ export class App {
         id: c.id, label: c.label, menu: c.menu!,
         ...(c.group ? { group: c.group } : {}),
         ...(c.accelerator ? { accelerator: c.accelerator } : {}),
-        enabled: c.enabled ? c.enabled(this) : true,
+        enabled: this.menuEnabled(c),
         ...(c.checked ? { checked: c.checked(this) } : {}),
       }));
       void desktop.invoke(CHANNELS.setMenu, items);
@@ -366,12 +386,17 @@ export class App {
 
   async start(): Promise<void> {
     this.settings = await desktop.invoke<Record<string, unknown>>(CHANNELS.settingsGet);
+    this.settings["keyboard.bindings"] = keepOwnDualKey(this.settings["keyboard.bindings"]);
     desktop.on(CHANNELS.settingsChanged, (key, value) => {
       this.settings = { ...this.settings, [key as string]: value };
       this.emit();
       if (key === "keyboard.bindings") this.refreshMenu();
     });
-    desktop.on(CHANNELS.runCommand, (id) => void this.runCommand(id as string));
+    desktop.on(CHANNELS.runCommand, (id) => {
+      // The menu can be a moment behind a dialog that has just opened.
+      const command = this.commands.find((c) => c.id === id);
+      if (command && this.menuEnabled(command)) void this.runCommand(command.id);
+    });
     window.addEventListener("keydown", (event) => this.handleKey(event));
     window.addEventListener("focusin", () => this.refreshMenu());
     window.addEventListener("focusout", () => this.refreshMenu());

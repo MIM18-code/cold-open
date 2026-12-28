@@ -2,6 +2,7 @@ import { castSuggestions, normalizeSuggestions, scenesOf, type BreakdownSuggesti
 import { AI_CHANNELS, AI_SETTINGS, judgesWholeScript, WHOLE_SCRIPT_NEEDS, type AiStatus, type ProviderId } from "../../../shared/channels/ai.ts";
 import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
+import { revealScene } from "../../core/reveal-scene.ts";
 import type { EditorBridge } from "../../core/editor-bridge.ts";
 import { desktop } from "../../core/platform.ts";
 import { whenStill } from "../../core/when-still.ts";
@@ -9,6 +10,7 @@ import { AiClientError, runAi, type AiRun } from "../assistant/client.ts";
 import { preferredProvider, sendTo } from "../assistant/provider.ts";
 import { cancelAiRetry, retryWhenAiReady } from "../assistant/setup.ts";
 import { needsAiSetup } from "../assistant/setup-state.ts";
+import { caretParagraph } from "../story-map/caret.ts";
 import { breakdownHighlights } from "./highlights.ts";
 import { breakdownRequest, parseBreakdown } from "./request.ts";
 import { liveSpan, tagReviewed, type ReviewSuggestion } from "./review.ts";
@@ -81,7 +83,7 @@ export class BreakdownStore {
     this.emit();
   }
   private followCaret = (redraw = true) => {
-    const scenes = scenesOf(this.session.script().paragraphs), id = app.editor?.currentParagraphId();
+    const scenes = scenesOf(this.session.script().paragraphs), id = caretParagraph(this.session);
     const index = id ? scenes.findIndex(s => s.paragraphIds.includes(id)) : scenes.length ? 0 : -1;
     const headingId = scenes[index]?.headingId;
     if (headingId === this.headingId && index === this.sceneIndex) { this.reconcileCast(); return; }
@@ -107,8 +109,10 @@ export class BreakdownStore {
     const next = scenesOf(this.session.script().paragraphs)[this.sceneIndex + 1];
     if (!next) return;
     this.cancel(); this.all = false; this.rows = []; this.headingId = undefined;
-    app.editor?.setSelection({ paragraphId: next.headingId, offset: 0 });
-    app.editor?.revealParagraph(next.headingId);
+    // From a planning view, open the script on that scene.
+    if (!app.editor) { revealScene(next.headingId); return; }
+    app.editor.setSelection({ paragraphId: next.headingId, offset: 0 });
+    app.editor.revealParagraph(next.headingId);
     this.followCaret();
   };
   tag = () => {
@@ -217,7 +221,8 @@ export class BreakdownStore {
         if (this.drawn) { editor?.setDecorations("breakdown", []); this.drawn = false; }
         offSelection?.(); offSelection = undefined;
         editor = app.editor;
-        if (this.isOpen()) needsFollow = true;
+        // Write opens at the top of the script and only then puts the caret back. Its scene and review stay until it has.
+        if (this.isOpen()) this.refresh();
         if (this.isActive()) needsDraw = true;
       }
       const nextOpen = this.isOpen(), nextTags = showTags();

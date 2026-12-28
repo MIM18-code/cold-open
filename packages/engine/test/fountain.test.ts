@@ -114,7 +114,7 @@ test("lines that look like other elements are forced", () => {
 test("emphasis reads back exactly, for random formatting", () => {
   let seed = 7;
   const random = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
-  const alphabet = ["a", "b", " ", "*", "_", "\\", "x y", "\n"];
+  const alphabet = ["a", "b", " ", "*", "_", "\\", "x y", "\n", "/"];
   for (let round = 0; round < 3000; round++) {
     const runs: Run[] = [];
     for (let k = 0, n = 1 + Math.floor(random() * 6); k < n; k++) {
@@ -329,4 +329,134 @@ test("the caret and trim changes read cues the same way", () => {
   assert.deepEqual(spaced.map((p) => [p.type, plainText(p.runs)]), [["character", "A   B"], ["dialogue", "hi"]]);
   const script: Script = { titlePage: [], paragraphs: [{ id: "a", type: "action", runs: [{ text: "  x  " }, { text: " \t", bold: true }] }] };
   assert.equal(writeFountain(script), "  x\n");
+});
+
+/** Each paragraph as "type: text", with a comment's type as boneyard and an inline note in brackets. */
+const rows = (source: string) => parseFountain(source).paragraphs.map((p) =>
+  `${p.boneyard ? "boneyard" : p.type}: ${p.runs.map((run) => (run.note ? `[[${run.text}]]` : run.text)).join("")}`);
+/** Reads as the rows given, and still does after a save. */
+function reads(source: string, expected: string[]) {
+  assert.deepEqual(rows(source), expected, source);
+  const written = writeFountain(parseFountain(source));
+  assert.deepEqual(rows(written), expected, written);
+  assert.equal(writeFountain(parseFountain(written)), written);
+}
+
+test("text around a comment on the same line is kept", () => {
+  reads("INT. HOUSE - DAY\n\n/* fix this later */ Bob walks in with the gun.\n\nHe sits.\n",
+    ["sceneHeading: INT. HOUSE - DAY", "boneyard:  fix this later ", "action: Bob walks in with the gun.", "action: He sits."]);
+  reads("/* a */ Keep me. /* b */\n", ["boneyard:  a ", "action: Keep me. [[b]]"]);
+  reads("/*\nold\n*/ INT. HOUSE - DAY #2#\n\nHe sits.\n", ["boneyard: old", "sceneHeading: INT. HOUSE - DAY", "action: He sits."]);
+  reads("He sits.\n\nINT. HOUSE - DAY #2# /* new number */\n\nCUT TO: /* or fade */\n\n# Act /* two */\n",
+    ["action: He sits.", "sceneHeading: INT. HOUSE - DAY", "boneyard:  new number ", "transition: CUT TO:", "boneyard:  or fade ", "section: Act", "boneyard:  two "]);
+});
+
+test("a comment that starts or ends inside a paragraph hides what it wraps", () => {
+  reads("He sits. /*\nHe sings.\n\nINT. CUT SCENE - NIGHT\n\nMARY\nThis scene was cut.\n*/\n\nHe stands.\n",
+    ["action: He sits.", "boneyard: He sings.\n\nINT. CUT SCENE - NIGHT\n\nMARY\nThis scene was cut.", "action: He stands."]);
+  reads("He sits.\n/*\nINT. CUT - DAY\n*/\nINT. KEPT - DAY\nHe stands.\n",
+    ["action: He sits.", "boneyard: INT. CUT - DAY", "sceneHeading: INT. KEPT - DAY", "action: He stands."]);
+  reads("Bob walks /* slowly */ in.\n", ["action: Bob walks [[slowly]] in."]);
+  // A speech stays one speech.
+  reads("BOB /* older */\n/* new line */\nHello /* or hi */ there.\n(beat) /*\ncut\n*/\nBye. /*\n\nMARY\nCut.\n*/\n\nHe goes.\n",
+    ["character: BOB [[older]]", "dialogue: [[new line]]Hello [[or hi]] there.", "parenthetical: (beat)", "dialogue: [[cut]]Bye.", "boneyard: \nMARY\nCut.", "action: He goes."]);
+});
+
+test("a comment opening that is escaped, unclosed or inside a note is text", () => {
+  reads("Paths /\\* like this *\\/ stay.\n", ["action: Paths /* like this *\\/ stay."]);
+  reads("He sits. /* never closed\n", ["action: He sits. /* never closed"]);
+  reads("See [[ /* this */ ]] here.\n", ["action: See [[ /* this */ ]] here."]);
+  reads("[[/*\na\n\n*/b]]\n", ["action: [[", "boneyard: a\n", "action: b]]"]);
+  for (const type of ["section", "synopsis"] as const) {
+    const text = "all /* of */ it /\\* stays";
+    const back = parseFountain(writeFountain({ titlePage: [], paragraphs: [{ id: "a", type, runs: [{ text }] }, { id: "b", type: "note", boneyard: true, runs: [{ text: "x" }] }] }));
+    assert.deepEqual(back.paragraphs.map((p) => plainText(p.runs)), [text, "x"]);
+  }
+});
+
+test("a slash before italics does not open a comment", () => {
+  assert.equal(roundTrip([{ type: "action", runs: [{ text: "and/" }, { text: "or", italic: true }, { text: "/then" }] }]), "and\\/*or*/then\n");
+  roundTrip([{ type: "action", runs: [{ text: "and/", italic: true }, { text: " or */ then" }] }]);
+});
+
+test("many comments and unclosed brackets parse in linear time", () => {
+  const sources = ["/* ".repeat(200_000), `${"[[".repeat(200_000)}/* a */`, "a /* b */ c\n".repeat(20_000), "a /*\nb\n*/ c\n".repeat(20_000), `${"[[ a\n".repeat(60_000)}/* x */`];
+  for (const text of sources) {
+    const started = performance.now();
+    parseFountain(text);
+    assert.ok(performance.now() - started < 2000, text.slice(0, 20));
+  }
+});
+
+test("a script that opens on FADE IN: keeps it on the page", () => {
+  assert.deepEqual(parseFountain("FADE IN:\n\nINT. HOUSE - DAY\n").titlePage, []);
+  reads("FADE IN:\n\nINT. HOUSE - DAY\n", ["action: FADE IN:", "sceneHeading: INT. HOUSE - DAY"]);
+  reads("CUT TO:\n\nINT. HOUSE - DAY\n", ["transition: CUT TO:", "sceneHeading: INT. HOUSE - DAY"]);
+  reads("TEASER:\n\nINT. HOUSE - DAY\n", ["action: TEASER:", "sceneHeading: INT. HOUSE - DAY"]);
+  // A title page with nothing filled in is still one, and so is a field that only looks like a transition.
+  assert.deepEqual(parseFountain("Title:\nAuthor:\n\nHi.\n").titlePage.map((field) => field.key), ["Title", "Author"]);
+  const fields = [{ key: "SUBMITTED TO", values: ["One", "Two"] }];
+  assert.deepEqual(parseFountain(writeFountain({ titlePage: fields, paragraphs: [] })).titlePage, fields);
+});
+
+test("lyrics in a speech are lyrics", () => {
+  const song = ["character: BOB", "dialogue: Listen.", "lyrics: La la la\nLa", "parenthetical: (beat)", "lyrics: Oh"];
+  reads("BOB\nListen.\n~La la la\n~ La\n(beat)\n~Oh\n", song);
+  assert.equal(writeFountain(parseFountain("BOB\n~La la la\n")), "BOB\n~La la la\n");
+  const dual = parseFountain("BOB\n~La\n\nSUE ^\n~Ah\n").paragraphs;
+  assert.deepEqual(dual.map((p) => p.dual?.side), [1, 1, 2, 2]);
+  // Dialogue that really starts with a tilde stays dialogue.
+  roundTrip([{ type: "character", runs: [{ text: "BOB" }] }, { type: "dialogue", runs: [{ text: "~5 of them.\n~6?" }] }]);
+});
+
+test("an empty numbered heading keeps its number", () => {
+  assert.equal(roundTrip([{ type: "sceneHeading", runs: [], sceneNumber: "2" }]), ". #2#\n");
+  assert.equal(roundTrip([{ type: "sceneHeading", runs: [{ text: "#2#" }] }]), ".#2#\n");
+});
+
+test("files older versions wrote, with a bare slash before italics, keep every word on the page", () => {
+  const cut = ["", "/*", "cut", "*/", ""].join("\n");
+  // As beta 49 wrote them: after a word, after a space, at a line's start, before an ending, in a section.
+  reads(`Pick and/*or* from the options.\n\nINT. HOUSE - DAY\n${cut}`, ["action: Pick and/or from the options.", "sceneHeading: INT. HOUSE - DAY", "boneyard: cut"]);
+  reads(`He said /*or* no.\n\n/*or* else.\n\n_and_/**or**/then\n${cut}`, ["action: He said /or no.", "action: /or else.", "action: and/or/then", "boneyard: cut"]);
+  reads(`He *and /* she.\n\n/*Or* [[a *b]] (/*c*).\n\nIt is *either*/or.\n${cut}`, ["action: He and / she.", "action: /Or [[a *b]] (/c).", "action: It is either/or.", "boneyard: cut"]);
+  reads("# Act /* one\n\nIt is *either*/or.\n", ["section: Act /* one", "action: It is either/or."]);
+  // Comments a writer typed are still comments.
+  reads("/*cut *this* line*/ He sits.\n\nHe /*slowly*/ stands.\n", ["boneyard: cut *this* line", "action: He sits.", "action: He [[slowly]] stands."]);
+  reads("He sits.\n\n/*Scratch* this *part*/\n\nHe stands.\n", ["action: He sits.", "boneyard: Scratch* this *part", "action: He stands."]);
+  reads("/*INT. CUT - DAY\n\nHe *runs*.\n*/\n\nHe sits.\n", ["boneyard: INT. CUT - DAY\n\nHe *runs*.", "action: He sits."]);
+});
+
+test("random slashes, stars, notes and emphasis keep their words on the page, as written now and by beta 49", () => {
+  let seed = 5;
+  const random = () => ((seed = (seed * 48271) % 2147483647) / 2147483647);
+  const pick = <T>(list: readonly T[]) => list[Math.floor(random() * list.length)]!;
+  const words = (script: Script) => script.paragraphs.filter((p) => p.type !== "note")
+    .flatMap((p) => p.runs.filter((run) => !run.note).map((run) => run.text).join("").match(/w\d+/g) ?? []);
+  let n = 0;
+  for (let round = 0; round < 4000; round++) {
+    const paragraphs = Array.from({ length: 1 + Math.floor(random() * 4) }, (_, k): Paragraph => {
+      const kind = pick(["action", "action", "sceneHeading", "transition", "lyrics", "comment"] as const);
+      const runs = Array.from({ length: 1 + Math.floor(random() * 5) }, (): Run => {
+        const text = Array.from({ length: 1 + Math.floor(random() * 3) }, () => pick([`w${n++}`, `w${n++}`, " ", "/", "/", "*", ". ", "(", "/*", "*/", "\n"])).join("");
+        const note = kind !== "comment" && random() < 0.08;
+        return { text, ...(note ? { note } : kind === "comment" ? {} : { ...(random() < 0.3 ? { bold: true } : {}), ...(random() < 0.4 ? { italic: true } : {}), ...(random() < 0.15 ? { underline: true } : {}) }) };
+      });
+      return kind === "comment" ? { id: `p${k}`, type: "note", boneyard: true, runs } : { id: `p${k}`, type: kind, runs };
+    });
+    const script: Script = { titlePage: [], paragraphs }, written = writeFountain(script);
+    assert.deepEqual(words(parseFountain(written)), words(script), written);
+    // Beta 49 wrote no backslash before the slash. Only " /*italic*/" reads the same as a comment, so leave that out.
+    const older = written.replace(/(?<!\*)\\\/(?=\*)/g, "/");
+    if (!/(?:^|\s)[*_]*\/\*+[^\n]*?\*\//m.test(older)) assert.deepEqual(words(parseFountain(older)), words(script), older);
+  }
+});
+
+test("a page break waits past comments, notes and sections for the next line that prints", () => {
+  for (const between of [" /* next page */", "\n\n/* next page */", "\n\n[[next page]]", "\n\n# Act Two\n\n= More"]) {
+    const source = `INT. A - DAY\n\nHi.\n\n===${between}\n\nINT. B - DAY\n\nBye.\n`;
+    for (const script of [parseFountain(source), parseFountain(writeFountain(parseFountain(source)))]) {
+      assert.deepEqual(script.paragraphs.filter((p) => p.startsNewPage).map((p) => plainText(p.runs)), ["INT. B - DAY"], source);
+    }
+  }
 });

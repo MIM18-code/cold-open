@@ -114,7 +114,7 @@ test("pair the iPhone reader, follow typing and review an anchored suggestion", 
     expect(rows.some(r => r.text === ignored.text)).toBe(false);
     await confirmNextPrompt(electronApp);
     await page.getByRole("button", { name: "Stop phone link" }).click();
-    await expect.poll(() => status).toBe("Host stopped sharing");
+    await expect.poll(() => status).toBe("The Mac stopped sharing");
   } finally { leave?.(); await close(electronApp, page); }
 });
 
@@ -197,7 +197,7 @@ test("remember an iPhone on a saved script and revoke it from the Phone panel", 
     await expect(page.getByRole("region", { name: "Phone Companion" }).getByText(take.text, { exact: true })).toHaveCount(0);
     await confirmNextPrompt(electronApp);
     await page.getByRole("button", { name: "Revoke Maya’s iPhone" }).click();
-    await expect.poll(() => status).toBe("Refused");
+    await expect.poll(() => status).toBe("The Mac refused this pairing");
     await expect(page.getByRole("button", { name: "Revoke Maya’s iPhone" })).toHaveCount(0);
   } finally { leave?.(); await close(electronApp, page); }
 });
@@ -236,7 +236,7 @@ test("Disconnect on a remembered iPhone removes it from the Mac's list, which sa
     await expect.poll(() => status).toBe("Live");
     expect(await forgetOnMac(pair, signal)).toBe(true);
     await expect(page.getByRole("button", { name: "Revoke Maya’s iPhone" })).toHaveCount(0);
-    await expect.poll(() => status).toBe("Refused");
+    await expect.poll(() => status).toBe("The Mac refused this pairing");
     // A one-off pairing isn't listed on the Mac, so the phone doesn't ask.
     expect(await forgetOnMac({ ...pair, remembered: false }, signal)).toBe(false);
   } finally { leave?.(); await close(electronApp, page); }

@@ -65,7 +65,7 @@ function UpdateSettings() {
   const [checking, setChecking] = useState(false);
   useEffect(() => { void refresh(); }, []);
   return <div>
-    <label className="field"><span><input type="checkbox" checked={automatic} onChange={(e) => setAutomatic(e.target.checked)} /> Check for updates automatically</span></label>
+    <label className="check"><input type="checkbox" checked={automatic} onChange={(e) => setAutomatic(e.target.checked)} /><span>Check for updates automatically</span></label>
     <p>You have Cold Open {current}.</p>
     <button className="button" disabled={checking} onClick={() => { setChecking(true); void checkNow().finally(() => setChecking(false)); }}>{checking ? "Checking…" : "Check now"}</button>
   </div>;

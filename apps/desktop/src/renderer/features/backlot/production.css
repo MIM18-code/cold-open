@@ -12,7 +12,7 @@
 .production-change { display: flex; flex-direction: column; gap: 6px; padding: 12px; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: inherit; text-align: left; cursor: pointer; font: inherit; overflow-wrap: anywhere; }
 .production-change:hover, .production-change:focus-visible { background: var(--bg-hover); }
 .production-change:disabled { opacity: .7; cursor: default; }
-.production-change span { font-size: 12px; }
+.production-change span { font-size: var(--text-s); }
 .production-review { font-weight: 600; }
 
 .backlot-handoff { display: grid; gap: 12px; overflow-wrap: anywhere; }

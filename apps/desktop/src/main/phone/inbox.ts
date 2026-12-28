@@ -4,6 +4,9 @@ import { randomUUID } from "node:crypto";
 import { openForRead, replaceFile } from "../safe-fs.ts";
 import { phoneContent, phoneReceiptKey, type PhoneInbox } from "../../shared/channels/phone.ts";
 
+/** The writer has to clear room on the Mac first; the message says how, so the phone shows it. */
+export class InboxFullError extends Error {}
+
 type InboxKey = string | (() => string);
 
 function validateKey(key: unknown): asserts key is string {
@@ -58,7 +61,7 @@ export class PhoneInboxStore {
             // Pairings resolve their target inside the queue, after any preceding move has retargeted them.
             const resolvedKey = typeof key === "function" ? key() : key;
             const rows = change(await this.list(resolvedKey)), path = await this.path(resolvedKey);
-            if (rows.length > 100) throw new Error("Review the 100 saved phone items before sending more.");
+            if (rows.length > 100) throw new InboxFullError("Review the 100 saved phone items on the Mac before sending more.");
             if (!rows.length) {
                 await unlink(path).catch((e: NodeJS.ErrnoException) => {
                     if (e.code !== "ENOENT") throw e;
@@ -68,7 +71,7 @@ export class PhoneInboxStore {
             const existing = await openForRead(path);
             if (existing) await existing.close();
             if (!existing && (await readdir(this.root)).filter(n => n.endsWith(".json")).length >= 100) {
-                throw new Error("The Review inbox already stores 100 scripts. Use Clear inboxes for other scripts… in Phone Companion first.");
+                throw new InboxFullError("The Review inbox already stores 100 scripts. Use Clear inboxes for other scripts… in Phone Companion first.");
             }
             await replaceFile(path, path + "." + randomUUID() + ".saving", JSON.stringify(rows));
         });

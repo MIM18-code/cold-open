@@ -101,7 +101,9 @@ class Find {
 
   update(patch: Partial<Pick<FindState, "query" | "replacement" | "matchCase" | "wholeWord" | "replacing" | "scope" | "character">>): void {
     this.set(patch);
-    this.refresh();
+    // One letter can match thousands of places in a long script, and marking them all would hold up the next key.
+    if (patch.query !== undefined || patch.character !== undefined) this.refreshLater();
+    else this.refresh();
   }
 
   /** Re-run the search when the script changes while the bar is open. */

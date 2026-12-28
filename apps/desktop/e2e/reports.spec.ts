@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { launch as launchApp, runCommand } from "./helpers.ts";
+import { close, launch as launchApp, runCommand } from "./helpers.ts";
 
 type Row = [string, string];
 
@@ -392,4 +392,23 @@ test("compare: highlights drawn in one script view do not count once that view i
   await page.evaluate(() => (window as any).__app.setEditor(null));
   await stubEditor(page);
   expect(await clearable()).toBe(false);
+});
+
+test("Reports never shows as an empty dialog while its view loads", async () => {
+  const { electronApp, page } = await launch();
+  try {
+    const seen = await page.evaluate(async () => {
+      const { __app: app } = window as any, shown: boolean[] = [];
+      app.openModal("reports.main");
+      while (!document.querySelector(".reports-tabs")) {
+        await new Promise(requestAnimationFrame);
+        const dialog = document.querySelector<HTMLElement>(".modal");
+        if (dialog?.offsetHeight) shown.push(!!dialog.querySelector(".modal-body")!.childElementCount);
+      }
+      return shown;
+    });
+    expect(seen).not.toContain(false);
+    // Focus still reaches the view once it is there.
+    await expect(page.locator(".modal-body :focus")).toHaveCount(1);
+  } finally { await close(electronApp, page); }
 });

@@ -236,3 +236,13 @@ test("a tagged FDX keeps the rest of the script on export and Undo restores the 
   s.undo.undo();
   assert.equal(writeFdx(s.script()), before);
 });
+
+test("rewriting a scene with an empty heading and an empty last line keeps the heading and its number", () => {
+  const s = make([{ ...heading, runs: [] }, body[0]!, line("blank", "action", ""), ...next]);
+  const { target } = beginRewrite(s, "h", {});
+  applyRewrite(s, target, { paragraphs: rewritten, resumeAt: null });
+  assert.deepEqual(texts(s), ["INT. HALL - DAY", "Glass shatters.", "EXT. ROOF - DAY", "Rain."]);
+  assert.deepEqual(s.doc.paragraph("h"), heading);
+  s.undo.undo();
+  assert.deepEqual(texts(s), ["", "Three sharp knocks.", "", "EXT. ROOF - DAY", "Rain."]);
+});

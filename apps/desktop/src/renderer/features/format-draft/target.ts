@@ -118,8 +118,15 @@ export function applyDraftFormatting(session: DocumentSession, target: DraftTarg
   session.undo.stopCapturing();
   try {
     session.edit(() => {
-      session.doc.deleteRange(target.from, target.to);
-      ids = session.doc.insertParagraphsAt(target.from, list);
+      // Empty lines at the end go whole. The first line stays, as it can be a heading with a scene ID.
+      const lines = [...target.paragraphIds];
+      let { to } = target;
+      while (lines.length > 1 && to.offset === 0) {
+        session.doc.deleteParagraph(lines.pop()!);
+        const last = lines.at(-1)!;
+        to = { paragraphId: last, offset: plainText(session.doc.paragraph(last).runs).length };
+      }
+      ids = session.doc.insertParagraphsAt(session.doc.deleteRange(target.from, to), list);
     });
   } finally {
     session.undo.stopCapturing();

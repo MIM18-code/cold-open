@@ -16,7 +16,7 @@ function LocalFeatures() {
   };
   return <div className="local-features">
     <VoicePacks />
-    <button className="button" aria-describedby="clear-speech-detail" onClick={clear}>Clear saved speech</button>
+    <button className="button" style={{ marginTop: 10 }} aria-describedby="clear-speech-detail" onClick={clear}>Clear saved speech</button>
     {cleared ? <span className="local-features-done" role="status"> Cleared</span> : null}
     <p id="clear-speech-detail">Deletes cached audio for all scripts. Voice packs stay installed.</p>
     {error ? <p role="alert">{error}</p> : null}

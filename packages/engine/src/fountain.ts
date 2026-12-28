@@ -8,8 +8,9 @@
 // block that starts with the line "OMITTED SCENE". Fountain apps print neither the boneyard nor its text, and
 // reading the file back puts the text inside the OMITTED heading again, so Restore Omitted Scene still works.
 import { newId } from "./ids.ts";
-import { escapeNote, fountainRuns, readInline, unescapeNote, writeInline } from "./inline.ts";
-import { type ElementType, type Paragraph, type Run, type Script, type TitleField, plainText } from "./model.ts";
+import { emphasisIn, escapeNote, fountainRuns, readInline, unescapeNote, unusedChar, writeInline } from "./inline.ts";
+import { type ElementType, type Paragraph, type Run, type Script, type TitleField, NON_PRINTING, plainText } from "./model.ts";
+import { isFountainTitlePage, isTransitionText } from "./paste.ts";
 import { isOmitted, omittedHeading, omittedParagraphs } from "./revisions.ts";
 
 const HEADING = /^(?:INT\.?\/EXT|INT|EXT|EST|I\/E)[. ]/i;
@@ -21,6 +22,7 @@ const IS_SCENE_NUMBER = new RegExp(`^${SCENE_NUMBER_TEXT}$`);
 /** Whether Fountain can write this scene number. One it can't is left off the heading. */
 export const fountainSceneNumber = (number: string): boolean => IS_SCENE_NUMBER.test(number);
 const TITLE_KEY = /^([A-Za-z][^:\n]*):(.*)$/;
+const TITLE_VALUE = /^(?: {3,}|\t)/;
 const PAGE_BREAK = /^={3,}$/;
 const FORCE_CHARS = /^[!@~=#>.]|^\[\[|^\/\*/;
 
@@ -53,19 +55,24 @@ interface Pending {
 function push(state: Pending, type: ElementType, runs: Run[], extra: Partial<Paragraph> = {}): Paragraph {
   const paragraph: Paragraph = { id: newId(), type, runs, ...extra };
   if (type === "sceneHeading") paragraph.sceneId = paragraph.id;
-  if (state.newPage) paragraph.startsNewPage = true;
-  state.newPage = false;
+  // A page break waits for something that prints.
+  if (!NON_PRINTING.has(type)) {
+    if (state.newPage) paragraph.startsNewPage = true;
+    state.newPage = false;
+  }
   state.paragraphs.push(paragraph);
   return paragraph;
 }
 
 function parseTitlePage(lines: string[]): { fields: TitleField[]; rest: number } {
   if (!TITLE_KEY.test(lines[0] ?? "") || HEADING.test(lines[0]!)) return { fields: [], rest: 0 };
+  // FADE IN: on the first line opens the script, unless indented values below make it a title page field.
+  if (isTransitionText(lines[0]!) && !TITLE_VALUE.test(lines[1] ?? "")) return { fields: [], rest: 0 };
   const fields: TitleField[] = [];
   let i = 0;
   for (; i < lines.length && !isBlank(lines[i]); i++) {
     const line = lines[i]!;
-    const match = /^(?: {3,}|\t)/.test(line) ? null : TITLE_KEY.exec(line);
+    const match = TITLE_VALUE.test(line) ? null : TITLE_KEY.exec(line);
     if (match) {
       const value = match[2]!.trim();
       fields.push({ key: match[1]!.trim(), values: value ? [value] : [] });
@@ -75,127 +82,235 @@ function parseTitlePage(lines: string[]): { fields: TitleField[]; rest: number }
       return { fields: [], rest: 0 };
     }
   }
+  if (!fields.some((field) => field.values.some(Boolean)) && !isFountainTitlePage(fields)) return { fields: [], rest: 0 };
   return { fields, rest: i };
 }
 
+/**
+ * Takes the comments out of the source, wherever they start and end. Each leaves a token, its index between two marks,
+ * and one over several lines leaves it on a line of its own. A comment ends at the first star-slash. An opening inside
+ * a [[note]], or with no end, is text. So is one at the end of a word, or where the star starts italics or bold: older
+ * versions of Cold Open wrote a slash before italic text as and/*or*, without a backslash. A line that is all comment is one.
+ */
+function takeComments(source: string): { text: string; comments: string[]; mark: string } {
+  const comments: string[] = [], mark = unusedChar(source);
+  // Nothing after the last end opens a comment, so an unclosed one is never followed to the end of the text.
+  const last = source.lastIndexOf("*/");
+  const text: string[] = [];
+  let from = 0, noteEnd = -1, paragraphEnd = -1, emphasisFrom = 0, emphasisEnd = -1, lineStart = 0, lineEnd = -1, end = 0, plain = false;
+  let emphasis = new Map<number, number>();
+  const opening = /\\[\s\S]|\[\[|\/\*/g;
+  for (let match = opening.exec(source); match && match.index < last; match = opening.exec(source)) {
+    const at = match.index;
+    if (match[0] === "[[") {
+      if (noteEnd < at + 2) noteEnd = source.indexOf("]]", at + 2);
+      if (noteEnd < 0) noteEnd = source.length;
+      if (paragraphEnd < at) paragraphEnd = endOfParagraph(source, at);
+      if (noteEnd < paragraphEnd) opening.lastIndex = noteEnd + 2;
+      continue;
+    }
+    if (match[0] !== "/*") continue;
+    let word = at - 1;
+    while (source[word] === "*" || source[word] === "_") word--;
+    if (/[\p{L}\p{N}]$/u.test(source.slice(Math.max(0, word - 1), word + 1))) continue;
+    if (end < at + 2) end = source.indexOf("*/", at + 2);
+    if (end < 0) break;
+    if (emphasisEnd < at) {
+      emphasisFrom = startOfParagraph(source, at);
+      emphasisEnd = endOfParagraph(source, at);
+      emphasis = emphasisIn(source.slice(emphasisFrom, emphasisEnd));
+    }
+    // Sections and synopses are one line each, and older versions wrote their slashes and stars as typed.
+    if (lineEnd < at) {
+      lineStart = source.lastIndexOf("\n", at) + 1;
+      lineEnd = source.indexOf("\n", at);
+      if (lineEnd < 0) lineEnd = source.length;
+      plain = /^\s*(?:#|=(?!==))/.test(source.slice(lineStart, at));
+    }
+    const wholeLine = end < lineEnd && !source.slice(lineStart, at).trim() && !source.slice(end + 2, lineEnd).trim();
+    // Emphasis that ends at the star-slash is a comment after a space: /*like this*/.
+    const closed = emphasis.get(at + 1 - emphasisFrom);
+    if (closed !== undefined && !wholeLine && (closed + emphasisFrom !== end + 1 || (at > from && /\S/.test(source[at - 1] ?? " ")))) continue;
+    if (plain && lineEnd < end) continue;
+    const comment = source.slice(at + 2, end), alone = comment.includes("\n");
+    const before = source.slice(from, at), sameLine = before.lastIndexOf("\n") + 1;
+    const follows = before.slice(sameLine).trim() || (!sameLine && text.at(-1)?.endsWith(mark));
+    text.push(alone && follows ? `${before.trimEnd()}\n` : before, mark + comments.length + mark);
+    comments.push(openBoneyard(comment.replace(/^\n/, "").replace(/\n$/, "")));
+    from = end + 2;
+    while (source[from] === " " || source[from] === "\t") from++;
+    if (from < source.length && source[from] !== "\n") {
+      if (alone) text.push("\n");
+      else from = end + 2;
+    }
+    opening.lastIndex = from;
+  }
+  return { text: text.join("") + source.slice(from), comments, mark };
+}
+
+/** Where the paragraph that holds a position starts. */
+function startOfParagraph(source: string, at: number): number {
+  let start = source.lastIndexOf("\n", at) + 1;
+  while (start > 0) {
+    const before = start < 2 ? 0 : source.lastIndexOf("\n", start - 2) + 1;
+    if (isBlank(source.slice(before, start - 1))) break;
+    start = before;
+  }
+  return start;
+}
+
+/** Where the line break before the next blank line is, from inside a paragraph. */
+function endOfParagraph(source: string, from: number): number {
+  for (let at = source.indexOf("\n", from); at >= 0; ) {
+    const next = source.indexOf("\n", at + 1);
+    if (isBlank(source.slice(at + 1, next < 0 ? undefined : next))) return at;
+    at = next;
+  }
+  return source.length;
+}
+
 export function parseFountain(source: string): Script {
-  const lines = source.replace(/^﻿/, "").replace(/\r\n?/g, "\n").split("\n");
-  const { fields, rest } = parseTitlePage(lines);
+  const all = source.replace(/^﻿/, "").replace(/\r\n?/g, "\n").split("\n");
+  const { fields, rest } = parseTitlePage(all);
+  const { text: script, comments, mark } = takeComments(all.slice(rest).join("\n"));
+  const lines = script.split("\n");
   const state: Pending = { paragraphs: [], newPage: false };
-  let i = rest;
-  const blankBefore = () => i === 0 || isBlank(lines[i - 1]);
+  const token = new RegExp(` ?${mark}(\\d+)${mark}`, "g"), opensLine = new RegExp(`^\\s*${mark}\\d+${mark}\\s*`);
+  /** A line without its comments, which is what decides the element it is. */
+  const bare = (text: string) => text.replace(token, "").trim();
+  const inline = (text: string) => readInline(text.replace(token, (found, n) => `${found[0] === " " ? " " : ""}[[${escapeNote(comments[n]!.trim())}]]`));
+  const pushComments = (text: string) => {
+    for (const [, n] of text.matchAll(token)) push(state, "note", [{ text: comments[Number(n)]! }].filter((run) => run.text), { boneyard: true });
+  };
+  const onlyComments = (line: string) => line.includes(mark) && !bare(line);
+  let i = 0, afterComment = 0;
+  const blankBefore = () => i === afterComment || isBlank(lines[i - 1]);
+  const blankAfter = () => {
+    let next = i + 1;
+    while (next < lines.length && onlyComments(lines[next]!)) next++;
+    return isBlank(lines[next]);
+  };
 
   while (i < lines.length) {
     const line = lines[i]!;
-    const trimmed = line.trim();
     if (isBlank(line) || (isHeldBlank(line) && blankBefore())) { i++; continue; }
+    // A comment that starts a line is a block of its own. The text after it reads as if a blank line came between.
+    const lead = opensLine.exec(line)?.[0];
+    if (lead) {
+      pushComments(lead);
+      lines[i] = line.slice(lead.length);
+      if (!lines[i]) i++;
+      afterComment = i;
+      continue;
+    }
+    const trimmed = bare(line);
     const forcedAction = trimmed.startsWith("!");
 
-    if (!forcedAction && trimmed.startsWith("/*")) {
-      const body: string[] = [];
-      let text = trimmed.slice(2);
-      let j = i;
-      while (!text.includes("*/") && j + 1 < lines.length) { body.push(text); text = lines[++j]!; }
-      if (text.includes("*/")) {
-        body.push(text.slice(0, text.lastIndexOf("*/")));
-        push(state, "note", [{ text: openBoneyard(body.join("\n").replace(/^\n/, "").replace(/\n$/, "")) }].filter((run) => run.text), { boneyard: true });
-        i = j + 1;
-        continue;
-      }
-    }
     if (!forcedAction && trimmed.startsWith("[[") && blankBefore()) {
       const body: string[] = [];
       let j = i;
       for (; j < lines.length && !isBlank(lines[j]); j++) body.push(isHeldBlank(lines[j]!) ? "" : lines[j]!);
       const joined = body.join("\n").trim();
-      if (joined.endsWith("]]") && joined.indexOf("]]") === joined.length - 2) {
+      if (joined.endsWith("]]") && joined.indexOf("]]") === joined.length - 2 && !joined.includes(mark)) {
         push(state, "note", [{ text: unescapeNote(joined.slice(2, -2)) }].filter((run) => run.text));
         i = j;
         continue;
       }
     }
-    if (PAGE_BREAK.test(trimmed)) { state.newPage = true; i++; continue; }
+    if (PAGE_BREAK.test(trimmed)) { state.newPage = true; pushComments(line); i++; continue; }
     if (/^#/.test(trimmed)) {
       const [, hashes, text] = /^(#+)\s*(.*)$/.exec(trimmed)!;
-      push(state, "section", text ? [{ text }] : [], { depth: hashes!.length });
+      push(state, "section", text ? [{ text: openComment(text) }] : [], { depth: hashes!.length });
+      pushComments(line);
       i++;
       continue;
     }
     if (/^=(?!==)/.test(trimmed)) {
       const text = trimmed.slice(1).trim();
-      push(state, "synopsis", text ? [{ text }] : []);
+      push(state, "synopsis", text ? [{ text: openComment(text) }] : []);
+      pushComments(line);
       i++;
       continue;
     }
     if (trimmed.startsWith("~")) {
       const body: string[] = [];
       while (i < lines.length && lines[i]!.trim().startsWith("~")) body.push(lines[i++]!.trim().slice(1).trim());
-      push(state, "lyrics", readInline(body.join("\n")));
+      push(state, "lyrics", inline(body.join("\n")));
       continue;
     }
     if (blankBefore() && ((/^\.(?!\.)/.test(trimmed)) || HEADING.test(trimmed))) {
-      let text = trimmed.startsWith(".") ? trimmed.slice(1).trim() : trimmed;
+      let text = trimmed.startsWith(".") ? trimmed.slice(1) : trimmed;
       const found = SCENE_NUMBER.exec(text);
       const number = found && /\s/.test(text[found.index - 1] ?? "") ? found : null;
-      if (number) text = text.slice(0, number.index).trim();
-      push(state, "sceneHeading", readInline(text), number ? { sceneNumber: number[1]! } : {});
+      if (number) text = text.slice(0, number.index);
+      push(state, "sceneHeading", readInline(text.trim()), number ? { sceneNumber: number[1]! } : {});
+      pushComments(line);
       i++;
       continue;
     }
     if (trimmed.startsWith(">") && trimmed.endsWith("<") && trimmed.length > 1) {
-      const body: string[] = [];
-      while (i < lines.length && /^>.*<$/.test(lines[i]!.trim())) body.push(lines[i++]!.trim().slice(1, -1).trim());
+      const body: string[] = [], from = i;
+      while (i < lines.length && /^>.*<$/.test(bare(lines[i]!))) body.push(bare(lines[i++]!).slice(1, -1).trim());
       push(state, "action", readInline(body.join("\n")), { alignment: "Center" });
+      pushComments(lines.slice(from, i).join(""));
       continue;
     }
     if (trimmed.startsWith(">")) {
       push(state, "transition", readInline(trimmed.slice(1).trim()));
+      pushComments(line);
       i++;
       continue;
     }
-    if (!forcedAction && blankBefore() && isTransition(trimmed) && isBlank(lines[i + 1])) {
+    if (!forcedAction && blankBefore() && isTransition(trimmed) && blankAfter()) {
       push(state, "transition", readInline(trimmed));
+      pushComments(line);
       i++;
       continue;
     }
     const forcedCharacter = trimmed.startsWith("@");
-    if (!forcedAction && blankBefore() && (forcedCharacter || (isCharacterCue(trimmed) && !isBlank(lines[i + 1])))) {
-      let cue = forcedCharacter ? trimmed.slice(1).trim() : trimmed;
-      const stripped = stripCaret(cue);
-      const dual = stripped !== null;
-      if (dual) cue = stripped;
-      const group: Paragraph[] = [push(state, "character", readInline(cue))];
+    if (!forcedAction && blankBefore() && (forcedCharacter || (isCharacterCue(trimmed) && !blankAfter()))) {
+      const dual = trimmed.endsWith("^");
+      let cue = line.trim();
+      if (dual) cue = cue.slice(0, cue.lastIndexOf("^")).trimEnd() + cue.slice(cue.lastIndexOf("^") + 1);
+      const group: Paragraph[] = [push(state, "character", inline(forcedCharacter ? cue.slice(1).trim() : cue))];
       i++;
-      let dialogue: string[] = [];
+      let body: string[] = [], type: ElementType = "dialogue", held = "";
       const flush = () => {
-        if (dialogue.length) group.push(push(state, "dialogue", readInline(dialogue.join("\n"))));
-        dialogue = [];
+        if (body.length) group.push(push(state, type, inline(body.join("\n"))));
+        body = [];
       };
       while (i < lines.length && !isBlank(lines[i])) {
-        const text = isHeldBlank(lines[i]!) ? "" : lines[i]!.trim();
-        if (/^\(.*\)$/.test(text)) {
-          flush();
-          group.push(push(state, "parenthetical", readInline(text)));
-        } else {
-          dialogue.push(text);
-        }
+        const raw = isHeldBlank(lines[i]!) ? "" : lines[i]!.trim();
         i++;
+        // A comment on a line of its own joins the next line of the speech, or follows the speech when it was the last.
+        if (onlyComments(raw)) { held += raw; continue; }
+        const text = held + raw, plain = bare(text);
+        held = "";
+        if (/^\(.*\)$/.test(plain)) {
+          flush();
+          group.push(push(state, "parenthetical", inline(text)));
+          continue;
+        }
+        const lyric = plain.startsWith("~");
+        if (lyric !== (type === "lyrics")) { flush(); type = lyric ? "lyrics" : "dialogue"; }
+        body.push(lyric ? text.replace(/~\s*/, "") : text);
       }
       flush();
       if (dual) markDual(state.paragraphs, group);
+      pushComments(held);
       continue;
     }
 
-    // Action: every line up to the next blank line, indentation kept.
+    // Action: every line up to the next blank line or a comment on a line of its own, indentation kept.
     const body: string[] = [];
-    while (i < lines.length && !isBlank(lines[i])) {
+    while (i < lines.length && !isBlank(lines[i]) && !onlyComments(lines[i]!)) {
       const raw = lines[i]!;
       body.push(isHeldBlank(raw) ? "" : raw);
       i++;
     }
     if (forcedAction) body[0] = body[0]!.replace(/^(\s*)!/, "$1");
     if (body.length === 1 && !body[0]!.trim()) body[0] = "";
-    push(state, "action", readInline(body.join("\n")));
+    push(state, "action", inline(body.join("\n")));
   }
   return { titlePage: fields, paragraphs: readOmitted(state.paragraphs) };
 }
@@ -212,6 +327,11 @@ const unescapeBoneyard = (text: string) => text.replace(/\\([\\/])/g, "$1");
 const closeBoneyard = (text: string) => text.replace(/\*(\\*)\//g, "*$1\\/");
 const openBoneyard = (text: string) =>
   text === OMITTED_BLOCK || text.startsWith(`${OMITTED_BLOCK}\n`) ? text : text.replace(/\*(\\*)\\\//g, "*$1/");
+
+// A section or synopsis is plain text, so a slash-star in one is written with a backslash after the slash, as escaped
+// text elsewhere has it.
+const closeComment = (text: string) => text.replace(/\/(\\*)\*/g, "/$1\\*");
+const openComment = (text: string) => text.replace(/\/(\\*)\\\*/g, "/$1*");
 
 /** A scene heading followed by an OMITTED SCENE boneyard block becomes an OMITTED heading that keeps the text. */
 function readOmitted(paragraphs: Paragraph[]): Paragraph[] {
@@ -244,7 +364,7 @@ function omittedBlock(heading: Paragraph): string[] {
 function markDual(paragraphs: Paragraph[], right: Paragraph[]): void {
   const start = paragraphs.length - right.length;
   let left = start - 1;
-  while (left >= 0 && (paragraphs[left]!.type === "dialogue" || paragraphs[left]!.type === "parenthetical")) left--;
+  while (left >= 0 && inSpeech(paragraphs[left]!)) left--;
   if (left < 0 || paragraphs[left]!.type !== "character" || paragraphs[left]!.dual) return;
   const block = newId();
   for (let k = left; k < start; k++) paragraphs[k]!.dual = { block, side: 1 };
@@ -278,6 +398,7 @@ function bodyLines(runs: readonly Run[]): string[] {
 
 const PRINTS_AS_ACTION: ReadonlySet<ElementType> = new Set(["action", "shot", "general", "castList", "newAct", "endOfAct"]);
 const IN_SPEECH: ReadonlySet<ElementType> = new Set(["parenthetical", "dialogue"]);
+const inSpeech = ({ type }: Paragraph) => IN_SPEECH.has(type) || type === "lyrics";
 
 /** Whether lines, written on their own, read back as one paragraph of this type. */
 function readsAs(lines: readonly string[], type: ElementType): boolean {
@@ -320,7 +441,7 @@ function parentheticalRuns(runs: Run[]): Run[] {
 function speechBlock(paragraphs: readonly Paragraph[], start: number): { lines: string[]; next: number } {
   const cue = paragraphs[start]!;
   let end = start + 1;
-  while (end < paragraphs.length && IN_SPEECH.has(paragraphs[end]!.type) && !paragraphs[end]!.startsNewPage) end++;
+  while (end < paragraphs.length && inSpeech(paragraphs[end]!) && !paragraphs[end]!.startsNewPage) end++;
   let name = writeInline(trimRuns(cue.runs));
   const right = cue.dual?.side === 2 && paragraphs[start - 1]?.dual?.block === cue.dual.block;
   if (end === start + 1 || !isCharacterCue(name) || HEADING.test(name)) name = `@${name}`;
@@ -330,8 +451,9 @@ function speechBlock(paragraphs: readonly Paragraph[], start: number): { lines: 
     // A parenthetical is one line; a dialogue paragraph may hold several.
     const written = paragraph.type === "parenthetical"
       ? bodyLines(parentheticalRuns(trimRuns(paragraph.runs.map((run) => ({ ...run, text: run.text.replace(/\n/g, " ") })))))
-      : bodyLines(trimLines(paragraph.runs));
-    // Two dialogue paragraphs in a row merge in Fountain; that is the format's limit.
+      : paragraph.type === "lyrics" ? block(paragraph)
+      : bodyLines(trimLines(paragraph.runs)).map((line) => (line.startsWith("~") ? `\\${line}` : line));
+    // Two dialogue or lyrics paragraphs in a row merge in Fountain; that is the format's limit.
     lines.push(...written);
   }
   return { lines, next: end };
@@ -354,9 +476,9 @@ function block(paragraph: Paragraph): string[] {
     case "lyrics":
       return writeInline(trimLines(paragraph.runs)).split("\n").map((line) => `~${line}`);
     case "section":
-      return [`${"#".repeat(Math.max(1, paragraph.depth ?? 1))} ${plainText(paragraph.runs).replace(/\n/g, " ").trim()}`];
+      return [`${"#".repeat(Math.max(1, paragraph.depth ?? 1))} ${closeComment(plainText(paragraph.runs).replace(/\n/g, " ").trim())}`];
     case "synopsis":
-      return [`= ${plainText(paragraph.runs).replace(/\n/g, " ").trim()}`];
+      return [`= ${closeComment(plainText(paragraph.runs).replace(/\n/g, " ").trim())}`];
     case "note": {
       const note = plainText(paragraph.runs);
       if (paragraph.boneyard) return ["/*", closeBoneyard(note), "*/"];

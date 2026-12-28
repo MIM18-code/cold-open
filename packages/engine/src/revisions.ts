@@ -942,17 +942,17 @@ const plainTextOf = (paragraph: Paragraph) => paragraph.runs.map((run) => run.te
 /**
  * Keep numbered scenes that an edit removed while scene numbers are locked: each becomes an OMITTED heading
  * with its number, placed where the scene was (after the scene before it that is still there). `before` is the
- * paragraph list from before the edit; numbers in `ignore` get no placeholder. Returns how many were added.
+ * paragraph list from before the edit; numbers in `ignore` get no placeholder. A heading whose text went in an earlier
+ * edit still had its number on the printed page: an empty new heading gets none (numberAddedScenes). Returns how many
+ * were added.
  */
 export function keepOmittedScenes(doc: ScreenplayDoc, before: readonly Paragraph[], ignore: ReadonlySet<string> = new Set()): number {
   const after = doc.paragraphs();
   const present = new Set(after.filter((p) => p.type === "sceneHeading" && p.sceneNumber).map((p) => p.sceneNumber!));
   const ranges = sceneBlocks(before);
   const lost = ranges.filter(({ start }) => {
-    const heading = before[start]!;
-    const number = heading.sceneNumber;
-    // A heading with no text was never a scene anyone saw printed (an empty line passing through Scene Heading).
-    return number !== undefined && number !== "" && !present.has(number) && !ignore.has(number) && !!plainTextOf(heading).trim();
+    const number = before[start]!.sceneNumber;
+    return number !== undefined && number !== "" && !present.has(number) && !ignore.has(number);
   });
   if (!lost.length) return 0;
   const ids = new Set(after.map((paragraph) => paragraph.id));
@@ -963,7 +963,9 @@ export function keepOmittedScenes(doc: ScreenplayDoc, before: readonly Paragraph
       // Where the scene was: before the first paragraph from its heading on that is still there.
       const following = before.slice(range.start).find((paragraph) => ids.has(paragraph.id));
       const index = following ? doc.indexOf(following.id) : doc.paragraphs().length;
-      doc.insertParagraph(index, omittedHeading(heading.sceneNumber!, heading.sceneId ?? heading.id, removed));
+      // Restore Omitted Scene has nothing to bring back when only the empty heading was left.
+      const kept = removed.some((paragraph) => plainTextOf(paragraph).trim()) ? removed : [];
+      doc.insertParagraph(index, omittedHeading(heading.sceneNumber!, heading.sceneId ?? heading.id, kept));
     }
   });
   return lost.length;

@@ -235,7 +235,13 @@ test("HTTP failures become plain errors with a code", async () => {
   await assert.rejects(streamChat("anthropic", request, { ollamaEndpoint: "", apiKey: "bad" }, fail(401, { error: { message: "invalid x-api-key" } }), noSignal, () => undefined),
     (error: AiError) => error.code === "unauthorized" && /did not accept the API key/.test(error.message));
   await assert.rejects(streamChat("openai", request, { ollamaEndpoint: "", apiKey: "k" }, fail(429, { error: { message: "Too many" } }), noSignal, () => undefined),
-    (error: AiError) => error.code === "rate-limited");
+    (error: AiError) => error.code === "rate-limited" && /says the usage limit was reached/.test(error.message));
+  // An overloaded provider is not the writer's limit, whether it says so at once or partway through an answer.
+  const busy = { type: "error", error: { type: "overloaded_error", message: "Overloaded" } };
+  for (const reply of [fail(529, busy), fail(503, {}), async () => streamOf([`data: ${JSON.stringify(busy)}\n\n`])]) {
+    await assert.rejects(streamChat("anthropic", request, { ollamaEndpoint: "", apiKey: "k" }, reply, noSignal, () => undefined),
+      (error: AiError) => error.message === "Anthropic is busy right now. Try again in a minute.");
+  }
   await assert.rejects(streamChat("ollama", request, { ollamaEndpoint: "http://x" }, async () => { throw new TypeError("fetch failed"); }, noSignal, () => undefined),
     (error: AiError) => error.code === "unreachable" && /Ollama is not running/.test(error.message));
 });

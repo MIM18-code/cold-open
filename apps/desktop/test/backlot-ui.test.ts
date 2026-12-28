@@ -146,6 +146,25 @@ test("ProductionPanel explains Backlot when unlinked and offers Choose Backlot p
   assert.ok(!invoked.some(channel => channel.startsWith("ai:")));
 });
 
+test("Production changes says once that a scene was omitted or deleted", () => {
+  const scene = (n: number): engine.Paragraph[] => [
+    { id: `h${n}`, sceneId: `s${n}`, sceneNumber: String(n), type: "sceneHeading", runs: [{ text: `INT. ROOM ${n} - DAY` }] },
+    { id: `a${n}`, type: "action", runs: [{ text: "Rain." }] },
+  ];
+  const doc = engine.ScreenplayDoc.fromScript({ titlePage: [], paragraphs: [1, 2, 3].flatMap(scene) });
+  const baseline = { ...engine.productionSnapshot(doc.toScript()), projectId: "p1", sentAt: "2026-11-01T00:00:00Z" };
+  engine.omitScene(doc, "s3");
+  for (const id of ["h2", "a2"]) doc.deleteParagraph(id);
+  const mod = { exports: {} as { ProductionPanel: () => unknown } };
+  runInNewContext(panelJs, {
+    module: mod, exports: mod.exports, hooks: createHooks().api, require: () => engine,
+    fixture: { session: { doc }, state: { readOnly: false }, script: doc.toScript(), baseline, collab: { subscribe: () => () => {}, state: { mode: "idle", backlotProduction: [] } } },
+  });
+  const rows = all(mod.exports.ProductionPanel()).filter((el) => el.props.className === "production-change");
+  assert.deepEqual(rows.map((row) => all(row.props.children).filter((el) => ["strong", "span"].includes(el.type as string)).map(text).join(" / ")),
+    ["3 · INT. ROOM 3 - DAY / Omitted", "2 · INT. ROOM 2 - DAY / Omitted (removed from script)"]);
+});
+
 test("Bridge modal pre-populates connection, preserves revisionLabel/castMode, checks duplicates, clears plan on baseline failure, and avoids legacy jargon", async () => {
   const invoked: string[] = [];
   let scriptParagraphs: engine.Paragraph[] = [

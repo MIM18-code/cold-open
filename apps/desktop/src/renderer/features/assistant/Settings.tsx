@@ -283,10 +283,8 @@ export function AiSettings() {
         {result ? <span className={result.ok ? "ai-settings-ok" : "ai-settings-error"} role="status">{result.message}</span> : null}
       </div>
 
-      <div className="field">
-        <label className="ai-settings-check"><input type="checkbox" checked={wholeScript} onChange={(e) => setWholeScript(e.target.checked)} />Let Ask look up other scenes</label>
-        {!wholeScript && <small className="ai-settings-hint">Each question sends the current scene, nearby scenes and a list of the rest.</small>}
-      </div>
+      <label className="check"><input type="checkbox" checked={wholeScript} onChange={(e) => setWholeScript(e.target.checked)} />
+        <span>Let Ask look up other scenes{!wholeScript && <small>Each question sends the current scene, nearby scenes and a list of the rest.</small>}</span></label>
       <CompleteSetting />
       <BacklotRow />
     </div>

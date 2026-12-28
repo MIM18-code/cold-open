@@ -42,6 +42,11 @@ export function validateBindings(commands: Command[], bindings: BindingMap): voi
     keys.set(key,command);
   }
 }
+/** ⌘D became the default for Make Dual Dialogue in beta 50. A writer who had given it to another command keeps it there. */
+export function keepOwnDualKey(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || "editor.dualDialogue" in raw) return raw;
+  return Object.values(raw as BindingMap).some((value) => sameShortcut(value ?? undefined, "CmdOrCtrl+D", true)) ? { ...raw, "editor.dualDialogue": null } : raw;
+}
 /** WriterDuet's documented element subset only; unrelated application commands are unchanged. */
 export const WRITERDUET_ELEMENTS: BindingMap = {
   "editor.element.sceneHeading":"CmdOrCtrl+1","editor.element.action":"CmdOrCtrl+2","editor.element.character":"CmdOrCtrl+3",
@@ -60,6 +65,7 @@ const CODE_KEYS: Record<string, string> = { Equal: "=", Minus: "-", Comma: ",", 
 const FIXED_MAC: Record<string, string> = {
   "cmd+c": "Copy", "cmd+x": "Cut", "cmd+v": "Paste", "cmd+a": "Select All", "cmd+alt+shift+v": "Paste and Match Style",
   "cmd+q": "Quit", "cmd+w": "Close Window", "cmd+m": "Minimize", "cmd+h": "Hide", "cmd+alt+h": "Hide Others",
+  "cmd+alt+d": "hiding the Dock",
   "cmd+shift+n": "New Window", "cmd+ctrl+f": "Full Screen", "cmd+alt+i": "Developer Tools", "cmd+tab": "switching apps", "ctrl+tab": "switching tabs",
 };
 const FIXED_OTHER: Record<string, string> = {

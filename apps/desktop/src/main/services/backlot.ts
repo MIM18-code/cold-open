@@ -302,7 +302,7 @@ export function register(ctx: ServiceContext): void {
             const existing = links.read(id, script);
             const defaultPath = existing ? dirname(existing.project) : await singleProjectFolder();
             const choice = await dialog.showOpenDialog(w, {
-                title: mode === "panel" ? "Choose Backlot Project Folder" : "Choose Open Backlot Project Folder",
+                title: mode === "panel" ? "Choose Backlot Project Folder" : "Choose the Open Backlot Project Folder",
                 message: "Select the folder Backlot created for your project, then click Select Project.",
                 buttonLabel: "Select Project",
                 properties: ["openFile", "openDirectory"], filters: [{ name: "Backlot project", extensions: ["json"] }], defaultPath,

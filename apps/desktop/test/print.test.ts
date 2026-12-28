@@ -113,6 +113,57 @@ test("revised pages: marks on revised lines, the set in the header, paper color,
   assert.equal(pdf.getPageCount(), only.length);
 });
 
+test("a long heading pushes its right scene number, and the revision mark beside it, clear of the text", async () => {
+  const pitch = 7.0225, blue = newRevisionSet(NO_REVISIONS, {});
+  const state = { ...NO_REVISIONS, sets: [blue], currentSetId: blue.id };
+  // One line up to the full width, then one that wraps after a full first line.
+  const texts = [...Array.from({ length: 12 }, (_, i) => "INT. ".padEnd(50 + i, "X")), `INT. ${"X".repeat(56)} - NIGHT`];
+  for (const sceneNumber of ["1", "12", "104A"]) {
+    const script: Script = { titlePage: [], paragraphs: texts.map((text, i) => ({ id: `h${i}`, type: "sceneHeading", sceneId: `h${i}`, sceneNumber, runs: [{ text, fdx: { RevisionID: blue.id } }] })) };
+    const pagination = paginateForPrint(script, readPrintSettings({}));
+    const { items } = drawPages(script, pagination, { sceneNumbers: "right", header: "", titlePage: null, revisions: { state, marks: true, colors: false, revisedOnly: false } })[0]!;
+    for (const [i, text] of texts.entries()) {
+      const heading = items.find((item) => item.text.startsWith("INT.") && text.startsWith(item.text.trimEnd()) && item.text.trimEnd().length === Math.min(text.length, 61))!;
+      const number = items.find((item) => item.text === sceneNumber && item.y === heading.y)!, mark = items.find((item) => item.text === "*" && item.y === heading.y)!;
+      const textEnd = heading.x + heading.text.trimEnd().length * pitch, numberEnd = number.x + sceneNumber.length * pitch;
+      assert.ok(number.x - textEnd > pitch - 0.05, `${sceneNumber} after ${text.length} characters`);
+      assert.ok(mark.x - numberEnd > pitch - 0.05, `mark after ${sceneNumber}`);
+      if (textEnd + pitch < 7.375 * 72 - sceneNumber.length * pitch) assert.ok(Math.abs(numberEnd - 7.375 * 72) < 0.05 && Math.abs(mark.x - 7.75 * 72) < 0.05, "a shorter heading leaves both where they were");
+      // The editor draws the number where the page prints it.
+      const drawn = printMarks(pagination, script).numbers.find((entry) => entry.paragraphId === `h${i}`)?.right ?? 7.375;
+      assert.ok(Math.abs(drawn * 72 - numberEnd) < 0.05);
+    }
+  }
+});
+
+test("a scene number with no room beside its heading prints below it, on the paper and clear of the text", () => {
+  const pitch = 7.0225, blue = newRevisionSet(NO_REVISIONS, {});
+  const state = { ...NO_REVISIONS, sets: [blue], currentSetId: blue.id };
+  for (const paper of ["letter", "a4"] as const) for (const text of ["INT. ".padEnd(61, "X"), `INT. ${"X".repeat(56)} - NIGHT`]) {
+    const sceneNumber = "12-0005A", heading: Script["paragraphs"][number] = { id: "h", type: "sceneHeading", sceneId: "h", sceneNumber, runs: [{ text, fdx: { RevisionID: blue.id } }] };
+    const script: Script = { titlePage: [], paragraphs: [heading, { id: "a", type: "action", runs: [{ text: "x".repeat(60) }] }] };
+    const pagination = paginateForPrint(script, readPrintSettings({ "print.paper": paper }));
+    const { items } = drawPages(script, pagination, { sceneNumbers: "right", header: "", titlePage: null, revisions: { state, marks: true, colors: false, revisedOnly: false } })[0]!;
+    const width = pagination.layout.page.width * 72;
+    assert.ok(items.every((item) => item.x + item.text.trimEnd().length * pitch <= width), `${paper} ${text}`);
+    const number = items.find((item) => item.text === sceneNumber)!;
+    assert.ok(number.y > items.find((item) => item.text.startsWith("INT."))!.y);
+    assert.ok(items.every((item) => item === number || item.y !== number.y || item.x > number.x + sceneNumber.length * pitch || item.x + item.text.length * pitch < number.x));
+  }
+});
+
+test("two numbers printed below their headings take separate lines", () => {
+  const numbers = ["12-0005A", "12-0005B"];
+  const script: Script = { titlePage: [], paragraphs: [...numbers, "13"].map((sceneNumber, i) => ({ id: `h${i}`, type: "sceneHeading" as const, sceneId: `h${i}`, sceneNumber,
+    runs: [{ text: i < 2 ? "INT. ".padEnd(61, "X") : "INT. HALL" }] })) };
+  const pagination = paginateForPrint(script, readPrintSettings({}));
+  // As in a Final Draft file with no space before its headings.
+  pagination.pages[0]!.lines.forEach((line, y) => { line.y = y; });
+  const { items } = drawPages(script, pagination, { sceneNumbers: "right", header: "", titlePage: null })[0]!;
+  const rows = [...numbers, "13"].map((text) => items.find((item) => item.text === text)!.y);
+  assert.equal(new Set(rows).size, 3);
+});
+
 test("page breaks for the editor and the caret's page", () => {
   const script = longScript();
   const pagination = paginateForPrint(script, readPrintSettings({}));

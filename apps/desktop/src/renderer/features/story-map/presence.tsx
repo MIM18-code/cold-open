@@ -4,7 +4,7 @@
 import { presenceExtent, type CharacterPresence, type PresenceExtent, type StoryMap, type StoryMapScene } from "@screenplay/engine";
 import { memo, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type SyntheticEvent } from "react";
 
-import { revealScene } from "../navigator/structure-data.ts";
+import { revealScene, useKept } from "../navigator/structure-data.ts";
 
 /** Height of one character row, as in story-map.css. */
 export const PRESENCE_ROW = 22;
@@ -81,7 +81,7 @@ export function PresenceChart({ cast, map, pixelsPerPage, playScene, limit, grid
   grid: ReactNode;
 }) {
   const rows = useMemo(() => presenceRows(cast, map), [cast, map]);
-  const [all, setAll] = useState(false);
+  const [all, setAll] = useKept("storyMap.allCast", false);
   const [tip, setTip] = useState<Tip | null>(null);
   // The chart is one Tab stop; arrow keys move between marks.
   const [current, setCurrent] = useState<{ name: string; sceneId: string } | null>(null);

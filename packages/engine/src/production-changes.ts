@@ -214,7 +214,8 @@ export function backlotChanges(baseline: BacklotBaseline | null, current: Produc
       if (before.heading !== after.heading) kinds.push("heading");
       if (castChanges(before, after).length) kinds.push("characters");
       if (!sameTags(before.tags, after.tags)) kinds.push("tags");
-      if (before.eighths !== after.eighths) kinds.push("length");
+      // Drafts sent before beta 50 counted an omitted scene as an eighth.
+      if (before.eighths !== after.eighths && !(before.omitted && after.omitted)) kinds.push("length");
     }
     const textChanged = before?.bodyHash !== undefined && after?.bodyHash !== undefined && before.bodyHash !== after.bodyHash;
     const numberChanged = before && after && (before.number?.trim() || "") !== (after.number?.trim() || "");

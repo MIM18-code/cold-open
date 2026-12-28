@@ -33,8 +33,8 @@ function Status() {
 function ProofreadToggle({ kind }: { kind: (typeof FINDING_KINDS)[number] }) {
   const [on, set] = useSetting<boolean>(AI_SETTINGS.proofreadKind(kind), true);
   return (
-    <label className="proofread-settings-check">
-      <input type="checkbox" checked={on !== false} onChange={(e) => set(e.target.checked)} /> {FINDING_KIND_LABELS[kind]}
+    <label className="check">
+      <input type="checkbox" checked={on !== false} onChange={(e) => set(e.target.checked)} /><span>{FINDING_KIND_LABELS[kind]}</span>
     </label>
   );
 }

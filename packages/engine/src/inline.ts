@@ -13,11 +13,12 @@ const STARS: Record<number, Mark[]> = { 1: ["italic"], 2: ["bold"], 3: ["bold", 
 const COST: Record<Mark, number> = { italic: 1, bold: 2, underline: 1 };
 
 interface TextToken { text: string; marks: Set<Mark> }
-interface DelimToken { char: "*" | "_"; literal: number }
+/** A run of stars or an underscore: where it starts, and where the emphasis it opened first ends, or `at` when it ends some itself. */
+interface DelimToken { char: "*" | "_"; literal: number; at: number; closed?: number }
 
 const isSpace = (char: string | undefined) => char === undefined || /\s/.test(char);
 
-function readLine(line: string): Run[] {
+function readTokens(line: string): (TextToken | DelimToken)[] {
   const tokens: (TextToken | DelimToken)[] = [];
   const open = new Map<Mark, number>();
   let buffer = "";
@@ -27,7 +28,8 @@ function readLine(line: string): Run[] {
   };
   for (let i = 0; i < line.length; ) {
     const char = line[i]!;
-    if (char === "\\" && /[*_\\[]/.test(line[i + 1] ?? "")) {
+    // "\/" matters only before a star, where the two would open a comment, and "\~" only where lyrics would start.
+    if (char === "\\" && (/[*_\\[]/.test(line[i + 1] ?? "") || line.startsWith("/*", i + 1) || (i === 0 && line[1] === "~"))) {
       buffer += line[i + 1];
       i += 2;
       continue;
@@ -40,14 +42,18 @@ function readLine(line: string): Run[] {
     flush();
     let end = i;
     while (line[end] === char) end++;
-    const token: DelimToken = { char, literal: end - i };
+    const token: DelimToken = { char, literal: end - i, at: i };
     const toggle = char === "*" ? STARS[end - i] : end - i === 1 ? ["underline" as Mark] : undefined;
     if (toggle) {
       const closing = toggle.filter((mark) => open.has(mark));
       const opening = toggle.filter((mark) => !open.has(mark));
       if ((!closing.length || !isSpace(line[i - 1])) && (!opening.length || !isSpace(line[end]))) {
-        for (const mark of closing) open.delete(mark);
+        for (const mark of closing) {
+          (tokens[open.get(mark)!] as DelimToken).closed ??= end;
+          open.delete(mark);
+        }
         for (const mark of opening) open.set(mark, tokens.length);
+        if (closing.length) token.closed = i;
         token.literal = 0;
       }
     }
@@ -61,7 +67,11 @@ function readLine(line: string): Run[] {
     (tokens[at] as DelimToken).literal += COST[mark];
     for (let t = at + 1; t < tokens.length; t++) (tokens[t] as TextToken).marks?.delete(mark);
   }
-  return tokens.map((token): Run => {
+  return tokens;
+}
+
+function readLine(line: string): Run[] {
+  return readTokens(line).map((token): Run => {
     if ("char" in token) return { text: token.char.repeat(token.literal) };
     const run: Run = { text: token.text };
     for (const mark of token.marks) run[mark] = true;
@@ -126,6 +136,7 @@ function writeMarked(runs: readonly Run[], beforeNote = false): string {
   const switchTo = (next: Set<Mark>) => {
     const changed = MARKS.filter((mark) => open.has(mark) !== next.has(mark));
     const stars = changed.filter((mark) => mark !== "underline").reduce((sum, mark) => sum + COST[mark], 0);
+    if (stars && out.endsWith("/")) out = `${out.slice(0, -1)}\\/`;
     out += "*".repeat(stars) + (changed.includes("underline") ? "_" : "");
     open = next;
   };
@@ -151,13 +162,18 @@ const NOTE = /\[\[(?<=(?:^|[^\\])(?:\\\\)*\[\[)([\s\S]*?)\]\]/g;
 export const escapeNote = (text: string) => `${text}]`.replace(/\](?=\\*\])/g, "]\\").slice(0, -1);
 export const unescapeNote = (text: string) => `${text}]`.replace(/\]\\(?=\\*\])/g, "]").slice(0, -1);
 
-export function readInline(text: string): Run[] {
-  const notes: string[] = [];
-  // Stands in for a note while emphasis is read, so a note inside bold text does not break the bold. It is a
-  // private-use character the text does not already hold, so a literal one in the text is not taken for a note.
+/** A private-use character the text does not hold. */
+export function unusedChar(text: string): string {
   let code = 0xe000;
   while (text.includes(String.fromCharCode(code))) code++;
-  const NOTE_MARK = String.fromCharCode(code);
+  return String.fromCharCode(code);
+}
+
+export function readInline(text: string): Run[] {
+  const notes: string[] = [];
+  // Stands in for a note while emphasis is read, so a note inside bold text does not break the bold. The text does
+  // not already hold it, so a literal one in the text is not taken for a note.
+  const NOTE_MARK = unusedChar(text);
   // No note can start or end after the last "]]". Matching only up to it keeps an unclosed "[[" from scanning to
   // the end of the text, which made a long paragraph of them take time growing with the square of its length.
   const last = text.lastIndexOf("]]"), end = last < 0 ? 0 : last + 2;
@@ -173,6 +189,21 @@ export function readInline(text: string): Run[] {
     });
   }
   return runs;
+}
+
+/**
+ * The star runs of the emphasis in a paragraph, and where each ends what it opened, or itself when it ends some. A line
+ * with a star that is not emphasis gives none: writeInline escapes those, so it never wrote that line.
+ */
+export function emphasisIn(paragraph: string): Map<number, number> {
+  const found = new Map<number, number>(), last = paragraph.lastIndexOf("]]"), end = last < 0 ? 0 : last + 2;
+  let from = 0;
+  for (const line of (paragraph.slice(0, end).replace(NOTE, (note) => "x".repeat(note.length)) + paragraph.slice(end)).split("\n")) {
+    const stars = readTokens(line).filter((token) => "char" in token && token.char === "*") as DelimToken[];
+    if (stars.every((token) => !token.literal)) for (const { at, closed } of stars) if (closed !== undefined) found.set(from + at, from + closed);
+    from += line.length + 1;
+  }
+  return found;
 }
 
 /** Split runs into stretches of notes and of script text, in order. */

@@ -289,15 +289,17 @@ export function putInPlace(doc: ScreenplayDoc, transaction: Y.Transaction, stray
 /** A co-writer can have typed the proposed anchor into these very lines. Following it would make each writer
  * move their text after the other's on every update. Check the original insertion point even after a move or Undo. */
 function anchoredInSelf(doc: ScreenplayDoc, { place, spans }: Stray): boolean {
-  const { store } = doc.ydoc;
-  let { origin } = Y.getItem(store, Y.createID(place![0], place![1]));
-  while (origin) {
-    const previous = Y.getItem(store, origin);
-    if (!(previous.content instanceof Y.ContentFormat)) {
-      const at = follow(doc, [[origin.client, origin.clock, 1]])[0];
-      return !!at?.live && isIn(deleteSetOf(spans), at.to);
-    }
-    origin = previous.origin;
+  const { store } = doc.ydoc, own = deleteSetOf(spans);
+  // A co-writer's app may have just put the anchor there as the end of several words or lines. What counts is where they start.
+  const put = recordedMoves(doc).findLast(({ typing, copy }) => typing && copy && isIn(deleteSetOf(copy), place!)), run = deleteSetOf(put?.copy ?? []);
+  let item = Y.getItem(store, Y.createID(place![0], place![1]));
+  while (item.origin) {
+    const { origin } = item, at = follow(doc, [[origin.client, origin.clock, 1]])[0];
+    item = Y.getItem(store, origin);
+    // Yjs forgets what a deleted item was, so a deleted marker looks like deleted text. Neither is an anchor.
+    if (item.content instanceof Y.ContentFormat || !at?.live) continue;
+    if (isIn(own, at.to)) return true;
+    if (!isIn(run, at.to)) break;
   }
   return false;
 }
@@ -326,19 +328,21 @@ export function lostText(doc: ScreenplayDoc, transaction: Y.Transaction, lost: r
   for (let item = doc.body._start; item; item = item.right) if (!item.deleted || Y.isDeleted(transaction.deleteSet, item.id)) {
     const { id, content } = item, from: MoveSpan = [id.client, id.clock, item.length], place = places.get(String(from));
     if (content instanceof Y.ContentFormat) format(attributes, content);
-    if (place && content instanceof Y.ContentString) texts.push({ from, place, delta: { insert: content.str, attributes: { ...attributes, ...attributes.id ? idsOf(doc, place) : {} } } });
+    if (place && content instanceof Y.ContentString) texts.push({ from, place, delta: { insert: content.str, attributes: { ...attributes, ...attributes.id ? idsOf(doc, place, attributes) : {} } } });
   }
   return texts;
 }
 
 /** The IDs that a line break was written with, for as long as Undo keeps them. The second copy of a line has another one. */
-function idsOf(doc: ScreenplayDoc, [client, clock]: MoveSpan): Record<string, unknown> {
+function idsOf(doc: ScreenplayDoc, [client, clock]: MoveSpan, copy: Record<string, unknown>): Record<string, unknown> {
   const structs = doc.ydoc.store.clients.get(client)!, ids: Record<string, unknown> = {};
   for (let index = Y.findIndexSS(structs, clock) - 1, item = structs[index]; item instanceof Y.Item && item.content instanceof Y.ContentFormat; item = structs[--index]) {
     // Null ends a heading's scene ID. Looking past it puts that ID on the action below.
     const { key, value } = item.content;
     if ((key === "id" || key === "sceneId") && !(key in ids)) ids[key] = value;
   }
+  // A line that was made a heading later has its own ID as its scene ID. The copy's scene ID was named after the copy.
+  if (ids.id && !("sceneId" in ids) && copy.sceneId === copy.id) ids.sceneId = ids.id;
   return ids;
 }
 

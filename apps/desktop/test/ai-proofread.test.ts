@@ -60,9 +60,13 @@ test("the checker is asked about each word once", () => {
   spellingFindings(paragraphs, spell, new Set());
   spellingFindings(paragraphs, spell, new Set());
   assert.equal(asked.asked.length, new Set(asked.asked).size);
-  spell.clear();
-  spellingFindings(paragraphs, spell, new Set());
-  assert.ok(asked.asked.length > new Set(asked.asked).size);
+  // A learned word is asked about again, with its capitals and possessive. The rest is remembered.
+  const names = [p("action", "Zorp eats zorp's zorps.")];
+  spellingFindings(names, spell, new Set());
+  const before = asked.asked.length;
+  spell.forget("Zorp");
+  spellingFindings([...paragraphs, ...names], spell, new Set());
+  assert.deepEqual(asked.asked.slice(before).sort(), ["Zorp", "zorp's"]);
 });
 
 test("a slow macOS answer ends the spelling batch, even inside a paragraph", (t) => {
@@ -100,7 +104,7 @@ test("spelling batches follow vocabulary changes, interrupted passes and the sys
   assert.equal([...partial].flat().length, 2048);
   assert.deepEqual([...run("zorp")].flat(), next);
   learned = true;
-  spell.clear();
+  spell.forget("quark");
   assert.deepEqual([...run("zorp")].flat(), []);
 });
 

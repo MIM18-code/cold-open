@@ -259,7 +259,7 @@ test("an outline row reads as one line: heading, synopsis or opening words, who 
     await color.focus();
     await expect(color).toHaveCSS("opacity", "1");
     await color.press("Enter");
-    await page.getByRole("menuitem", { name: "Blue" }).click();
+    await page.getByRole("menuitemradio", { name: "Blue" }).click();
     await page.evaluate(() => (document.activeElement as HTMLElement).blur());
     await page.mouse.move(2, 2);
     await expect(color).toHaveCSS("opacity", "1");

@@ -7,6 +7,7 @@ import { request as httpsRequest } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { PhoneInboxStore } from "../src/main/phone/inbox.ts";
 import { PhoneServer } from "../src/main/phone/server.ts";
 import { phoneTls } from "../src/main/phone/tls.ts";
 import { phoneLink } from "./phone-link.ts";
@@ -33,6 +34,24 @@ test("concurrent phone retries wait for the same durable write and never acknowl
       assert.equal(server.items().length, succeeds ? 1 : 0);
     } finally { write.resolve(); await server.stop(); }
   }
+});
+
+test("a full saved inbox tells the phone what to do, and other write errors stay off it", async () => {
+  const root = await mkdtemp(join(tmpdir(), "phone-full-")), store = new PhoneInboxStore(root), key = "project-000000000001";
+  for (let n = 0; n < 100; n++) await store.append(key, { ...message, kind: "note", id: `message-${String(n).padStart(8, "0")}`, paragraphId: "p", created: "now" });
+  let failure: Error | undefined;
+  const server = new PhoneServer(snapshot, () => {}, async item => { if (failure) throw failure; await store.append(key, item); });
+  const u = phoneLink((await server.start("127.0.0.1")).pairing);
+  try {
+    const extra = { ...message, id: "message-extra-0001" };
+    const full = await post(u, extra);
+    assert.equal(full.status, 409);
+    assert.match(full.body.error, /^Review the 100 saved phone items on the Mac/);
+    failure = new Error("ENOSPC: no space left on device, open '/Users/someone/inbox'");
+    const failed = await post(u, extra);
+    assert.equal(failed.status, 503);
+    assert.doesNotMatch(failed.body.error, /ENOSPC/);
+  } finally { await server.stop(); await rm(root, { recursive: true, force: true }); }
 });
 
 test("receipt identity cannot be reused for changed text or reinserted after desktop acknowledgement", async () => {

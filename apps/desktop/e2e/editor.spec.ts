@@ -1759,3 +1759,241 @@ test("a co-writer's edit that arrives just after the input method confirms its t
     }
   }
 });
+
+test("Option+Delete and Command+Delete remove a word or a line, forward and back, as one Undo each", async () => {
+  const family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}", accent = "cafe\u0301";
+  /** [text, caret, key, text after, caret after] */
+  const cases: [string, number, string, string, number][] = [
+    ["She sits down beside him", 24, "Alt+Backspace", "She sits down beside ", 21],
+    ["She sits down beside him", 13, "Alt+Backspace", "She sits  beside him", 9],
+    ["She sits down beside him", 24, "Meta+Backspace", "", 0],
+    ["She sits down beside him", 9, "Meta+Backspace", "down beside him", 0],
+    ["She sits down beside him", 4, "Alt+Delete", "She  down beside him", 4],
+    ["She sits down beside him", 9, "Control+k", "She sits ", 9],
+    [`A ${family}`, 2 + family.length, "Alt+Backspace", "A ", 2],
+    [`${family} waits`, 0, "Alt+Delete", " waits", 0],
+    [`One ${accent}`, 4 + accent.length, "Alt+Backspace", "One ", 4],
+    [`One ${accent} ${family}`, 4, "Control+k", "One ", 4],
+  ];
+  for (const revising of [false, true]) {
+    if (revising) await command(page, "revisions.mode");
+    for (const [text, caret, key, after, at] of cases) {
+      const label = `${key} at ${caret} in "${text}"${revising ? ", Revision Mode" : ""}`;
+      const [, id] = await load(page, [["action", "Above."], ["action", text]]);
+      await select(page, [id!, caret]);
+      await page.keyboard.press(key);
+      expect(await rows(page), label).toEqual([["action", "Above."], ["action", after]]);
+      expect((await selection(page)).head, label).toEqual({ paragraphId: id, offset: at });
+      const marks = await page.evaluate((id) => ((window as any).__app.session.doc.paragraph(id).fdx?.after ?? []).map((node: any) => node.attrs[0][1]), id!);
+      expect(marks, label).toEqual(revising ? [String(at)] : []);
+      await command(page, "editor.undo");
+      expect((await rows(page))[1], label).toEqual(["action", text]);
+    }
+  }
+
+  // The word before the caret goes, not the same word after it: the deletion mark shows which.
+  const [first, line, last] = await load(page, [["action", "One two."], ["action", "go go now"], ["action", "Three four."]]);
+  await select(page, [line!, 3]);
+  await page.keyboard.press("Alt+Backspace");
+  const deleted = () => page.evaluate((id) => (window as any).__app.session.doc.paragraph(id).fdx.after.map((node: any) => node.attrs[0][1]), line!);
+  expect([(await rows(page))[1], await deleted()]).toEqual([["action", "go now"], ["0"]]);
+  // Right beside a deletion mark.
+  await expect(page.locator(".editor-pm .rev-del")).toHaveCount(1);
+  await page.keyboard.press("Alt+Delete");
+  expect([(await rows(page))[1], await deleted()]).toEqual([["action", " now"], ["0"]]);
+
+  // Over a selection the key deletes the selection, and at the edge of a line it joins two lines.
+  await select(page, [first!, 4], [line!, 1]);
+  await page.keyboard.press("Alt+Backspace");
+  expect(await rows(page)).toEqual([["action", "One now"], ["action", "Three four."]]);
+  await select(page, [last!, 0]);
+  await page.keyboard.press("Meta+Backspace");
+  expect(await rows(page)).toEqual([["action", "One nowThree four."]]);
+  for (const [key, at] of [["Alt+Delete", 8], ["Control+k", 8], ["Alt+Backspace", 0]] as const) {
+    const lines = await load(page, [["action", "One two."], ["action", "Three."]]);
+    await select(page, [lines[at ? 0 : 1]!, at]);
+    await page.keyboard.press(key);
+    expect(await rows(page), key).toEqual([["action", "One two.Three."]]);
+    await select(page, [lines[0]!, 4], [lines[0]!, 7]);
+    await page.keyboard.press(key);
+    expect(await rows(page), `${key} over a selection`).toEqual([["action", "One .Three."]]);
+  }
+});
+
+test("Return keeps a name, location or time that is complete, though a longer one starts with it", async () => {
+  const [, , , , , last] = await load(page, [
+    ["sceneHeading", "INT. KITCHEN - DAY TWO"], ["character", "MAYA'S MOTHER"], ["dialogue", "Hi."],
+    ["sceneHeading", "INT. KITCHEN HALLWAY - DAY"], ["character", "MAYA"], ["dialogue", "Hi."],
+  ]);
+  const editor = page.locator(".editor-pm");
+  await select(page, [last!, 3]);
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("maya");
+  await expect(page.locator(".editor-smarttype li")).toHaveText(["MAYA'S MOTHER"]);
+  await expect(page.locator(".editor-smarttype li.on")).toHaveCount(0);
+  await expect(editor).not.toHaveAttribute("aria-activedescendant");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("Line");
+  expect((await rows(page)).slice(6)).toEqual([["character", "MAYA"], ["dialogue", "Line"]]);
+  // The arrows still reach the longer one.
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("maya");
+  await page.keyboard.press("ArrowUp");
+  await expect(editor).toHaveAttribute("aria-activedescendant", "editor-smarttype-item-0");
+  await page.keyboard.press("Enter");
+  expect((await rows(page)).at(-1)).toEqual(["character", "MAYA'S MOTHER"]);
+  // An unfinished name still takes the first suggestion, though the line itself now reads as one.
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => (window as any).__app.editor.setElementType("sceneHeading"));
+  await page.keyboard.type("int. kitchen - day");
+  await expect(page.locator(".editor-smarttype li")).toHaveText(["DAY TWO"]);
+  await page.keyboard.press("Enter");
+  expect((await rows(page)).slice(-2)).toEqual([["sceneHeading", "INT. KITCHEN - DAY"], ["action", ""]]);
+});
+
+test("the SmartType list opens above a line at the bottom of the window and follows it as the page scrolls", async () => {
+  const names = ["MARA", "MARCUS", "MARGE", "MARLON", "MARTIN"];
+  const list = await load(page, [...Array.from({ length: 12 }, () => names.map((name): Row => ["character", name])).flat(), ["action", "End."]]);
+  await select(page, [list.at(-1)!, 4]);
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("ma");
+  const places = () => page.evaluate(() => {
+    const editor = (window as any).__app.editor, caret = editor.view.coordsAtPos(editor.view.state.selection.head);
+    const popup = document.querySelector(".editor-smarttype")!.getBoundingClientRect(), area = document.querySelector(".editor-scroll")!.getBoundingClientRect();
+    return { above: Math.floor(caret.top - popup.bottom), inside: popup.top >= area.top && popup.bottom <= area.bottom && popup.right <= innerWidth };
+  });
+  await expect(page.locator(".editor-smarttype li")).toHaveCount(5);
+  expect(await places()).toEqual({ above: expect.closeTo(4, 0), inside: true });
+  await page.locator(".editor-scroll").evaluate((scroll) => { scroll.scrollTop += 20; });
+  await expect.poll(async () => (await places()).above).toBeCloseTo(4, 0);
+  // Out of sight, the list closes, so Return cannot pick a name nobody sees.
+  await page.locator(".editor-scroll").evaluate((scroll) => { scroll.scrollTop = 0; });
+  await expect(page.locator(".editor-smarttype")).toHaveCount(0);
+});
+
+test("after the last match is replaced the keyboard stays in the Find bar, and Escape closes it from any control", async () => {
+  await load(page, [["action", "Maya waits. Maya sits."]]);
+  const bar = page.locator(".editor-find");
+  await command(page, "editor.replace");
+  await page.getByLabel("Find", { exact: true }).fill("maya");
+  await expect(page.locator(".editor-find-count")).toHaveText("2 matches");
+  await page.getByLabel("Replace with").fill("Nora");
+  await page.getByRole("button", { name: "Replace all" }).click();
+  await expect(page.getByLabel("Replace with")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(bar).toHaveCount(0);
+  await page.keyboard.type("Z");
+  expect((await rows(page))[0]![1]).toContain("Z");
+
+  await command(page, "editor.replace");
+  await page.getByLabel("Find", { exact: true }).fill("waits");
+  await expect(page.locator(".editor-find-count")).toHaveText("1 match");
+  await command(page, "editor.findNext");
+  await bar.locator(".button", { hasText: /^Replace$/ }).click();
+  await expect(page.getByLabel("Replace with")).toBeFocused();
+  await page.getByLabel("Match case").focus();
+  await page.keyboard.press("Escape");
+  await expect(bar).toHaveCount(0);
+});
+
+test("typing in Find marks the matches once it pauses, and Return searches at once", async () => {
+  await load(page, [["action", "the light the"]]);
+  await command(page, "editor.find");
+  await page.getByLabel("Find", { exact: true }).focus();
+  const drawn = await page.evaluate(async () => {
+    const editor = (window as any).__app.editor, draw = editor.setDecorations.bind(editor), counts: number[] = [];
+    editor.setDecorations = (source: string, list: unknown[], ...rest: unknown[]) => { if (source === "find") counts.push(list.length); draw(source, list, ...rest); };
+    const input = document.activeElement as HTMLInputElement, set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    for (const query of ["t", "th", "the"]) {
+      set.call(input, query);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    const waiting = [...counts];
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    return { waiting, counts };
+  });
+  expect(drawn).toEqual({ waiting: [], counts: [2] });
+  await page.keyboard.press("End");
+  await page.keyboard.type(" l");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".editor-find-count")).toHaveText("1 of 1");
+});
+
+test("when a co-writer removes the caret's line, typing starts a new line and leaves the one above alone", async () => {
+  // A real update from another copy of the script, as a co-writer's arrives.
+  const peer = (change: string, ...ids: string[]) => page.evaluate(({ change, ids }) => {
+    const { doc } = (window as any).__app.session, copy = doc.constructor.fromUpdate(doc.encodeState());
+    new Function("doc", "a", "b", change)(copy, ...ids);
+    doc.applyUpdate(copy.encodeState(), "remote");
+    copy.ydoc.destroy();
+  }, { change, ids });
+  const script: Row[] = [["sceneHeading", "INT. ROOM - DAY"], ["action", "She waits."], ["action", "Later."]];
+  const start = async (row = 1, offset = 4) => {
+    const list = await load(page, script);
+    await select(page, [list[row]!, offset]);
+    return list;
+  };
+  const toast = page.locator(".toast", { hasText: "A co-writer removed the line you were on." });
+
+  let [, line] = await start();
+  await peer("doc.deleteParagraph(a)", line!);
+  await expect(toast).toHaveCount(1);
+  expect(await rows(page), "nothing is added before the writer types").toEqual([script[0], script[2]]);
+  await page.keyboard.type("lost words");
+  expect(await rows(page)).toEqual([script[0], ["action", "lost words"], script[2]]);
+  await command(page, "editor.undo");
+  expect(await rows(page)).toEqual([script[0], script[2]]);
+
+  // Pasted text, and text from an input method.
+  [, line] = await start();
+  await peer("doc.deleteParagraph(a)", line!);
+  await page.evaluate(() => (window as any).__app.editor.pasteData(undefined, "pasted"));
+  expect(await rows(page)).toEqual([script[0], ["action", "pasted"], script[2]]);
+  const cdp = await page.context().newCDPSession(page);
+  for (const during of [false, true]) {
+    [, line] = await start();
+    if (!during) await peer("doc.deleteParagraph(a)", line!);
+    await cdp.send("Input.imeSetComposition", { text: "e", selectionStart: 1, selectionEnd: 1 });
+    if (during) await peer("doc.deleteParagraph(a)", line!);
+    await cdp.send("Input.insertText", { text: "é" });
+    await expect.poll(() => rows(page), during ? "removed during a composition" : "composed after").toEqual([script[0], ["action", "é"], script[2]]);
+  }
+  await cdp.detach();
+
+  // The first line of the script.
+  const [heading] = await start(0);
+  await peer("doc.deleteParagraph(a)", heading!);
+  await page.keyboard.type("x");
+  expect(await rows(page)).toEqual([["action", "x"], script[1], script[2]]);
+
+  // Omit Scene puts the OMITTED heading where the scene was.
+  const [, , last] = await start(2);
+  await peer("const at = doc.indexOf(a); doc.deleteParagraph(a); doc.insertParagraph(at, { type: 'sceneHeading', runs: [{ text: 'OMITTED' }] })", last!);
+  await page.keyboard.type("y");
+  expect((await rows(page)).filter(([, text]) => text !== "y")).toEqual([script[0], script[1], ["sceneHeading", "OMITTED"]]);
+  expect(await rows(page)).toContainEqual(["action", "y"]);
+
+  // Delete was meant for the line that went. A caret the writer has moved, and one whose text was only joined onto the line above, type where they are.
+  [, line] = await start();
+  await peer("doc.deleteParagraph(a)", line!);
+  await page.keyboard.press("Backspace");
+  expect(await rows(page)).toEqual([script[0], script[2]]);
+  await page.keyboard.type("!");
+  expect((await rows(page))[0]).toEqual(["sceneHeading", "INT. ROOM - DAY!"]);
+  [, line] = await start(1, 10);
+  await peer("doc.mergeWithPrevious(a)", line!);
+  await page.keyboard.type("!");
+  expect(await rows(page)).toEqual([["sceneHeading", "INT. ROOM - DAYShe waits.!"], script[2]]);
+
+  // Without the keyboard in the script, nothing happens to it.
+  [, line] = await start();
+  await expect(toast).toHaveCount(0, { timeout: 15_000 });
+  await command(page, "editor.find");
+  await peer("doc.deleteParagraph(a)", line!);
+  await page.keyboard.type("q");
+  expect(await rows(page)).toEqual([script[0], script[2]]);
+  await expect(toast).toHaveCount(0);
+});

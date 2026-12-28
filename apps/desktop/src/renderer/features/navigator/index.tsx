@@ -46,7 +46,7 @@ const SceneRow = memo(function SceneRow({ scene, active, draggable, tabStop }: {
   return (
     <div ref={ref} role="option" aria-selected={active} tabIndex={tabStop ? 0 : -1} data-scene-id={scene.sceneId}
       title={scene.heading || undefined}
-      className={`navigator-row ${active ? "on" : ""} ${reorderClass({ edge, dragging })}`}
+      className={`navigator-row ${active ? "on" : ""} ${scene.omitted ? "structure-omitted" : ""} ${reorderClass({ edge, dragging })}`}
       onClick={(event) => { event.currentTarget.focus(); revealScene(scene.headingId); }}>
       <span className="navigator-stripe" style={scene.color ? { background: scene.color } : undefined} />
       <span className="structure-number">{scene.number ?? scene.index + 1}</span>
@@ -58,13 +58,13 @@ const SceneRow = memo(function SceneRow({ scene, active, draggable, tabStop }: {
       <span className="structure-length">{scene.eighths ? formatEighths(scene.eighths) : ""}</span>
     </div>
   );
-}, (a, b) => a.active === b.active && a.draggable === b.draggable && a.tabStop === b.tabStop && a.scene.sceneId === b.scene.sceneId && a.scene.headingId === b.scene.headingId && a.scene.index === b.scene.index && a.scene.number === b.scene.number && a.scene.heading === b.scene.heading && a.scene.synopsis === b.scene.synopsis && a.scene.color === b.scene.color && a.scene.eighths === b.scene.eighths);
+}, (a, b) => a.active === b.active && a.draggable === b.draggable && a.tabStop === b.tabStop && a.scene.sceneId === b.scene.sceneId && a.scene.headingId === b.scene.headingId && a.scene.index === b.scene.index && a.scene.number === b.scene.number && a.scene.heading === b.scene.heading && a.scene.synopsis === b.scene.synopsis && a.scene.color === b.scene.color && a.scene.eighths === b.scene.eighths && a.scene.omitted === b.scene.omitted);
 
 function SectionLabel({ id, title, level }: { id: string; title: string; level: number }) {
   const { ref, edge } = useReorderItem<HTMLDivElement>("navigator", { kind: "section", id }, { drag: false });
   return (
     <div ref={ref} className={`navigator-section ${reorderClass({ edge, dragging: false })}`} style={{ paddingLeft: 12 + level * 10 }}>
-      {title || "Untitled section"}
+      <span title={title || undefined}>{title || "Untitled section"}</span>
     </div>
   );
 }
@@ -177,7 +177,7 @@ function Navigator() {
 }
 
 function summary(structure: Structure): string {
-  const count = structure.summaries.length;
+  const count = structure.summaries.filter((scene) => !scene.omitted).length;
   const eighths = structure.summaries.reduce((total, scene) => total + scene.eighths, 0);
   // Eighths add up the scenes, as a breakdown counts them. The status bar counts sheets of paper, which is more.
   return `${count} ${count === 1 ? "scene" : "scenes"}${eighths ? ` · ${formatEighths(eighths)} pp` : ""}`;
@@ -214,7 +214,7 @@ function GoToScene({ close }: ModalProps) {
         }} />
       <ul ref={list} id="goto-scenes" role="listbox" aria-label="Scenes">
         {found.map((scene, i) => (
-          <li key={scene.sceneId} id={`goto-scene-${i}`} role="option" aria-selected={i === index} className={i === index ? "on" : ""} onMouseEnter={() => setIndex(i)} onClick={() => choose(scene)}>
+          <li key={scene.sceneId} id={`goto-scene-${i}`} role="option" aria-selected={i === index} className={`${i === index ? "on" : ""} ${scene.omitted ? "structure-omitted" : ""}`} onMouseEnter={() => setIndex(i)} onClick={() => choose(scene)}>
             <span className="structure-number">{scene.number ?? scene.index + 1}</span>
             <span className="navigator-goto-heading" title={scene.heading || undefined}>{scene.heading || "Untitled scene"}</span>
             <span className="structure-length">{scene.eighths ? formatEighths(scene.eighths) : ""}</span>

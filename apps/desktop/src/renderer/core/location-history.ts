@@ -54,6 +54,11 @@ export function recordJump(session: DocumentSession, from: Position | null, to: 
   history.index = history.items.length - 1;
 }
 
+export function canMoveLocation(session: DocumentSession, direction: -1 | 1): boolean {
+  const history = trail(session);
+  return (direction < 0 ? history.items.slice(0, Math.max(0, history.index)) : history.items.slice(history.index + 1)).some((place) => session.doc.has(place.paragraphId));
+}
+
 export function moveLocation(session: DocumentSession, editor: EditorBridge | null, direction: -1 | 1): boolean {
   if (!editor) return false;
   const history = trail(session);
@@ -75,12 +80,13 @@ export function moveLocation(session: DocumentSession, editor: EditorBridge | nu
 }
 
 /** Record explicit feature navigation once, even when revealing a paragraph also sets the selection. */
-export function observeNavigation(session: () => DocumentSession, editor: EditorBridge): () => void {
+export function observeNavigation(session: () => DocumentSession, editor: EditorBridge, onJump = () => {}): () => void {
   const originalReveal = editor.revealParagraph.bind(editor), originalSet = editor.setSelection.bind(editor);
   let nesting = false;
   const reveal: EditorBridge["revealParagraph"] = (id, options) => {
     if (!nesting && options?.select) {
       recordJump(session(), editor.getSelection()?.head ?? null, { paragraphId: id, offset: options.offset ?? 0 });
+      onJump();
     }
     const previous = nesting;
     nesting = true;
@@ -88,7 +94,10 @@ export function observeNavigation(session: () => DocumentSession, editor: Editor
     finally { nesting = previous; }
   };
   const set: EditorBridge["setSelection"] = (anchor, head) => {
-    if (!nesting) recordJump(session(), editor.getSelection()?.head ?? null, head ?? anchor);
+    if (!nesting) {
+      recordJump(session(), editor.getSelection()?.head ?? null, head ?? anchor);
+      onJump();
+    }
     originalSet(anchor, head);
   };
   editor.revealParagraph = reveal;

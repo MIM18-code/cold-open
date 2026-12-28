@@ -27,14 +27,21 @@ export function isMoveKnowledge(value: unknown): value is MoveKnowledge {
 }
 
 export function joinSpans(spans: readonly MoveSpan[]): MoveSpan[] {
-  return joinNeighbors(spans.toSorted(([a, x], [b, y]) => a - b || x - y));
+  const result: MoveSpan[] = [];
+  for (const [client, clock, length] of spans.toSorted(([a, x], [b, y]) => a - b || x - y)) {
+    const last = result.at(-1);
+    if (last && last[0] === client && last[1] + last[2] >= clock) last[2] = Math.max(last[1] + last[2], clock + length) - last[1];
+    else result.push([client, clock, length]);
+  }
+  return result;
 }
 
+/** One restored character can stand for two deleted ones and is then listed twice, so that the two sides of a record still pair up. */
 function joinNeighbors(spans: readonly MoveSpan[]): MoveSpan[] {
   const result: MoveSpan[] = [];
   for (const [client, clock, length] of spans) {
     const last = result.at(-1);
-    if (last && last[0] === client && last[1] <= clock && last[1] + last[2] >= clock) last[2] = Math.max(last[1] + last[2], clock + length) - last[1];
+    if (last && last[0] === client && last[1] + last[2] === clock) last[2] += length;
     else result.push([client, clock, length]);
   }
   return result;
@@ -270,17 +277,32 @@ function outside(set: DeleteSet | undefined, span: MoveSpan): MoveSpan[] {
   return parts;
 }
 
+/** Where the characters of a span were before the moves that brought them there, each with the part of the span it became. */
+function earlierPlaces(moves: readonly Pair[], span: MoveSpan): Pair[] {
+  const found: Pair[] = [[span, span]], seen = new Set<string>();
+  for (const [at, now] of found) for (const [source, copy] of moves) {
+    const from = Math.max(at[1], copy[1]), length = Math.min(at[1] + at[2], copy[1] + copy[2]) - from;
+    if (at[0] !== copy[0] || length <= 0) continue;
+    const part: MoveSpan = [at[0], from, length], earlier: Pair = [partOf(source, copy, part), partOf(now, at, part)];
+    // A damaged record could lead in a circle.
+    if (!seen.has(String(earlier))) seen.add(String(earlier)), found.push(earlier);
+  }
+  return found.slice(1);
+}
+
 // A writer can cut one of two visible copies just before a third move
 // replaces the untouched one. Find the original characters that still had
 // a live copy before the update, including any withdrawn in that update.
-function otherVersions(doc: ScreenplayDoc, transaction: Y.Transaction): DeleteSet {
-  const placed: Pair[] = [], visible: MoveSpan[] = [];
+// `earlier` has every place those copies came from.
+function otherVersions(doc: ScreenplayDoc, transaction: Y.Transaction): { originals: DeleteSet; earlier: DeleteSet } {
+  const placed: Pair[] = [], made: Pair[] = [], visible: MoveSpan[] = [];
   const before = (writer: number) => transaction.beforeState.get(writer) ?? 0;
   for (const { restored, typing, chars, copy, mover, at, known } of recordedMoves(doc, true)) {
     if (!copy || restored || at >= before(mover)) continue;
     for (const [source, dest] of pair(chars, copy)) {
       // A choice between existing copies doesn't make a new one.
       if (dest[0] !== mover || dest[1] < (known.get(mover) ?? 0)) continue;
+      made.push([source, dest]);
       if (typing) placed.push([source, dest]);
       for (const part of follow(doc, [dest])) {
         if ((part.live && part.to[1] < before(part.to[0])) || isIn(transaction.deleteSet, part.from)) {
@@ -293,7 +315,10 @@ function otherVersions(doc: ScreenplayDoc, transaction: Y.Transaction): DeleteSe
   // must not take the letters out of their final position as well.
   const originals = deleteSetOf(visible);
   const typing = placed.flatMap(([source, dest]) => cutParts(originals, source).map(span => partOf(dest, source, span)));
-  return typing.length ? Y.mergeDeleteSets([originals, deleteSetOf(typing)]) : originals;
+  return {
+    originals: typing.length ? Y.mergeDeleteSets([originals, deleteSetOf(typing)]) : originals,
+    earlier: deleteSetOf([...visible, ...visible.flatMap(span => earlierPlaces(made, span).map(([at]) => at))]),
+  };
 }
 
 /**
@@ -382,17 +407,18 @@ export function linkMoves(doc: ScreenplayDoc, transaction: Y.Transaction, moves:
       : pair(chars, copy).flatMap(([source, dest]) => source[1] < (transaction.beforeState.get(source[0]) ?? 0) ? [dest] : [])));
     return isIn(knownVersions, at);
   };
-  let separate: DeleteSet | undefined;
+  let separate: ReturnType<typeof otherVersions> | undefined;
   // If a writer cuts from one of two visible copies and the other copy is
   // withdrawn, keep the words from that other copy. The survivor may itself
   // have moved several times. A native save preserves those moves, but Yjs
   // no longer links the deleted characters after reopening.
-  let history: Pair[] | undefined;
+  let movesInOrder: Pair[] | undefined, restoredFrom: Pair[] | undefined;
+  const historyOf = () => movesInOrder ??= recordedMoves(doc, true).filter(m => m.copy && !m.typing && !m.restored)
+    .toSorted((a, b) => sum(a) - sum(b)).flatMap(m => pair(m.chars, m.copy!));
+  const restorations = () => restoredFrom ??= recordedMoves(doc, true).flatMap(m => m.restored && m.copy ? pair(m.chars, m.copy) : []);
   function keepWithdrawn(from: MoveSpan, first: MoveSpan, last: MoveSpan): void {
     if (!cuts?.clients.size) return;
-    history ??= recordedMoves(doc, true).filter(m => m.copy && !m.typing && !m.restored)
-      .toSorted((a, b) => sum(a) - sum(b)).flatMap(m => pair(m.chars, m.copy!));
-    const path = [first];
+    const history = historyOf(), path = [first];
     for (const [source, copy] of history) {
       const at = path.at(-1)!;
       if (at[0] === source[0] && at[1] >= source[1] && at[1] + at[2] <= source[1] + source[2]) {
@@ -404,13 +430,29 @@ export function linkMoves(doc: ScreenplayDoc, transaction: Y.Transaction, moves:
     const other = String(target) === String(from) ? first : target;
     // A cut in the shared original applies to both copies. Only repeat the
     // rescue for a later position if this Mac cut the words on this branch.
-    const direct = deleteSetOf(path.slice(0, -1).flatMap(at =>
-      cutParts(doc.localCuts, at).map(part => partOf(other, at, part))));
-    for (const cut of cutParts(cuts, other)) {
-      for (const part of joinSpans([...outside(repeated, cut), ...cutParts(direct, cut)])) {
+    const direct = path.slice(0, -1).flatMap(at => cutParts(doc.localCuts, at).map(part => partOf(other, at, part)));
+    const cut = cutParts(cuts, other);
+    // The cut can also have come along from an earlier place of the copy that stays, when its
+    // move was undone. Unless the withdrawn copy was there too, nobody cut the words in that one.
+    if (cut.some(part => cutParts(repeated, part).length)) {
+      const shared = deleteSetOf(earlierPlaces([...history, ...restorations()], from).map(([at]) => at));
+      for (const [at, now] of earlierPlaces(history, other)) for (const part of cutParts(doc.localCuts, at)) {
+        direct.push(...outside(shared, part).map(own => partOf(now, at, own)));
+      }
+    }
+    const onlyHere = deleteSetOf(direct);
+    for (const all of cut) {
+      for (const part of joinSpans([...outside(repeated, all), ...cutParts(onlyHere, all)])) {
         lost.push([partOf(from, other, part), partOf(target, other, part)]);
       }
     }
+  }
+  /** The parts of a span whose cut here left another copy of the words. The two can come from the same text by different moves. */
+  function cutInOne(source: MoveSpan): DeleteSet {
+    const { originals, earlier } = separate ??= otherVersions(doc, transaction);
+    if (!earlier.clients.size) return originals;
+    const shared = earlierPlaces(historyOf(), source).flatMap(([at, now]) => cutParts(earlier, at).map(part => partOf(now, at, part)));
+    return shared.length ? Y.mergeDeleteSets([originals, deleteSetOf(shared)]) : originals;
   }
   // Yjs splits the text where the spans begin and end. In their order that is much faster than from the last to the first.
   Y.iterateDeletedStructs(transaction, deleteSetOf(moves.flatMap(({ chars, copy }) => copy ? chars : [])), () => {});
@@ -449,8 +491,7 @@ export function linkMoves(doc: ScreenplayDoc, transaction: Y.Transaction, moves:
           for (const prior of local) for (const part of cutParts(restored ? localCuts() : cuts, prior)) {
             const source = partOf(old.from, prior, part);
             const direct = !restored && isIn(doc.localCuts, part);
-            if (direct) separate ??= otherVersions(doc, transaction);
-            for (const span of outside(direct ? separate : undefined, source)) {
+            for (const span of outside(direct ? cutInOne(source) : undefined, source)) {
               unwanted.push([partOf(target, old.from, span)]);
             }
           }

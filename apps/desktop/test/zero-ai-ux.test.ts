@@ -331,6 +331,37 @@ test("Model Manager shows calm status message on initial Ollama failure, reservi
   assert.equal(all(afterClick, (e) => e.props.role === "alert").length, 1);
 });
 
+test("Model Manager marks the version in use, and a paused download is not an error", async () => {
+  const { api, fixture, render } = load();
+  const pins = ["old:1", "new:2"].map((name) => ({ name, digest: `sha256:${name}`, size: 1 }));
+  let stop = (_error: Error) => {};
+  fixture.settings["dictation.model"] = "old:1";
+  fixture.invoke = async (channel, name) => {
+    if (channel === "models:status") return { installed: [], pins, progress: null, downloading: false, source: "qwen3.5:4b" };
+    if (channel === "models:select-pin") fixture.settings["dictation.model"] = name;
+    if (channel === "models:cancel") stop(new Error("This operation was aborted"));
+    if (channel === "models:pull") return new Promise((_, reject) => { stop = reject; });
+  };
+  const ModelManager = api.modelManager.settings![0]!.component;
+  const buttons = () => all(render(ModelManager), (e) => e.type === "button");
+  const click = async (label: string) => { buttons().find((e) => text(e) === label)!.props.onClick(); await flush(); };
+  const uses = () => buttons().map(text).filter((label) => /^(Use|In use)$/.test(label));
+  render(ModelManager);
+  await flush();
+  assert.deepEqual(uses(), ["In use", "Use"]);
+  await click("Use");
+  assert.deepEqual(uses(), ["Use", "In use"]);
+
+  await click("Set up formatting on this Mac…");
+  await click("Pause download");
+  assert.equal(all(render(ModelManager), (e) => e.props.role === "alert").length, 0);
+  // A download that stops by itself still says why.
+  await click("Set up formatting on this Mac…");
+  stop(new Error("The disk is full."));
+  await flush();
+  assert.deepEqual(all(render(ModelManager), (e) => e.props.role === "alert").map(text), ["The disk is full."]);
+});
+
 test("Table Read Assign distinct voices uses quiet AI call without popping setup modal and avoids claiming local model is installed", async () => {
   const { api, fixture, modals, render } = load();
   fixture.invoke = async (channel) => {

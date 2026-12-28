@@ -242,7 +242,7 @@ export function Bridge({ close }: ModalProps) {
             </div>
             <details>
                 <summary>Follow edits live</summary>
-                <p>Copy the script invite for Backlot from Co-writing and paste it under Breakdown &gt; Watch for changes. Production can review the script and cast without seeing your storyboard or Brainstorm notes.</p>
+                <p>Copy the script invite for Backlot from Co-writing and paste it in Backlot under Breakdown &gt; Script &gt; Watch for changes. Production can review the script and cast without seeing your storyboard or Brainstorm notes.</p>
                 {copyInvite?.enabled?.(app)
                     ? <button className="button" disabled={busy} onClick={() => void app.runCommand(copyInvite.id)}>Copy script invite for Backlot</button>
                     : <button className="button" disabled={busy} onClick={watch}>Open Co-writing</button>}

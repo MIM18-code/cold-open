@@ -130,6 +130,8 @@ export interface Suggestions {
   from: number;
   to: number;
   items: string[];
+  /** What is typed is itself a known name, location or time; the items only begin with it. */
+  exact?: true;
 }
 
 function byFrequency(values: string[]): string[] {
@@ -173,20 +175,24 @@ export function suggestions(type: ElementType, text: string, offset: number, par
   const excluded = new Set(list("excluded"));
   const combined = (key: string, defaults: string[]) => [...new Set([...list(key), ...defaults])].filter((value) => !excluded.has(value.trim().toUpperCase()));
   if (offset !== text.length) return null;
-  const result = (from: number, items: string[]) => (items.length ? { from, to: text.length, items } : null);
+  const result = (from: number, known: string[], suffix = ""): Suggestions | null => {
+    const typed = text.slice(from), items = matching(known, typed).map((item) => item + suffix);
+    const exact = known.some((item) => item.trim().toUpperCase() === typed.trim().toUpperCase());
+    return items.length ? { from, to: text.length, items, ...(exact ? { exact } : {}) } : null;
+  };
   if (type === "character") {
     const paren = text.lastIndexOf("(");
-    if (paren >= 0) return result(paren, matching(combined("extensions", EXTENSIONS), text.slice(paren)));
+    if (paren >= 0) return result(paren, combined("extensions", EXTENSIONS));
     if (!text.trim()) return null;
-    return result(0, matching(combined("names", characterNames(paragraphs)), text));
+    return result(0, combined("names", characterNames(paragraphs)));
   }
-  if (type === "transition") return text.trim() ? result(0, matching(combined("transitions", TRANSITIONS), text)) : null;
+  if (type === "transition") return text.trim() ? result(0, combined("transitions", TRANSITIONS)) : null;
   if (type !== "sceneHeading" || !text) return null;
   const parts = headingParts(text);
-  if (!parts) return /\s/.test(text) ? null : result(0, matching(SCENE_PREFIXES, text));
-  if (parts.time !== null) return result(text.length - parts.time.length, matching(combined("times", sceneTimes(paragraphs)), parts.time));
+  if (!parts) return /\s/.test(text) ? null : result(0, SCENE_PREFIXES);
+  if (parts.time !== null) return result(text.length - parts.time.length, combined("times", sceneTimes(paragraphs)));
   if (!parts.location.trim()) return null;
-  return result(parts.prefix.length, matching(combined("locations", sceneLocations(paragraphs)), parts.location).map((location) => `${location} - `));
+  return result(parts.prefix.length, combined("locations", sceneLocations(paragraphs)), " - ");
 }
 
 // Dual dialogue.
@@ -252,7 +258,8 @@ function escapeRegExp(text: string): string {
 
 export function findMatches(paragraphs: readonly Paragraph[], query: string, options: FindOptions): Match[] {
   if (!query) return [];
-  const body = escapeRegExp(query);
+  // Straight and curly quotes match each other.
+  const body = escapeRegExp(query).replace(/['‘’]/g, "['‘’]").replace(/["“”]/g, "[\"“”]");
   const pattern = new RegExp(options.wholeWord ? `(?<![\\p{L}\\p{N}_])${body}(?![\\p{L}\\p{N}_])` : body, options.matchCase ? "gu" : "giu");
   const matches: Match[] = [];
   for (const paragraph of paragraphs) {

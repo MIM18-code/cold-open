@@ -1,6 +1,6 @@
 // `cold-open export`: read a script the way File > Open does, then write PDF, FDX and Fountain the way File > Export
 // does. No Electron in here: the system-font PDF renderer comes in through `deps`, so tests can run this in Node.
-import { assertUniqueSceneNumbers, pageLocks } from "@screenplay/engine";
+import { assertUniqueSceneNumbers, decodeScriptFile, pageLocks } from "@screenplay/engine";
 import { randomUUID } from "node:crypto";
 import { lstat, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
@@ -142,7 +142,7 @@ async function open(path: string) {
   }
   // A .screenplay file is binary on purpose and its reader checks it; the text readers would take anything.
   const native = /\.screenplay$/i.test(path) || new TextDecoder().decode(data.subarray(0, 8)) === "SCRNPLY1";
-  if (!native && data.subarray(0, 8192).includes(0)) throw new CliError(EXIT.input, `${path} is not a text screenplay file.`);
+  if (!native && decodeScriptFile(data.subarray(0, 8192)).text.includes("\0")) throw new CliError(EXIT.input, `${path} is not a text screenplay file.`);
   try {
     return readSession({ path, name: basename(path), data });
   } catch (error) {

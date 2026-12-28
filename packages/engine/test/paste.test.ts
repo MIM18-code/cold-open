@@ -569,3 +569,18 @@ test("tab-indented Fountain and title-key-like plain text never regress or drop 
   assert.equal(inherited.paragraphs[1]!.runs[1]!.italic, undefined);
   assert.equal(inherited.paragraphs[1]!.runs[2]!.italic, true);
 });
+
+test("a flat script with only its transition right-aligned keeps names and dialogue", () => {
+  const lines = ["INT. HOUSE - DAY", "Bob walks in.", "BOB", "Hello there.", "SUE", "Hi.", "CUT TO:", "EXT. YARD - DAY", "Birds."];
+  const types = ["sceneHeading", "action", "character", "dialogue", "character", "dialogue", "transition", "sceneHeading", "action"];
+  const right = (line: string) => line === "CUT TO:";
+  const html = lines.map((line) => `<p${right(line) ? ' style="text-align:right"' : ""}>${line}</p>`).join("");
+  const rtf = `{\\rtf1\\ansi ${lines.map((line) => `\\pard${right(line) ? "\\qr" : ""} ${line}\\par`).join("\n")}}`;
+  for (const input of [{ html, text: lines.join("\n") }, { rtf, text: lines.join("\n") }]) {
+    assert.deepEqual(parseExternalClipboard(input)!.paragraphs.map((p) => p.type), types);
+  }
+  // Without speeches the alignment still counts, and so does the bold.
+  const plain = parseExternalClipboard({ html: '<p>INT. HOUSE - DAY</p><p>Bob <b>runs</b>.</p><p style="text-align:right">CUT TO:</p>', text: "INT. HOUSE - DAY\nBob runs.\nCUT TO:" })!;
+  assert.deepEqual(plain.paragraphs.map((p) => p.type), ["sceneHeading", "action", "transition"]);
+  assert.ok(plain.paragraphs[1]!.runs.some((run) => run.bold));
+});

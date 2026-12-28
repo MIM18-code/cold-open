@@ -257,7 +257,7 @@ test("the index cards edit synopses and colors, resize, and reorder by drag", as
 
     // Pick a color. It is stored the way Final Draft keeps it, in the heading's SceneProperties.
     await page.getByLabel("Color of scene 3").click();
-    await page.getByRole("menuitem", { name: "Blue" }).click();
+    await page.getByRole("menuitemradio", { name: "Blue" }).click();
     await expect.poll(() => page.evaluate(() => {
       const heading = (window as any).__app.session.doc.paragraph("s3");
       return heading.fdx?.before?.[0]?.attrs?.find(([name]: string[]) => name === "Color")?.[1];
@@ -431,6 +431,56 @@ test("the views stay responsive on a 3,000-paragraph script", { tag: "@alone" },
     expect(Math.max(navigator, cards, outline, storyMap, move, edit)).toBeLessThan(5000);
     expect(errors).toEqual([]);
   });
+});
+
+test("the scene color menu works from the keyboard, and a move by keyboard is announced", async () => {
+  const { electronApp, page } = await launch();
+  try {
+    await page.evaluate(() => {
+      const app = (window as any).__app;
+      app.session.edit(() => app.session.doc.load({ titlePage: [], paragraphs: [0, 1, 2].flatMap((i) => [
+        { id: `h${i}`, sceneId: `s${i}`, type: "sceneHeading", runs: [{ text: `INT. ROOM ${i} - DAY` }] },
+        { id: `a${i}`, type: "action", runs: [{ text: "Rain." }] },
+      ]) }));
+    });
+    for (const view of ["cards", "outline"]) {
+      await page.evaluate((id) => (window as any).__app.setView(id), view);
+      const trigger = page.locator("#main-view").getByRole("button", { name: "Color of scene 2" });
+      const item = (name: string) => page.getByRole("menu").locator(`[aria-label="${name}"]`);
+      await trigger.focus();
+      await page.keyboard.press("Enter");
+      if (view === "cards") await expect(page.getByRole("menuitemradio").first()).toBeFocused();
+      else await expect(item("Blue")).toBeFocused();
+      await page.keyboard.press("End");
+      await expect(page.getByRole("menuitem", { name: "None" })).toBeFocused();
+      await page.keyboard.press("ArrowRight");
+      await expect(page.getByRole("menuitemradio").first()).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("menu")).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+      await page.keyboard.press("Enter");
+      if (view === "cards") await page.keyboard.press("b");
+      await expect(item("Blue")).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(page.getByRole("menu")).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("Tab");
+      await expect(page.getByRole("menu")).toHaveCount(0);
+    }
+    const said = page.locator("#announcer");
+    await page.locator('.outline-scene[data-scene-id="s0"] .outline-heading').focus();
+    await page.keyboard.press("Alt+ArrowDown");
+    await expect(said).toHaveText("Scene moved to position 2 of 3.");
+    await page.evaluate(() => (window as any).__app.setView("cards"));
+    await page.locator('.cards-card[data-scene-id="s0"]').focus();
+    await page.keyboard.press("Alt+ArrowRight");
+    await expect(said).toHaveText("Scene moved to position 3 of 3.");
+    await page.evaluate(() => (window as any).__app.setView("script"));
+    await page.locator('.navigator-list [data-scene-id="s0"]').focus();
+    await page.keyboard.press("Alt+ArrowUp");
+    await expect(said).toHaveText("Scene moved to position 2 of 3.");
+  } finally { await close(electronApp, page); }
 });
 
 test("cards show the characters and length of each scene", async () => {

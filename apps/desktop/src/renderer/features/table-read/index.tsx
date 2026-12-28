@@ -46,8 +46,8 @@ const feature: Feature = {
       app.setView("script");
       app.togglePanel("tableRead", true);
     } },
-    { id: "tableRead.stop", label: "Stop Table Read", menu: "Tools", group: "listen", run: () => getReader().stop() },
-    { id: "tableRead.toggle", label: "Pause / Resume Table Read", menu: "Tools", group: "listen", accelerator: "CmdOrCtrl+Shift+Space", enabled: () => getReader().active, run: () => { const p = getReader(); p.state === "paused" ? p.resume() : p.pause(); } },
+    { id: "tableRead.stop", label: "Stop Table Read", menu: "Tools", group: "listen", inDialogs: true, enabled: () => getReader().active, run: () => getReader().stop() },
+    { id: "tableRead.toggle", label: "Pause / Resume Table Read", menu: "Tools", group: "listen", accelerator: "CmdOrCtrl+Shift+Space", inDialogs: true, enabled: () => getReader().active, run: () => { const p = getReader(); p.state === "paused" ? p.resume() : p.pause(); } },
   ],
   status: [{ id: "tableRead.status", order: 90, component: ReaderStatusItem }],
   activate(a) {
@@ -60,6 +60,8 @@ const feature: Feature = {
       const unfollow = followCues(a.session);
       off = () => { body.unobserve(changed); unfollow(); };
     };
+    let active = false;
+    getReader().subscribe(() => { if (getReader().active !== active) { active = !active; a.refreshMenu(); } });
     window.addEventListener("beforeunload", () => currentPlayback()?.close());
     navigator.mediaDevices?.addEventListener("devicechange", () => currentPlayback()?.outputChanged());
     watch();

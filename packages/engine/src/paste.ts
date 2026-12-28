@@ -466,6 +466,7 @@ function detectScreenplayLayoutBands(blocks: readonly LayoutBlock[], deltas: rea
   let hasHeadingSignal = false;
   let hasIndentedCueFollowedByDialogue = false;
   let hasParentheticalBand = false;
+  let hasFlatCue = false;
 
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i]!;
@@ -474,6 +475,7 @@ function detectScreenplayLayoutBands(blocks: readonly LayoutBlock[], deltas: rea
 
     if (isSceneHeadingText(text) || stripNumberedHeading(text) !== null) hasHeadingSignal = true;
     if ((b.align === "right" || d >= 3.25) && isTransitionText(text)) hasTransitionSignal = true;
+    if (d < 0.5 && b.align === "left" && isLikelyCharacterCue(text) && blocks[i + 1]) hasFlatCue = true;
     if (d >= 0.55 && d < 1.25) hasDialogueBand = true;
     if (d >= 1.25 && d < 1.65 && (isParentheticalText(text) || b.firstIndent <= -0.04)) hasParentheticalBand = true;
     if (d >= 1.65 && d < 3.25 && isLikelyCharacterCue(text, true)) {
@@ -487,8 +489,10 @@ function detectScreenplayLayoutBands(blocks: readonly LayoutBlock[], deltas: rea
 
   if (hasIndentedCueFollowedByDialogue) return true;
   if (hasCharacterBand && (hasDialogueBand || hasParentheticalBand)) return true;
-  if (hasHeadingSignal && (hasCharacterBand || hasTransitionSignal || hasParentheticalBand)) return true;
-  if (hasTransitionSignal && (hasHeadingSignal || hasDialogueBand || hasCharacterBand)) return true;
+  if (hasHeadingSignal && (hasCharacterBand || hasParentheticalBand)) return true;
+  if (hasTransitionSignal && (hasDialogueBand || hasCharacterBand)) return true;
+  // With the names at the left margin only the transition was aligned, and plain text reads the speeches better.
+  if (hasTransitionSignal && hasHeadingSignal && !hasFlatCue) return true;
   if (hasParentheticalBand && hasDialogueBand) return true;
   return false;
 }
@@ -569,7 +573,7 @@ const CP1252_HIGH: Record<number, number> = {
   0x99: 0x2122, 0x9a: 0x0161, 0x9b: 0x203a, 0x9c: 0x0153, 0x9e: 0x017e, 0x9f: 0x0178,
 };
 
-function decodeRtfBytes(bytes: readonly number[], mode: "ansi" | "mac", codepage: number): string {
+export function decodeRtfBytes(bytes: readonly number[] | Uint8Array, mode: "ansi" | "mac", codepage: number): string {
   if (!bytes.length) return "";
   const label = mode === "mac" ? "macintosh" : (codepage !== 1252 ? CODEPAGE_LABELS[codepage] : undefined);
   if (label) {
@@ -1690,7 +1694,7 @@ const FOUNTAIN_CORE_TITLE_KEYS = new Set([
   "title", "credit", "author", "authors", "source", "draft date", "date", "contact", "copyright", "revision", "watermark",
 ]);
 
-function isFountainTitlePage(fields: readonly { key: string }[]): boolean {
+export function isFountainTitlePage(fields: readonly { key: string }[]): boolean {
   return fields.some((f) => FOUNTAIN_CORE_TITLE_KEYS.has(f.key.trim().toLowerCase()));
 }
 

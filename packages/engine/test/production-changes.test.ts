@@ -154,6 +154,8 @@ test("tags resolve definitions, ignore run splitting, and report removal and omi
   const omitted = productionSnapshot(doc.toScript());
   assert.ok(backlotChanges(next, omitted).scenes[0]!.kinds.includes("omitted"));
   assert.ok(backlotChanges({ ...b, scenes: omitted.scenes }, tagged).scenes[0]!.kinds.includes("restored"));
+  // Drafts sent before beta 50 gave the omitted scene an eighth. That is no change in the script.
+  assert.deepEqual(backlotChanges({ ...b, scenes: omitted.scenes.map(s => s.omitted ? { ...s, eighths: 1 } : s) }, omitted).scenes, []);
 });
 
 test("baseline survives document reopen and malformed metadata is ignored", () => {

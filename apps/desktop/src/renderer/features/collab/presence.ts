@@ -28,6 +28,13 @@ export function colorFor(clientId: number): string {
   return COLORS[clientId % COLORS.length]!;
 }
 
+/** This writer's color, or the first unused one when someone with a lower client ID already has it. */
+export function ownColor(participants: readonly Participant[], self: Participant): string {
+  const others = participants.filter((person) => person !== self);
+  if (!others.some((person) => person.color === self.color && person.clientId < self.clientId)) return self.color;
+  return COLORS.find((color) => !others.some((person) => person.color === color)) ?? self.color;
+}
+
 function isPosition(value: unknown): value is Position {
   const position = value as Position | undefined;
   return !!position && typeof position.paragraphId === "string" && Number.isInteger(position.offset) && position.offset >= 0;

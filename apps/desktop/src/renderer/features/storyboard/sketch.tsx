@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { app, type ModalProps } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
+import { onEscape } from "../../core/escape.ts";
+import { messageBox } from "../../core/platform.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import { edited } from "../rewrite/drafts.ts";
 import { fit, HEIGHT, picture, WIDTH } from "./art.ts";
@@ -54,6 +56,15 @@ export function Sketch({ props: { session, shot }, close }: ModalProps<SketchPro
     }
     return () => { active = false; base.current?.close(); };
   }, [shot.image]);
+
+  useEffect(() => onEscape(() => {
+    const drawn = strokes.current.length || current.current;
+    if (!drawn && !(clear && shot.image)) return false;
+    void messageBox({ type: "warning", defaultId: 0, cancelId: 0,
+      ...(drawn ? { message: "Discard this drawing?", buttons: ["Keep Editing", "Discard"] } : { message: "Close without removing the picture?", buttons: ["Go Back", "Close"] }) })
+      .then((answer) => { if (answer === 1) close(); });
+    return true;
+  }), [clear, shot.image]);
 
   function mark(event: PointerEvent<HTMLCanvasElement>) {
     if (!current.current || current.current.pointer !== event.pointerId) return;

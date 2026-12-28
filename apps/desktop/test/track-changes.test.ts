@@ -1910,3 +1910,161 @@ test("Redo locates each restored passage once even when the last line was writte
   copy.destroy();
   s.destroy();
 });
+
+const SPEECH: Paragraph[] = [{ id: "x", type: "character", runs: [{ text: "NORA" }] }, { id: "y", type: "dialogue", runs: [{ text: "Wait." }] }];
+
+test("rejecting a paste over a heading or an empty line gives the line its element and number back", () => {
+  const over = writer();
+  over.edit(() => {
+    over.doc.deleteRange({ paragraphId: "slug", offset: 0 }, { paragraphId: "a", offset: 12 });
+    over.doc.insertParagraphsAt({ paragraphId: "slug", offset: 0 }, SPEECH);
+  });
+  assert.equal(over.doc.paragraph("slug").type, "character");
+  // A correction inside the paste is still the same change.
+  over.edit(() => over.doc.insertText("slug", 4, "H"));
+  for (const s of [reopen(over), over]) {
+    decide(s, changes(s.doc), "reject");
+    assert.deepEqual(s.doc.paragraphs(), script());
+  }
+  over.undo.undo();
+  assert.equal(over.doc.paragraph("slug").type, "character");
+
+  const empty = writer("Jo", ScreenplayDoc.fromScript({ titlePage: [], paragraphs: [...script(), { id: "e", type: "action", alignment: "Center", runs: [] }] }));
+  empty.edit(() => empty.doc.insertParagraphsAt({ paragraphId: "e", offset: 0 }, SPEECH));
+  const kept = reopen(empty);
+  decide(kept, changes(kept.doc), "accept");
+  assert.equal(kept.doc.paragraph("e").type, "character");
+  decide(empty, changes(empty.doc), "reject");
+  assert.deepEqual(empty.doc.paragraph("e"), { id: "e", type: "action", alignment: "Center", runs: [] });
+});
+
+test("typing leaves a line's element out of the review, so a later change of element survives a rejection", () => {
+  const s = writer();
+  s.edit(() => s.doc.insertText("a", 5, "neon "));
+  s.edit(() => s.doc.setType("a", "general"));
+  decide(s, changes(s.doc), "reject");
+  assert.equal(s.doc.paragraph("a").type, "general");
+  assert.equal(words(s), "Blue lights.");
+});
+
+test("two writers paste over one heading while apart: rejecting both brings the heading back", () => {
+  const jo = writer(), sam = writer("Sam", ScreenplayDoc.fromUpdate(jo.doc.encodeState()));
+  for (const s of [jo, sam]) s.edit(() => {
+    s.doc.deleteRange({ paragraphId: "slug", offset: 0 }, { paragraphId: "slug", offset: 14 });
+    s.doc.insertParagraphsAt({ paragraphId: "slug", offset: 0 }, SPEECH.slice(0, 1));
+  });
+  jo.doc.applyUpdate(sam.doc.encodeState());
+  decide(jo, changes(jo.doc), "reject");
+  assert.deepEqual(jo.doc.paragraphs(), script());
+});
+
+const at = (paragraphId: string, offset = 0) => ({ paragraphId, offset });
+const LINES = ["Alpha one.", "Bravo two.", "Charlie three.", "Delta four."].map((text, i): Paragraph => ({ id: `l${i}`, type: "action", runs: [{ text }] }));
+const lab = (...rest: Paragraph[]) => writer("Jo", ScreenplayDoc.fromScript({ titlePage: [], paragraphs: [script()[0]!, ...rest] }));
+const pasted = (...lines: [Paragraph["type"], string][]) => lines.map(([type, text]): Paragraph => ({ id: "", type, runs: [{ text }] }));
+
+test("typing over the first of two pasted lines leaves the lines above the paste alone, and both ways to reject it work", () => {
+  for (const above of ["l1", "l3"]) for (const pick of [(list: ReturnType<typeof changes>) => list.slice(0, 1), (list: ReturnType<typeof changes>) => list]) {
+    const s = lab(...LINES), { doc } = s, before = doc.paragraphs();
+    let ids: string[] = [];
+    s.edit(() => { ids = doc.insertParagraphsAt(at(above), pasted(["action", "Charlie three."], ["action", "Delta four."])); });
+    s.edit(() => {
+      const caret = doc.deleteRange(at(ids[0]!), at(ids[1]!));
+      doc.insertText(caret.paragraphId, caret.offset, "X");
+    });
+    assert.deepEqual(read(s), [["Jo", "", "\nXDelta four."]]);
+    decide(s, pick(changes(doc)), "reject");
+    assert.deepEqual(doc.paragraphs(), before);
+    assert.deepEqual(read(s), []);
+  }
+});
+
+test("typing over a line just added corrects that addition, and does not show the line as removed", () => {
+  const s = lab(...LINES), { doc } = s, before = doc.paragraphs();
+  let id = "";
+  s.edit(() => { id = doc.splitParagraph("l0", 10); });
+  s.edit(() => doc.insertText(id, 0, "Hello."));
+  s.edit(() => {
+    const caret = doc.deleteRange(at(id), at("l1"));
+    doc.insertText(caret.paragraphId, caret.offset, "Red ");
+  });
+  assert.deepEqual(read(s), [["Jo", "", "Red "]]);
+  decide(s, changes(doc), "reject");
+  assert.deepEqual(doc.paragraphs(), before);
+});
+
+test("a second paste over an earlier one and the heading above it still gives the heading its number back", () => {
+  const s = lab(LINES[0]!, { id: "e", type: "action", runs: [] }, LINES[1]!), { doc } = s, before = doc.paragraphs();
+  let ids: string[] = [];
+  s.edit(() => { ids = doc.insertParagraphsAt(doc.deleteRange(at("l0"), at("e")), pasted(["sceneHeading", "INT. NEW"], ["action", "Go"])); });
+  s.edit(() => { doc.insertParagraphsAt(doc.deleteRange(at("slug"), at(ids[1]!, 2)), pasted(["sceneHeading", "EXT. SEA"], ["action", "Wind."])); });
+  assert.equal(doc.paragraph("slug").sceneNumber, undefined);
+  decide(s, changes(doc), "reject");
+  assert.deepEqual(doc.paragraphs(), before);
+});
+
+test("rejecting a paste over a heading keeps what a co-writer has set on that line since", () => {
+  const jo = writer(), sam = writer("Sam", ScreenplayDoc.fromUpdate(jo.doc.encodeState()));
+  jo.edit(() => {
+    jo.doc.insertParagraphsAt(jo.doc.deleteRange(at("slug"), at("slug", 14)), pasted(["sceneHeading", "EXT. SEA"], ["action", "Wind."]));
+  });
+  sam.doc.applyUpdate(jo.doc.encodeState());
+  sam.edit(() => { sam.doc.setField("slug", "silentCast", { MARA: true }); sam.doc.setField("slug", "alignment", "Center"); });
+  jo.doc.applyUpdate(sam.doc.encodeState());
+  // A correction by the first writer takes the paste up again, not the other writer's settings.
+  jo.edit(() => jo.doc.insertText("slug", 8, "SIDE"));
+  decide(jo, changes(jo.doc), "reject");
+  sam.doc.applyUpdate(jo.doc.encodeState());
+  for (const { doc } of [jo, sam]) assert.deepEqual(doc.paragraphs(), [{ ...script()[0]!, silentCast: { MARA: true }, alignment: "Center" }, ...script().slice(1)]);
+});
+
+test("with locked numbers, rejecting a paste over a heading keeps a number a co-writer has given it since", t => {
+  const next: Paragraph = { id: "next", type: "sceneHeading", sceneId: "next", sceneNumber: "8", runs: [{ text: "EXT. PIER - DAY" }] };
+  for (const [renumber, more] of [[false, []], [true, []], [false, [next]], [true, [next]]] as const) {
+    const jo = writer("Jo", ScreenplayDoc.fromScript({ titlePage: [], paragraphs: [...script(), ...more] }));
+    t.after(trackSession(jo));
+    jo.edit(() => setSceneNumbersLocked(jo.doc, true));
+    const before = jo.doc.paragraphs();
+    jo.edit(() => {
+      jo.doc.insertParagraphsAt(jo.doc.deleteRange(at("slug"), at("slug", 14)), pasted(["sceneHeading", "EXT. SEA"], ["action", "Wind."]));
+    });
+    const sam = writer("Sam", ScreenplayDoc.fromUpdate(jo.doc.encodeState()));
+    if (renumber) sam.edit(() => sam.doc.setField("slug", "sceneNumber", "9"));
+    jo.doc.applyUpdate(sam.doc.encodeState());
+    decide(jo, changes(jo.doc), "reject");
+    if (!renumber) assert.deepEqual(jo.doc.paragraphs(), before);
+    else {
+      const { sceneNumber, runs } = jo.doc.paragraph("slug");
+      assert.deepEqual([sceneNumber, plainText(runs)], ["9", "INT. LAB - DAY"]);
+      // 7B is no scene's number any more, so its OMITTED line stays.
+      assert.deepEqual(jo.doc.paragraphs().filter(p => p.id !== "slug" && !(p.sceneNumber === "7B" && plainText(p.runs) === "OMITTED")), before.slice(1));
+    }
+  }
+});
+
+test("with locked numbers, lines pasted or typed beside an OMITTED scene don't block Reject all", t => {
+  for (const paste of [false, true]) {
+    const s = lab(...LINES), { doc } = s, before = doc.paragraphs();
+    t.after(trackSession(s));
+    s.edit(() => setSceneNumbersLocked(doc, true));
+    s.edit(() => {
+      const caret = doc.deleteRange(at("slug"), at("l0"));
+      doc.insertText(caret.paragraphId, caret.offset, "X");
+    });
+    assert.equal(plainText(doc.paragraphs()[0]!.runs), "OMITTED");
+    s.edit(() => { doc.insertParagraphsAt(at(paste ? "l0" : doc.paragraphs()[0]!.id), pasted(["action", "One."], ["action", "Two."])); });
+    decide(s, changes(doc), "reject");
+    assert.deepEqual(doc.paragraphs(), before);
+  }
+});
+
+test("with locked numbers, rejecting a paste over an empty line takes the number the pasted heading was given", t => {
+  const s = lab(LINES[0]!, { id: "e", type: "action", runs: [] }, LINES[1]!), { doc } = s, before = doc.paragraphs();
+  t.after(trackSession(s));
+  s.edit(() => setSceneNumbersLocked(doc, true));
+  s.edit(() => { doc.insertParagraphsAt(at("e"), pasted(["sceneHeading", "EXT. SEA"])); });
+  assert.ok(doc.paragraph("e").sceneNumber);
+  s.edit(() => { doc.insertParagraphsAt(doc.deleteRange(at("e"), at("e", 8)), pasted(["character", "NORA"])); });
+  decide(s, changes(doc), "reject");
+  assert.deepEqual(doc.paragraphs(), before);
+});

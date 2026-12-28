@@ -11,7 +11,7 @@ import { cardTexts } from "../cards/preview.ts";
 import { reorderClass, useReorderItem, useReorderMonitor } from "../navigator/reorder.ts";
 import { ColorButton, EditableText, PlanHeader, PlanningNotice, ReadOnlyNotice, SynopsisField } from "../navigator/shared.tsx";
 import {
-  editSceneColor, editSectionTitle, editSynopsis, flattenOutline, moveByDrop, moveSceneByKey, revealScene, useCaretPlace, useCaretScene, useStructure,
+  editSceneColor, editSectionTitle, editSynopsis, flattenOutline, moveByDrop, moveSceneByKey, revealScene, useCaretPlace, useCaretScene, useKept, useStructure,
   type FlatItem,
 } from "../navigator/structure-data.ts";
 import "./outline.css";
@@ -21,6 +21,7 @@ interface SceneCast {
   speaking: readonly string[];
   silent: readonly string[];
 }
+const NONE: ReadonlySet<string> = new Set();
 const NO_CAST: SceneCast = { speaking: [], silent: [] };
 const indent = (level: number) => ({ "--level": level }) as CSSProperties;
 
@@ -31,7 +32,7 @@ function SceneRow({ scene, level, active, locked, preview, cast }: {
   const number = scene.number ?? scene.index + 1;
   const { speaking, silent } = cast;
   return (
-    <div ref={ref} className={`outline-scene ${active ? "on" : ""} ${reorderClass({ edge, dragging })}`} data-scene-id={scene.sceneId} aria-current={active || undefined} style={indent(level)}>
+    <div ref={ref} className={`outline-scene ${active ? "on" : ""} ${scene.omitted ? "structure-omitted" : ""} ${reorderClass({ edge, dragging })}`} data-scene-id={scene.sceneId} aria-current={active || undefined} style={indent(level)}>
       <ColorButton color={scene.color} label={`Color of scene ${number}`} onChange={(color) => editSceneColor(scene.sceneId, color)} />
       <span className="structure-number">{number}</span>
       <button className="outline-heading" onClick={() => revealScene(scene.headingId)} title={locked ? "Show in the script" : "Show in the script. Option+↑ or ↓ moves the scene."}
@@ -82,18 +83,19 @@ function tryEdit<T>(change: () => T): T | undefined {
   }
 }
 
-function sceneCount(section: OutlineSection): number {
-  return section.children.reduce((total, child) => total + (child.kind === "scene" ? 1 : sceneCount(child)), 0);
+function sceneCount(section: OutlineSection, scenes: ReadonlyMap<string, SceneSummary>): number {
+  return section.children.reduce((total, child) => total + (child.kind === "scene" ? Number(!scenes.get(child.sceneId)?.omitted) : sceneCount(child, scenes)), 0);
 }
 
 function Outline() {
-  const structure = useStructure(150);
+  const [focusId, setFocusId] = useState<string | null>(null);
+  // A section just added shows at once: its title takes the keyboard, and until then Space and Return press Add again.
+  const structure = useStructure(focusId ? 0 : 150);
   const caret = useCaretScene(structure);
   const scroller = useRef<HTMLDivElement>(null);
   useCaretPlace("outline", scroller, caret, 3);
   const { readOnly } = useSessionState();
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
-  const [focusId, setFocusId] = useState<string | null>(null);
+  const [collapsed, setCollapsed] = useKept<ReadonlySet<string>>("outline.collapsed", NONE);
   useReorderMonitor("outline", moveByDrop);
   // The new section takes focus once; clear the request so a later remount does not grab focus again.
   useEffect(() => {
@@ -103,6 +105,20 @@ function Outline() {
   }, [focusId]);
 
   const items = useMemo(() => flattenOutline(structure.outline), [structure]);
+  // Back in Outline with the caret in another scene: open the collapsed sections around it, so its row is there to show.
+  // Beside the script they stay collapsed while the writer moves on.
+  const [followed, setFollowed] = useKept<string | null>("outline.caret", null);
+  const arriving = useRef(true);
+  useEffect(() => { arriving.current = false; }, []);
+  if (caret && caret !== followed) {
+    setFollowed(caret);
+    const next = new Set(collapsed), at = items.findIndex((item) => item.kind === "scene" && item.sceneId === caret);
+    for (let i = at, level = items[at]?.level ?? 0; i >= 0; i--) {
+      const item = items[i]!;
+      if (item.kind === "section" && item.level < level) { next.delete(item.section.id); level = item.level; }
+    }
+    if (arriving.current && next.size < collapsed.size) setCollapsed(next);
+  }
   // An item is hidden when any section above it is collapsed. Levels tell which sections are still open.
   const visible = useMemo(() => {
     const out: FlatItem[] = [];
@@ -124,13 +140,13 @@ function Outline() {
     }
     return new Map(structure.summaries.map((s): [string, SceneCast] => [s.sceneId, { speaking: s.characters, silent: silent.get(s.sceneId) ?? [] }]));
   }, [structure]);
-  const count = structure.summaries.length;
+  const count = structure.summaries.filter((scene) => !scene.omitted).length;
 
-  const toggle = (id: string) => setCollapsed((current) => {
-    const next = new Set(current);
+  const toggle = (id: string) => {
+    const next = new Set(collapsed);
     if (!next.delete(id)) next.add(id);
-    return next;
-  });
+    setCollapsed(next);
+  };
   const add = (parent: OutlineSection | null) => {
     const doc = app.session.doc;
     const script = app.session.script();
@@ -139,7 +155,7 @@ function Outline() {
       : { depth: 1, beforeId: null }));
     if (id === undefined) return;
     setFocusId(id);
-    if (parent) setCollapsed((current) => (current.has(parent.id) ? new Set([...current].filter((c) => c !== parent.id)) : current));
+    if (parent && collapsed.has(parent.id)) toggle(parent.id);
   };
   const sections = items.filter((item) => item.kind === "section").map((item) => item.kind === "section" ? item.section.id : "");
 
@@ -148,8 +164,8 @@ function Outline() {
       <PlanHeader count={`${count} ${count === 1 ? "scene" : "scenes"}`}>
         {sections.length ? (
           <>
-            <button className="button" disabled={collapsed.size >= sections.length} onClick={() => setCollapsed(new Set(sections))}>Collapse all</button>
-            <button className="button" disabled={!collapsed.size} onClick={() => setCollapsed(new Set())}>Expand all</button>
+            <button className="button" disabled={sections.every((id) => collapsed.has(id))} onClick={() => setCollapsed(new Set(sections))}>Collapse all</button>
+            <button className="button" disabled={!sections.some((id) => collapsed.has(id))} onClick={() => setCollapsed(NONE)}>Expand all</button>
           </>
         ) : null}
         <button className="button" disabled={readOnly} onClick={() => add(null)}>Add section</button>
@@ -161,7 +177,7 @@ function Outline() {
           if (item.kind === "section") {
             const section = item.section;
             return (
-              <SectionRow key={section.id} section={section} level={item.level} open={!collapsed.has(section.id)} count={sceneCount(section)}
+              <SectionRow key={section.id} section={section} level={item.level} open={!collapsed.has(section.id)} count={sceneCount(section, structure.scenes)}
                 focusId={focusId} locked={readOnly} onToggle={() => toggle(section.id)} onAddChild={() => add(section)}
                 onRemove={() => tryEdit(() => removeSection(app.session.doc, section.id))} />
             );

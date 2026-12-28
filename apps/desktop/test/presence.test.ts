@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { build } from "esbuild";
 import * as engine from "@screenplay/engine";
-import { backlotProductionFrom, backlotProductionsFrom, liveProductionState, participantsFrom } from "../src/renderer/features/collab/presence.ts";
+import { backlotProductionFrom, backlotProductionsFrom, liveProductionState, ownColor, participantsFrom } from "../src/renderer/features/collab/presence.ts";
 
 const field = (production: Record<string, unknown> = {}, user: Record<string, unknown> = { name: "Backlot", readOnly: true, app: "backlot" }) => ({
   user, cursor: null,
@@ -17,6 +17,16 @@ test("only older desktop writers need to update before moving scenes together", 
   const people = participantsFrom(states({ user: older }, { user: older }, { user: { ...older, readOnly: true } },
     { user: { ...older, followsMoves: true } }, field()), 1);
   assert.deepEqual(people.filter(p => p.olderWriter).map(p => p.clientId), [2]);
+});
+
+test("a writer whose color is taken by someone with a lower client ID takes the first unused one", () => {
+  const colors = (...list: string[]) => {
+    const people = participantsFrom(states(...list.map(color => ({ user: { name: "Jo", color } }))), 0);
+    return people.map(me => ownColor(people, me));
+  };
+  assert.deepEqual(colors("#2f6fdf", "#2f6fdf", "#b5442c"), ["#2f6fdf", "#2f7d4f", "#b5442c"]);
+  const palette = Array.from({ length: 8 }, (_, id) => participantsFrom(new Map([[id, { user: { name: "Jo" } }]]), 0)[0]!.color);
+  assert.deepEqual(colors(...palette, palette[0]!), [...palette, palette[0]!]);
 });
 
 test("Backlot's production field is read from its presence and turned into review flags", () => {

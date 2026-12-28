@@ -51,6 +51,27 @@ test("deleteRange keeps a co-writer's typing on both sides of the range", () => 
   assert.deepEqual(a.validate(), []);
 });
 
+test("deleteRange from one paragraph's start to a later one's removes whole paragraphs, and co-writers converge", () => {
+  const script = (): Paragraph[] => [1, 2, 3].flatMap((n) => [
+    { id: `h${n}`, type: "sceneHeading", sceneId: `s${n}`, sceneNumber: String(n), runs: [{ text: `INT. ROOM ${n} - DAY` }] },
+    { id: `a${n}`, type: "action", runs: [{ text: `Line ${n}.` }] },
+  ]);
+  for (const [from, to, left] of [["h2", "h3", ["h1", "a1", "h3", "a3"]], ["h3", "h1", ["h3", "a3"]], ["h1", "a1", ["a1", "h2", "a2", "h3", "a3"]]] as const) {
+    const a = ScreenplayDoc.fromScript({ titlePage: [], paragraphs: script() });
+    const b = ScreenplayDoc.fromUpdate(a.encodeState());
+    assert.deepEqual(a.deleteRange({ paragraphId: from, offset: 0 }, { paragraphId: to, offset: 0 }), { paragraphId: left.find((id) => id === from || id === to), offset: 0 });
+    assert.deepEqual(a.toScript().paragraphs, script().filter((p) => (left as readonly string[]).includes(p.id)), `${from} to ${to}`);
+    b.insertText("h3", 0, "Then ");
+    b.insertText("a2", 4, " here");
+    a.applyUpdate(b.encodeState());
+    b.applyUpdate(a.encodeState());
+    assert.deepEqual(a.toScript(), b.toScript());
+    assert.match(plainText(a.paragraph("h3").runs), /Then INT\. ROOM 3 - DAY$/);
+    assert.match(rows(a).join(), / here/, "typed inside the range, and kept");
+    assert.deepEqual(a.validate(), []);
+  }
+});
+
 test("deleteRange keeps text a co-writer typed inside the deleted range", () => {
   const a = ScreenplayDoc.fromScript(parseFountain(SCENE));
   const b = ScreenplayDoc.fromUpdate(a.encodeState());

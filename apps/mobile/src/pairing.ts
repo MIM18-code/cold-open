@@ -6,6 +6,7 @@ import { LINK_VERSION, linkKeys, linkRoot, type LinkCrypto } from "@screenplay/r
  * link. It never connects; its waiting takes can still be sent by AirDrop.
  */
 export const PAIR_AGAIN = "Pair again to encrypt this link";
+export const NOT_A_CODE = "That isn’t a pairing code. Scan the QR code, or use Copy app pairing code in Phone Companion on the Mac.";
 const UPDATE_MAC = "Update Cold Open on your Mac, then pair again.";
 
 /**
@@ -16,15 +17,15 @@ const UPDATE_MAC = "Update Cold Open on your Mac, then pair again.";
  * sealed link's keys: CryptoKit in the app, node:crypto in tests.
  */
 export function decodePairing(raw: string, crypto: LinkCrypto, now = Date.now(), restore = false) {
-  if (raw.length > 3000) throw new Error("This is not a Cold Open pairing code.");
+  if (raw.length > 3000) throw new Error(NOT_A_CODE);
   // Typed or dictated codes may pick up iOS smart punctuation; the code itself never contains curly quotes.
   const data = JSON.parse(raw.trim().replace(/[“”]/g, '"').replace(/[‘’]/g, "'"));
   if (Number.isInteger(data?.v) && data.v > LINK_VERSION) throw new Error("Update Cold Open on this iPhone to use this pairing code.");
   const sealed = data?.v === LINK_VERSION, wifi = sealed || data?.v === 2;
   if (data?.v === 2 && !restore) throw new Error(UPDATE_MAC);
   if (wifi ? typeof data.host !== "string" || !/^[\d.]+:\d+$/.test(data.host) || typeof data.secret !== "string"
-      : data?.v !== 1 || typeof data.url !== "string") throw new Error("Scan the code in the Mac’s Phone Companion.");
-  if (typeof data.invite !== "string") throw new Error("Scan the code in the Mac’s Phone Companion.");
+      : data?.v !== 1 || typeof data.url !== "string") throw new Error(NOT_A_CODE);
+  if (typeof data.invite !== "string") throw new Error(NOT_A_CODE);
   const url = new URL(wifi ? `http://${data.host}/#${data.secret}` : data.url);
   const lan = /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|127\.0\.0\.1$)/;
   const tailIp = /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$/.test(url.hostname);

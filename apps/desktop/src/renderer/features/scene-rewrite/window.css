@@ -4,7 +4,7 @@
 .rewrite-titlebar .titlebar-right { gap: 8px; }
 .rewrite-review { overflow-wrap: anywhere; }
 .rewrite-review p { margin: 0 0 12px; }
-.rewrite-heading { font: bold 15px/1.4 var(--script-font); text-transform: uppercase; }
+.rewrite-heading { font: bold var(--text-l)/1.4 var(--script-font); text-transform: uppercase; }
 .rewrite-scope { display: flex; gap: 22px; margin-bottom: 16px; }
 .rewrite-scope label { display: inline-flex; gap: 5px; align-items: center; }
 .rewrite-scope input { margin: 0; }
@@ -12,5 +12,5 @@
 .rewrite-review .field select { width: 100%; min-width: 0; text-overflow: ellipsis; }
 .rewrite-join { display: grid; gap: 6px 14px; grid-template-columns: auto minmax(0, 1fr); margin-bottom: 14px; }
 .rewrite-join span { color: var(--ink-2); font-size: var(--text-s); }
-.rewrite-join p { margin: 0; white-space: pre-wrap; font: 14px/1.35 var(--script-font); }
+.rewrite-join p { margin: 0; white-space: pre-wrap; font: calc(var(--text-m) + 1px)/1.35 var(--script-font); }
 .rewrite-review [role="alert"] { color: var(--error); }

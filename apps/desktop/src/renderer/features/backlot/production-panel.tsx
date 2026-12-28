@@ -14,9 +14,9 @@ import "./production.css";
 
 function details(change: ProductionChange, excerpt?: string): string[] {
   const { before, after, kinds } = change;
+  if (kinds.includes("omitted")) return [after ? "Omitted" : "Omitted (removed from script)"];
   const lines: string[] = [];
   if (kinds.includes("added")) lines.push("Added");
-  if (kinds.includes("omitted")) lines.push(after ? "Omitted" : "Omitted (removed from script)");
   if (kinds.includes("restored")) lines.push("Restored");
   if (kinds.includes("moved")) lines.push(`Moved: ${change.previousPosition} → ${change.position}`);
   if (kinds.includes("heading")) lines.push(`Heading: ${before!.heading} → ${after!.heading}`);
@@ -209,12 +209,12 @@ export function ProductionPanel() {
     </div>}
     {canCompare && count > 0 && <div className="production-changes-list">{changes.scenes.map(change => {
       const scene = change.after ?? change.before!;
+      const heading = change.kinds.includes("omitted") ? change.before!.heading : scene.heading;
       const review = reviewForChange(matchingProject ? shown?.value ?? null : null, change);
       return <button key={change.sceneId} className="production-change" disabled={!change.after} onClick={() => change.after && revealScene(change.after.headingId)}>
-        <strong>{scene.number ?? change.position ?? change.previousPosition} · {scene.heading || "Untitled scene"}</strong>
+        <strong>{scene.number ?? change.position ?? change.previousPosition} · {heading || "Untitled scene"}</strong>
         {details(change, excerpts.get(change.sceneId)).map(line => <span key={line}>{line}</span>)}
         {review.needsBacklotReview && <span className="production-review">Needs Backlot review{review.issuedCallSheet ? " · issued call sheet" : " · scheduled"}</span>}
-        {!change.after && <span>Scene no longer in script.</span>}
       </button>;
     })}</div>}
   </div>;

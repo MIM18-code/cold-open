@@ -16,10 +16,13 @@ export function reachStatus(reason: ReachReason, options: { tailnet: boolean; fo
   const unreachable = options.tailnet
     ? "Can’t reach the Mac. This pairing uses Tailscale. Check that it’s installed and turned on for both this iPhone and the Mac. The Mac may also be asleep, or Cold Open may be closed."
     : "Can’t reach the Mac. This pairing works only on the Mac’s home network. The Mac may also be asleep, or Cold Open may be closed. " +
-      "Check Settings > Cold Open > Local Network on this iPhone and macOS Firewall on the Mac. " +
+      "Check Settings > Privacy & Security > Local Network on this iPhone and macOS Firewall on the Mac. " +
       "To use this iPhone away from home, pair through Tailscale when you are back at the Mac.";
   return `${unreachable} ${later}`;
 }
 
+export const STOPPED = "The Mac stopped sharing", REFUSED = "The Mac refused this pairing";
+// Build 18 saved the last two as the reason a one-off pairing ended.
 export const pairingEnded = (status: string) =>
-  ["Pairing expired", "Refused", "Host stopped sharing", "This Mac revoked the pairing", PAIR_AGAIN].includes(status);
+  ["Pairing expired", STOPPED, REFUSED, "This Mac revoked the pairing", PAIR_AGAIN,
+    "Host stopped sharing", "Refused"].includes(status);

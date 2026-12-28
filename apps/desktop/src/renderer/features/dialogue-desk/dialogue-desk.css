@@ -23,7 +23,7 @@
 .dialogue-transcript p { margin: 0; overflow-wrap: anywhere; }
 .dialogue-speech { scroll-margin: 48px 0 24px; }
 .dialogue-row { display: grid; grid-template-columns: 52px minmax(0, 66ch) auto; align-items: baseline; gap: 0 4px; }
-.dialogue-context, .dialogue-direction { color: var(--ink-3); font-size: 12px; line-height: 1.5; }
+.dialogue-context, .dialogue-direction { color: var(--ink-3); font-size: var(--text-s); line-height: 1.5; }
 .dialogue-context {
   max-width: 78ch; margin: 0 0 0 64px !important; padding: 2px 0;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; user-select: text;
@@ -35,7 +35,7 @@
   color: var(--ink-3); font: var(--text-xs)/1.4 var(--ui-font); font-variant-numeric: tabular-nums; text-align: right;
 }
 .dialogue-page:hover { background: var(--bg-hover); color: var(--ink); }
-.dialogue-text, .dialogue-open { min-width: 0; padding: 3px 8px; border-radius: var(--radius-s); color: var(--ink); font-size: 14px; line-height: 1.5; }
+.dialogue-text, .dialogue-open { min-width: 0; padding: 3px 8px; border-radius: var(--radius-s); color: var(--ink); font-size: calc(var(--text-m) + 1px); line-height: 1.5; }
 .dialogue-text { cursor: text; user-select: text; white-space: pre-wrap; }
 .dialogue-text:hover { background: var(--bg-hover); }
 .dialogue-speech.on .dialogue-text { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent-line); }

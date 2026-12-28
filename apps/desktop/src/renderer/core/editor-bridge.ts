@@ -61,6 +61,8 @@ export interface PrintMarks {
   hanging: Position[];
   /** Text omitted from a printed line. The writer can still open and edit the note. */
   notes: { paragraphId: string; from: number; to: number }[];
+  /** Right scene numbers a long heading pushes out, and where they end in inches from the paper's left edge. */
+  numbers: { paragraphId: string; right: number }[];
   /** Printed line starts within paragraphs where the browser uses a different font. */
   wraps: { paragraphId: string; starts: number[]; tall: number[] }[];
 }

@@ -207,3 +207,267 @@ test("a Brainstorm note becomes a beat, and the beat a scene's synopsis, one und
     await expect(note.filter({ hasText: "The girl keeps" }).locator(".note-meta")).toContainText("Writer");
   });
 });
+
+const editorBack = (page: Page) => expect.poll(() => page.evaluate(() => !!(window as any).__app.editor)).toBe(true);
+/** Two frames, for a view that puts its scrolling back on arrival. */
+const frames = (page: Page) => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+test("a beat keeps a lane left by the keyboard, drags straight after one is typed, and follows a board that scrolls", async () => {
+  await withScript(async (page) => {
+    const canvas = () => page.evaluate(() => {
+      const { meta } = (window as any).__app.session.doc;
+      const { x, y, lane } = meta.get([...meta.keys()].find((key: string) => key.startsWith("workbench.canvas.")));
+      return { x, y, lane };
+    });
+    const lane = page.getByLabel("Lane for Keys"), grip = page.getByRole("button", { name: "Move beat Keys" }), area = page.locator(".beats-scroll");
+    const toasts = () => page.evaluate(() => (window as any).__app.ui.toasts.map((toast: any) => toast.message));
+    await setView(page, "beats");
+    await page.getByRole("button", { name: "New beat", exact: true }).first().click();
+    await page.keyboard.type("Keys");
+    await page.keyboard.press("Enter");
+    await lane.click();
+    await page.keyboard.type("Love");
+    await setView(page, "cards");
+    await expect(page.locator(".cards-card").first()).toBeVisible();
+    expect((await canvas()).lane).toBe("Love");
+    await setView(page, "beats");
+    await expect(lane).toHaveValue("Love");
+
+    // The drag starts from the lane still being typed, so nobody else seems to have moved the beat.
+    const start = await canvas();
+    await lane.click();
+    await page.keyboard.press("Meta+ArrowRight");
+    await page.keyboard.type(" story");
+    let box = (await grip.boundingBox())!;
+    await page.mouse.move(box.x + 5, box.y + 5);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 105, box.y + 45, { steps: 5 });
+    await page.mouse.up();
+    expect(await canvas()).toEqual({ x: start.x + 100, y: start.y + 40, lane: "Love story" });
+    expect(await toasts()).toEqual([]);
+
+    // The wheel turns under a held card: it stays under the pointer.
+    box = (await grip.boundingBox())!;
+    await page.mouse.move(box.x + 5, box.y + 5);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 65, box.y + 105, { steps: 5 });
+    await page.mouse.wheel(0, 300);
+    await expect.poll(() => area.evaluate((el) => el.scrollTop)).toBe(300);
+    await expect.poll(async () => Math.round((await grip.boundingBox())!.y)).toBe(Math.round(box.y + 100));
+    // Held at the right edge, the board comes along.
+    const right = await area.evaluate((el) => el.getBoundingClientRect().right);
+    await page.mouse.move(right - 5, box.y + 105, { steps: 5 });
+    await expect.poll(() => area.evaluate((el) => el.scrollLeft)).toBeGreaterThan(400);
+    await page.mouse.up();
+    const placed = await canvas(), scrolled = await area.evaluate((el) => el.scrollLeft);
+    expect(placed.y).toBe(start.y + 40 + 100 + 300);
+    expect(placed.x).toBeGreaterThan(start.x + 400);
+    await page.waitForTimeout(200);
+    expect(await area.evaluate((el) => el.scrollLeft)).toBe(scrolled);
+    expect(await toasts()).toEqual([]);
+
+    // The board comes back where it was, at the same zoom, unless a note's link asks for one beat.
+    await page.getByLabel("Board zoom").selectOption("0.75");
+    await area.evaluate((el) => { el.scrollTo(1200, 800); });
+    await setView(page, "script");
+    await editorBack(page);
+    await setView(page, "beats");
+    await expect(page.getByLabel("Board zoom")).toHaveValue("0.75");
+    expect(await area.evaluate((el) => [el.scrollLeft, el.scrollTop])).toEqual([1200, 800]);
+    // The list has its own scrolling.
+    await page.getByRole("button", { name: "List", exact: true }).click();
+    await page.getByRole("button", { name: "Board", exact: true }).click();
+    expect(await area.evaluate((el) => [el.scrollLeft, el.scrollTop])).toEqual([1200, 800]);
+  });
+});
+
+test("the board stops scrolling when a co-writer removes the beat being held at its edge", async () => {
+  await withScript(async (page) => {
+    const area = page.locator(".beats-scroll"), left = () => area.evaluate((el) => el.scrollLeft);
+    await setView(page, "beats");
+    await page.getByRole("button", { name: "New beat", exact: true }).first().click();
+    await page.keyboard.type("Keys");
+    await page.keyboard.press("Enter");
+    const box = (await page.getByRole("button", { name: "Move beat Keys" }).boundingBox())!;
+    // Just inside the edge, the board moves slowly and has a long way left to go.
+    const right = await area.evaluate((el) => el.getBoundingClientRect().right);
+    await page.mouse.move(box.x + 5, box.y + 5);
+    await page.mouse.down();
+    await page.mouse.move(right - 32, box.y + 105, { steps: 5 });
+    await expect.poll(left).toBeGreaterThan(20);
+    await page.evaluate(() => {
+      const { doc } = (window as any).__app.session;
+      doc.ydoc.transact(() => {
+        for (const key of [...doc.meta.keys()]) if (/^workbench\.(record|canvas)\./.test(key)) doc.meta.delete(key);
+      }, "co-writer");
+    });
+    await expect(page.locator(".beats-card")).toHaveCount(0);
+    await frames(page);
+    const stopped = await left();
+    await page.waitForTimeout(200);
+    expect(await left()).toBe(stopped);
+    await page.mouse.up();
+  });
+});
+
+test("a new outline section takes typing at once, and collapsed sections stay collapsed", async () => {
+  await withScript(async (page) => {
+    const scenes = page.locator(".outline-scene"), sections = page.locator(".outline-section");
+    const collapse = page.getByRole("button", { name: "Collapse all" }), expand = page.getByRole("button", { name: "Expand all" });
+    await page.evaluate(() => {
+      const { session } = (window as any).__app;
+      session.edit(() => [[0, "one", "ACT ONE"], [631, "two", "ACT TWO"]].forEach(([at, id, text]) => session.doc.insertParagraph(at, { id, type: "section", depth: 1, runs: [{ text }] })));
+    });
+    await setView(page, "outline");
+    await expect(sections).toHaveCount(2);
+    const waited = await page.evaluate(() => new Promise<number>((resolve) => {
+      const add = [...document.querySelectorAll<HTMLElement>(".plan-controls button")].find((button) => button.textContent === "Add section")!;
+      const from = performance.now();
+      document.addEventListener("focusin", () => resolve(performance.now() - from), { once: true });
+      add.click();
+    }));
+    expect(waited).toBeLessThan(130);
+    await page.keyboard.type("ACT THREE");
+    await page.keyboard.press("Enter");
+    await expect(sections.last().getByLabel("Section title")).toHaveValue("ACT THREE");
+    await expect(sections).toHaveCount(3);
+
+    await collapse.click();
+    await expect(scenes).toHaveCount(0);
+    await expect(collapse).toBeDisabled();
+    await setView(page, "script");
+    await editorBack(page);
+    await runCommand(page, "plan.outline");
+    await expect(sections).toHaveCount(3);
+    await expect(scenes).toHaveCount(0);
+    await setView(page, "outline");
+    await expect(expand).toBeEnabled();
+    await expect(scenes).toHaveCount(0);
+
+    // A collapsed section that is removed leaves nothing collapsed.
+    await expand.click();
+    await sections.first().getByLabel("Collapse section").click();
+    await sections.first().getByLabel("Remove section").click();
+    await expect(sections).toHaveCount(2);
+    await expect(scenes).toHaveCount(COUNT);
+    await expect(collapse).toBeEnabled();
+    await expect(expand).toBeDisabled();
+  });
+});
+
+test("the outline opens the collapsed sections around the caret's scene once the caret has moved there", async () => {
+  await withScript(async (page) => {
+    const current = page.locator('.outline-scene[aria-current="true"]'), scenes = page.locator(".outline-scene");
+    await page.evaluate(() => {
+      const { session } = (window as any).__app;
+      const headings = session.script().paragraphs.flatMap((p: any, at: number) => p.type === "sceneHeading" ? [at] : []);
+      session.edit(() => ([[60, "three", "SEQUENCE", 2], [40, "two", "ACT TWO", 1], [0, "one", "ACT ONE", 1]] as const).forEach(([scene, id, text, depth]) =>
+        session.doc.insertParagraph(headings[scene], { id, type: "section", depth, runs: [{ text }] })));
+    });
+    await caretTo(page, 2);
+    await setView(page, "outline");
+    await page.getByRole("button", { name: "Collapse all" }).click();
+    await expect(scenes).toHaveCount(0);
+
+    await setView(page, "script");
+    await editorBack(page);
+    await caretTo(page, 80);
+    await setView(page, "outline");
+    await expect(current).toContainText("LOCKER ROOM 80 ");
+    await expect(current).toBeInViewport({ ratio: 1 });
+    // Both sections around it are open. The first act stays collapsed.
+    await expect(scenes).toHaveCount(50);
+
+    // Collapsed over the caret's own scene, a section stays collapsed until the caret moves.
+    await page.locator('[data-section-id="two"]').getByLabel("Collapse section").click();
+    await expect(scenes).toHaveCount(0);
+    await setView(page, "script");
+    await editorBack(page);
+    await setView(page, "outline");
+    await expect(page.locator(".outline-section")).toHaveCount(2);
+    await expect(scenes).toHaveCount(0);
+  });
+});
+
+test("Cards keeps the scenes in view beside the script, expanded, and at another card size", async () => {
+  await withScript(async (page) => {
+    const area = page.locator(".cards-scroll");
+    /** The first card shown whole. */
+    const first = () => area.evaluate((el) => {
+      const top = el.getBoundingClientRect().top;
+      return [...el.querySelectorAll<HTMLElement>(".cards-card")].findIndex((card) => card.getBoundingClientRect().top >= top) + 1;
+    });
+    const near = async (scene: number) => { const now = await first(); expect(now).toBeGreaterThan(scene - 8); expect(now).toBeLessThanOrEqual(scene); };
+    await caretTo(page, 1);
+    await setView(page, "cards");
+    await expect(page.locator(".cards-card")).toHaveCount(COUNT);
+    await page.locator(".cards-card").nth(59).evaluate((card) => card.scrollIntoView({ block: "start" }));
+    await frames(page);
+    const scene = await first();
+    expect(scene).toBeGreaterThan(50);
+    await page.getByRole("button", { name: "Show beside script" }).click();
+    await expect(page.locator(".plan-beside .cards-card")).toHaveCount(COUNT);
+    await frames(page);
+    await near(scene);
+    await page.getByRole("button", { name: "Expand Cards" }).click();
+    await expect(page.locator(".plan-beside")).toHaveCount(0);
+    await frames(page);
+    await near(scene);
+    for (const size of ["Large", "Small", "Medium"]) {
+      const before = await first();
+      await page.getByRole("button", { name: size, exact: true }).click();
+      await near(before);
+    }
+  });
+});
+
+test("the Story Map comes back at its zoom and place, and goes to the caret's scene once that has changed", async () => {
+  await withScript(async (page) => {
+    const area = page.locator(".story-map-scroll"), left = () => area.evaluate((el) => el.scrollLeft);
+    const back = async () => { await setView(page, "storyMap"); await expect(page.locator(".story-map-block.on")).toHaveCount(1); await frames(page); };
+    await caretTo(page, 5);
+    await back();
+    for (let i = 0; i < 3; i++) await page.getByRole("button", { name: "Zoom in" }).click();
+    await area.evaluate((el) => { el.scrollLeft = 900; });
+    const width = await area.evaluate((el) => el.scrollWidth);
+    await setView(page, "script");
+    await editorBack(page);
+    await back();
+    expect(await area.evaluate((el) => el.scrollWidth)).toBe(width);
+    expect(await left()).toBe(900);
+
+    await setView(page, "script");
+    await editorBack(page);
+    await caretTo(page, 80);
+    await back();
+    expect(await left()).toBeGreaterThan(1200);
+
+    // Fit and the same zoom again still finds the caret's scene.
+    await page.getByRole("button", { name: "Fit", exact: true }).click();
+    expect(await left()).toBe(0);
+    for (let i = 0; i < 3; i++) await page.getByRole("button", { name: "Zoom in" }).click();
+    expect(await left()).toBeGreaterThan(1200);
+  });
+});
+
+test("the Story Map comes back with its whole cast showing, scrolled where it was", async () => {
+  await withScript(async (page) => {
+    await page.evaluate(() => {
+      const { session } = (window as any).__app, last = session.script().paragraphs.length;
+      session.edit(() => Array.from({ length: 60 }, (_, n) => [["character", `EXTRA ${String.fromCharCode(65 + n % 26, 65 + Math.floor(n / 26))}`], ["dialogue", "Here."]]).flat()
+        .forEach(([type, text], n) => session.doc.insertParagraph(last + n, { id: `x${n}`, type, runs: [{ text }] })));
+    });
+    const area = page.locator(".story-map-scroll"), rows = page.locator(".presence-row[data-character]");
+    await setView(page, "storyMap");
+    await page.getByRole("button", { name: "Show all 61 characters" }).click();
+    await expect(rows).toHaveCount(61);
+    await area.evaluate((el) => { el.scrollTop = 700; });
+    expect(await area.evaluate((el) => el.scrollTop)).toBe(700);
+    await setView(page, "script");
+    await editorBack(page);
+    await setView(page, "storyMap");
+    await expect(rows).toHaveCount(61);
+    await frames(page);
+    expect(await area.evaluate((el) => el.scrollTop)).toBe(700);
+  });
+});

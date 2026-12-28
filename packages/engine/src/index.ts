@@ -6,6 +6,7 @@ export * from "./doc.ts";
 export * from "./fdx.ts";
 export * from "./fountain.ts";
 export * from "./paste.ts";
+export * from "./text-encoding.ts";
 export * from "./pdf-import.ts";
 export * from "./sex.ts";
 export { fountainRuns, readInline, writeInline } from "./inline.ts";

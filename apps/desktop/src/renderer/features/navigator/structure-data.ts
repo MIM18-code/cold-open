@@ -1,7 +1,7 @@
 // What the navigator, index cards and outline share beyond the pure model: React hooks over the open script,
 // revealing a scene in the editor, and the edits the three views make (moving, synopsis, color, section titles).
 import { moveScenes, moveSection, plainText, scenesOf, setSceneColor, setSceneSynopsis, setSectionSynopsis, setSectionTitle, type ScreenplayDoc } from "@screenplay/engine";
-import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefCallback, type RefObject } from "react";
 
 import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
@@ -9,10 +9,11 @@ import { useEditor, useScript, useSession } from "../../core/hooks.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import { useOtherNames } from "../characters/use-names.ts";
 import { usePagination } from "../print/live.ts";
-import { getLastCaret } from "../story-map/caret.ts";
+import { caretParagraph } from "../story-map/caret.ts";
 import { dropAnchor, structureOf, type Edge, type ItemRef, type Structure } from "./structure-model.ts";
 
 export { revealScene } from "../../core/reveal-scene.ts";
+export { caretParagraph };
 export { flattenOutline, type Edge, type FlatItem, type ItemRef, type Structure } from "./structure-model.ts";
 
 /**
@@ -28,13 +29,6 @@ export function useStructure(delay = 200): Structure {
   return useMemo(() => structureOf(script, pagination ?? undefined, names), [script, pagination, names]);
 }
 
-/** The caret's paragraph, or while a planning view stands in for the editor, the one the writer left it in. */
-export function caretParagraph(session: DocumentSession): string | null {
-  if (app.editor) return app.editor.currentParagraphId();
-  const last = getLastCaret();
-  return last?.session === session ? last.paragraphId : null;
-}
-
 /** The scene holding the caret (in the planning views, the scene the writer left it in), or null outside every scene. */
 export function useCaretScene(structure: Pick<Structure, "sceneOfParagraph">): string | null {
   const editor = useEditor(), session = useSession();
@@ -46,8 +40,56 @@ export function useCaretScene(structure: Pick<Structure, "sceneOfParagraph">): s
   return paragraphId ? structure.sceneOfParagraph(paragraphId) ?? null : null;
 }
 
-/** Where each planning view was scrolled to, and the caret's scene at the time. */
-const places = new WeakMap<DocumentSession, Map<string, { scene: string | null; top: number }>>();
+/** How the planning views were left (scrolling, zoom, collapsed sections), for as long as the script is open. */
+const kept = new WeakMap<DocumentSession, Map<string, unknown>>();
+export function keptViews(session: DocumentSession): Map<string, unknown> {
+  let views = kept.get(session);
+  if (!views) kept.set(session, (views = new Map()));
+  return views;
+}
+
+/** useState for a view that comes back as the writer left it. */
+export function useKept<T>(key: string, initial: T): [T, (next: T) => void] {
+  const views = keptViews(useSession());
+  const [, redraw] = useState(0);
+  return [views.has(key) ? views.get(key) as T : initial, (next) => { views.set(key, next); redraw((n) => n + 1); }];
+}
+
+/** A ref for a scrolling area that comes back where the writer left it. It also fills `scroller`. */
+export function useKeptScroll(key: string, scroller: RefObject<HTMLDivElement | null>): RefCallback<HTMLDivElement> {
+  const views = keptViews(useSession());
+  return useCallback((area: HTMLDivElement) => {
+    scroller.current = area;
+    const last = views.get(key) as { x: number; y: number } | undefined;
+    if (last) area.scrollTo(last.x, last.y);
+    return () => {
+      views.set(key, { x: area.scrollLeft, y: area.scrollTop });
+      scroller.current = null;
+    };
+  }, [views, key, scroller]);
+}
+
+/** The first scene shown from its top, and how far down the area it starts. */
+interface TopScene { id: string; offset: number }
+export function topScene(area: HTMLElement): TopScene | null {
+  const { top } = area.getBoundingClientRect();
+  for (const row of area.querySelectorAll<HTMLElement>("[data-scene-id]")) {
+    const offset = row.getBoundingClientRect().top - top;
+    if (offset >= 0) return { id: row.dataset.sceneId!, offset };
+  }
+  return null;
+}
+
+/** Scroll a scene back to where topScene found it. False when it is not in the view. */
+export function toTopScene(area: HTMLElement, at: TopScene | null): boolean {
+  const row = at && area.querySelector<HTMLElement>(`[data-scene-id="${CSS.escape(at.id)}"]`);
+  if (!row) return false;
+  area.scrollTop += row.getBoundingClientRect().top - area.getBoundingClientRect().top - at.offset;
+  return true;
+}
+
+/** Where a planning view was scrolled to, and the caret's scene at the time. Another width can put other scenes there. */
+interface Place { scene: string | null; top: number; width: number; first: TopScene | null }
 
 /**
  * Open a planning view on the caret's scene, with `rows` rows above it for context. Coming back with the caret in the
@@ -68,13 +110,11 @@ export function useCaretPlace(view: string, scroller: RefObject<HTMLElement | nu
   useLayoutEffect(() => {
     const area = scroller.current;
     if (!area) return;
-    let views = places.get(session);
-    if (!views) places.set(session, (views = new Map()));
-    const last = views.get(view);
+    const views = keptViews(session), last = views.get(view) as Place | undefined;
     const place = () => {
       const row = sceneId && sceneId !== last?.scene ? area.querySelector<HTMLElement>(`[data-scene-id="${CSS.escape(sceneId)}"]`) : null;
       if (row) area.scrollTop += contextOffset(area, row, rows);
-      else if (last) area.scrollTop = last.top;
+      else if (last && (last.width === area.clientWidth || !toTopScene(area, last.first))) area.scrollTop = last.top;
     };
     place();
     // A sidebar can still shift the rows. Don't recenter if the writer already scrolled.
@@ -82,10 +122,14 @@ export function useCaretPlace(view: string, scroller: RefObject<HTMLElement | nu
     const settle = requestAnimationFrame(() => {
       if (area.scrollTop === top) place();
     });
+    // Every way out of the view goes through the app. Read then: once React takes the view away, the sidebars may have
+    // changed its width, and its last scroll event can still be queued.
+    const off = app.subscribe(() => {
+      views.set(view, { scene: sceneId ?? last?.scene ?? null, top: area.scrollTop, width: area.clientWidth, first: topScene(area) } satisfies Place);
+    });
     return () => {
       cancelAnimationFrame(settle);
-      // Read before the view detaches. Its last scroll event can still be queued.
-      views.set(view, { scene: sceneId ?? last?.scene ?? null, top: area.scrollTop });
+      off();
     };
     // The full view restores its position on arrival only. Beside a script, the effect above follows the caret.
   }, [session, view]);
@@ -147,6 +191,9 @@ export function moveSceneBy(sceneId: string, direction: -1 | 1): boolean {
   const neighbor = at < 0 ? undefined : scenes[at + direction];
   if (!neighbor) return false;
   moveByDrop({ kind: "scene", id: sceneId }, { kind: "scene", id: neighbor.sceneId }, direction < 0 ? "before" : "after");
+  const now = scenesOf(app.session.script().paragraphs).findIndex((scene) => scene.sceneId === sceneId);
+  const status = document.getElementById("announcer");
+  if (status && now !== at) status.textContent = `Scene moved to position ${now + 1} of ${scenes.length}.`;
   return true;
 }
 

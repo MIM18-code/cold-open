@@ -11,6 +11,7 @@ import * as Y from "yjs";
 
 import { DEVICE_ID_SETTING, FOLDER_SYNC_SETTING, SYNC, type FolderStartResult } from "../../shared/channels/sync.ts";
 import type { ServiceContext } from "../context.ts";
+import { syncError } from "../file-errors.ts";
 import { UnsafeFileError } from "../safe-fs.ts";
 import { FolderSync, applyAll, hasSyncFolder, isUpdate, lacking, otherScript, syncFolderFor } from "./folder-sync.ts";
 
@@ -275,7 +276,7 @@ export function registerFolderSync(ctx: ServiceContext): void {
       } catch (error) {
         // The window never gets this subscription, so it can never stop it: drop it here.
         void unsubscribe(entry.path, (id) => id === subscription);
-        throw error;
+        throw syncError(error);
       }
     }
     const doc = new Y.Doc();
@@ -287,7 +288,10 @@ export function registerFolderSync(ctx: ServiceContext): void {
         applyAll(doc, updates);
         sendAll(created, SYNC.folderUpdates, updates);
       },
-      onError: (error) => created && sendAll(created, SYNC.folderError, error instanceof Error ? error.message : String(error)),
+      onError: (error) => {
+        const plain = syncError(error);
+        if (created) sendAll(created, SYNC.folderError, plain instanceof Error ? plain.message : String(plain));
+      },
     });
     const started = sync.start(state).then((updates) => (applyAll(doc, [state, ...updates]), updates));
     const created: Entry = { path: key, folderId: syncFolderId(key), sync, started, doc, subscribers: new Map([[subscription, { contents, path }]]), pending: [], retry: [], timer: undefined, flushing: Promise.resolve() };
@@ -299,7 +303,7 @@ export function registerFolderSync(ctx: ServiceContext): void {
     } catch (error) {
       if (entries.get(key) === created) entries.delete(key);
       await sync.stop();
-      throw error;
+      throw syncError(error);
     }
   });
 

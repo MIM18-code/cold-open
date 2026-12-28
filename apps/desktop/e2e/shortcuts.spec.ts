@@ -104,7 +104,7 @@ test("a conflict names the other command, and Replace or Cancel settles it", asy
 test("menu shortcuts are quiet while recording and work again after every way out", async () => {
   const { electronApp, page } = await launch();
   try {
-    // Count what the main process sends as a menu command, without letting it open anything.
+    // Count what the main process sends as a menu command, without letting it do anything. Save also runs in a dialog.
     await page.evaluate(() => {
       const w = window as any;
       w.__ran = [];
@@ -112,17 +112,17 @@ test("menu shortcuts are quiet while recording and work again after every way ou
     });
     const ran = () => page.evaluate(() => (window as any).__ran.splice(0));
     const works = async () => {
-      await realKey(electronApp, "P", ["meta"]);
-      await expect.poll(ran).toEqual(["print.print"]);
+      await realKey(electronApp, "S", ["meta"]);
+      await expect.poll(ran).toEqual(["file.save"]);
     };
     await openSettings(page);
     await works();
 
     // The recorder hears a menu command's key, and holding it does not run the command once it is recorded.
     await keys(page, "Action, ⌘2").click();
-    await realKey(electronApp, "P", ["meta"], false);
-    await expect(page.locator(".shortcut-note > span")).toHaveText("⌘P is used by Print.");
-    await realKey(electronApp, "P", ["meta"]);
+    await realKey(electronApp, "S", ["meta"], false);
+    await expect(page.locator(".shortcut-note > span")).toHaveText("⌘S is used by Save.");
+    await realKey(electronApp, "S", ["meta"]);
     expect(await ran()).toEqual([]);
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await works();

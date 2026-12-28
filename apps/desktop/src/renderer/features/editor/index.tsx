@@ -8,7 +8,7 @@ import { errorMessage } from "../../core/errors.ts";
 import { useApp, useSetting } from "../../core/hooks.ts";
 import { desktop } from "../../core/platform.ts";
 import type { DocumentSession } from "../../core/session.ts";
-import { clearFieldUndo, installFieldUndo, undoInField } from "../../core/field-undo.ts";
+import { canUndoInField, clearFieldUndo, installFieldUndo, undoInField } from "../../core/field-undo.ts";
 import { inOtherTextField, installComposition } from "../../core/keyboard.ts";
 import { find } from "./find.ts";
 import { DEFAULT_NEXT, ELEMENT_LABELS, ELEMENT_SHORTCUTS, dualDialogueChanges, repairMessage } from "./rules.ts";
@@ -18,6 +18,13 @@ import "./editor.css";
 /** A dialog covers the script, and may have a Find of its own. */
 const canFind = (a: App) => !!a.editor && !a.ui.modal;
 const canEdit = (a: App) => !!a.editor && a.ui.view === "script" && !a.session.readOnly && !a.ui.modal && !inOtherTextField();
+
+/** Find Next goes on with the last search, or searches for the words selected on one line. */
+function canFindNext(a: App): boolean {
+  if (!canFind(a)) return false;
+  const selection = find.state.query ? null : a.editor!.getSelection();
+  return !!find.state.query || !!selection && selection.anchor.paragraphId === selection.head.paragraphId && selection.anchor.offset !== selection.head.offset;
+}
 
 function setZoom(a: App, direction: 1 | -1 | 0): void {
   const zoom = a.setting("editor.zoom", 1);
@@ -53,6 +60,14 @@ function undo(a: App, action: "undo" | "redo"): void {
   if (a.session.readOnly) return;
   if (action === "undo") a.session.undo.undo();
   else a.session.undo.redo();
+}
+
+/** In a dialog, only its fields have Undo: the script behind it would change out of sight. Edit Character Dialogue shows the script it edits. */
+const undoInDialogs = (a: App) => inOtherTextField() || a.ui.modal?.id === "dialogue.review" && !a.ui.paletteOpen;
+
+function canUndo(a: App, action: "undo" | "redo"): boolean {
+  if (inOtherTextField()) return canUndoInField(action);
+  return !a.session.readOnly && a.session.undo[`${action}Stack`].length > 0;
 }
 
 /** Make Dual Dialogue: pair the dialogue block at the caret with its neighbour, or split a dual block apart. */
@@ -137,22 +152,22 @@ const feature: Feature = {
   id: "editor",
   views: [{ id: "script", title: "Write", order: 0, component: ScriptView }],
   commands: [
-    { id: "editor.undo", label: "Undo", menu: "Edit", group: "undo", accelerator: "CmdOrCtrl+Z", run: (a) => undo(a, "undo") },
-    { id: "editor.redo", label: "Redo", menu: "Edit", group: "undo", accelerator: "CmdOrCtrl+Shift+Z", run: (a) => undo(a, "redo") },
+    { id: "editor.undo", label: "Undo", menu: "Edit", group: "undo", accelerator: "CmdOrCtrl+Z", inDialogs: undoInDialogs, enabled: (a) => canUndo(a, "undo"), run: (a) => undo(a, "undo") },
+    { id: "editor.redo", label: "Redo", menu: "Edit", group: "undo", accelerator: "CmdOrCtrl+Shift+Z", inDialogs: undoInDialogs, enabled: (a) => canUndo(a, "redo"), run: (a) => undo(a, "redo") },
     { id: "editor.find", label: "Find…", menu: "Edit", group: "find", accelerator: "CmdOrCtrl+F", enabled: canFind, run: () => find.show(false) },
-    { id: "editor.findNext", label: "Find Next", menu: "Edit", group: "find", accelerator: "CmdOrCtrl+G", enabled: canFind, run: () => find.next() },
-    { id: "editor.findPrevious", label: "Find Previous", menu: "Edit", group: "find", accelerator: "CmdOrCtrl+Shift+G", enabled: canFind, run: () => find.next(true) },
+    { id: "editor.findNext", label: "Find Next", menu: "Edit", group: "find", accelerator: "CmdOrCtrl+G", enabled: canFindNext, run: () => find.next() },
+    { id: "editor.findPrevious", label: "Find Previous", menu: "Edit", group: "find", accelerator: "CmdOrCtrl+Shift+G", enabled: canFindNext, run: () => find.next(true) },
     { id: "editor.replace", label: "Find and Replace…", menu: "Edit", group: "find", accelerator: "CmdOrCtrl+Alt+F", enabled: canFind, run: () => find.show(true) },
     ...elementCommands,
     markCommand("bold", "Bold", "B"),
     markCommand("italic", "Italic", "I"),
     markCommand("underline", "Underline", "U"),
-    { id: "editor.dualDialogue", label: "Make Dual Dialogue", menu: "Script", group: "dialogue", accelerator: "CmdOrCtrl+Alt+D", enabled: canEdit, run: toggleDualDialogue },
-    { id: "editor.zoomIn", label: "Zoom In", menu: "View", group: "zoom", accelerator: "CmdOrCtrl+=", run: (a) => setZoom(a, 1) },
-    { id: "editor.zoomOut", label: "Zoom Out", menu: "View", group: "zoom", accelerator: "CmdOrCtrl+-", run: (a) => setZoom(a, -1) },
+    { id: "editor.dualDialogue", label: "Make Dual Dialogue", menu: "Script", group: "dialogue", accelerator: "CmdOrCtrl+D", enabled: canEdit, run: toggleDualDialogue },
+    { id: "editor.zoomIn", label: "Zoom In", menu: "View", group: "zoom", accelerator: "CmdOrCtrl+=", inDialogs: true, run: (a) => setZoom(a, 1) },
+    { id: "editor.zoomOut", label: "Zoom Out", menu: "View", group: "zoom", accelerator: "CmdOrCtrl+-", inDialogs: true, run: (a) => setZoom(a, -1) },
     // Cmd+0 is General, as in Final Draft, so Actual Size adds Option.
-    { id: "editor.zoomReset", label: "Actual Size", menu: "View", group: "zoom", accelerator: "CmdOrCtrl+Alt+0", run: (a) => setZoom(a, 0) },
-    { id: "editor.zoomFit", label: "Fit Width", menu: "View", group: "zoom", run: (a) => a.setSetting("editor.zoomMode", "fit") },
+    { id: "editor.zoomReset", label: "Actual Size", menu: "View", group: "zoom", accelerator: "CmdOrCtrl+Alt+0", inDialogs: true, run: (a) => setZoom(a, 0) },
+    { id: "editor.zoomFit", label: "Fit Width", menu: "View", group: "zoom", inDialogs: true, run: (a) => a.setSetting("editor.zoomMode", "fit") },
   ],
   toolbar: [{ id: "editor.element", order: 0, component: ElementPicker }, { id: "editor.marks", order: 1, component: MarkButtons }],
   status: [{ id: "editor.zoom", order: 99, component: ZoomControl }],
@@ -161,20 +176,23 @@ const feature: Feature = {
     installFieldUndo();
     installComposition();
     a.onSession(clearFieldUndo);
-    // The Format menu's check marks follow the element and the text style at the caret.
+    // The menus follow the element and the text style at the caret, and whether there is something to undo or to find.
     let offSelection: (() => void) | null = null;
     let editor = a.editor;
     let shown = "";
+    const update = () => {
+      const marks = editor?.activeMarks?.() ?? {};
+      const current = [editor?.currentElementType(), ...MARKS.filter((mark) => marks[mark]), canUndo(a, "undo"), canUndo(a, "redo"), canFindNext(a)].join(" ");
+      if (current !== shown) (shown = current, a.refreshMenu());
+    };
     const watch = () => {
       offSelection?.();
-      offSelection = editor?.onSelectionChange(() => {
-        const marks = editor?.activeMarks?.() ?? {};
-        const current = `${editor?.currentElementType() ?? ""} ${MARKS.filter((mark) => marks[mark]).join(" ")}`;
-        if (current !== shown) (shown = current, a.refreshMenu());
-      }) ?? null;
+      offSelection = editor?.onSelectionChange(update) ?? null;
     };
     watch();
+    for (const event of ["input", "focusin", "focusout"]) window.addEventListener(event, update);
     a.subscribe(() => {
+      update();
       if (a.editor === editor) return;
       editor = a.editor;
       watch();
@@ -196,13 +214,22 @@ const feature: Feature = {
       const apply = () => session.doc.setRepairs(!session.readOnly);
       apply();
       const offStateChange = session.onState(apply);
+      session.undo.on("stack-item-added", update);
+      session.undo.on("stack-item-popped", update);
+      session.undo.on("stack-cleared", update);
       // Let the move finish before announcing a copy. Identical moves can collapse into one scene.
       const offRepair = session.doc.onRepair((report) => queueMicrotask(() => {
         if (a.session !== session || report.scenes?.every(([copy]) => !session.doc.has(copy))) return;
         const message = repairMessage(report);
         if (message) a.toast(message, "info");
       }));
-      offState = () => (offStateChange(), offRepair());
+      offState = () => {
+        offStateChange();
+        offRepair();
+        session.undo.off("stack-item-added", update);
+        session.undo.off("stack-item-popped", update);
+        session.undo.off("stack-cleared", update);
+      };
     };
     follow(a.session);
     a.onSession(follow);

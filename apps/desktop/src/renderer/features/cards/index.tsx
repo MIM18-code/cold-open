@@ -3,17 +3,20 @@
 // scene's opening words in grey; with an AI provider set up, a card can ask for a short summary as its synopsis.
 import { formatEighths, type OutlineSection, type SceneSummary } from "@screenplay/engine";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { CHANNELS } from "../../../shared/api.ts";
 import { AI_CHANNELS, AI_SETTINGS } from "../../../shared/channels/ai.ts";
 import type { Feature } from "../../core/app.ts";
 import { useSessionState, useSetting } from "../../core/hooks.ts";
 import { desktop } from "../../core/platform.ts";
+import { MenuButton } from "../../shell/MenuButton.tsx";
 import { destinationName } from "../assistant/provider.ts";
 import { reorderClass, useReorderItem, useReorderMonitor } from "../navigator/reorder.ts";
 import { ColorButton, EditableText, PlanHeader, PlanningNotice, ReadOnlyNotice, SynopsisField } from "../navigator/shared.tsx";
 import {
-  editSceneColor, editSectionTitle, editSynopsis, flattenOutline, moveByDrop, moveSceneByKey, revealScene, useCaretPlace, useCaretScene, useStructure,
+  editSceneColor, editSectionTitle, editSynopsis, flattenOutline, moveByDrop, moveSceneByKey, revealScene, topScene, toTopScene, useCaretPlace, useCaretScene,
+  useStructure,
 } from "../navigator/structure-data.ts";
 import { cardTexts, type CardText } from "./preview.ts";
 import { summaries, useSummaries } from "./summaries.ts";
@@ -28,32 +31,11 @@ type CardSize = (typeof SIZES)[number]["id"];
 
 /** "Rewrite summary" sits behind a menu, so a synopsis is replaced only when the writer asks for it. */
 function SummaryMenu({ scene, label }: { scene: SceneSummary; label: string }) {
-  const [open, setOpen] = useState(false);
-  const root = useRef<HTMLSpanElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const away = (event: MouseEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
-    };
-    const escape = (event: KeyboardEvent) => event.key === "Escape" && setOpen(false);
-    window.addEventListener("mousedown", away, true);
-    window.addEventListener("keydown", escape, true);
-    return () => {
-      window.removeEventListener("mousedown", away, true);
-      window.removeEventListener("keydown", escape, true);
-    };
-  }, [open]);
   return (
-    <span className="cards-ai-menu" ref={root}>
-      <button className="cards-ai cards-ai-more" aria-label={`Summary options for ${label}`} aria-haspopup="true" aria-expanded={open}
-        title="Summary options" onClick={() => setOpen(!open)}>⋯</button>
-      {open ? (
-        <span className="cards-ai-popup" role="menu">
-          <button role="menuitem" onClick={() => (setOpen(false), void summaries.summarize(scene.sceneId, true))}>Rewrite synopsis</button>
-          <span className="cards-ai-note">Replaces this synopsis. Undo brings it back.</span>
-        </span>
-      ) : null}
-    </span>
+    <div className="cards-ai-menu">
+      <MenuButton className="cards-ai cards-ai-more" align="right" label={`Summary options for ${label}`} menuLabel="Summary options" title="Summary options"
+        groups={[{ items: [{ id: "rewrite", label: "Rewrite synopsis", hint: "Replaces this synopsis. Undo brings it back.", run: () => void summaries.summarize(scene.sceneId, true) }] }]}>⋯</MenuButton>
+    </div>
   );
 }
 
@@ -84,7 +66,7 @@ function Card({ scene, active, locked, text, ai, busy, running }: {
 }) {
   const { ref, edge, dragging } = useReorderItem<HTMLElement>("cards", { kind: "scene", id: scene.sceneId }, { axis: "x", drag: !locked });
   return (
-    <article ref={ref} className={`cards-card ${active ? "on" : ""} ${reorderClass({ edge, dragging }, "x")}`} data-scene-id={scene.sceneId}
+    <article ref={ref} className={`cards-card ${active ? "on" : ""} ${scene.omitted ? "structure-omitted" : ""} ${reorderClass({ edge, dragging }, "x")}`} data-scene-id={scene.sceneId}
       aria-label={scene.heading || "Untitled scene"} aria-current={active || undefined} tabIndex={0} aria-keyshortcuts={locked ? undefined : "Alt+ArrowLeft Alt+ArrowRight"}
       onKeyDown={(event) => { if (event.key === "Enter" && event.target === event.currentTarget) { event.preventDefault(); revealScene(scene.headingId); } }}
       onDoubleClick={(event) => {
@@ -108,7 +90,7 @@ function Card({ scene, active, locked, text, ai, busy, running }: {
         <span className="cards-characters" title={[scene.characters.join(", "), scene.silent.length ? `No lines: ${scene.silent.join(", ")}` : ""].filter(Boolean).join("\n")}>
           {[...scene.characters, ...scene.silent].slice(0, 3).join(", ")}
         </span>
-        <span className="structure-length">{scene.eighths ? formatEighths(scene.eighths) : ""}{scene.page ? ` · p. ${scene.page}` : ""}</span>
+        <span className="structure-length">{[scene.eighths ? formatEighths(scene.eighths) : "", scene.page ? `p. ${scene.page}` : ""].filter(Boolean).join(" · ")}</span>
       </footer>
     </article>
   );
@@ -130,6 +112,12 @@ function Cards() {
   const caret = useCaretScene(structure);
   const scroller = useRef<HTMLDivElement>(null);
   useCaretPlace("cards", scroller, caret, 1);
+  /** Another size puts other scenes at the same scroll position, so scroll to the ones in view. */
+  const resize = (next: CardSize) => {
+    const area = scroller.current!, at = topScene(area);
+    flushSync(() => setSize(next));
+    toTopScene(area, at);
+  };
   const { readOnly } = useSessionState();
   useReorderMonitor("cards", moveByDrop);
   const items = useMemo(() => flattenOutline(structure.outline), [structure]);
@@ -160,7 +148,7 @@ function Cards() {
         ) : null}
         <div className="segmented" role="group" aria-label="Card size">
           {SIZES.map((s) => (
-            <button key={s.id} className={s.id === size ? "on" : ""} aria-pressed={s.id === size} onClick={() => setSize(s.id)}>{s.label}</button>
+            <button key={s.id} className={s.id === size ? "on" : ""} aria-pressed={s.id === size} onClick={() => resize(s.id)}>{s.label}</button>
           ))}
         </div>
       </PlanHeader>

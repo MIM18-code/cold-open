@@ -12,6 +12,7 @@ import { replaceParentheticals, withoutContdSuffix } from "./cue-text.ts";
 import { ELEMENT_LAYOUT, PAGE, linesPerPage, type ElementLayout, type PageLayout } from "./layout.ts";
 import { WIDE, lineRoom, solidColumns, wrapLines, wrapping, type Wrapping } from "./line-wrap.ts";
 import { NON_PRINTING, type ElementType, type Paragraph, type Run, type Script, type XmlNode } from "./model.ts";
+import { isOmitted } from "./revisions.ts";
 import { runStarts, sliceRuns } from "./run-slices.ts";
 import { sentenceEnds } from "./sentence-ends.ts";
 import { templateBreakBefore } from "./template-rules.ts";
@@ -1315,7 +1316,7 @@ export function pageOf(pagination: Pagination, paragraphId: string): number {
 
 /**
  * The length of each scene in eighths of a page, the unit schedules use: the share of each page from the
- * scene's first line to the next scene's. A scene shorter than an eighth counts as one eighth.
+ * scene's first line to the next scene's. A scene shorter than an eighth counts as one eighth, an omitted one as none.
  */
 export function sceneEighths(script: Script, pagination: Pagination): Map<string, number> {
   const perPage = linesPerPage(pagination.layout.page);
@@ -1342,6 +1343,7 @@ export function sceneEighths(script: Script, pagination: Pagination): Map<string
   }
   const eighths = new Map<string, number>();
   for (const [scene, lines] of extent) eighths.set(scene, Math.max(1, Math.round((lines / perPage) * 8)));
+  for (const paragraph of script.paragraphs) if (isOmitted(paragraph)) eighths.set(paragraph.sceneId ?? paragraph.id, 0);
   return eighths;
 }
 

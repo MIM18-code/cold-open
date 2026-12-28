@@ -36,6 +36,10 @@ before(async () => {
     `,
     "live.ts": "export const usePaginatedScript = () => globalThis.fixture.layout;",
     "structure-data.ts": `
+      import { useState } from "react";
+      export const useKept = (_key, value) => useState(value);
+      export const useKeptScroll = () => () => {};
+      export const keptViews = () => new Map();
       export const useCaretScene = () => null;
       export const revealScene = () => {};
     `,
@@ -253,4 +257,12 @@ test("a chart with more characters than fit waits behind Show all", () => {
   button().props.onClick();
   assert.equal(rows(), 10);
   assert.equal(button().props.children, "Show fewer");
+});
+
+test("an omitted scene is not counted, as in the navigator and the outline", () => {
+  const f = fixture();
+  const count = () => find(f.view(), (e) => typeof e.props.count === "string").props.count;
+  assert.equal(count(), "4 scenes · 4 pages");
+  engine.omitScene(f.doc, "s2");
+  assert.match(count(), /^3 scenes · /);
 });

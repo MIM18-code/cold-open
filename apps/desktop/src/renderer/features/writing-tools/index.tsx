@@ -51,7 +51,7 @@ function WritingSettings() {
   const [typewriter, setTypewriter] = useSetting("editor.typewriter", false);
   const [tabs, setTabs] = useSetting("workspace.openInTabs", true);
   return <div>
-    <label className="check"><input type="checkbox" checked={typewriter} onChange={(e) => setTypewriter(e.target.checked)} /><span>Keep the line being written near the middle of the window</span></label>
+    <label className="check"><input type="checkbox" checked={typewriter} onChange={(e) => setTypewriter(e.target.checked)} /><span>Typewriter Mode: keep the current line near the middle of the window</span></label>
     {desktop.platform === "darwin" && <label className="check"><input type="checkbox" checked={tabs} onChange={(e) => setTabs(e.target.checked)} /><span>Open other scripts in tabs instead of new windows</span></label>}
   </div>;
 }
@@ -82,7 +82,12 @@ const feature: Feature = {
         const panel = a.ui.rightPanel ?? a.panels.find((p) => p.side === "right")?.id;
         if (!panel) return;
         a.setFocusMode(false); a.togglePanel(panel, true);
-        requestAnimationFrame(() => document.querySelector<HTMLElement>('.sidepanel-right [role="tabpanel"] input, .sidepanel-right [role="tabpanel"] button, .sidepanel-right .panel-picker-title')?.focus());
+        requestAnimationFrame(() => {
+          for (const selector of [".sidepanel-body :is(input, textarea, select)", ".sidepanel-body button", ".panel-picker-title"]) {
+            const control = [...document.querySelectorAll<HTMLElement>(`.sidepanel-right ${selector}`)].find((el) => el.matches(":enabled") && el.checkVisibility());
+            if (control) return control.focus();
+          }
+        });
       } },
     { id: "writing.selectScene", label: "Select Current Scene", menu: "Edit", group: "selection", accelerator: "CmdOrCtrl+Shift+A", enabled: inScript, run: selectScene },
     { id: "writing.previousScene", label: "Previous Scene", menu: "View", group: "navigate", accelerator: "CmdOrCtrl+Alt+Up", enabled: inScript, run: (a) => moveScene(a, -1) },
@@ -90,9 +95,9 @@ const feature: Feature = {
     { id: "writing.goToPage", label: "Go to Page…", menu: "View", group: "navigate", accelerator: "CmdOrCtrl+Alt+G", enabled: inScript, run: (a) => a.openModal("writing.page") },
     { id: "writing.shortcuts", label: "Keyboard Shortcuts…", menu: "Tools", group: "help", accelerator: "CmdOrCtrl+/", run: (a) => a.openModal("writing.shortcuts") },
     ...(desktop.platform === "darwin" ? [
-      { id: "writing.newTab", label: "New Document Tab", menu: "File" as const, group: "files", accelerator: "CmdOrCtrl+T", run: () => desktop.invoke(CHANNELS.newTab) },
-      { id: "writing.nextTab", label: "Next Document Tab", menu: "View" as const, group: "tabs", accelerator: "Ctrl+Tab", run: () => desktop.invoke(CHANNELS.tabAction, "next") },
-      { id: "writing.previousTab", label: "Previous Document Tab", menu: "View" as const, group: "tabs", accelerator: "Ctrl+Shift+Tab", run: () => desktop.invoke(CHANNELS.tabAction, "previous") },
+      { id: "writing.newTab", label: "New Document Tab", menu: "File" as const, group: "files", accelerator: "CmdOrCtrl+T", inDialogs: true, run: () => desktop.invoke(CHANNELS.newTab) },
+      { id: "writing.nextTab", label: "Next Document Tab", menu: "View" as const, group: "tabs", accelerator: "Ctrl+Tab", inDialogs: true, run: () => desktop.invoke(CHANNELS.tabAction, "next") },
+      { id: "writing.previousTab", label: "Previous Document Tab", menu: "View" as const, group: "tabs", accelerator: "Ctrl+Shift+Tab", inDialogs: true, run: () => desktop.invoke(CHANNELS.tabAction, "previous") },
     ] : []),
   ],
   modals: [{ id: "writing.shortcuts", title: "Keyboard Shortcuts", width: 640, component: Shortcuts }, { id: "writing.page", title: "Go to Page", width: 420, component: GoToPage }],

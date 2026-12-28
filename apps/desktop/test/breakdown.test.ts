@@ -110,7 +110,7 @@ async function buildBreakdownStore() {
     entryPoints: [fileURLToPath(new URL("../src/renderer/features/breakdown/store.ts", import.meta.url))],
     bundle: true, write: false, format: "cjs", platform: "node", packages: "external",
     plugins: [{ name: "breakdown-idle-mocks", setup(plugin) {
-      plugin.onResolve({ filter: /\/core\/(app|platform)\.ts$|\/assistant\/(client|setup)\.ts$/ }, args => ({ path: args.path.split("/").at(-1)!, namespace: "fixture" }));
+      plugin.onResolve({ filter: /(?:\/core|^\.)\/(app|platform)\.ts$|\/assistant\/(client|setup)\.ts$/ }, args => ({ path: args.path.split("/").at(-1)!, namespace: "fixture" }));
       plugin.onLoad({ filter: /.*/, namespace: "fixture" }, args => ({ contents: mocks[args.path]! }));
     } }],
   });

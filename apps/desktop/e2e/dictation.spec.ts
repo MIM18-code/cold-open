@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { encodeWav } from "../src/renderer/features/dictation/wav.ts";
-import { confirmNextPrompt, launch, openSettings } from "./helpers.ts";
+import { close, confirmNextPrompt, launch, openSettings } from "./helpers.ts";
 
 type Launched = Awaited<ReturnType<typeof launch>>;
 
@@ -562,4 +562,20 @@ test("first-time Dictate opens the inline offline speech engine download card an
   });
   await expect(page.locator(".dictation-mic")).toBeEnabled();
   await finish(electronApp, page);
+});
+
+test("selecting text leaves the toolbar buttons where they are", async () => {
+  const { electronApp, page } = await launch();
+  try {
+    await page.waitForSelector(".editor-pm");
+    await page.evaluate(() => {
+      const app = (window as any).__app;
+      app.session.edit(() => app.session.doc.load({ titlePage: [], paragraphs: [{ id: "a1", type: "action", runs: [{ text: "Rain on the glass." }] }] }));
+    });
+    const left = () => page.locator(".writingbar .button").evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().left));
+    const before = await left();
+    await page.evaluate(() => (window as any).__app.editor.setSelection({ paragraphId: "a1", offset: 0 }, { paragraphId: "a1", offset: 4 }));
+    await expect(page.getByRole("button", { name: "Dictate selection", exact: true })).toHaveText("Dictate");
+    expect(await left()).toEqual(before);
+  } finally { await close(electronApp, page); }
 });

@@ -2,10 +2,11 @@ import { isPhoneProduction, ScreenplayDoc, plainText, type PhoneProduction } fro
 import { RelayClient, type ConnectionStatus } from "@screenplay/relay/client";
 import { sealedWebSocket } from "@screenplay/relay/sealed";
 import type { Pairing } from "./pairing.ts";
+import { REFUSED, STOPPED } from "./reach.ts";
 
 export const states: Record<ConnectionStatus, string> = {
   connecting: "Connecting", connected: "Live", reconnecting: "Reconnecting",
-  ended: "Host stopped sharing", denied: "Refused", stopped: "Host stopped sharing",
+  ended: STOPPED, denied: REFUSED, stopped: STOPPED,
 };
 export function readScript(doc: Pick<ScreenplayDoc, "paragraphs">) {
   let number = 0, scene = "";

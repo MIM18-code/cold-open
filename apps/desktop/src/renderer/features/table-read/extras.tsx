@@ -11,11 +11,12 @@ import { captureRead, restrictPassages } from "./workflow.ts";
 import type { ReadPlayer } from "./player.ts";
 import { mergePronunciations, parsePronunciationLines, parsePronunciations, pronunciationLines, pronounce, PRONUNCIATION_KEY, type Pronunciation } from "./pronunciation.ts";
 import { anchorAt, createRecord, putRecord } from "../rewrite/records.ts";
+import { caretParagraph } from "../story-map/caret.ts";
 
 export { PRONUNCIATION_KEY };
 export function scopedRead(source: Script, options: ReadOptions, scope: string): ReadCue[] {
   let cues=compileReadPlan(source,options);
-  const current=app.editor?.currentParagraphId(), selection=app.editor?.getSelection();
+  const current=caretParagraph(app.session), selection=app.editor?.getSelection();
   if(scope.startsWith("scene:")) cues=cues.filter((c)=>c.sceneId===scope.slice(6));
   else if(scope==="scene"){
     const scene=scenesOf(source.paragraphs).find((s)=>!!current&&s.paragraphIds.includes(current));

@@ -263,6 +263,18 @@ test("fake TTS drives modes, seeking, pause, notes and read-only listening", asy
     await expect(run.page.locator(".reader-line")).toHaveText("Go now.");
     expect(await run.page.evaluate(() => JSON.stringify((window as any).__app.session.doc.meta.toJSON()))).toBe(before);
     await run.page.getByRole("button", { name: "Stop", exact: true }).click();
+
+    // The current scene is the caret's in the planning views too.
+    await run.page.evaluate(() => {
+      const app = (window as any).__app;
+      app.editor.setSelection({ paragraphId: "d2", offset: 0 });
+      app.setView("cards");
+    });
+    await expect(run.page.locator(".cards-card")).toHaveCount(2);
+    await run.page.getByLabel("Reading range", { exact: true }).selectOption("scene");
+    await run.page.getByRole("button", { name: "Play", exact: true }).click();
+    await expect(run.page.locator(".reader-line")).toHaveText("Go now.");
+    await run.page.getByRole("button", { name: "Stop", exact: true }).click();
   } finally { await close(run.electronApp, run.page); }
 });
 

@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PDFDocument } from "pdf-lib";
-import { close, launch, runCommand } from "./helpers.ts";
+import { close, confirmNextPrompt, launch, runCommand } from "./helpers.ts";
 
 test("the arrows still reorder shots from a removed scene and unassigned shots", async () => {
   const { electronApp, page } = await launch();
@@ -178,5 +178,78 @@ test("the storyboard PDF keeps Polish titles, Japanese headings, camera arrows a
       for (const value of ["Łódź&theferry", "東京", "Panleft←", "<wide>&wait"]) expect(first).toContain(value);
       expect(await text(2)).toContain("Finishatthedock.");
     } finally { await task.destroy(); }
+  } finally { await close(electronApp, page); }
+});
+
+test("Escape asks before it throws a drawing away", async () => {
+  const { electronApp, page } = await launch();
+  try {
+    await runCommand(page, "view.storyboard");
+    await page.getByRole("button", { name: "New shot" }).click();
+    await page.getByRole("button", { name: "Draw", exact: true }).click();
+    const drawing = page.getByRole("dialog", { name: "Draw the shot" }), surface = drawing.locator("canvas");
+    // An empty frame has nothing to lose.
+    await expect(surface).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(drawing).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Draw", exact: true }).click();
+    const rect = (await surface.boundingBox())!;
+    await page.mouse.move(rect.x + 10, rect.y + 30);
+    await page.mouse.down();
+    await page.mouse.move(rect.x + 90, rect.y + 125, { steps: 5 });
+    await page.mouse.up();
+    await electronApp.evaluate(() => {
+      const g = globalThis as any;
+      g.asked = [];
+      g.e2eMessageBox = (options: any) => { g.asked.push(options.message); return 0; };
+    });
+    await page.keyboard.press("Escape");
+    await expect.poll(() => electronApp.evaluate(() => (globalThis as any).asked)).toEqual(["Discard this drawing?"]);
+    await expect(drawing.getByRole("button", { name: "Undo stroke" })).toBeEnabled();
+    await confirmNextPrompt(electronApp);
+    await page.keyboard.press("Escape");
+    await expect(drawing).toHaveCount(0);
+    await expect(page.locator(".shot-frame img")).toHaveCount(0);
+  } finally { await close(electronApp, page); }
+});
+
+test("Escape asks before it drops a picture removal that was not applied", async () => {
+  const { electronApp, page } = await launch();
+  try {
+    await page.evaluate(() => {
+      const { session } = (window as any).__app, canvas = document.createElement("canvas");
+      session.edit(() => {
+        session.doc.meta.set("workbench.shot.a", true);
+        session.doc.meta.set("workbench.shot.a.place", { sceneId: "", position: 1 });
+        session.doc.meta.set("workbench.shot.a.image", canvas.toDataURL("image/jpeg"));
+      });
+      (window as any).__app.setView("storyboard");
+    });
+    const images = page.locator(".shot-frame img"), drawing = page.getByRole("dialog", { name: "Draw the shot" });
+    const open = async () => {
+      await page.getByRole("button", { name: "Draw on picture" }).click();
+      await expect(drawing.getByRole("button", { name: "Clear" })).toBeEnabled();
+    };
+    await expect(images).toHaveCount(1);
+    // A picture only looked at has nothing to lose.
+    await open();
+    await page.keyboard.press("Escape");
+    await expect(drawing).toHaveCount(0);
+
+    await open();
+    await drawing.getByRole("button", { name: "Clear" }).click();
+    await electronApp.evaluate(() => {
+      const g = globalThis as any;
+      g.asked = [];
+      g.e2eMessageBox = (options: any) => { g.asked.push(options.message); return 0; };
+    });
+    await page.keyboard.press("Escape");
+    await expect.poll(() => electronApp.evaluate(() => (globalThis as any).asked)).toEqual(["Close without removing the picture?"]);
+    await expect(drawing.getByRole("button", { name: "Remove picture" })).toBeEnabled();
+    await confirmNextPrompt(electronApp);
+    await page.keyboard.press("Escape");
+    await expect(drawing).toHaveCount(0);
+    await expect(images).toHaveCount(1);
   } finally { await close(electronApp, page); }
 });

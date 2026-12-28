@@ -155,7 +155,9 @@ export function nativeContents(data: Uint8Array): { header: FileHeader; state: U
   const length = view.getUint32(MAGIC.length, false);
   const headerEnd = MAGIC.length + 4 + length;
   if (headerEnd > data.length) throw new Error("This file is damaged and can't be opened.");
-  const header = JSON.parse(new TextDecoder().decode(data.subarray(MAGIC.length + 4, headerEnd))) as FileHeader;
+  let header: FileHeader;
+  try { header = JSON.parse(new TextDecoder().decode(data.subarray(MAGIC.length + 4, headerEnd))) as FileHeader; }
+  catch { throw new Error("This file is damaged and can't be opened."); }
   if (header.schema > SCHEMA_VERSION) throw new Error("This file was saved by a newer version of Cold Open. Update Cold Open to open it.");
   return { header, state: data.subarray(headerEnd) };
 }
@@ -168,7 +170,9 @@ export function decodeNative(data: Uint8Array, { forEditing = false } = {}): { h
   const { header, state } = nativeContents(data);
   // Keep a private copy for the first save. Previews and disk comparisons don't need it.
   let vector: Uint8Array | undefined;
-  const doc = ScreenplayDoc.fromUpdate(state, forEditing ? v => { vector = v; } : undefined);
+  let doc: ScreenplayDoc;
+  try { doc = ScreenplayDoc.fromUpdate(state, forEditing ? v => { vector = v; } : undefined); }
+  catch { throw new Error("This file is damaged and can't be opened."); }
   if (vector) rememberOpened(doc, vector, state);
   localWriters(doc, false);
   restoreOfflineEdits(doc, header.localEdits, state);
@@ -204,10 +208,13 @@ export function mergeNativeFromDisk(doc: ScreenplayDoc, data: Uint8Array, origin
   }
 }
 
-/** Whether a .screenplay file's state descends from the same document as `doc`, so merging it cannot duplicate it. */
+/**
+ * Whether a .screenplay file's state descends from the same document as `doc`, so merging it cannot duplicate it.
+ * False for a file that can't be read, such as one a sync client has only half written.
+ */
 export function sharesHistory(doc: ScreenplayDoc, data: Uint8Array): boolean {
-  if (!isNative(data)) return false;
-  const { doc: disk } = decodeNative(data);
+  let disk: ScreenplayDoc;
+  try { disk = decodeNative(data).doc; } catch { return false; }
   try {
     return historyInCommon(doc, disk);
   } finally {

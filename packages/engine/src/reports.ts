@@ -9,6 +9,7 @@ import {
   type ElementType, NON_PRINTING, type Paragraph, type Scene, type Script, scenesOf,
 } from "./model.ts";
 import { replaceParentheticals, replaceTrailingContd, searchContd, trimQuotes } from "./cue-text.ts";
+import { isOmitted } from "./revisions.ts";
 
 const WORD = /[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu;
 
@@ -21,10 +22,10 @@ export function visibleText(paragraph: Paragraph): string {
   return paragraph.runs.filter((run) => !run.note).map((run) => run.text).join("");
 }
 
-/** "ROBERT (V.O.)", "Robert (CONT'D)" and "ROBERT ^" all name ROBERT. */
+/** "ROBERT (V.O.)", "Robert (CONT'D)" and "ROBERT ^" all name ROBERT. An accent typed as its own character makes no other name. */
 export function characterName(cue: string): string {
   const name = replaceTrailingContd(replaceParentheticals(cue, " ").replace(/\^/g, " "), " ").replace(/\s+/g, " ").trim();
-  return trimQuotes(name).toUpperCase();
+  return trimQuotes(name).toUpperCase().normalize("NFC");
 }
 
 /** The character a cue names, as every report counts it: characterName of the cue without its inline notes. */
@@ -83,7 +84,7 @@ export type OtherNames = ReadonlyMap<string, string>;
 const NO_OTHER_NAMES: OtherNames = new Map();
 
 /** The name a character goes by. */
-export const goesBy = (names: OtherNames, name: string): string => names.get(name) ?? name;
+export const goesBy = (names: OtherNames, name: string): string => names.get(name.normalize("NFC")) ?? name.normalize("NFC");
 
 /** Characters said to be in a scene without a line, given its heading and who speaks there. */
 export function silentIn(heading: Paragraph | undefined, speaking: readonly string[], names: OtherNames = NO_OTHER_NAMES): string[] {
@@ -152,7 +153,7 @@ function introducedNames(text: string): string[] {
 export interface Mention {
   from: number;
   to: number;
-  /** "caps" for ROBERT, "proper" for Robert. Lower case matches are not mentions of a character. */
+  /** "caps" for ROBERT, "proper" for Robert or a name in letters without capitals. Lower case matches are not mentions of a character. */
   style: "caps" | "proper";
 }
 
@@ -161,10 +162,27 @@ function escapeRegExp(text: string): string {
 }
 
 // Kept apart from the name in findMentions: a pattern with these letter classes in it is slow to compile for each name.
-const WORD_BEFORE = /[\p{L}\p{N}_-]$/iu, WORD_AFTER = /^[\p{L}\p{N}_-]/iu;
+// An accent after the last letter makes it another letter, so JOSE is not in JOSÉ however the É is stored.
+const WORD_BEFORE = /[\p{L}\p{M}\p{N}_-]$/iu, WORD_AFTER = /^[\p{L}\p{M}\p{N}_-]/iu;
+
+/** Text with each accented letter as one character, and where each of its code units, and its end, was in the text. */
+function composed(text: string): { text: string; at: (index: number) => number } {
+  if (text.normalize("NFC") === text) return { text, at: (index) => index };
+  const starts: number[] = [];
+  let out = "";
+  // A letter with its accents, or the parts of a Korean syllable.
+  for (const { 0: part, index } of text.matchAll(/[^\p{M}\u1160-\u11ff][\p{M}\u1160-\u11ff]*|[^]/gu)) {
+    const whole = part.normalize("NFC");
+    for (let k = 0; k < whole.length; k++) starts.push(index + (whole === part ? k : 0));
+    out += whole;
+  }
+  return { text: out, at: (index) => starts[index] ?? text.length };
+}
 
 /** Whole-word, case-aware mentions of a name in text. */
-export function findMentions(text: string, name: string): Mention[] {
+export function findMentions(source: string, name: string): Mention[] {
+  name = name.normalize("NFC");
+  const { text, at } = composed(source);
   if (!name.trim() || !text.toLowerCase().includes(name.toLowerCase())) return [];
   const pattern = new RegExp(escapeRegExp(name).replace(/\s+/g, "\\s+"), "giu");
   const found: Mention[] = [];
@@ -177,9 +195,10 @@ export function findMentions(text: string, name: string): Mention[] {
       continue;
     }
     const caps = word === word.toUpperCase() && word !== word.toLowerCase();
-    const first = word[0]!;
-    if (caps) found.push({ from: match.index, to: end, style: "caps" });
-    else if (first !== first.toLowerCase()) found.push({ from: match.index, to: end, style: "proper" });
+    const first = word[0]!, from = at(match.index), to = at(end);
+    if (caps) found.push({ from, to, style: "caps" });
+    // Hebrew, Arabic, Chinese and other letters without capitals are written one way everywhere.
+    else if (first !== first.toLowerCase() || (word === word.toUpperCase() && /\p{L}/u.test(word))) found.push({ from, to, style: "proper" });
   }
   return found;
 }
@@ -364,7 +383,7 @@ function castSightings(script: Script, otherNames: OtherNames, also: readonly st
   for (const paragraph of paragraphs) {
     if (!MENTION_TYPES.has(paragraph.type)) continue;
     const text = visibleText(paragraph);
-    const lower = text.toLowerCase();
+    const lower = text.normalize("NFC").toLowerCase();
     // The long s and the Kelvin sign are the two letters that match a plain one (s, k) without being it.
     const possible = /[\u017F\u212A]/.test(text) ? named.keys()
       : new Set(["", ...lower.match(/[\p{L}\p{N}_-]+/gu) ?? []].flatMap((word) => [...byWord.get(word) ?? []]));
@@ -517,6 +536,7 @@ export interface SceneRow {
   silent: string[];
   /** Words in the scene, not counting the heading. */
   words: number;
+  omitted?: true;
 }
 
 export function sceneReport(script: Script, pagination: Pagination = paginate(script), names: OtherNames = NO_OTHER_NAMES): SceneRow[] {
@@ -548,6 +568,7 @@ export function sceneReport(script: Script, pagination: Pagination = paginate(sc
       characters,
       silent: silentIn(byId.get(scene.headingId), characters, names),
       words,
+      ...(isOmitted(byId.get(scene.headingId)!) ? { omitted: true as const } : {}),
     };
   });
 }
@@ -566,10 +587,11 @@ export interface LocationRow {
   firstHeadingId: string;
 }
 
-/** Scenes grouped by location and INT/EXT, in order of first scene. Pass the scene report when you have it. */
+/** Scenes grouped by location and INT/EXT, in order of first scene, without omitted ones. Pass the scene report when you have it. */
 export function locationReport(script: Script, pagination?: Pagination, scenes: readonly SceneRow[] = sceneReport(script, pagination)): LocationRow[] {
   const rows = new Map<string, LocationRow>();
   for (const scene of scenes) {
+    if (scene.omitted) continue;
     const key = `${scene.setting}|${scene.location}`;
     let row = rows.get(key);
     if (!row) rows.set(key, (row = { location: scene.location, setting: scene.setting, scenes: 0, eighths: 0, length: "", sceneNumbers: [], firstHeadingId: scene.headingId }));
@@ -603,7 +625,7 @@ export interface ScriptStatistics {
   elements: Partial<Record<ElementType, number>>;
 }
 
-/** Counts for the whole script. Pass the scene report when you have it, so it is not worked out again. */
+/** Counts for the whole script. Omitted scenes are not scenes here. Pass the scene report when you have it, so it is not worked out again. */
 export function scriptStatistics(script: Script, pagination: Pagination = paginate(script), scenes: readonly SceneRow[] = sceneReport(script, pagination), names: OtherNames = NO_OTHER_NAMES): ScriptStatistics {
   const elements: Partial<Record<ElementType, number>> = {};
   let words = 0, dialogueWords = 0, actionWords = 0;
@@ -615,6 +637,7 @@ export function scriptStatistics(script: Script, pagination: Pagination = pagina
     if (paragraph.type === "dialogue" || paragraph.type === "lyrics") dialogueWords += count;
     else if (paragraph.type === "action") actionWords += count;
   }
+  scenes = scenes.filter((scene) => !scene.omitted);
   const eighths = scenes.reduce((sum, scene) => sum + scene.eighths, 0);
   const longest = scenes.reduce<SceneRow | null>((best, scene) => (!best || scene.eighths > best.eighths ? scene : best), null);
   const spoken = dialogueWords + actionWords;

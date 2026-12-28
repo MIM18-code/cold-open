@@ -58,8 +58,8 @@ test("offline scene suggestions preserve signatures and production snapshots are
     await folder.publish(scriptId, { ...snapshot, production, paragraphs: [] });
     const published = await readFile(join(path, "Inklot Phone Inbox", device.id, "production.json"), "utf8");
     assert.deepEqual(folderProduction(published, scriptId).production, production);
-    assert.throws(() => folderProduction(published, "b".repeat(64)), /Invalid/);
-    assert.throws(() => folderProduction(JSON.stringify({ v: 1 }), scriptId), /Invalid/);
+    assert.throws(() => folderProduction(published, "b".repeat(64)), /couldn’t be read/);
+    assert.throws(() => folderProduction(JSON.stringify({ v: 1 }), scriptId), /couldn’t be read/);
     await folder.stop();
   } finally { await rm(path, { recursive: true, force: true }); }
 });
@@ -80,9 +80,10 @@ test("HTTP scene envelopes use v2 and sign both destinations with the existing H
     assert.equal(body.sig, await signTake(pair.token, "", "", item));
   }
   assert.throws(() => folderProduction(JSON.stringify({ v: 2, scriptId: "x", title: "X", paragraphs: [],
-    production: { ...production, scenes: [{ id: "p", changes: null }] } }), "x"), /Invalid/);
+    production: { ...production, scenes: [{ id: "p", changes: null }] } }), "x"), /couldn’t be read/);
   assert.throws(() => folderProduction(JSON.stringify({ v: 2, scriptId: "x", title: "X",
-    paragraphs: [{ id: "p", type: "action", runs: [null] }], production }), "x"), /Invalid production snapshot/);
+    paragraphs: [{ id: "p", type: "action", runs: [null] }], production }), "x"), /couldn’t be read/);
+  assert.throws(() => folderProduction("{", "x"), /script copy in the iCloud Drive folder couldn’t be read/);
 });
 
 test("typed Fountain scene takes carry format:'fountain' without changing v2 HMAC or content hash", async t => {

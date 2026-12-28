@@ -6,8 +6,8 @@ import { useSpeech } from "./useSpeech";
 import { Action, Bar, c, Caption, errorText, Label, NavBar, Symbol } from "./ui";
 
 /** The screen Cold Open Remote opens on: type or tap the mic, and the note is kept from the first keystroke. */
-export function Capture({ initial, script, paired = script !== null, connected = paired, ended, waiting, keep, save, delivery,
-  reader, readerLabel }: {
+export function Capture({ initial, script, paired = script !== null, connected = paired, refused, ended, waiting, keep, save, delivery,
+  activity, reader, readerLabel }: {
   initial: Draft;
   /** The paired script's title once the Mac has sent it, or null. */
   script: string | null;
@@ -15,6 +15,8 @@ export function Capture({ initial, script, paired = script !== null, connected =
   paired?: boolean;
   /** The pairing is live right now, so a saved note goes straight to the Mac. */
   connected?: boolean;
+  /** Why the Mac, though reached, won't take what is waiting. */
+  refused?: string;
   /** The pairing ended; notes wait for the next one. */
   ended?: boolean;
   /** Notes saved before pairing, waiting for a Mac. */
@@ -24,6 +26,8 @@ export function Capture({ initial, script, paired = script !== null, connected =
   save(text: string, row: Passage | null): string | null;
   /** How far a queued note has got: delivered or accepted means the Mac has it. */
   delivery?(id: string): Outcome | undefined;
+  /** Opens what this iPhone has saved, when no Mac is paired and Status can't. */
+  activity?(): void;
   reader(): void; readerLabel: string;
 }) {
   const input = useRef<ComponentRef<typeof TextInput>>(null);
@@ -90,15 +94,18 @@ export function Capture({ initial, script, paired = script !== null, connected =
     : outcome === "ignored" ? "Your Mac received this note, then discarded it."
     : outcome === "rejected" ? "Your Mac didn’t take this note. Open Script, then Status, to see why."
     : ended ? "This pairing ended before your Mac confirmed this note. A copy stays on this iPhone, in Status."
+    : refused ? "Saved on this iPhone."
     : connected ? "Saved on this iPhone. Sending it to your Mac."
     : "Saved on this iPhone. It goes to your Mac once this iPhone connects.";
   const done = outcome === "delivered" || outcome === "accepted" || outcome === "ignored";
   const failed = outcome === "rejected" || (!!saved?.id && !!ended && !done);
+  const waitingText = waiting > 0 ? `${waiting === 1 ? "1 note is" : `${waiting} notes are`} waiting for your Mac.` : "";
   return <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }} {...swipe.panHandlers}>
     <NavBar title="Note" leading={<Action label={readerLabel} icon="doc.text" press={reader} />}
       trailing={<Action label="Save" disabled={phase === "idle" && !text.trim()} press={saveNow} />} />
     <View style={{ flex: 1, padding: 20, gap: 12 }}>
       {paired && <Caption>{ended ? "Pairing ended. Open Script to pair again."
+        : refused ? refused
         : connected ? script ? `For “${script}”` : "Connected to your Mac."
         : "Mac disconnected. Notes will send when it reconnects."}</Caption>}
       {row && <View style={{ flexDirection: "row", alignItems: "center", gap: 8, borderLeftWidth: 2, borderColor: c.accent, paddingLeft: 12 }}>
@@ -118,7 +125,8 @@ export function Capture({ initial, script, paired = script !== null, connected =
         <Label accessibilityRole="alert" style={{ color: c.danger }}>{mic.error}</Label>
         {/Allow Microphone/i.test(mic.error) && <Action label="Open Settings" press={() => void Linking.openSettings()} />}
       </View> : null}
-      {waiting > 0 && <Caption>{waiting === 1 ? "1 note is" : `${waiting} notes are`} waiting for your Mac.</Caption>}
+      {activity ? <Action label={waitingText || "Activity"} icon="tray.full" press={activity} />
+        : waitingText && <Caption>{waitingText}</Caption>}
     </View>
     <Bar><View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", padding: 10,
       borderTopWidth: 0.5, borderColor: c.line, backgroundColor: c.page }}>

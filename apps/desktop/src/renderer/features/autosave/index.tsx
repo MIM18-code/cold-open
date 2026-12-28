@@ -19,14 +19,14 @@ function autosaveError(e: unknown): string {
     return message.includes("FILE_CHANGED:") ? conflict : message;
 }
 async function run() { const s = app.session, previous = states.get(s) ?? empty; if (previous.busy)
-    return; update(s, { ...previous, busy: true, error: "" }); try {
+    return; update(s, { ...previous, busy: true }); try {
     const saved = await autosaveNative();
     update(s, { busy: false, error: "", at: saved ? Date.now() : previous.at });
 }
 catch (e) {
     update(s, { ...previous, busy: false, error: autosaveError(e) });
 } }
-function Status() { const s = useSession(), state = useSyncExternalStore(fn => { listeners.add(fn); return () => { listeners.delete(fn); }; }, () => states.get(s) ?? empty); return state.error ? <button className="button" title={state.error} onClick={() => app.openModal("workspace.settings", { section: "autosave" })}>Autosave paused · review</button> : null; }
+function Status() { const s = useSession(), state = useSyncExternalStore(fn => { listeners.add(fn); return () => { listeners.delete(fn); }; }, () => states.get(s) ?? empty); return state.error ? <button className="button" title={state.error} onClick={() => app.openModal("workspace.settings", { section: "autosave" })}>{state.error === conflict ? "Autosave paused · review" : "Autosave failed · review"}</button> : null; }
 function Settings() {
   const [enabled, setEnabled] = useSetting("file.nativeAutosave", false);
   const s = useSession();
@@ -48,7 +48,8 @@ function Settings() {
     </>}
   </div>;
 }
-const feature: Feature = { id: "native-autosave", settings: [{ id: "autosave", title: "Autosave", order: 19, component: Settings }], status: [{ id: "autosave.status", order: 2, component: Status }], activate(a) { const timer = setInterval(() => { const state = states.get(a.session); if (a.setting("file.nativeAutosave", false) && !state?.error && !state?.busy)
+const feature: Feature = { id: "native-autosave", settings: [{ id: "autosave", title: "Autosave", order: 19, component: Settings }], status: [{ id: "autosave.status", order: 2, component: Status }], activate(a) { // Only a file conflict needs a decision first. A disk that was full or asleep may be fine by the next try.
+        const timer = setInterval(() => { const state = states.get(a.session); if (a.setting("file.nativeAutosave", false) && state?.error !== conflict && !state?.busy)
         void run(); }, 30000);
         // A save by hand that leaves the script clean has dealt with whatever paused autosave, so it starts again.
         const watch = (s: DocumentSession) => s.onState(() => { const state = states.get(s); if (state?.error && !s.dirty)

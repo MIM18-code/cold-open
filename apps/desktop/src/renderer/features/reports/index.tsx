@@ -123,7 +123,7 @@ function SidesModal({ close, props }: ModalProps<SidesSelection | undefined>) {
       </div>
       {error ? <p role="alert">{error}</p> : null}
       <div className="modal-actions">
-        <span style={{ marginRight: "auto", color: "var(--ink-2)" }}>
+        <span style={{ margin: "auto auto auto 0", color: "var(--ink-2)" }}>
           {chosen.size} of {scenes.length} {scenes.length === 1 ? "scene" : "scenes"} selected{chosen.size ? `, about ${formatEighths(eighths)} page${eighths > 8 ? "s" : ""}` : ""}
         </span>
         <button className="button" onClick={close}>Cancel</button>

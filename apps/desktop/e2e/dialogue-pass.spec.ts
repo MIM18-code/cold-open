@@ -250,3 +250,12 @@ test("400 speeches in a 120-page script open and type without a wait", { tag: "@
   expect(opened).toBeLessThan(3000);
   expect(keys[10]).toBeLessThan(60);
 });
+
+test("opens on the speaker at the caret from a planning view too", async () => {
+  await caretAt("o1d");
+  await page.evaluate(() => (window as any).__app.setView("cards"));
+  await expect(page.locator(".cards-card")).toHaveCount(2);
+  await runCommand(page, "dialogue.review");
+  await expect(dialog().getByLabel("Character", { exact: true })).toHaveValue("OTTO");
+  await expect(line("o1")).toBeFocused();
+});

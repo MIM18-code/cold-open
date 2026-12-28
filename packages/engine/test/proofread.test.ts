@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { ScreenplayDoc, type ElementType, type Paragraph, commonTypo, editDistance, findingId, parseCue, proofread, scriptVocabulary, spellingWords } from "../src/index.ts";
+import { ScreenplayDoc, type ElementType, type Paragraph, commonTypo, editDistance, findingId, omitScene, parseCue, proofread, scriptVocabulary, spellingWords } from "../src/index.ts";
 
 let counter = 0;
 const p = (type: ElementType, text: string): Paragraph => ({ id: `p${++counter}`, type, runs: text ? [{ text }] : [] });
@@ -307,4 +307,11 @@ test("a note after a cue is not part of the name, so name fixes neither delete i
   // A real slip next to a note is still caught, with a range that stops before the note.
   const slip = names([heading, ...cue([{ text: "DAN" }]), ...cue([{ text: "DAN" }]), ...cue([{ text: "DAN" }]), ...cue([{ text: "DANN" }, { text: "x", note: true }])]);
   assert.deepEqual(slip.map((f) => [f.from, f.to, f.replacement]), [[0, 4, "DAN"]]);
+});
+
+test("an omitted scene's heading is left alone", () => {
+  const doc = new ScreenplayDoc();
+  doc.load({ titlePage: [], paragraphs: script(["sceneHeading", "INT. A - DAY"], ["action", "Quiet."], ["sceneHeading", "INT. B - DAY"]) });
+  omitScene(doc, doc.paragraphs()[0]!.id);
+  assert.deepEqual(proofread(doc.paragraphs()), []);
 });

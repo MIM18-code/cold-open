@@ -20,11 +20,13 @@ after(() => relay.close());
 const printed = ({ titlePage, paragraphs }: Script) => ({ titlePage, paragraphs });
 /** The lines of a Final Draft file, without the IDs that reading it makes up. */
 const imported = (from: typeof engine, fdx: string) => from.parseFdx(fdx).paragraphs.map(({ id: _, ...rest }) => rest);
-/** The script's pages and the length of each scene, which Backlot schedules by. */
+/** The script's pages and the length of each scene, which Backlot schedules by. An omitted scene has no length here, but
+ * Backlot 0.8.0 beta 5 still counts it as an eighth, so those stay out until it copies this engine. */
 function measure(from: typeof engine, doc: ScreenplayDoc) {
   const script = doc.toScript(), locks = from.pageLocks(doc);
+  const omitted = new Set(script.paragraphs.filter(ours.isOmitted).map(({ id, sceneId }) => sceneId ?? id));
   const pagination = from.paginate(script, from.scriptPaginationOptions(script, locks ? { locks } : {}));
-  return { pages: pagination.pages.map(({ number }) => number), eighths: [...from.sceneEighths(script, pagination)] };
+  return { pages: pagination.pages.map(({ number }) => number), eighths: [...from.sceneEighths(script, pagination)].filter(([id]) => !omitted.has(id)) };
 }
 
 function settle(room: Room, followers: readonly Backlot[]) {

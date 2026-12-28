@@ -66,13 +66,7 @@ button.cards-ai:hover, .cards-ai-more[aria-expanded="true"] { color: var(--ink);
 .cards-ai-cancel { border: 0; padding: 0; background: transparent; color: var(--accent); font-size: inherit; }
 .cards-ai-cancel:hover { text-decoration: underline; }
 .cards-body.busy .cards-preview { opacity: 0.6; }
-.cards-ai-popup {
-  position: absolute; right: 0; bottom: calc(100% + 4px); display: flex; flex-direction: column; gap: 4px; width: max-content; max-width: 200px;
-  padding: 6px; background: var(--bg-raised); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-2);
-}
-.cards-ai-popup button { border: 0; border-radius: 4px; padding: 4px 8px; background: transparent; color: var(--ink); text-align: left; font-size: var(--text-s); }
-.cards-ai-popup button:hover, .cards-ai-popup button:focus-visible { background: var(--bg-hover); }
-.cards-ai-note { padding: 0 8px 2px; color: var(--ink-3); font-size: var(--text-xs); }
+.cards-ai-menu .menu { top: auto; bottom: calc(100% + 4px); max-width: 200px; }
 
 /* The synopsis writes on the card's blue lines, drawn on the body behind it. The field grows with its text, so it never scrolls. */
 .cards-card .cards-synopsis, .cards-card .cards-synopsis:focus, .cards-card .cards-synopsis:hover {

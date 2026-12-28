@@ -20,6 +20,7 @@ import { compareNumbers, numberBetween, paginate, sceneEighths, type Pagination 
 import { NON_PRINTING, type FdxDocumentExtras, type Paragraph, type Script, type XmlNode, plainText } from "./model.ts";
 import { renamedArcBeats } from "./silent-cast.ts";
 import { characterName, cueCharacter, goesBy, silentIn, visibleText, type OtherNames } from "./reports.ts";
+import { isOmitted } from "./revisions.ts";
 import { storedFdx } from "./shapes.ts";
 import { sceneLetters, templateSceneNumbering } from "./template-rules.ts";
 
@@ -400,6 +401,7 @@ export interface SceneSummary {
   words: number;
   synopsis: string;
   color?: string;
+  omitted?: true;
   paragraphCount: number;
 }
 
@@ -446,6 +448,7 @@ export function sceneSummaries(script: Script, options: { pagination?: Paginatio
       ...(position ? { page: pagination.pages[position.page]?.number } : {}),
       words, synopsis: synopsis ? plainText(synopsis.runs) : "",
       ...(color ? { color } : {}),
+      ...(isOmitted(heading) ? { omitted: true as const } : {}),
       paragraphCount: block.end - block.start,
     };
   });

@@ -29,14 +29,15 @@
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
 }
 .navigator-row .structure-number { min-width: 0; text-align: right; }
-.navigator-when { color: var(--ink-3); font-size: 10.5px; line-height: 1.3; letter-spacing: 0.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.navigator-when { color: var(--ink-3); font-size: calc(var(--text-xs) - 0.5px); line-height: 1.3; letter-spacing: 0.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .navigator-synopsis {
-  color: var(--ink-2); font-size: 11.5px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  color: var(--ink-2); font-size: calc(var(--text-xs) + 0.5px); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
 .navigator-section {
   display: flex; align-items: center; gap: 8px; padding: 14px 10px 4px 12px; font-size: var(--text-s); font-weight: 600; color: var(--ink-2);
   overflow: hidden; white-space: nowrap;
 }
+.navigator-section > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .navigator-section::after { content: ""; flex: 1; height: 1px; background: var(--line); min-width: 12px; }
 .navigator-list > .navigator-section:first-child,
 .navigator-group:first-child > .navigator-section:first-child { padding-top: 6px; }
@@ -46,7 +47,7 @@
 .navigator-more { width: 26px; min-height: 26px; padding: 0; }
 
 .navigator-goto { display: grid; gap: 8px; margin: calc(-1 * var(--modal-pad-y)) calc(-1 * var(--modal-pad-x)) -20px; }
-.navigator-goto input { border: 0; border-bottom: 1px solid var(--line); background: transparent; padding: 12px 14px; font-size: 15px; outline: none; }
+.navigator-goto input { border: 0; border-bottom: 1px solid var(--line); background: transparent; padding: 12px 14px; font-size: var(--text-l); outline: none; }
 .navigator-goto ul { list-style: none; margin: 0; padding: 0 6px 8px; max-height: 50vh; overflow: auto; }
 .navigator-goto li { display: grid; grid-template-columns: 3em minmax(0, 1fr) auto; gap: 8px; padding: 6px 10px; border-radius: 6px; }
 .navigator-goto li.on { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent-line); }
