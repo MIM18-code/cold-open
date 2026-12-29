@@ -7,8 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { renderPdf } from "../services/print.ts";
-import { CliError, EXIT, USAGE, parseCommand, type ExitCode } from "./args.ts";
+import { CliError, EXIT, USAGE, listedCommands, parseCommand, type ExitCode } from "./args.ts";
 import { runExport, type ExportResult } from "./export.ts";
+import { describeDraft, runDraft } from "./draft.ts";
 
 export function runCli(args: string[]): void {
   app.setName("Cold Open");
@@ -34,6 +35,15 @@ export function runCli(args: string[]): void {
 async function main(args: string[], desktopProfile: string): Promise<ExitCode> {
   let json = args.includes("--json");
   try {
+    if (args[0] === "import-pdf") {
+      if (args.length === 2 && ["--help", "-h"].includes(args[1]!)) return (out(USAGE), EXIT.ok);
+      const { importPdf, describePdf } = await import("./import-pdf.ts");
+      const { readPages } = await import("./pdf-reader.ts");
+      const result = await importPdf(args.slice(1), process.cwd(), readPages);
+      for (const warning of result.warnings) err(`cold-open: warning: ${warning}\n`);
+      out(json ? `${JSON.stringify({ ok: true, ...result })}\n` : describePdf(result));
+      return EXIT.ok;
+    }
     if (args[0] === "mcp") {
       if (args.length !== 1) throw new CliError(EXIT.usage, "The mcp command takes no arguments.");
       await app.whenReady();
@@ -42,8 +52,33 @@ async function main(args: string[], desktopProfile: string): Promise<ExitCode> {
       return EXIT.ok;
     }
     const command = parseCommand(args);
-    if (command.kind === "help") return (out(USAGE), EXIT.ok);
-    if (command.kind === "version") return (out(`${app.getVersion()}\n`), EXIT.ok);
+    if (command.kind === "help") {
+      if (!json) return (out(USAGE), EXIT.ok);
+      const { tools } = await import("../ai-apps/tools.ts");
+      const mcpTools = Object.keys(tools).map(name => "cold_open_" + name).sort();
+      out(JSON.stringify({ ok: true, version: app.getVersion(), commands: listedCommands(), mcpTools,
+        exitCodes: EXIT, usage: USAGE }) + "\n");
+      return EXIT.ok;
+    }
+    if (command.kind === "version") {
+      out((json ? JSON.stringify({ ok: true, version: app.getVersion() }) : app.getVersion()) + "\n");
+      return EXIT.ok;
+    }
+    if (command.kind === "inspect" || command.kind === "edit") {
+      json = command.json;
+      const result = await runDraft(command, process.cwd());
+      for (const warning of result.warnings) err(`cold-open: warning: ${warning}\n`);
+      out(json ? JSON.stringify({ ok: true, ...result }) + "\n" : describeDraft(result));
+      return EXIT.ok;
+    }
+    if (command.kind === "outline" || command.kind === "review") {
+      json = command.json;
+      const { runPlanning, describePlanning } = await import("./planning.ts");
+      const result = await runPlanning(command, process.cwd());
+      for (const warning of result.warnings) err(`cold-open: warning: ${warning}\n`);
+      out(json ? JSON.stringify({ ok: true, ...result }) + "\n" : describePlanning(result));
+      return EXIT.ok;
+    }
     json = command.options.json;
     await app.whenReady();
     const result = await runExport(command.options, { cwd: process.cwd(), renderSystemPdf: renderPdf });

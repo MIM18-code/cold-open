@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { BACKLOT_BASELINE, ScreenplayDoc, castChanges, applyTag, omitScene, productionSnapshot, backlotChanges, changedSceneLines, backlotBaseline, isProductionSnapshot, isPhoneProduction, productionChanges, type Script, type BacklotBaseline } from "../src/index.ts";
+import { BACKLOT_BASELINE, ScreenplayDoc, castChanges, applyTag, omitScene, productionSnapshot, backlotChanges, changedSceneLines, backlotBaseline, isProductionSnapshot, isPhoneProduction, productionChanges, newRevisionSet, updateRevisionState, type Script, type BacklotBaseline } from "../src/index.ts";
 
 const script = (): Script => ({ titlePage: [], paragraphs: [
   { id: "h1", sceneId: "s1", type: "sceneHeading", runs: [{ text: "INT. ROOM - DAY" }] },
@@ -170,6 +170,23 @@ test("baseline survives document reopen and malformed metadata is ignored", () =
   assert.equal(backlotBaseline({ ...b, revision: 1.5 }), null);
   assert.equal(backlotBaseline({ ...b, revision: "2" }), null);
   assert.deepEqual(backlotBaseline({ ...b, revision: 2 }), { ...b, revision: 2 });
+});
+
+test("a scene that plays on after an act break keeps its cast, tags and revision marks", () => {
+  const doc = ScreenplayDoc.fromScript({ titlePage: [], paragraphs: [
+    { id: "h", type: "sceneHeading", sceneId: "s", runs: [{ text: "INT. BAR - DAY" }] },
+    { id: "c1", type: "character", runs: [{ text: "ANN" }] }, { id: "d1", type: "dialogue", runs: [{ text: "Wait." }] },
+    { id: "end", type: "endOfAct", runs: [{ text: "END OF ACT ONE" }] }, { id: "two", type: "newAct", runs: [{ text: "ACT TWO" }] },
+    { id: "c2", type: "character", runs: [{ text: "BEN" }] }, { id: "d2", type: "dialogue", runs: [{ text: "A gun." }] },
+  ] });
+  applyTag(doc, { paragraphId: "d2", offset: 2 }, { paragraphId: "d2", offset: 5 }, "Props", "gun");
+  const [scene] = productionSnapshot(doc.toScript()).scenes;
+  assert.deepEqual(scene!.characters, ["ANN", "BEN"]);
+  assert.deepEqual(scene!.tags.map((t) => t.label), ["gun"]);
+  updateRevisionState(doc, (state) => ({ ...state, sets: [newRevisionSet(state)] }));
+  doc.formatRuns("two", 0, 7, { "fdx:RevisionID": "1" });
+  assert.ok(productionChanges(doc).marks.two, "the act line shows as revised");
+  doc.ydoc.destroy();
 });
 
 test("a production summary with holes in its lists is not accepted", () => {

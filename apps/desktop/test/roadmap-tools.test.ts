@@ -54,6 +54,17 @@ test("workspace Quit preserves every saved window; ordinary Close removes only i
     m.close(1);
     assert.deepEqual(saved.map((r) => r.path), ["/two.fdx"]);
 });
+test("a window that cannot be saved, as on a full disk, is reported and saved with the next change", () => {
+    let full = true, saved: any[] = [];
+    const errors: unknown[] = [];
+    const m = new WorkspaceMemory((rows) => { if (full) throw new Error("ENOSPC"); saved = rows; }, (error) => errors.push(error));
+    const row = { path: "/one.fdx", bounds: { x: 0, y: 0, width: 900, height: 700 } };
+    m.update(1, row);
+    assert.equal(errors.length, 1);
+    full = false;
+    m.update(1, row);
+    assert.deepEqual(saved.map((r) => r.path), ["/one.fdx"]);
+});
 test("workspace validates geometry and places restored windows on the visible display", () => {
     assert.deepEqual(windowMemories([{ path: "a", bounds: { x: NaN, y: 1, width: 1, height: 1 } }]), []);
     assert.deepEqual(visibleBounds({ x: 30000, y: -9000, width: 900, height: 700 }, { x: 0, y: 0, width: 1400, height: 900 }), { x: 500, y: 0, width: 900, height: 700 });

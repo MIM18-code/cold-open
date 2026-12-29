@@ -1,5 +1,5 @@
 import {
-  follow, joinSpans, pair, partOf, recordedMoves, sceneBlocks, textAt,
+  follow, joinSpans, pair, movableScenes, partOf, recordedMoves, textAt,
   type MoveSpan, type Paragraph, type ScreenplayDoc, type Unwanted,
 } from "@screenplay/engine";
 import type { DocumentSession } from "./session.ts";
@@ -17,7 +17,7 @@ const contents = (lines: Paragraph[]) => JSON.stringify(lines.map(({ id, sceneId
 /** The two scenes as they stand now, including edits made since their moves. */
 export function sceneCopies(doc: ScreenplayDoc): SceneCopy[] {
   if (!doc.sceneCopies.size) return [];
-  const paragraphs = doc.paragraphs(), blocks = new Map(sceneBlocks(paragraphs).map(block => [block.headingId, block]));
+  const paragraphs = doc.paragraphs(), blocks = new Map(movableScenes(paragraphs).map(block => [block.headingId, block]));
   const lines = (id: unknown) => {
     const block = typeof id === "string" && blocks.get(id);
     return block && paragraphs.slice(block.start, block.end);

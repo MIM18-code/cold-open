@@ -6,10 +6,11 @@ import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useScript, useSession } from "../../core/hooks.ts";
 import type { Decoration } from "../../core/editor-bridge.ts";
-import { desktop } from "../../core/platform.ts";
+import { desktop, isDesktop } from "../../core/platform.ts";
 import { ChangedScenes } from "./changes.tsx";
-import { scriptFromFile } from "./load.ts";
+import { draftFromFile } from "./load.ts";
 import { against, compareWith, highlighted, lastResult, setHighlightedIn, type Result } from "./state.ts";
+import { TrackedEdits } from "./tracked-view.tsx";
 
 const FILTERS = [
   { name: "Screenplays", extensions: [NATIVE_EXTENSION, "fdx", "fountain", "spmd", "txt"] },
@@ -64,16 +65,18 @@ export function CompareModal() {
     if (result && result !== found) setResult(result);
   }, [result, found]);
   const [mode, setMode] = useState<"inline" | "side">(result?.layout ?? "inline");
+  const [tracked, setTracked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   const choose = async () => {
+    const modal = app.ui.modal;
     setBusy(true);
     setError("");
     try {
       const [file] = await desktop.invoke<OpenedFile[]>(CHANNELS.openDialog, { title: "Compare with an Earlier Draft", filters: FILTERS });
-      if (!file) return;
-      const next = compareWith(session, file.name, scriptFromFile(file), mode);
+      if (!file || session !== app.session || modal !== app.ui.modal) return;
+      const next = compareWith(session, draftFromFile(file), mode);
       setResult(next);
       if (highlighted()) setHighlights(true, next.comparison);
     } catch (reason) {
@@ -86,29 +89,34 @@ export function CompareModal() {
   return (
     <div className={result ? "compare-view" : "compare-view compare-start"}>
       <div className="compare-bar">
-        <button className={`button ${result ? "" : "primary"}`} disabled={busy} onClick={() => void choose()}>{result ? "Choose another draft…" : "Choose earlier draft…"}</button>
-        {result ? <span className="compare-files">{result.fileName} (earlier) against {session.name} (this script)</span> : <span className="compare-files">Pick a .screenplay, .fdx or .fountain file.</span>}
+        <button className={`button ${result ? "" : "primary"}`} disabled={busy} onClick={() => void choose()}>
+          {result?.later ? "Compare a file with current…" : result ? "Choose another draft…" : "Choose earlier draft…"}</button>
+        {isDesktop && session.historyId && <button className="button" disabled={busy} onClick={() => void app.runCommand("history.open")}>Draft History…</button>}
+        {result ? <span className="compare-files">{result.earlier.name} (earlier) against {result.later ? result.later.name + " (later)" : session.name + " (this script)"}</span>
+          : <span className="compare-files">Pick a .screenplay, .fdx or .fountain file.</span>}
         <span className="spacer" />
         {result ? (
           <>
-            <div className="segmented" role="group" aria-label="Layout">
-              <button className={mode === "inline" ? "on" : ""} aria-pressed={mode === "inline"} onClick={() => setMode("inline")}>Inline</button>
-              <button className={mode === "side" ? "on" : ""} aria-pressed={mode === "side"} onClick={() => setMode("side")}>Side by side</button>
+            <div className="segmented" role="group" aria-label="Comparison view">
+              <button className={!tracked && mode === "inline" ? "on" : ""} aria-pressed={!tracked && mode === "inline"} onClick={() => { setTracked(false); setMode("inline"); }}>Inline</button>
+              <button className={!tracked && mode === "side" ? "on" : ""} aria-pressed={!tracked && mode === "side"} onClick={() => { setTracked(false); setMode("side"); }}>Side by side</button>
+              <button className={tracked ? "on" : ""} aria-pressed={tracked} onClick={() => setTracked(true)}>Tracked edits</button>
             </div>
-            <button className="button" disabled={!app.editor} title={app.editor ? "" : "Open the Write view first"}
-              onClick={() => (setHighlights(true, against(result, session.script()).comparison), app.closeModal())}>Highlight in script</button>
+            {!result.later && !tracked && <button className="button" disabled={!app.editor} title={app.editor ? "" : "Open the Write view first"}
+              onClick={() => (setHighlights(true, against(result, session.script()).comparison), app.closeModal())}>Highlight in script</button>}
           </>
         ) : null}
       </div>
       {error ? <div className="empty-note" role="alert" style={{ color: "var(--error)" }}>{error}</div> : null}
       {result ? (
         <>
-          {result.comparison.identical ? <div className="empty-note">The two drafts are identical.</div> : (
+          <TrackedEdits key={`edits-${result.id}`} result={result} active={tracked} />
+          {!tracked && (result.comparison.identical ? <div className="empty-note">The two drafts have the same script text.</div> : (
             <>
-              <ChangedScenes key={result.id} comparison={result.comparison} mode={mode} summary={<Summary comparison={result.comparison} />} />
-              <div className="compare-more">Deleted text is shown here but not in the script. Unchanged scenes are not listed.</div>
+              <ChangedScenes key={result.id} comparison={result.comparison} mode={mode} live={!result.later} summary={<Summary comparison={result.comparison} />} />
+              <div className="compare-more">{result.later ? "Comparing two saved versions." : "Deleted text is shown here but not in the script."} Unchanged scenes are not listed.</div>
             </>
-          )}
+          ))}
         </>
       ) : null}
     </div>

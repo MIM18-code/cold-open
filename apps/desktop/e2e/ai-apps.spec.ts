@@ -59,7 +59,7 @@ test("the cold-open command starts MCP and lists its tools without sharing a scr
   test.skip(process.platform !== "darwin", "Mac integration");
   const mcp = client();
   try {
-    expect(await mcp.start()).toEqual(["cold_open_focus", "cold_open_outline", "cold_open_propose_edit", "cold_open_read", "cold_open_search"]);
+    expect(await mcp.start()).toEqual(["cold_open_focus", "cold_open_outline", "cold_open_propose_edit", "cold_open_propose_scene_move", "cold_open_read", "cold_open_search"]);
   } finally { await mcp.stop(); }
 });
 
@@ -162,7 +162,7 @@ test("a writer approves one live script, reviews edits, can undo and revokes acc
       ] }));
     });
     const read = () => page.evaluate(() => (window as any).__app.session.doc.paragraph("line").runs.map((r: any) => r.text).join(""));
-    expect(await mcp.start()).toEqual(["cold_open_focus", "cold_open_outline", "cold_open_propose_edit", "cold_open_read", "cold_open_search"]);
+    expect(await mcp.start()).toEqual(["cold_open_focus", "cold_open_outline", "cold_open_propose_edit", "cold_open_propose_scene_move", "cold_open_read", "cold_open_search"]);
     expect((await mcp.call("read")).isError).toBe(true);
     await runCommand(page, "aiApps.open");
     const panel = page.locator(".ai-apps");
@@ -208,5 +208,70 @@ test("a writer approves one live script, reviews edits, can undo and revokes acc
     });
     await expect(panel).toContainText("Sharing is off");
     expect((await mcp.call("read")).isError).toBe(true);
+  } finally { await mcp.stop().finally(() => close(electronApp, page)); }
+});
+
+test("a scene proposal stays local until approved, rejects a stale draft, and undoes in one step", async () => {
+  test.skip(process.platform !== "darwin", "Mac integration");
+  const { page, electronApp, userData } = await launch();
+  const mcp = client(userData);
+  try {
+    await electronApp.evaluate(({ dialog }) => {
+      dialog.showMessageBox = (async () => ({ response: 1 })) as typeof dialog.showMessageBox;
+    });
+    await page.evaluate(() => {
+      const app = (window as any).__app;
+      const scene = (id: string) => [
+        { id, sceneId: id, type: "sceneHeading", runs: [{ text: id === "HOUSE" ? "INT. CAR - DAY" : "INT. " + id + " - DAY" }] },
+        { id: "line-" + id, type: "action", runs: [{ text: "Silence." }] },
+      ];
+      app.session.edit(() => app.session.doc.load({ titlePage: [], paragraphs: [
+        { id: "one", type: "section", depth: 1, runs: [{ text: "Private first act" }] },
+        ...scene("CAR"), ...scene("HOUSE"),
+        { id: "two", type: "section", depth: 1, runs: [{ text: "Private second act" }] },
+        ...scene("DOCK"), ...scene("BOAT"),
+      ] }));
+    });
+    await mcp.start();
+    await runCommand(page, "aiApps.open");
+    const panel = page.locator(".ai-apps");
+    await panel.getByRole("button", { name: "Share this script" }).click();
+    await expect(panel).toContainText("Waiting for an AI app");
+    const order = async () => {
+      const result = await mcp.call("outline");
+      expect(JSON.stringify(result)).not.toContain("Private");
+      return result.structuredContent.items.map((s: { sceneId: string }) => s.sceneId);
+    };
+    const original = ["CAR", "HOUSE", "DOCK", "BOAT"];
+    expect(await order()).toEqual(original);
+    const noChange = await mcp.call("propose_scene_move", { sceneIds: ["CAR"], beforeSceneId: "HOUSE", reason: "Keep the opening." });
+    expect(noChange.isError).toBe(true);
+    expect(JSON.stringify(noChange)).toContain("already in that position");
+    const propose = () => mcp.call("propose_scene_move", { sceneIds: ["BOAT", "DOCK"], beforeSceneId: "CAR", reason: "Open on the water." });
+    expect((await propose()).structuredContent).toEqual({ status: "awaiting_writer" });
+    await expect(panel).toContainText("Open on the water.");
+    await expect(panel).toContainText("Before scene 1 · INT. CAR - DAY");
+    await expect(panel.locator("ol li")).toHaveText(["3 · INT. DOCK - DAY", "4 · INT. BOAT - DAY"]);
+    const apply = panel.getByRole("button", { name: "Move scenes" });
+    await expect(apply).toBeEnabled();
+    expect(await order()).toEqual(original);
+    expect((await propose()).isError).toBe(true);
+    await page.evaluate(() => (window as any).__app.editor.replaceText("line-CAR", 0, 7, "Rain"));
+    await expect(apply).toBeDisabled();
+    await panel.getByRole("button", { name: "Dismiss" }).click();
+    await runCommand(page, "trackChanges.open");
+    await page.getByLabel("Your name for co-writing and changes").fill("Mira");
+    await page.getByRole("checkbox", { name: "Track changes", exact: true }).check();
+    await runCommand(page, "aiApps.open");
+    expect((await propose()).structuredContent).toEqual({ status: "awaiting_writer" });
+    await apply.click();
+    await expect.poll(order).toEqual(["DOCK", "BOAT", "CAR", "HOUSE"]);
+    await runCommand(page, "trackChanges.open");
+    await expect(page.locator(".track-entry strong")).toHaveText("Approved by Mira");
+    await expect(page.locator(".track-entry")).toContainText("Suggested via AI Apps");
+    await page.evaluate(() => (window as any).__app.editor.focus());
+    await page.keyboard.press("Meta+z");
+    await expect.poll(order).toEqual(original);
+    expect((await mcp.call("search", { query: "Rain" })).structuredContent.total).toBe(1);
   } finally { await mcp.stop().finally(() => close(electronApp, page)); }
 });

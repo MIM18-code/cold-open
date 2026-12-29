@@ -71,6 +71,77 @@ test("typing, navigation, individual decisions and Undo preserve the writer and 
   await expect(editor).toContainText("Are we late?");
 });
 
+test("compare tracked edits by writer and edit date between saved versions or against the open script", async () => {
+  const history = page.getByRole("dialog", { name: "Draft History" });
+  const compare = page.getByRole("dialog", { name: "Compare Drafts" });
+  const save = async (name: string) => {
+    await runCommand(page, "history.open");
+    await history.getByLabel("Version name").fill(name);
+    await history.getByRole("button", { name: "Save version" }).click();
+    await expect(history.locator(".history-title")).toContainText(name);
+    await history.getByRole("button", { name: "Close" }).click();
+  };
+  await select("action", 0, 3);
+  await page.keyboard.type("Blue");
+  await save("First pass");
+  await page.getByLabel("Your name for co-writing and changes").fill("Ana");
+  await select("speech", 0, 0);
+  await page.keyboard.type("Wait. ");
+  await save("Table read");
+  await page.getByLabel("Your name for co-writing and changes").fill("Bo");
+  await select("action", 5, 5);
+  await page.keyboard.type("harbor ");
+
+  await runCommand(page, "compare.open");
+  await compare.getByRole("button", { name: "Draft History…" }).click();
+  await history.locator(".history-row", { hasText: "First pass" }).click();
+  const saved = history.getByRole("button", { name: "Compare saved versions…" });
+  await saved.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("menuitem", { name: /Table read/ })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(compare.locator(".compare-files")).toContainText("Table read");
+  await expect(compare.locator(".compare-row.side ins")).toHaveText("Wait. ");
+  await expect(compare.getByRole("button", { name: "Highlight in script" })).toHaveCount(0);
+  await expect(compare.locator('.compare-row[role="button"]')).toHaveCount(0);
+  const tracked = compare.getByRole("button", { name: "Tracked edits", exact: true });
+  await tracked.click();
+  const edits = compare.getByRole("list", { name: "Tracked edits" });
+  await expect(edits.locator("strong")).toHaveText(["Ana"]);
+  await expect(edits.locator("ins")).toHaveText("Wait. ");
+  await expect(edits.getByRole("button", { name: "Go to edit" })).toHaveCount(0);
+  await compare.getByRole("checkbox", { name: /Include edits in both drafts/ }).check();
+  await expect(edits.locator("strong")).toHaveCount(2);
+  const writer = compare.getByRole("combobox", { name: "Writer" });
+  await writer.selectOption({ label: "Mira" });
+  await expect(edits.locator("ins")).toHaveText("Blue");
+  await expect(edits.locator("del")).toHaveText("Red");
+  await compare.getByLabel("From", { exact: true }).fill("2999-01-01");
+  await expect(compare.getByRole("status")).toHaveText("No matching edits");
+  await compare.getByLabel("Through", { exact: true }).fill("2026-01-01");
+  await expect(compare.getByRole("status")).toContainText("end date");
+  await compare.getByRole("button", { name: "Clear filters" }).click();
+  await expect(edits.locator("strong")).toHaveText(["Ana"]);
+
+  await compare.getByRole("button", { name: "Draft History…" }).click();
+  await history.locator(".history-row", { hasText: "First pass" }).click();
+  await expect(history.locator(".history-title")).toContainText("First pass");
+  await history.getByRole("button", { name: "Compare with current" }).click();
+  await tracked.click();
+  await writer.selectOption({ label: "Bo" });
+  await expect(edits.locator("ins")).toHaveText("harbor ");
+  await compare.getByRole("button", { name: "Side by side" }).click();
+  await expect(compare.locator(".compare-row.side ins")).toHaveCount(2);
+  await tracked.click();
+  await expect(edits.locator("strong")).toHaveText(["Bo"]);
+  await edits.getByRole("button", { name: "Go to edit" }).click();
+  await expect(compare).toBeHidden();
+  await expect(page.locator(".track-entry strong")).toHaveText("Bo");
+  await expect(page.locator(".track-entry ins")).toHaveText("harbor ");
+  expect(await page.evaluate(() => window.__app.editor!.currentParagraphId())).toBe("action");
+  await expect(page.locator(".editor-pm")).toContainText("Blue harbor lights blink.");
+});
+
 test("a replacement inside a proofreading underline follows the open panel", async () => {
   await select("action", 0, 3);
   await page.keyboard.type("Blue");

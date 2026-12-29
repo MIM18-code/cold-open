@@ -93,7 +93,7 @@ export function applySceneOperation(session: DocumentSession, operation: SceneOp
  * Numbered or locked production drafts, and omitted scenes, keep their structure. A draft with any numbered scene
  * is a numbered draft (hasSceneNumbers, as revision tracking decides it), not only when this scene has a number.
  */
-function refuseProductionDraft(doc: ScreenplayDoc, scene: Scene): void {
+export function productionDraftBlock(doc: ScreenplayDoc): string | undefined {
     const pagesLocked = !!pageLocks(doc)?.length;
     const numbersLocked = sceneNumbersLocked(doc);
     const hasNumbers = hasSceneNumbers(doc.paragraphs());
@@ -102,8 +102,12 @@ function refuseProductionDraft(doc: ScreenplayDoc, scene: Scene): void {
         if (pagesLocked) steps.push("use Production > Unlock Pages");
         if (numbersLocked) steps.push("turn off Production > Lock Scene Numbers");
         if (hasNumbers) steps.push("use Script > Remove Scene Numbers");
-        throw new Error(`This operation requires an unnumbered, unlocked draft. First ${steps.join(", then ")}.`);
+        return `This requires an unnumbered, unlocked draft. First ${steps.join(", then ")}.`;
     }
+}
+function refuseProductionDraft(doc: ScreenplayDoc, scene: Scene): void {
+    const reason = productionDraftBlock(doc);
+    if (reason) throw new Error(reason);
     if (isOmitted(doc.paragraph(scene.headingId)))
         throw new Error("Restore an omitted scene before restructuring it.");
 }

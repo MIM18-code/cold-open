@@ -10,7 +10,7 @@ import { NAME_SETTING } from "../collab/controller.ts";
 import { revealScene } from "../navigator/structure-data.ts";
 import { decide, displayChanges, fragmentText, prepareReviewAnchor, setTracking, tracking, watchChanges, type Change } from "./model.ts";
 import { checkInWorker } from "./review-check.ts";
-import { reviewMarks, writerColors } from "./marks.ts";
+import { reviewMarks, wording, writerColors } from "./marks.ts";
 import "./track-changes.css";
 
 const PANEL = "trackChanges";
@@ -33,6 +33,12 @@ function select(session: DocumentSession, id: string) {
   if (selection.get(session) === id) return;
   selection.set(session, id);
   app.emit();
+}
+
+/** The panel's Accept and Reject must act on the edit chosen in Compare Drafts. */
+export function selectForReview(id: string) {
+  select(app.session, id);
+  showReview();
 }
 
 /** Status and the open panel share one pass over the pending edits per document version. */
@@ -118,12 +124,6 @@ function Status() {
   </button>;
 }
 
-function wording(text: string): string {
-  if (text === "\n") return "Paragraph break";
-  if (!text.trim()) return text.replaceAll(" ", "·").replaceAll("\t", "→").replaceAll("\n", "¶");
-  return text.replaceAll("\n", "¶\n");
-}
-
 function ReviewPanel() {
   const { session, items, index } = useChanges();
   useReviewRefresh(session, items.length, true);
@@ -201,7 +201,8 @@ function ReviewPanel() {
         <button className="button" onClick={() => go(next)} disabled={items.length === 1}>Next</button>
       </div>
       <article className={"track-entry " + writerColors(items).get(current.author)}>
-        <strong>{current.author}</strong>
+        <strong>{current.move?.proposedBy === "ai-apps" ? "Approved by " : ""}{current.author}</strong>
+        {current.move?.proposedBy === "ai-apps" && <span>Suggested via AI Apps</span>}
         <small>{new Date(current.time).toLocaleString()}</small>
         {removed && <div><small>Removed</small><del>{wording(removed)}</del></div>}
         {current.move && <div>

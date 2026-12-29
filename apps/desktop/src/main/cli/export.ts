@@ -1,22 +1,22 @@
-// `cold-open export`: read a script the way File > Open does, then write PDF, FDX and Fountain the way File > Export
+// `cold-open export`: read a script the way File > Open does, then write files the way File > Export
 // does. No Electron in here: the system-font PDF renderer comes in through `deps`, so tests can run this in Node.
 import { assertUniqueSceneNumbers, decodeScriptFile, pageLocks } from "@screenplay/engine";
 import { randomUUID } from "node:crypto";
-import { lstat, stat } from "node:fs/promises";
+import { lstat, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { PDFDocument } from "pdf-lib";
 
 import type { PrintRequest } from "../../shared/channels/print.ts";
-import { fdxText, fountainText, readSession } from "../../renderer/features/file/formats.ts";
+import { fdxText, fountainText, readSession, schedulingBreakdown } from "../../renderer/features/file/formats.ts";
 import { exchangeLosses } from "../../renderer/features/file/preflight.ts";
 import { documentInfo, pdfFontNeeds, printDrawings, systemPdfRequest } from "../../renderer/features/print/export-core.ts";
-import { SETTINGS, paginateForPrint, readPrintSettings } from "../../renderer/features/print/options.ts";
+import { SETTINGS, readPrintSettings, sharedPagination } from "../../renderer/features/print/options.ts";
 import { buildPdf, charName, pageList, type Unprintable } from "../../renderer/features/print/pdf.ts";
 import { resolveSceneNumbersForDelivery } from "../../renderer/features/revisions/settle.ts";
 import { readChosenFile, replaceFile, writeNewFile } from "../safe-fs.ts";
 import { CliError, EXIT, type ExportOptions } from "./args.ts";
 
-export type OutputFormat = "pdf" | "fdx" | "fountain";
+export type OutputFormat = "pdf" | "fdx" | "fountain" | "sex";
 
 export interface OutputResult {
   format: OutputFormat;
@@ -57,14 +57,22 @@ const MAX_INPUT = 256 * 1024 * 1024;
 
 export async function runExport(options: ExportOptions, deps: ExportDeps): Promise<ExportResult> {
   const input = resolve(deps.cwd, options.input);
-  const outputs = (["pdf", "fdx", "fountain"] as const)
+  const outputs = (["pdf", "fdx", "fountain", "sex"] as const)
     .filter((format) => options[format])
     .map((format) => ({ format, path: resolve(deps.cwd, options[format]!) }));
-  if (new Set(outputs.map((output) => output.path)).size !== outputs.length) throw new CliError(EXIT.usage, "Each output needs its own file.");
+  if (new Set(await Promise.all(outputs.map((output) => fileKey(output.path)))).size !== outputs.length) throw new CliError(EXIT.usage, "Each output needs its own file.");
   // Every output is checked before anything is read or written, so a refused run leaves nothing behind.
-  for (const output of outputs) await checkOutput(output.path, options.force);
+  for (const output of outputs) await checkOutput(input, output.path, options.force);
 
-  const { session, warnings: repairs } = await open(input);
+  const opened = await openScript(input);
+  const { files, warnings } = await renderExports(opened, outputs, options, deps).finally(() => opened.session.destroy());
+  for (const { output, data } of files) await writeOutput(output.path, data, options.force);
+  return { input, outputs: files.map((file) => file.output), warnings };
+}
+
+async function renderExports(
+  { session, warnings: repairs }: ReturnType<typeof readSession>, outputs: OutputResult[], options: ExportOptions, deps: ExportDeps,
+) {
   const warnings = repairs.length ? [`Opened with ${repairs.length} repair${repairs.length === 1 ? "" : "s"}: ${repairs.join("; ")}`] : [];
   resolveSceneNumbersForDelivery(session);
   const script = session.script();
@@ -75,10 +83,13 @@ export async function runExport(options: ExportOptions, deps: ExportDeps): Promi
   }
 
   const files: { output: OutputResult; data: Uint8Array | string }[] = [];
+  const settings = readPrintSettings(printSettings(options));
+  const paginate = () => sharedPagination(script, settings, pageLocks(session.doc));
   for (const { format, path } of outputs) {
-    if (format === "pdf") {
-      const settings = readPrintSettings(printSettings(options));
-      const pagination = paginateForPrint(script, settings, pageLocks(session.doc));
+    if (format === "sex") {
+      files.push({ output: { format, path }, data: schedulingBreakdown(script, paginate()) });
+    } else if (format === "pdf") {
+      const pagination = paginate();
       const drawings = printDrawings(script, session.doc, pagination, settings, options.revisedOnly);
       if (!drawings.length) throw new CliError(EXIT.script, "No page has revisions to print.");
       const info = documentInfo(script, session.name);
@@ -112,9 +123,7 @@ export async function runExport(options: ExportOptions, deps: ExportDeps): Promi
       } else files.push({ output: { format, path }, data: fountainText(script) });
     }
   }
-  session.destroy();
-  for (const { output, data } of files) await writeOutput(output.path, data, options.force);
-  return { input, outputs: files.map((file) => file.output), warnings };
+  return { files, warnings };
 }
 
 /** The command line's PDF options as print.* settings, so they go through the app's own reader and defaults. */
@@ -129,7 +138,7 @@ function printSettings(options: ExportOptions): Record<string, unknown> {
   return settings;
 }
 
-async function open(path: string) {
+export async function openScript(path: string) {
   // The formats File > Open lists. The Fountain reader takes any text, so another file would "export" as one paragraph.
   if (!/\.(screenplay|fdx|fountain|spmd|txt)$/i.test(path)) throw new CliError(EXIT.input, `${path} is not a screenplay (.fdx, .fountain or .screenplay).`);
   let data: Uint8Array;
@@ -144,17 +153,31 @@ async function open(path: string) {
   const native = /\.screenplay$/i.test(path) || new TextDecoder().decode(data.subarray(0, 8)) === "SCRNPLY1";
   if (!native && decodeScriptFile(data.subarray(0, 8192)).text.includes("\0")) throw new CliError(EXIT.input, `${path} is not a text screenplay file.`);
   try {
-    return readSession({ path, name: basename(path), data });
+    return { ...readSession({ path, name: basename(path), data }), data };
   } catch (error) {
     throw new CliError(EXIT.input, `Can't open ${path}: ${message(error)}`);
   }
 }
 
-async function checkOutput(path: string, force: boolean): Promise<void> {
+/** Two spellings of one file on a Mac volume (letter case, accents, a linked folder) get the same key. */
+async function fileKey(path: string): Promise<string> {
+  const folder = await realpath(dirname(path)).catch(() => dirname(path));
+  return join(folder, basename(path)).normalize("NFC").toLowerCase();
+}
+
+async function checkOutput(input: string, path: string, force: boolean): Promise<void> {
   const folder = dirname(path);
   const info = await stat(folder).catch(() => null);
   if (!info?.isDirectory()) throw new CliError(EXIT.output, `The folder for ${path} doesn't exist.`);
-  const existing = await lstat(path).catch(() => null);
+  const existing = await lstat(path, { bigint: true }).catch(() => null);
+  if (existing && force) {
+    // macOS also accepts other spellings of the same name. Compare the files.
+    const source = await stat(input, { bigint: true }).catch(() => null);
+    const target = existing.isSymbolicLink() ? await stat(path, { bigint: true }).catch(() => null) : existing;
+    if (input === path || (source && target && source.dev === target.dev && source.ino === target.ino)) {
+      throw new CliError(EXIT.output, `${path} is the input script. Choose a different output file.`);
+    }
+  }
   if (existing?.isDirectory()) throw new CliError(EXIT.output, `${path} is a folder.`);
   if (existing && !force) throw new CliError(EXIT.output, `${path} already exists. Add --force to replace it.`);
 }
@@ -173,7 +196,7 @@ async function writeOutput(path: string, data: Uint8Array | string, force: boole
   }
 }
 
-function fsReason(error: unknown): string {
+export function fsReason(error: unknown): string {
   switch ((error as NodeJS.ErrnoException).code) {
     case "ENOENT": return "no such file";
     case "EACCES": case "EPERM": return "permission denied";

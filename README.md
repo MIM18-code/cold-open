@@ -60,17 +60,26 @@ sh scripts/build-helpers.sh       # release builds of native/speech-helper and n
 
 ## Command line
 
-`cold-open export` converts a script without opening a window, for scripts and coding agents. The PDF comes from the same code as File > Export PDF; FDX and Fountain come from the engine's writers.
+Run `cold-open --help` to see which commands your copy has. Save any changes in the editor before you work with a file in Terminal.
+
+Inspect a saved script with `cold-open inspect draft.fdx --json`. Preview replacements with `cold-open edit draft.fdx --changes edits.json`, or add `--out second.screenplay` to save a new copy. To make the changes file, run `cold-open inspect draft.fdx --lines --json`. Use its `sourceHash` and the line number and exact text of an editable paragraph. Keep that output private.
+
+```json
+{"sourceHash":"paste the hash here","changes":[{"line":2,"before":"The phone rings.","after":"The phone buzzes."}]}
+```
+
+`cold-open export` writes PDFs, Final Draft, Fountain and Movie Magic Scheduling breakdowns without opening a window.
 
 ```bash
 cold-open export "My Script.fdx" --pdf "My Script.pdf"
 cold-open export draft.fountain --fdx draft.fdx --pdf draft.pdf --no-title-page --scene-numbers none
 cold-open export draft.screenplay --pdf blue-pages.pdf --revised-only --json
+cold-open export draft.screenplay --sex breakdown.sex --pdf script.pdf
 ```
 
 The PDF options mirror Settings > Printing: `--title-page`/`--no-title-page`, `--scene-numbers both|left|right|none`, `--revised-only`, `--paper letter|a4`, `--header TEXT`, `--no-revision-marks` and `--revision-colors`. When Courier can't print a character, the CLI names each one on stderr and renders the PDF with system fonts, as the app does. Pass `--no-system-fonts` to fail instead. It never replaces an existing output unless you pass `--force`. `--json` prints one result object on stdout, including page counts and any unprintable characters. `cold-open --help` lists everything.
 
-Exit codes: 0 done, 2 bad command line, 3 input can't be read or opened, 4 output exists or can't be written, 5 unprintable characters with `--no-system-fonts`, 6 the script can't be delivered as it is (duplicate scene numbers, or no revised pages), 1 anything else.
+Exit codes: 0 done; 2 bad command line; 3 input can't be read or opened; 4 output exists or can't be written; 5 unprintable characters with `--no-system-fonts`; 6 edits no longer match, duplicate scene numbers, or no revised pages; 1 anything else.
 
 The export command never reads or writes Cold Open's settings, recent files or windows. It runs beside an open copy of the app. Each export gets a temporary Chromium profile in `$TMPDIR`.
 

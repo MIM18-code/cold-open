@@ -107,7 +107,7 @@ const previousWindows = windowMemories(ctx.settings.get(WINDOW_MEMORY_KEY));
 const windowPaths = new Map<number, string>();
 const workspaceMemory = new WorkspaceMemory((rows) => {
   if (JSON.stringify(ctx.settings.get(WINDOW_MEMORY_KEY)) !== JSON.stringify(rows)) ctx.settings.set(WINDOW_MEMORY_KEY, rows);
-});
+}, (error) => console.error("The open windows could not be saved.", error));
 function rememberWindow(window: BrowserWindow): void {
   if (window.isDestroyed()) return;
   const id = window.webContents.id, path = windowPaths.get(id);

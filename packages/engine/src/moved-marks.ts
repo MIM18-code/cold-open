@@ -81,7 +81,10 @@ export class MarkHistory {
 /** Lets each change go along with its letters. Returns it for those that the mover hadn't seen it on: only this writer knows about them. */
 export function transferredMarks(doc: ScreenplayDoc, history: MarkHistory, moves: RecordedMove[], unwanted: readonly Unwanted[] = []): Change[] {
   const { clientID } = doc.ydoc, replacing = retiredCopies(doc, moves, unwanted);
-  const taken = moves.filter(m => m.copy).map(m => ({ set: deleteSetOf(m.chars), known: m.known, mover: m.mover }));
+  // A move and its Undo can arrive together. Both refer to the original
+  // characters. Only the move says which edits made it into the copy.
+  const taken = moves.filter(m => m.copy).sort((a, b) => Number(!!a.restored) - Number(!!b.restored))
+    .map(m => ({ set: deleteSetOf(m.chars), known: m.known, mover: m.mover }));
   return history.forTransfer(moves, replacing).flatMap(change => {
     const unseen: MoveSpan[] = [], writer = change.writer ?? clientID;
     change.chars = follow(doc, change.chars).map(({ from, to, live }) => {

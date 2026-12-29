@@ -30,6 +30,10 @@ export default defineConfig({
   root: fileURLToPath(new URL("src/renderer", import.meta.url)),
   base: "./",
   plugins: [react(), rhymeData()],
-  build: { outDir: fileURLToPath(new URL("dist/renderer", import.meta.url)), emptyOutDir: true, target: "chrome140" },
+  build: {
+    outDir: fileURLToPath(new URL("dist/renderer", import.meta.url)), emptyOutDir: true, target: "chrome140",
+    rollupOptions: { input: ["index.html", "import-pdf.html"].map(file =>
+      fileURLToPath(new URL(`src/renderer/${file}`, import.meta.url))) },
+  },
   server: { port: 5199, strictPort: true },
 });

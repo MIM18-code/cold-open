@@ -44,7 +44,9 @@ export class WorkspaceMemory {
     private live = new Map<number, WindowMemory>();
     private frozen = false;
     private readonly persist: (rows: WindowMemory[]) => void;
-    constructor(persist: (rows: WindowMemory[]) => void) { this.persist = persist; }
+    private readonly failed: (error: unknown) => void;
+    /** A full disk must not stop a window from opening, moving or closing. The next change tries to save again. */
+    constructor(persist: (rows: WindowMemory[]) => void, failed: (error: unknown) => void = () => {}) { this.persist = persist; this.failed = failed; }
     update(id: number, row: WindowMemory | null): void { if (row)
         this.live.set(id, row);
     else
@@ -55,6 +57,9 @@ export class WorkspaceMemory {
         this.frozen = true;
     } }
     cancelQuit(): void { this.frozen = false; this.flush(); }
-    flush(): void { if (!this.frozen)
-        this.persist(windowMemories([...this.live.values()])); }
+    flush(): void {
+        if (this.frozen) return;
+        try { this.persist(windowMemories([...this.live.values()])); }
+        catch (error) { this.failed(error); }
+    }
 }

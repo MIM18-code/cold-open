@@ -370,10 +370,10 @@ function FindBar() {
         <span className="editor-find-count" role="status">{state.query ? position : ""}</span>
         <button className="icon-button" title="Previous match" aria-label="Previous match" onClick={() => find.next(true)}>‹</button>
         <button className="icon-button" title="Next match" aria-label="Next match" onClick={() => find.next()}>›</button>
-        <label className="editor-find-option"><input type="checkbox" checked={state.matchCase}
-          onChange={(event) => find.update({ matchCase: event.target.checked })} />Match case</label>
-        <label className="editor-find-option"><input type="checkbox" checked={state.wholeWord}
-          onChange={(event) => find.update({ wholeWord: event.target.checked })} />Whole word</label>
+        <label className="editor-find-option" title="Match case"><input type="checkbox" aria-label="Match case" checked={state.matchCase}
+          onChange={(event) => find.update({ matchCase: event.target.checked })} /><span className="editor-find-long">Match case</span><span className="editor-find-short">Case</span></label>
+        <label className="editor-find-option" title="Whole word"><input type="checkbox" aria-label="Whole word" checked={state.wholeWord}
+          onChange={(event) => find.update({ wholeWord: event.target.checked })} /><span className="editor-find-long">Whole word</span><span className="editor-find-short">Word</span></label>
         <select aria-label="Search scope" title="Where to search" value={state.scope} onChange={(e) => find.update({ scope: e.target.value as SearchScope })}>
           <option value="all">Whole script</option><option value="scene">This scene</option>{state.hasSelectionScope ? <option value="selection">Selected text</option> : null}<option value="dialogue">Dialogue</option><option value="character">One character’s dialogue</option><option value="action">Action</option>
         </select>

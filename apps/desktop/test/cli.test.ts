@@ -2,18 +2,21 @@
 // system-font renderer. e2e/cli.spec.ts runs the built app and compares its PDF with File > Export PDF.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
-import { ScreenplayDoc, pageLocks, parseFdx, parseFountain, writeFdx, type Script } from "@screenplay/engine";
+import { ScreenplayDoc, newRevisionSet, revisedRanges, revisionState, updateRevisionState, pageLocks, parseFdx, parseFountain, parseSex, sexScenes, writeFdx, type Script } from "@screenplay/engine";
 import { PDFDocument } from "pdf-lib";
 
-import { CliError, EXIT, cliArguments, parseCommand, type ExportOptions } from "../src/main/cli/args.ts";
-import { runExport } from "../src/main/cli/export.ts";
+import { CliError, EXIT, cliArguments, listedCommands, parseCommand, type ExportOptions } from "../src/main/cli/args.ts";
+import { runDraft, describeDraft } from "../src/main/cli/draft.ts";
+import { runExport, openScript } from "../src/main/cli/export.ts";
 import { createRecord, putRecord } from "../src/renderer/features/rewrite/records.ts";
-import { encodeNative } from "../src/renderer/core/fileformat.ts";
+import { encodeNative, nativeContents } from "../src/renderer/core/fileformat.ts";
+import { DocumentSession } from "../src/renderer/core/session.ts";
+import { changes, decide, setTracking } from "../src/renderer/features/track-changes/model.ts";
 import { printDrawings } from "../src/renderer/features/print/export-core.ts";
 import { paginateForPrint, readPrintSettings } from "../src/renderer/features/print/options.ts";
 import type { PrintRequest } from "../src/shared/channels/print.ts";
@@ -78,6 +81,160 @@ test("the command line is found after the program, the app folder and Chromium s
   assert.equal(cliArguments(["Cold Open", "--user-data-dir=/tmp/x"], true), null);
   assert.equal(cliArguments(["Cold Open"], true), null);
   assert.equal(cliArguments(["Cold Open", "a.fdx", "export"], true), null);
+});
+
+test("agents can request JSON help without turning Finder file launches into commands", () => {
+  const list = listedCommands();
+  for (const name of ["export", "inspect", "edit", "outline", "review", "mcp", "help"])
+    assert.ok(list.includes(name), name);
+  for (const flag of ["--help", "-h", "help", "--version"]) {
+    assert.deepEqual(cliArguments(["Cold Open", flag, "--json"], true), [flag, "--json"]);
+    assert.equal(cliArguments(["Cold Open", "story.fdx", flag, "--json"], true), null);
+  }
+  assert.equal(cliArguments(["Cold Open", "--help", "--json", "story.fdx"], true), null);
+});
+
+test("inspect and edit run without the window, but only edit accepts a new output", () => {
+  assert.deepEqual(cliArguments(["Cold Open", "inspect", "a.fdx"], true), ["inspect", "a.fdx"]);
+  assert.deepEqual(cliArguments(["electron", "app", "edit", "a.fdx"], false), ["edit", "a.fdx"]);
+  assert.deepEqual(parseCommand(["inspect", "--lines", "--json", "--", "-my script.fdx"]),
+    { kind: "inspect", input: "-my script.fdx", lines: true, json: true });
+  assert.deepEqual(parseCommand(["edit", "s.fdx", "--changes=changes.json"]),
+    { kind: "edit", input: "s.fdx", changes: "changes.json", json: false });
+  for (const args of [
+    ["inspect"], ["inspect", "s.fdx", "s2.fdx"], ["inspect", "s.fdx", "--out", "new.screenplay"],
+    ["edit", "s.fdx"], ["edit", "s.fdx", "--changes", "one", "--changes", "two"],
+    ["edit", "s.fdx", "--changes", "one", "--out", "source.fdx"],
+    ["edit", "s.fdx", "--changes", "one", "--out", "s.screenplay", "--force"],
+  ]) assert.throws(() => parseCommand(args), (error: unknown) => error instanceof CliError && error.code === EXIT.usage, args.join(" "));
+});
+
+test("inspect reports page lengths and character appearances consistently across imports, text only on request", async () => {
+  const { dir, options: { input } } = setup({}, writeFdx(script(2)));
+  const command = { kind: "inspect", input, json: true, lines: false } as const;
+  const info = await runDraft(command, dir);
+  assert.deepEqual(info, await runDraft(command, dir));
+  assert.equal(info.stats.scenes, 2);
+  assert.ok(info.stats.pages > 0);
+  assert.equal(info.scenes[1]!.line, 5);
+  assert.ok(info.scenes[1]!.eighths > 0);
+  assert.equal(info.characters[0]!.name, "BOB");
+  assert.equal(info.characters[0]!.speeches, 2);
+  assert.doesNotMatch(JSON.stringify(info), /Sentence 00/);
+  assert.match(describeDraft(info), /INT. ROOM 1/);
+  const lines = (await runDraft({ ...command, lines: true }, dir)).lines!;
+  assert.equal(lines[3]!.type, "dialogue");
+  assert.equal(lines[3]!.line, 4);
+  assert.match(lines[3]!.text, /^Sentence 00/);
+});
+
+test("the scheduling breakdown agrees with inspect on scene numbers, pages and eighths", async () => {
+  const command = parseCommand(["export", "Script.fdx", "--sex", "Breakdown.sex"]);
+  assert.ok(command.kind === "export");
+  const { dir, deps } = setup(command.options);
+  const result = await runExport(command.options, deps);
+  assert.deepEqual(result.outputs, [{ format: "sex", path: join(dir, "Breakdown.sex") }]);
+  const breakdown = sexScenes(parseSex(readFileSync(result.outputs[0]!.path)));
+  const info = await runDraft({ kind: "inspect", input: command.options.input, json: true, lines: false }, dir);
+  assert.deepEqual(breakdown.map(({ scene, length }) => [scene.number, scene.page, length!.pages * 8 + length!.eighths]),
+    info.scenes.map(s => [s.number, s.page, s.eighths]));
+  await rejects(runExport(command.options, deps), EXIT.output, /already exists/);
+});
+
+test("edit previews, then saves a new native file with the original's formatting, title and private notes", async () => {
+  const draft = script(1), input = "First.screenplay";
+  draft.paragraphs[0]!.runs.push({ text: "private heading note", note: true });
+  draft.paragraphs[1]!.runs = [{ text: "The door", italic: true }, { text: " opens." }];
+  draft.paragraphs[3]!.runs = [{ text: "Hi." }, { text: "my secret note", note: true }];
+  const doc = ScreenplayDoc.fromScript(draft);
+  const original = encodeNative(doc, "First", "old-history");
+  const { dir } = setup({}, original, input);
+  const info = await runDraft({ kind: "inspect", input, lines: true, json: true }, dir);
+  assert.doesNotMatch(JSON.stringify(info), /my secret note|private heading note/);
+  assert.equal(info.scenes[0]!.heading, "INT. ROOM 1 - DAY");
+  assert.equal(info.lines![0]!.editable, false);
+  assert.deepEqual(info.lines![3], { line: 4, type: "dialogue", text: "Hi.", editable: false });
+  const command = { kind: "edit", input, changes: "plan.json", json: true } as const;
+  const out = "New.screenplay";
+  const plan = (changes: unknown[]) => writeFileSync(join(dir, command.changes), JSON.stringify({ sourceHash: info.sourceHash, changes }));
+  plan([{ line: 4, before: "Hi.", after: "No." }]);
+  await rejects(runDraft({ ...command, out }, dir), EXIT.script, /cannot be edited/);
+  plan([{ line: 2, before: "The door opens.", after: "The door slams shut." }, { line: 3, before: "BOB", after: "SUE" }]);
+  const preview = await runDraft(command, dir);
+  assert.match(describeDraft(preview), /Preview only/);
+  assert.equal(preview.characters[0]!.name, "SUE");
+  assert.equal(existsSync(join(dir, out)), false);
+  const done = await runDraft({ ...command, out }, dir);
+  assert.equal(done.output, join(dir, out));
+  assert.deepEqual(done.stats, preview.stats);
+  const { session } = await openScript(done.output!);
+  try {
+    const copy = session.script();
+    assert.deepEqual(copy.titlePage, draft.titlePage);
+    assert.deepEqual(copy.paragraphs[1]!.runs, [{ text: "The door", italic: true }, { text: " slams shut." }]);
+    assert.deepEqual(copy.paragraphs[0], draft.paragraphs[0]);
+    assert.deepEqual(copy.paragraphs[3], draft.paragraphs[3]);
+    assert.equal(copy.paragraphs[2]!.runs[0]!.text, "SUE");
+    assert.deepEqual(session.doc.validate(), []);
+    assert.equal(nativeContents(readFileSync(done.output!)).header.historyId, null);
+  } finally { session.destroy(); }
+  await rejects(runDraft({ ...command, out }, dir), EXIT.output, /already exists/);
+  await rejects(runDraft({ ...command, out: input }, dir), EXIT.output, /already exists/);
+  assert.deepEqual(new Uint8Array(readFileSync(join(dir, input))), original);
+});
+
+test("edits on a revised script are attributed to its current set and still open for review", async () => {
+  const input = "Revised.screenplay", out = "For review.screenplay";
+  const source = new DocumentSession(ScreenplayDoc.fromScript(script(1)));
+  source.edit(() => updateRevisionState(source.doc, state => {
+    const first = newRevisionSet(state, { date: "12/28/26" });
+    const second = newRevisionSet({ ...state, sets: [first] }, { date: "12/29/26" });
+    return { sets: [first, second], currentSetId: second.id, tracking: true };
+  }));
+  setTracking(source, true);
+  const setId = revisionState(source.doc).currentSetId;
+  const original = encodeNative(source.doc, "Revised", null);
+  source.destroy();
+  const { dir, options, deps } = setup({ input: out, pdf: "Revised pages.pdf", revisedOnly: true }, original, input);
+  const { sourceHash } = await runDraft({ kind: "inspect", input, lines: true, json: true }, dir);
+  writeFileSync(join(dir, "changes.json"), JSON.stringify({
+    sourceHash, changes: [{ line: 3, before: "BOB", after: "SUE" }],
+  }));
+  await runDraft({ kind: "edit", input, changes: "changes.json", out, json: true }, dir);
+  const { session } = await openScript(join(dir, out));
+  try {
+    const updated = session.script().paragraphs[2]!;
+    assert.equal(revisionState(session.doc).currentSetId, setId);
+    assert.deepEqual(revisedRanges(updated), [{ from: 0, to: 3, setId }]);
+    const proposed = changes(session.doc);
+    assert.ok(proposed.some(c => c.added === "SUE" && c.author === "Cold Open CLI"));
+    assert.equal((await runExport(options, deps)).outputs[0]!.pages, 1);
+    await decide(session, proposed, "reject");
+    assert.equal(session.script().paragraphs[2]!.runs[0]!.text, "BOB");
+    assert.deepEqual(changes(session.doc), []);
+    assert.deepEqual(session.doc.validate(), []);
+    assert.deepEqual(new Uint8Array(readFileSync(join(dir, input))), original);
+  } finally { session.destroy(); }
+});
+
+test("a stale snapshot, mismatched words or malformed change cancels the whole batch", async () => {
+  const input = "Draft.fountain", out = "New.screenplay", changes = "plan.json";
+  const { dir } = setup({}, "INT. CAR - NIGHT\n\nRain.\n\nWind.\n", input);
+  const { sourceHash } = await runDraft({ kind: "inspect", input, lines: true, json: true }, dir);
+  const first = { line: 2, before: "Rain.", after: "Snow." };
+  const edit = (items: unknown[]) => {
+    writeFileSync(join(dir, changes), JSON.stringify({ sourceHash, changes: items }));
+    return runDraft({ kind: "edit", input, changes, out, json: true }, dir);
+  };
+  for (const bad of [first, { ...first, delete: true }, { ...first, after: " " }, { ...first, after: "One\nTwo" },
+    { ...first, after: "\ud800" }, { ...first, line: 1.5 }, { ...first, line: 3, after: first.before }]) {
+    await assert.rejects(edit([first, bad]), CliError);
+  }
+  await rejects(edit([first, { ...first, line: 3 }]), EXIT.script, /does not match/);
+  assert.equal(existsSync(join(dir, out)), false);
+  writeFileSync(join(dir, input), "INT. CAR - DAY\n\nRain.\n\nWind.\n");
+  await rejects(edit([first]), EXIT.script, /script changed/);
+  assert.equal(existsSync(join(dir, out)), false);
 });
 
 test("options parse to print settings, and mistakes are usage errors", () => {
@@ -152,6 +309,21 @@ test("existing outputs are refused unless --force, before anything is written", 
   assert.ok((await pageCount(join(dir, "out.pdf"))) > 1);
   await rejects(runExport({ ...options, pdf: join(dir, "missing", "out.pdf") }, deps), EXIT.output, /folder for .* doesn't exist/);
   await rejects(runExport({ ...options, fountain: "out.pdf", force: true }, deps), EXIT.usage, /its own file/);
+  await rejects(runExport({ ...options, pdf: "new.x", fountain: "NEW.x", force: true }, deps), EXIT.usage, /its own file/);
+  assert.throws(() => readFileSync(join(dir, "new.x")), /ENOENT/);
+});
+
+test("--force never replaces the input or an alias of it with an export", async () => {
+  const { dir, options, deps } = setup({ pdf: "other.pdf", force: true });
+  const source = join(dir, options.input);
+  const original = readFileSync(source);
+  linkSync(source, join(dir, "alias.sex"));
+  symlinkSync(source, join(dir, "link.sex"));
+  for (const sex of [options.input, "alias.sex", "link.sex"]) {
+    await rejects(runExport({ ...options, sex }, deps), EXIT.output, /input script/);
+    assert.deepEqual(readFileSync(source), original);
+    assert.equal(existsSync(join(dir, "other.pdf")), false);
+  }
 });
 
 test("characters Courier can't print go to system fonts and are named, or fail with --no-system-fonts", async () => {

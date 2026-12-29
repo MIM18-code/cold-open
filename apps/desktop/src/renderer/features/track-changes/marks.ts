@@ -2,6 +2,13 @@ import { plainText, type ScreenplayDoc } from "@screenplay/engine";
 import type { Decoration } from "../../core/editor-bridge.ts";
 import { fragmentText, type Change } from "./model.ts";
 
+/** Keep changes to spaces and paragraph breaks visible in review and comparison. */
+export function wording(text: string): string {
+  if (text === "\n") return "Paragraph break";
+  if (!text.trim()) return text.replaceAll(" ", "·").replaceAll("\t", "→").replaceAll("\n", "¶");
+  return text.replaceAll("\n", "¶\n");
+}
+
 /** A stable swatch per name. Resolve collisions between writers on the same draft. */
 export function writerColors(items: Change[]): Map<string, string> {
   const colors = new Map<string, string>();

@@ -1,4 +1,5 @@
 // Explicitly share one live script with one local client. Nothing here is saved with the document or workspace.
+import { formatEighths } from "@screenplay/engine";
 import { useEffect, useState } from "react";
 import type { Request } from "../../../main/ai-apps/tools.ts";
 import { AI_APPS, type LinkState, type Reply } from "../../../shared/channels/ai-apps.ts";
@@ -8,11 +9,14 @@ import { useApp, useDocVersion, useSession, useSessionState } from "../../core/h
 import { desktop } from "../../core/platform.ts";
 import { revealScene } from "../../core/reveal-scene.ts";
 import { replaceInParagraph } from "../proofread/apply.ts";
-import { answer, stillMatches, type Suggestion } from "./draft.ts";
+import { useScenePlan } from "../outline/preview.ts";
+import { moveBlock } from "../outline/move.ts";
+import { collab } from "../collab/index.tsx";
+import { answer, stillMatches, type MoveSuggestion, type Suggestion } from "./draft.ts";
 import "./style.css";
 
 let state: LinkState = "off";
-let suggestion: Suggestion | undefined;
+let suggestion: Suggestion | MoveSuggestion | undefined;
 let sharing: string | undefined;
 
 function showError(error: unknown) { app.toast(errorMessage(error), "error"); }
@@ -54,6 +58,7 @@ function activate() {
       try {
         reply = answer(app.session.script(), request as Request, {
           readOnly: app.session.readOnly, focus: revealScene,
+          moveBlock: () => moveBlock(app.session, collab.state.participants.some(p => p.olderWriter)),
           propose(change) {
             if (suggestion) return false;
             suggestion = change;
@@ -80,6 +85,35 @@ function apply(change: Suggestion) {
     dismiss();
     revealScene(change.paragraphId);
   } catch (error) { showError(error); }
+}
+
+function ReviewMove({ change }: { change: MoveSuggestion }) {
+  useDocVersion();
+  const session = useSession();
+  const script = session.script();
+  const fresh = change.move.base === script;
+  const { current, after, block, error, apply } = useScenePlan(script, fresh ? change.move : undefined);
+  const status = !fresh ? "The draft changed. Dismiss this move and ask for a new one."
+    : block || error || (change.move.script === script ? "These scenes are already there."
+      : !current || !after ? "Checking page counts…" : "");
+  return <section aria-label="Suggested scene move">
+    <h3>Suggested scene move</h3>
+    <p>{change.reason}</p>
+    <h4>Move together in this order</h4>
+    <ol>{change.headings.map((heading, i) => <li key={change.move.sceneIds[i]}>{heading}</li>)}</ol>
+    <p>{change.before === null ? "To the end of the script" : `Before scene ${change.before}`}</p>
+    {status ? <p role="status">{status}</p> : current?.map(act => {
+      const next = after?.find(row => row.sectionId === act.sectionId)?.eighths ?? 0;
+      return act.eighths === next ? null :
+        <p key={act.sectionId ?? "top"}>{act.title} · {formatEighths(act.eighths)} → {formatEighths(next)} pages</p>;
+    })}
+    <div className="ai-apps-actions">
+      <button className="button primary" disabled={!!status} onClick={() => {
+        if (suggestion === change && session.id === sharing && apply("ai-apps")) dismiss();
+      }}>Move scenes</button>
+      <button className="button" onClick={dismiss}>Dismiss</button>
+    </div>
+  </section>;
 }
 
 function Review({ change }: { change: Suggestion }) {
@@ -113,13 +147,13 @@ function Panel() {
     <section>
       <h3>{session.name}</h3>
       <p role="status">{link === "off" ? "Sharing is off." : link === "waiting" ? "Waiting for an AI app on this Mac." : "An AI app is connected."}</p>
-      <p>An approved app can read unsaved screenplay text, show a line and suggest edits. Its provider may receive the text. Notes and planning material stay private.</p>
+      <p>An approved app can read unsaved screenplay text, show a line and suggest wording or scene moves. Its provider may receive the text. Notes and planning material stay private.</p>
       {link === "off"
         ? <button className="button primary" disabled={!!session.opening} onClick={() => void start()}>Share this script</button>
         : <button className="button" onClick={stop}>Stop sharing</button>}
       {link !== "off" && <p>Sharing ends when you close or switch scripts.</p>}
     </section>
-    {change && <Review change={change} />}
+    {change && ("move" in change ? <ReviewMove change={change} /> : <Review change={change} />)}
     <details>
       <summary>Connect an AI app</summary>
       <p>Add this server to your AI app’s MCP settings. Choose Share this script, ask the app to list the scenes, then confirm the request here.</p>

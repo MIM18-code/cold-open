@@ -35,7 +35,7 @@ import type { FdxDocumentExtras, Paragraph, Run, Script, XmlNode } from "./model
 import { recordOmitted } from "./move-knowledge.ts";
 import type { Line, PageLock, Pagination } from "./pagination.ts";
 import { asParagraph, readOnce, storedFdx } from "./shapes.ts";
-import { sceneBlocks, sceneNumberLockFromFdx, sceneNumbersLocked, lockedSceneNumbersOf, writeSceneNumberLock } from "./structure.ts";
+import { movableScenes, sceneBlocks, sceneNumberLockFromFdx, sceneNumbersLocked, lockedSceneNumbersOf, writeSceneNumberLock } from "./structure.ts";
 import { asXmlAttrs, asXmlNode } from "./xml.ts";
 
 export interface RevisionSet {
@@ -856,12 +856,13 @@ export function omittedParagraphs(heading: Paragraph): Paragraph[] {
 
 /**
  * Omit a scene (Production > Omit Scene): its text is replaced by an OMITTED heading that keeps its number and
- * scene ID, and keeps the scene's paragraphs. The scene ends where structure ends it: at the next heading, or at a
- * section title (an act or sequence) that follows it, which stays in the script.
+ * scene ID, and keeps the scene's paragraphs. The scene ends at the next heading or section title. Printed act lines
+ * after its last line stay in the script; a scene that plays on past an act break is omitted whole, with the act
+ * lines inside it.
  */
 export function omitScene(doc: ScreenplayDoc, sceneId: string): void {
   const paragraphs = doc.paragraphs();
-  const block = sceneBlocks(paragraphs).find((candidate) => candidate.sceneId === sceneId);
+  const block = movableScenes(paragraphs).find((candidate) => candidate.sceneId === sceneId);
   if (!block) throw new RangeError(`No scene with ID ${sceneId}.`);
   const heading = paragraphs[block.start]!;
   if (isOmitted(heading)) return;

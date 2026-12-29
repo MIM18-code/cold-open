@@ -31,6 +31,7 @@
 .history-title strong { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
 .history-export { color: var(--ink-2); font-size: var(--text-s); overflow-wrap: anywhere; }
 .history-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.history-actions .menu { max-height: min(260px, 33vh); overflow-wrap: anywhere; }
 .history-changes { flex: 1; min-height: 0; overflow: auto; }
 .history-changes > p { padding: 10px 16px; }
 /* The pane scrolls, not the list inside it. */

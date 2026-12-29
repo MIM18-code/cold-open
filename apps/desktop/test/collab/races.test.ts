@@ -3,6 +3,7 @@ import { advance, begin, chance } from "./world.ts";
 
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
+import * as Y from "yjs";
 import { changeScriptNote, isOmitted, moveParagraphs, moveScene, moveSection, omitScene, plainText, scriptNotes, setSceneColor, unomitScene } from "@screenplay/engine";
 import { play, SCRIPT, Session } from "./plan.ts";
 import { checkAgreement, checkPresence, lines, relay, Room, type Peer } from "./room.ts";
@@ -248,6 +249,89 @@ for (const at of ["no typing", "before the cut text", "after the cut text"]) tes
   checkAgreement(room, true);
   assert.deepEqual(ana.doc.paragraphs(), before);
 }));
+
+test("undoing a cut keeps the restored line's type when the other writer deletes their copy (11105896)", () => meet(2, (room, ana, ben) => {
+  const before = ben.doc.paragraphs();
+  ben.session.edit(() => ben.doc.deleteParagraph("a4"));
+  ana.session.edit(() => ana.doc.setType("a4", "dialogue"));
+  ana.session.undo.undo();
+  ana.wire.carry("up");
+  ben.wire.carry("down");
+  ben.session.undo.undo();
+  ana.session.edit(() => ana.doc.deleteParagraph("a4"));
+  room.settle();
+  assert.deepEqual(ana.doc.paragraphs(), before);
+  checkAgreement(room);
+}));
+
+test("an undone type change and an undone scene move keep the action and the new typing (12204986)", () => meet(3, (room, ana, ben, cleo) => {
+  const action = ana.doc.paragraph("a2");
+  ana.session.edit(() => moveSection(ana.doc, "two", "one"));
+  cleo.session.edit(() => cleo.doc.setType("a2", "transition"));
+  cleo.session.undo.undo();
+  ben.session.edit(() => moveScene(ben.doc, "h2", null));
+  type(ana, "h2", 3, " WEST");
+  cleo.wire.carry("up");
+  ben.wire.carry("down");
+  ben.session.undo.undo();
+  room.settle();
+  assert.deepEqual(ana.doc.paragraph("a2"), action);
+  assert.match(plainText(ana.doc.paragraph("h2").runs), /^EXT WEST\. DAIRY/);
+  checkAgreement(room);
+}));
+
+test("undoing grouped line moves then their section closes the character cue's ID (11202844)", () => meet(2, (room, ana, ben) => {
+  const session = new Session(room), before = ana.doc.paragraphs();
+  ben.session.edit(() => moveSection(ben.doc, "one", null));
+  ben.session.undo.stopCapturing();
+  ben.session.edit(() => moveParagraphs(ben.doc, "h3", "h3", "c1"));
+  ben.session.edit(() => moveParagraphs(ben.doc, "h3", "c1", "a4"));
+  for (let round = 0; round < 2; round++) {
+    if (round) { ben.session.undo.redo(); ben.session.undo.redo(); }
+    ben.session.undo.undo();
+    ben.session.undo.undo();
+    room.settle();
+    assert.deepEqual(ana.doc.paragraphs(), before);
+    session.checkFormatting();
+    checkAgreement(room);
+  }
+}));
+
+test("a type change survives a move and its Undo received in one update (11500446)", () => meet(2, (room, ana, ben) => {
+  ben.session.edit(() => ben.doc.setType("d1", "parenthetical"));
+  // The old marker's deletion arrives first. Ana sees the new marker only after moving the line.
+  ana.doc.applyUpdate(Y.encodeStateAsUpdate(ben.doc.ydoc, Y.encodeStateVector(ben.doc.ydoc)), "net");
+  ana.session.edit(() => moveScene(ana.doc, "h1", null));
+  ana.doc.applyUpdate(ben.doc.encodeState(), "net");
+  ana.session.undo.undo();
+  ben.doc.applyUpdate(ana.doc.encodeState(), "net");
+  for (const step of ["edit", "undo", "redo"] as const) {
+    if (step !== "edit") ben.session.undo[step]();
+    room.settle();
+    assert.equal(ana.doc.paragraph("d1").type, step === "undo" ? "dialogue" : "parenthetical");
+    checkAgreement(room);
+  }
+}));
+
+test("undoing a paste into a section leaves the co-writer's split outside its depth markers (12110793)", () => {
+  for (const splitArrivesFirst of [false, true]) meet(2, (room, ana, ben) => {
+    const title = plainText(ana.doc.paragraph("one").runs);
+    ana.session.edit(() => {
+      ana.doc.deleteText("one", 0, title.length);
+      ana.doc.insertParagraphsAt({ paragraphId: "one", offset: 0 }, [{ id: "p", type: "parenthetical", runs: [{ text: "XY" }] }]);
+    });
+    ana.wire.carry("up");
+    ben.wire.carry("down");
+    ben.session.edit(() => ben.doc.splitParagraph("one", 1));
+    const split = ben.doc.paragraphs()[1]!;
+    if (splitArrivesFirst) { ben.wire.carry("up"); ana.wire.carry("down"); }
+    ana.session.undo.undo();
+    room.settle();
+    assert.equal(ana.doc.paragraph("one").depth, 1);
+    assert.deepEqual(ana.doc.paragraph(split.id), { ...split, runs: [{ text: title }] });
+    checkAgreement(room);
+  });
+});
 
 test("cutting text after a second move leaves it in the other visible copy", () => play(2369, [
   // Ben moves one of the two copies again, then cuts from it. Cleo has put its words back with their line.

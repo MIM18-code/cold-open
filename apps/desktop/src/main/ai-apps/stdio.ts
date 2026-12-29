@@ -68,10 +68,11 @@ export function makeServer(connection: Pick<Connection, "request">, version: str
   const server = new McpServer({ name: "cold-open", version }, { capabilities: { tools: {} } });
   for (const name of Object.keys(tools) as Tool[]) {
     const { title, description, schema } = tools[name];
+    const proposal = name === "propose_edit" || name === "propose_scene_move";
     server.registerTool(`cold_open_${name}`, {
       title, description, inputSchema: schema,
-      annotations: { readOnlyHint: name !== "propose_edit" && name !== "focus", destructiveHint: false,
-        idempotentHint: name !== "propose_edit", openWorldHint: false },
+      annotations: { readOnlyHint: !proposal && name !== "focus", destructiveHint: false,
+        idempotentHint: !proposal, openWorldHint: false },
     }, async (args: unknown): Promise<CallToolResult> => {
       const reply = await connection.request(name, args);
       if ("error" in reply) return { isError: true, content: [{ type: "text", text: reply.error }] };

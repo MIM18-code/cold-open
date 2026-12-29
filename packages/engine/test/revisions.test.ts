@@ -487,6 +487,37 @@ test("keepOmittedScenes restores numbered scenes an edit removed, in place", () 
   assert.equal(keepOmittedScenes(doc, doc.paragraphs()), 0);
 });
 
+test("a scene deleted across an act break comes back whole", () => {
+  const act = (id: string, type: "newAct" | "endOfAct", text: string) => ({ id, type, runs: [{ text }] });
+  const all = docOf(scenes(2)).paragraphs();
+  const next = all.findIndex((p) => p.id === "h2");
+  const doc = docOf([...all.slice(0, next), act("end", "endOfAct", "END OF ACT ONE"), act("two", "newAct", "ACT TWO"),
+    { id: "fade", type: "action", runs: [{ text: "FADE IN:" }] }, ...all.slice(next)]);
+  const before = doc.paragraphs(), gone = before.slice(0, before.findIndex((p) => p.id === "h2"));
+  for (const { id } of gone) doc.deleteParagraph(id);
+  assert.equal(keepOmittedScenes(doc, before), 1);
+  assert.deepEqual(omittedParagraphs(doc.paragraphs()[0]!)!.map((p) => plainText(p.runs)), gone.map((p) => plainText(p.runs)));
+});
+
+test("omitting a scene takes what plays on after an act break, and leaves act lines that only follow it", () => {
+  const act = (id: string, type: "newAct" | "endOfAct", text: string) => ({ id, type, runs: [{ text }] });
+  const all = docOf(scenes(2)).paragraphs();
+  const next = all.findIndex((p) => p.id === "h2"), breaks = [act("end", "endOfAct", "END OF ACT ONE"), act("two", "newAct", "ACT TWO")];
+  const text = (doc: ScreenplayDoc) => doc.paragraphs().map((p) => plainText(p.runs));
+  const rest = all.slice(next).map((p) => plainText(p.runs));
+  const over = docOf([...all.slice(0, next), ...breaks, { id: "on", type: "action", runs: [{ text: "A gun." }] }, ...all.slice(next)]);
+  const before = text(over), first = over.paragraphs()[0]!;
+  omitScene(over, first.sceneId ?? first.id);
+  assert.deepEqual(text(over), ["OMITTED", ...rest]);
+  assert.ok(unomitScene(over, over.paragraphs()[0]!.id));
+  assert.deepEqual(text(over), before);
+  // A note after the act lines, or the new act's FADE IN, is not part of the scene.
+  const ends = docOf([...all.slice(0, next), ...breaks, { id: "memo", type: "note", runs: [{ text: "Check." }] },
+    { id: "fade", type: "action", runs: [{ text: "FADE IN:" }] }, ...all.slice(next)]);
+  omitScene(ends, ends.paragraphs()[0]!.sceneId ?? ends.paragraphs()[0]!.id);
+  assert.deepEqual(text(ends), ["OMITTED", "END OF ACT ONE", "ACT TWO", "Check.", "FADE IN:", ...rest]);
+});
+
 test("two deletion marks of a set at one place are one", () => {
   const doc = docOf(scenes(1));
   addDeletionMark(doc, "a1", 10, "1");

@@ -44,8 +44,8 @@ function inlineBody(change: ParagraphChange): ReactNode {
   return change.words ? <Words parts={change.words} side="both" /> : change.revisedText;
 }
 
-function ChangeRow({ change, mode }: { change: ParagraphChange; mode: "inline" | "side" }) {
-  const reveal = change.revisedId
+function ChangeRow({ change, mode, live }: { change: ParagraphChange; mode: "inline" | "side"; live: boolean }) {
+  const reveal = live && change.revisedId
     ? () => {
         const id = change.revisedId!;
         app.closeModal();
@@ -69,7 +69,7 @@ function ChangeRow({ change, mode }: { change: ParagraphChange; mode: "inline" |
     <div {...props}>
       {label}
       <div className={`compare-text ${left === null ? "blank" : ""}`}>{left ?? "Not in the earlier draft"}</div>
-      <div className={`compare-text ${right === null ? "blank" : ""}`}>{right ?? "Not in this draft"}{tagFor(change)}</div>
+      <div className={`compare-text ${right === null ? "blank" : ""}`}>{right ?? (live ? "Not in this draft" : "Not in the later draft")}{tagFor(change)}</div>
     </div>
   );
 }
@@ -83,11 +83,13 @@ export function sceneCounts({ counts: { scenes } }: Comparison): string {
 const STATUS_LABEL: Record<string, string> = { added: "Added", omitted: "Omitted", changed: "Changed", moved: "Moved" };
 
 /** Mount it with a key per comparison: which scenes start open is decided once. */
-export function ChangedScenes({ comparison, mode = "inline", summary }: {
+export function ChangedScenes({ comparison, mode = "inline", summary, live = true }: {
   comparison: Comparison;
   mode?: "inline" | "side";
   /** Shown above the list, beside Expand all and Collapse all. */
   summary?: ReactNode;
+  /** Only the open script can reveal a paragraph in the editor. */
+  live?: boolean;
 }) {
   const [open, setOpen] = useState<Set<number>>(() => defaultOpen(comparison));
   const toggle = (index: number) => setOpen((current) => {
@@ -117,7 +119,7 @@ export function ChangedScenes({ comparison, mode = "inline", summary }: {
               <span className={`compare-status ${scene.status}`}>{STATUS_LABEL[scene.status]}{scene.moved && scene.status === "changed" ? ", moved" : ""}</span>
               <span className="count">{scene.changes.length} change{scene.changes.length === 1 ? "" : "s"}</span>
             </button>
-            {open.has(index) ? scene.changes.map((change, i) => <ChangeRow key={i} change={change} mode={mode} />) : null}
+            {open.has(index) ? scene.changes.map((change, i) => <ChangeRow key={i} change={change} mode={mode} live={live} />) : null}
           </section>
         ))}
       </div>

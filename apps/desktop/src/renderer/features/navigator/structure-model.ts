@@ -1,9 +1,11 @@
 // The derived structure of a script, and where a drop should land, as plain functions of a Script. No app or
 // DOM imports, so desktop unit tests can run it in Node.
 import {
-  outlineOf, paginate, sceneBlocks, sceneEndAnchor, sceneSummaries, sectionEndAnchor, sectionStartAnchor,
+  movableScenes, outlineOf, paginate, sceneBlocks, sceneEndAnchor, sceneSummaries, sectionEndAnchor, sectionStartAnchor,
   type OtherNames, type OutlineNode, type OutlineSection, type Pagination, type SceneSummary, type Script,
 } from "@screenplay/engine";
+
+import { planningLengths } from "../outline/plan.ts";
 
 export interface Structure {
   script: Script;
@@ -40,6 +42,10 @@ export function structureOf(script: Script, pagination?: Pagination, names = NO_
   if (!structure || structure.names !== names) {
     const pages = pagination ?? paginate(script);
     const summaries = sceneSummaries(script, { pagination: pages, names });
+    if (script.paragraphs.some(p => p.type === "section")) {
+      const { scenes, openings } = planningLengths(script, pages);
+      if (openings.size) for (const scene of summaries) scene.eighths = scenes.get(scene.sceneId) ?? 0;
+    }
     let owner: Map<string, string> | undefined;
     structure = {
       script, pagination: pages, names, summaries, scenes: new Map(summaries.map((s) => [s.sceneId, s])), outline: outlineOf(script),
@@ -96,7 +102,7 @@ export function dropWouldMove(script: Script, source: ItemRef, target: ItemRef |
   const { paragraphs } = script;
   let start = -1, end = -1;
   if (source.kind === "scene") {
-    const block = sceneBlocks(paragraphs).find((b) => b.sceneId === source.id);
+    const block = movableScenes(paragraphs).find((b) => b.sceneId === source.id);
     if (!block) return false;
     start = block.start;
     end = block.end;

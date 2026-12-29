@@ -305,16 +305,20 @@ function ModalHost() {
   const defs = useApp((a) => a.modals);
   const def = modal && defs.find((m) => m.id === modal.id);
   const ref = useRef<HTMLDivElement>(null);
-  useDialogFocus(ref, !!def, () => app.closeModal());
-  const dismiss = useBackdropDismiss(() => app.closeModal());
+  const dismissRef = useRef<(() => void) | null>(null);
+  // An answer from a native prompt can arrive after a different dialog opened.
+  const close = () => { if (app.ui.modal === modal) app.closeModal(); };
+  const requestClose = () => (dismissRef.current ?? close)();
+  useDialogFocus(ref, !!def, requestClose);
+  const dismiss = useBackdropDismiss(requestClose);
   if (!modal || !def) return null;
   const Body = def.component;
   const title = typeof def.title === "function" ? def.title(modal.props) : def.title;
   const style = def.width === "wide" ? { width: "min(1200px, calc(100vw - 48px))" } : { width: `min(${def.width ?? 560}px, calc(100vw - 48px))` };
   return <div className="modal-backdrop" {...dismiss}>
     <div ref={ref} className="modal" role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} style={style}>
-      <div className="modal-header"><h2>{title}</h2><button className="icon-button" aria-label="Close" onClick={() => app.closeModal()}>×</button></div>
-      <div className="modal-body"><ErrorBoundary key={modal.id} name={title}><Body key={modal.key} close={() => app.closeModal()} props={modal.props} /></ErrorBoundary></div>
+      <div className="modal-header"><h2>{title}</h2><button className="icon-button" aria-label="Close" onClick={requestClose}>×</button></div>
+      <div className="modal-body"><ErrorBoundary key={modal.id} name={title}><Body key={modal.key} close={close} dismissRef={dismissRef} props={modal.props} /></ErrorBoundary></div>
     </div>
   </div>;
 }

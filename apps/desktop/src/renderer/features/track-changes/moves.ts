@@ -13,6 +13,8 @@ export interface Move {
   id: string;
   revision: string;
   author: string;
+  /** The writer approved this proposal in the AI Apps panel. No client details are saved. */
+  proposedBy?: "ai-apps";
   sessionId: string;
   time: number;
   /** The paragraphs that moved, in order. The first is the scene heading or the section title. */
@@ -21,6 +23,15 @@ export interface Move {
   order: string[];
   /** The scene it was put before. Its lines don't become part of what moved when they lose their own heading. */
   followed: string[];
+}
+
+// Scope the source to the synchronous move, including its tracking listener.
+// The next manual move, even of the same scene, belongs to the writer alone.
+const suggested = new WeakSet<ScreenplayDoc>();
+export function withMoveSuggestion<T>(doc: ScreenplayDoc, apply: () => T): T {
+  suggested.add(doc);
+  try { return apply(); }
+  finally { suggested.delete(doc); }
 }
 
 const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every(id => typeof id === "string");
@@ -51,12 +62,12 @@ function under(move: Move, heading: string): string[] {
 }
 
 /** Moves as the review lists them. The heading is looked up, not the order of the script, so this is cheap on every key press. */
-export function movedScenes(doc: ScreenplayDoc, list: readonly Change[]): Change[] {
+export function movedScenes(doc: ScreenplayDoc, list: readonly Change[], label?: (p: Paragraph) => string): Change[] {
   const pending = moves(doc);
   if (!pending.length) return [];
   const removed = new Map(list.flatMap(c => c.removed.paragraphs.map(p => [p.id, { p, place: { range: c.range, inside: c.inside } }] as const)));
   const line = (id: string) => doc.has(id) ? doc.paragraph(id) : removed.get(id)?.p;
-  const text = (id: string) => { const p = line(id); return p && plainText(p.runs); };
+  const text = (id: string) => { const p = line(id); return p && (label ? label(p) : plainText(p.runs)); };
   return pending.flatMap(move => {
     const first = move.ids.find(id => doc.has(id)) ?? move.ids.find(id => removed.has(id));
     if (!first) return [];
@@ -66,7 +77,7 @@ export function movedScenes(doc: ScreenplayDoc, list: readonly Change[]): Change
       id: move.id, revision: move.revision, author: move.author, sessionId: move.sessionId, time: move.time,
       added: "", removed: { runs: [], paragraphs: [] }, breaks: [], start: [], end: [], paragraphId: first,
       ...(at === undefined ? removed.get(first)!.place : { range: { from: at, to: at } }),
-      move: { headings: headings(move).filter((id, i) => !i || isHeading(line(id))).map(text).filter(t => t !== undefined), after: after && text(after) },
+      move: { ...(move.proposedBy === "ai-apps" ? { proposedBy: move.proposedBy } : {}), headings: headings(move).filter((id, i) => !i || isHeading(line(id))).map(text).filter(t => t !== undefined), after: after && text(after) },
     }];
   });
 }
@@ -100,7 +111,8 @@ function script(doc: ScreenplayDoc, list: readonly Located[]): Line[] {
   return all;
 }
 
-const isHeading = (line?: { type?: Paragraph["type"] }) => line?.type === "sceneHeading" || line?.type === "section";
+export const isHeading = (line?: { type?: Paragraph["type"] }) =>
+  line?.type === "sceneHeading" || line?.type === "section" || line?.type === "newAct" || line?.type === "endOfAct";
 /** Inside a line rather than between two. */
 const midLine = (doc: ScreenplayDoc, index: number) => {
   const at = index > 0 && doc.positionAt(index);
@@ -297,7 +309,8 @@ export function learn(doc: ScreenplayDoc, list = located(edits(doc)), lines = sc
 }
 
 /** Called before the engine moves paragraphs. With a writer the move is recorded. What it returns runs after the move. */
-export function followMove(doc: ScreenplayDoc, ranges: readonly [number, number][], anchor: number, writer?: Pick<Move, "author" | "sessionId">): (() => void) | undefined {
+export function followMove(doc: ScreenplayDoc, ranges: readonly [number, number][], anchor: number, writer?: Pick<Move, "author" | "sessionId" | "proposedBy">): (() => void) | undefined {
+  if (writer && suggested.has(doc)) writer = { ...writer, proposedBy: "ai-apps" };
   absorbLead(doc);
   const all = edits(doc);
   let pending = moves(doc);
@@ -342,7 +355,7 @@ export function followMove(doc: ScreenplayDoc, ranges: readonly [number, number]
     if (writer) for (const [i, moved] of ids.entries()) {
       const known = new Set(order), scenes = moved.filter(id => known.has(id)).join(), left = new Set(next.flatMap(line => moved.includes(line.id!) ? [] : line.id ?? []));
       // The whole scene moved again in the same sitting: one move, from where it was first.
-      const again = pending.find(m => m.sessionId === writer.sessionId && m.author === writer.author && headings(m).join() === scenes && !m.ids.some(id => left.has(id)));
+      const again = pending.find(m => m.sessionId === writer.sessionId && m.author === writer.author && m.proposedBy === writer.proposedBy && headings(m).join() === scenes && !m.ids.some(id => left.has(id)));
       if (again) {
         const back = without(again, pending, order, added);
         order = back.order;

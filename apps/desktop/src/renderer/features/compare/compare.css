@@ -10,7 +10,7 @@
 .compare-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; font-size: var(--text-s); }
 .compare-bar .spacer { flex: 1; }
 .compare-bulk { display: flex; gap: 8px; }
-.compare-files { color: var(--ink-2); font-size: var(--text-s); }
+.compare-files { color: var(--ink-2); font-size: var(--text-s); overflow-wrap: anywhere; }
 .compare-summary { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0; font-size: var(--text-s); font-variant-numeric: tabular-nums; }
 .compare-summary div { display: flex; gap: 6px; }
 .compare-summary dt { color: var(--ink-2); }
@@ -45,3 +45,19 @@
 .compare-text del { text-decoration: line-through; background: color-mix(in srgb, var(--error) 20%, transparent); border-radius: 2px; padding: 1px 2px; }
 .compare-tag { font-family: var(--ui-font); font-size: var(--text-xs); color: var(--ink-2); margin-left: 6px; }
 .compare-more { padding: 8px 0 0; color: var(--ink-3); font-size: var(--text-xs); }
+
+.compare-edit-note { margin-bottom: 12px; color: var(--ink-2); font-size: var(--text-s); }
+.compare-edit-filter { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-bottom: 12px; }
+.compare-edit-filter label { display: grid; gap: 4px; font-size: var(--text-s); color: var(--ink-2); }
+.compare-edit-filter label:first-child { flex: 1 1 160px; min-width: 0; }
+.compare-edit-filter select { width: 100%; min-width: 0; }
+.compare-shared { display: flex; align-items: center; gap: 6px; }
+.compare-edits { list-style: none; margin: 0; padding: 0; }
+.compare-edits li { padding: 10px 12px; overflow-wrap: anywhere; }
+.compare-edits li + li { border-top: 1px solid var(--line); }
+.compare-edit header { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; font-size: var(--text-s); margin-bottom: 6px; }
+.compare-edit header strong { font-weight: 600; }
+.compare-edit time { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.compare-edit header span { margin-left: auto; color: var(--ink-2); }
+.compare-edit-scene { margin-bottom: 4px; color: var(--ink-2); font: var(--text-xs)/1.4 var(--ui-font); }
+.compare-edit del + ins { margin-left: 6px; }

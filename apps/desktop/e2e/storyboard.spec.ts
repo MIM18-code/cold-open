@@ -181,38 +181,49 @@ test("the storyboard PDF keeps Polish titles, Japanese headings, camera arrows a
   } finally { await close(electronApp, page); }
 });
 
-test("Escape asks before it throws a drawing away", async () => {
-  const { electronApp, page } = await launch();
-  try {
-    await runCommand(page, "view.storyboard");
-    await page.getByRole("button", { name: "New shot" }).click();
-    await page.getByRole("button", { name: "Draw", exact: true }).click();
-    const drawing = page.getByRole("dialog", { name: "Draw the shot" }), surface = drawing.locator("canvas");
-    // An empty frame has nothing to lose.
-    await expect(surface).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(drawing).toHaveCount(0);
+for (const way of ["Escape", "Cancel", "Close", "outside"] as const) {
+  test(`${way} asks before it throws a drawing away`, async () => {
+    const { electronApp, page } = await launch();
+    try {
+      await runCommand(page, "view.storyboard");
+      await page.getByRole("button", { name: "New shot" }).click();
+      await page.getByRole("button", { name: "Draw", exact: true }).click();
+      const drawing = page.getByRole("dialog", { name: "Draw the shot" }), surface = drawing.locator("canvas");
+      const dismiss = () => {
+        if (way === "Escape") return page.keyboard.press("Escape");
+        if (way === "outside") return page.locator(".modal-backdrop").click({ position: { x: 5, y: 5 } });
+        return drawing.getByRole("button", { name: way, exact: true }).click();
+      };
+      await electronApp.evaluate(() => {
+        const g = globalThis as any;
+        g.asked = [];
+        g.e2eMessageBox = (options: any) => { g.asked.push(options.message); return 0; };
+      });
+      // An empty frame has nothing to lose.
+      await expect(surface).toBeVisible();
+      await dismiss();
+      await expect(drawing).toHaveCount(0);
+      expect(await electronApp.evaluate(() => (globalThis as any).asked)).toEqual([]);
 
-    await page.getByRole("button", { name: "Draw", exact: true }).click();
-    const rect = (await surface.boundingBox())!;
-    await page.mouse.move(rect.x + 10, rect.y + 30);
-    await page.mouse.down();
-    await page.mouse.move(rect.x + 90, rect.y + 125, { steps: 5 });
-    await page.mouse.up();
-    await electronApp.evaluate(() => {
-      const g = globalThis as any;
-      g.asked = [];
-      g.e2eMessageBox = (options: any) => { g.asked.push(options.message); return 0; };
-    });
-    await page.keyboard.press("Escape");
-    await expect.poll(() => electronApp.evaluate(() => (globalThis as any).asked)).toEqual(["Discard this drawing?"]);
-    await expect(drawing.getByRole("button", { name: "Undo stroke" })).toBeEnabled();
-    await confirmNextPrompt(electronApp);
-    await page.keyboard.press("Escape");
-    await expect(drawing).toHaveCount(0);
-    await expect(page.locator(".shot-frame img")).toHaveCount(0);
-  } finally { await close(electronApp, page); }
-});
+      await page.getByRole("button", { name: "Draw", exact: true }).click();
+      await expect(surface).toBeVisible();
+      const rect = (await surface.boundingBox())!;
+      await page.mouse.move(rect.x + 10, rect.y + 30);
+      await page.mouse.down();
+      await page.mouse.move(rect.x + 90, rect.y + 125, { steps: 5 });
+      await page.mouse.up();
+      const drawn = await surface.evaluate(el => (el as HTMLCanvasElement).toDataURL());
+      await dismiss();
+      await expect.poll(() => electronApp.evaluate(() => (globalThis as any).asked)).toEqual(["Discard this drawing?"]);
+      await expect(drawing.getByRole("button", { name: "Undo stroke" })).toBeEnabled();
+      expect(await surface.evaluate(el => (el as HTMLCanvasElement).toDataURL())).toBe(drawn);
+      await confirmNextPrompt(electronApp);
+      await dismiss();
+      await expect(drawing).toHaveCount(0);
+      await expect(page.locator(".shot-frame img")).toHaveCount(0);
+    } finally { await close(electronApp, page); }
+  });
+}
 
 test("Escape asks before it drops a picture removal that was not applied", async () => {
   const { electronApp, page } = await launch();
@@ -248,8 +259,32 @@ test("Escape asks before it drops a picture removal that was not applied", async
     await expect.poll(() => electronApp.evaluate(() => (globalThis as any).asked)).toEqual(["Close without removing the picture?"]);
     await expect(drawing.getByRole("button", { name: "Remove picture" })).toBeEnabled();
     await confirmNextPrompt(electronApp);
-    await page.keyboard.press("Escape");
+    await drawing.getByRole("button", { name: "Cancel" }).click();
     await expect(drawing).toHaveCount(0);
     await expect(images).toHaveCount(1);
+  } finally { await close(electronApp, page); }
+});
+
+test("closing the window asks before it throws a drawing away", async () => {
+  const { electronApp, page } = await launch();
+  try {
+    await runCommand(page, "view.storyboard");
+    await page.getByRole("button", { name: "New shot" }).click();
+    await page.getByRole("button", { name: "Draw", exact: true }).click();
+    const drawing = page.getByRole("dialog", { name: "Draw the shot" }), surface = drawing.locator("canvas");
+    await expect(surface).toBeVisible();
+    const rect = (await surface.boundingBox())!;
+    await page.mouse.move(rect.x + 10, rect.y + 30);
+    await page.mouse.down();
+    await page.mouse.move(rect.x + 90, rect.y + 125, { steps: 5 });
+    await page.mouse.up();
+    await electronApp.evaluate(({ BrowserWindow }) => {
+      const g = globalThis as any;
+      g.asked = [];
+      g.e2eMessageBox = (options: any) => { g.asked.push(options.message); return 0; };
+      BrowserWindow.getAllWindows()[0]!.close();
+    });
+    await expect.poll(() => electronApp.evaluate(() => (globalThis as any).asked)).toEqual(["Discard this drawing?"]);
+    await expect(drawing.getByRole("button", { name: "Undo stroke" })).toBeEnabled();
   } finally { await close(electronApp, page); }
 });

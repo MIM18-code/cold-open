@@ -164,8 +164,15 @@ export class ScriptUndoManager extends Y.UndoManager {
   }
 
   private publishRestored(transaction: Y.Transaction, deletions: DeleteSet, moved = false): void {
+    if (!this.shared && !moved) return;
     const start = transaction.beforeState.get(this.doc.clientID) ?? 0;
-    if (this.shared || moved) recordRestored(this.script, this.partsOf(deletions).flatMap(({ from, to, live }): Pair[] => live && to[0] === this.doc.clientID && to[1] >= start ? [[from, to]] : []));
+    // Only characters can stand in for one another. A restored format marker belongs to
+    // its own edit. A co-writer undoing a cut needs both ends of their own marker pair.
+    recordRestored(this.script, this.partsOf(deletions).flatMap(({ from, to, live }): Pair[] => {
+      const [client, clock] = to;
+      if (!live || client !== this.doc.clientID || clock < start) return [];
+      return Y.getItem(this.doc.store, Y.createID(client, clock)).countable ? [[from, to]] : [];
+    }));
   }
 
   override destroy(): void {
@@ -269,6 +276,10 @@ export class ScriptUndoManager extends Y.UndoManager {
       else if (item.deleted) lefts.set(item, last);
     }
     return parts.flatMap(({ from }) => {
+      // Formatting follows the text separately. A marker has no position among
+      // the characters that a later Undo takes out with deleteCharacters().
+      const source = itemOf(from);
+      if (!source.countable) return [];
       const way: { char: MoveSpan; to: MoveSpan }[] = [];
       let char: MoveSpan | undefined = from, end = ends.get(String(char));
       while (char && !end) {
@@ -286,7 +297,7 @@ export class ScriptUndoManager extends Y.UndoManager {
         if (back.has(item) && !isParted(end, lefts.get(item))) end.after = to;
         ends.set(String(char), end);
       }
-      const { place, after } = end, left = lefts.get(itemOf(from));
+      const { place, after } = end, left = lefts.get(source);
       return place && isParted(end, left) ? [{ from, place, left, after }] : [];
     });
   }

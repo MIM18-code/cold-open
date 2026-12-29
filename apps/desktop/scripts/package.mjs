@@ -150,21 +150,23 @@ if (policy.release) {
     .split("\n").map((line) => /"(Developer ID Application: [^"]+)"/.exec(line)?.[1]).filter(Boolean);
   const identity = process.env.SCREENPLAY_SIGN_IDENTITY ?? (identities.length === 1 ? identities[0] : undefined);
   if (!identity) throw new Error("Set SCREENPLAY_SIGN_IDENTITY to one Developer ID Application identity.");
-  const profile = process.env.APPLE_KEYCHAIN_PROFILE;
-  if (!profile) throw new Error("Notarizing the DMG needs APPLE_KEYCHAIN_PROFILE.");
+  // The API key is a file, so it also works while the Mac's screen is locked. A keychain profile does not.
+  const { APPLE_API_KEY: key, APPLE_API_KEY_ID: keyId, APPLE_API_ISSUER: issuer, APPLE_KEYCHAIN_PROFILE: profile } = process.env;
+  const login = key && keyId && issuer ? ["--key", key, "--key-id", keyId, "--issuer", issuer] : profile ? ["--keychain-profile", profile] : undefined;
+  if (!login) throw new Error("Notarizing the DMG needs APPLE_API_KEY, APPLE_API_KEY_ID and APPLE_API_ISSUER, or APPLE_KEYCHAIN_PROFILE.");
   execFileSync("codesign", ["--force", "--sign", identity, "--timestamp", dmg], { stdio: "inherit" });
-  const submitted = JSON.parse(execFileSync("xcrun", ["notarytool", "submit", dmg, "--keychain-profile", profile, "--output-format", "json"], { encoding: "utf8" }));
+  const submitted = JSON.parse(execFileSync("xcrun", ["notarytool", "submit", dmg, ...login, "--output-format", "json"], { encoding: "utf8" }));
   console.log(`Notarizing the DMG (submission ${submitted.id}).`);
   // Poll rather than hold one --wait connection, so sleep or a dropped network only pauses the wait.
   let status;
   for (;;) {
-    try { status = JSON.parse(execFileSync("xcrun", ["notarytool", "info", submitted.id, "--keychain-profile", profile, "--output-format", "json"], { encoding: "utf8" })).status; }
+    try { status = JSON.parse(execFileSync("xcrun", ["notarytool", "info", submitted.id, ...login, "--output-format", "json"], { encoding: "utf8" })).status; }
     catch { status = undefined; }
     if (status && status !== "In Progress") break;
     execFileSync("/bin/sleep", ["30"]);
   }
   if (status !== "Accepted") {
-    const log = execFileSync("xcrun", ["notarytool", "log", submitted.id, "--keychain-profile", profile], { encoding: "utf8" });
+    const log = execFileSync("xcrun", ["notarytool", "log", submitted.id, ...login], { encoding: "utf8" });
     throw new Error(`DMG notarization ${status}:\n${log}`);
   }
   execFileSync("xcrun", ["stapler", "staple", dmg], { stdio: "inherit" });

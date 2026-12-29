@@ -10,7 +10,7 @@ import { Connection } from "../src/main/ai-apps/stdio.ts";
 import { parseRequest, type Request } from "../src/main/ai-apps/tools.ts";
 import { socketPath } from "../src/main/ai-apps/wire.ts";
 import { cliArguments } from "../src/main/cli/args.ts";
-import { answer, type Actions, stillMatches, type Suggestion } from "../src/renderer/features/ai-apps/draft.ts";
+import { answer, type Actions, stillMatches, type MoveSuggestion, type Suggestion } from "../src/renderer/features/ai-apps/draft.ts";
 
 const script: Script = {
   titlePage: [{ key: "Contact", values: ["hidden contact"] }],
@@ -68,12 +68,40 @@ test("proposals require the current text, a writable draft and a free review slo
     assert.ok("error" in answer(script, { name: "propose_edit", args: { ...change, paragraphId, before } }, actions));
   }
   const reviews: Suggestion[] = [];
-  const result = answer(script, request, { ...actions, propose: value => !!reviews.push(value) });
+  const result = answer(script, request, { ...actions, propose: value => !("move" in value) && !!reviews.push(value) });
   assert.ok("data" in result);
   const line = script.paragraphs[6]!;
   assert.equal(stillMatches(line, reviews[0]!), true);
   assert.equal(stillMatches({ ...line, type: "action" }, reviews[0]!), false);
   assert.equal(stillMatches({ ...line, runs: [{ text: "Changed." }] }, reviews[0]!), false);
+});
+
+test("a scene move waits for the writer and cannot expose hidden headings, notes or targets", () => {
+  const draft = { ...script, paragraphs: script.paragraphs.map(p => ({ ...p, sceneNumber: undefined })) };
+  const args = { sceneIds: ["4"], beforeSceneId: "a", reason: "Open in the freight yard." };
+  const request: Request = { name: "propose_scene_move", args };
+  assert.deepEqual(parseRequest(request), request);
+  for (const fields of [{ sectionId: "0" }, { sceneIds: [] }, { sceneIds: ["a", 12] }, { reason: "" }])
+    assert.equal(parseRequest({ name: request.name, args: { ...args, ...fields } }), null);
+  for (const fields of [{ sceneIds: ["4", "4"] }, { sceneIds: ["3"] }, { sceneIds: ["8"] },
+    { beforeSceneId: "4" }, { beforeSceneId: "8" }, { beforeSceneId: "0" }]) {
+    const reply = answer(draft, { name: request.name, args: { ...args, ...fields } }, actions);
+    assert.ok("error" in reply);
+    assert.doesNotMatch(JSON.stringify(reply), /hidden/i);
+  }
+  const never = { ...actions, propose() { throw new Error("unusable suggestion took the review slot"); } };
+  assert.ok("error" in answer(script, request, never));
+  assert.ok("error" in answer(draft, request, { ...never, readOnly: true }));
+  assert.ok("error" in answer(draft, request, { ...never, moveBlock: () => "Unlock Pages first." }));
+  assert.ok("error" in answer(draft, { name: "propose_scene_move", args: { ...args, sceneIds: ["a"], beforeSceneId: "4" } }, never));
+  assert.ok("error" in answer(draft, request, { ...actions, propose: () => false }));
+  const queue: MoveSuggestion[] = [];
+  const result = answer(draft, request, { ...actions, propose: value => "move" in value && !!queue.push(value) });
+  assert.deepEqual(result, { data: { status: "awaiting_writer" } });
+  assert.equal(queue[0]!.before, "1 · INT. HOUSE - NIGHT");
+  assert.deepEqual(queue[0]!.headings, ["2 · EXT. FREIGHT YARD - NIGHT"]);
+  assert.equal(script.paragraphs[1]!.id, "1");
+  assert.equal(queue[0]!.move.script.paragraphs[1]!.id, "4");
 });
 
 test("search includes a late literal match and reading one long speech does not split a character", () => {
@@ -172,4 +200,15 @@ test("local requests require approval, use one client and stop immediately when 
   writeFileSync(file, "keep");
   await assert.rejects(listen(dir, host), /in use/);
   assert.equal(readFileSync(file, "utf8"), "keep");
+});
+
+test("a section ends the previous scene even when the next act starts without a heading", () => {
+  const draft: Script = { titlePage: [], paragraphs: [
+    ...script.paragraphs.slice(0, 3),
+    { id: "second", type: "section", runs: [{ text: "Act Two" }] },
+    { id: "prologue", type: "action", runs: [{ text: "A ship goes by." }] },
+    ...script.paragraphs.slice(4),
+  ] };
+  assert.doesNotMatch(JSON.stringify(answer(draft, { name: "read", args: { ...page, sceneId: "a" } }, actions)), /ship/);
+  assert.match(JSON.stringify(answer(draft, { name: "read", args: page }, actions)), /ship/);
 });

@@ -2,6 +2,7 @@
 // planning and CSV output. Everything here is pure and works on the plain Script. Pass one Pagination to
 // several reports so a long script is laid out once.
 import type { ScreenplayDoc } from "./doc.ts";
+import { applyEditDelta } from "./bulk-text.ts";
 import {
   type Pagination, formatEighths, paginate, sceneEighths,
 } from "./pagination.ts";
@@ -165,6 +166,16 @@ function escapeRegExp(text: string): string {
 // An accent after the last letter makes it another letter, so JOSE is not in JOSÉ however the É is stored.
 const WORD_BEFORE = /[\p{L}\p{M}\p{N}_-]$/iu, WORD_AFTER = /^[\p{L}\p{M}\p{N}_-]/iu;
 
+// Chinese, Japanese, Thai and other writing without spaces between words. The word list built into the browser finds where they end.
+const UNSPACED = /[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}\p{Script_Extensions=Thai}\p{Script_Extensions=Lao}\p{Script_Extensions=Khmer}\p{Script_Extensions=Myanmar}]/u;
+let segmenter: Intl.Segmenter | undefined;
+/** Whether a word starts at a place in a text, next to a letter of such writing. */
+function wordStarts(text: string, at: number, letter: string): boolean {
+  if (!UNSPACED.test(letter) || typeof Intl.Segmenter !== "function") return false;
+  segmenter ??= new Intl.Segmenter("und", { granularity: "word" });
+  return segmenter.segment(text).containing(at)?.index === at;
+}
+
 /** Text with each accented letter as one character, and where each of its code units, and its end, was in the text. */
 function composed(text: string): { text: string; at: (index: number) => number } {
   if (text.normalize("NFC") === text) return { text, at: (index) => index };
@@ -179,7 +190,10 @@ function composed(text: string): { text: string; at: (index: number) => number }
   return { text: out, at: (index) => starts[index] ?? text.length };
 }
 
-/** Whole-word, case-aware mentions of a name in text. */
+/**
+ * Whole-word, case-aware mentions of a name in text. A name of one character that runs into other letters is skipped
+ * in writing without spaces: 李 is also the start of 李明.
+ */
 export function findMentions(source: string, name: string): Mention[] {
   name = name.normalize("NFC");
   const { text, at } = composed(source);
@@ -189,7 +203,9 @@ export function findMentions(source: string, name: string): Mention[] {
   for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
     const word = match[0], end = match.index + word.length;
     // Two code units either side hold the whole character there.
-    if (WORD_BEFORE.test(text.slice(Math.max(0, match.index - 2), match.index)) || WORD_AFTER.test(text.slice(end, end + 2))) {
+    const before = WORD_BEFORE.exec(text.slice(Math.max(0, match.index - 2), match.index))?.[0], after = WORD_AFTER.exec(text.slice(end, end + 2))?.[0];
+    const single = [...word].length === 1;
+    if (before && (single || !wordStarts(text, match.index, before)) || after && (single || !wordStarts(text, end, after))) {
       // On by a whole character: from the middle of one the search would step back to its start and never end.
       pattern.lastIndex = match.index + (text.codePointAt(match.index)! > 0xffff ? 2 : 1);
       continue;
@@ -810,7 +826,7 @@ export function applyTextEdits(doc: ScreenplayDoc, edits: readonly TextEdit[]): 
     if (edit.text) delta.push({ insert: edit.text, attributes: { ...ops[opIndex]?.attributes } });
     cursor = edit.to;
   }
-  if (delta.length) doc.body.applyDelta(delta);
+  if (delta.length) applyEditDelta(doc.body, delta);
 }
 
 // ---------- CSV ----------

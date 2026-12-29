@@ -1,7 +1,7 @@
 // One record per proposed edit. The draft always contains the new wording. Only the review record holds
 // deleted text, including formatting and any paragraph breaks needed to put it back.
 import {
-  addsBodyItem, asParagraph, asRun, currentAnchor, cutParts, cutRuns, deleteSetOf, follow, indexAfter, isOmitted, joinSpans, MOVE_KNOWLEDGE_PREFIX, newId, OMITTED, onlyFormatsBody, pair, partOf, plainText, recordedMoves, recordRestored, sceneNumbersLocked, ScreenplayDoc, type BodyFragment, type MoveKnowledge, type Paragraph, type Unwanted,
+  addsBodyItem, asParagraph, asRun, currentAnchor, cutParts, cutRuns, deleteSetOf, follow, indexAfter, isOmitted, joinSpans, MOVE_KNOWLEDGE_PREFIX, newId, NON_PRINTING, OMITTED, onlyFormatsBody, pair, partOf, plainText, recordedMoves, recordRestored, sceneNumbersLocked, ScreenplayDoc, type BodyFragment, type MoveKnowledge, type Paragraph, type Unwanted,
 } from "@screenplay/engine";
 import * as Y from "yjs";
 
@@ -29,6 +29,9 @@ interface Edit {
   time: number;
   added: string;
   removed: BodyFragment;
+  /** Partial deletions lack a paragraph header. Record whether the line printed
+   * when the writer deleted these runs, before a later change of element. */
+  removedFromPrint?: true;
   /** Original character IDs in reading order distinguish concurrent replacements from edits to adjacent words. */
   sources?: Source[];
   /** All that was ever written for this change. Some of it may be deleted again. */
@@ -65,7 +68,7 @@ export interface Change extends Edit {
   /** The later change to decide first: a deletion that took this one along, or a copy of the lines in it. */
   inside?: string;
   /** A move has no text of its own: the headings that moved, and the one they came after. */
-  move?: { headings: string[]; after?: string };
+  move?: { headings: string[]; after?: string; proposedBy?: "ai-apps" };
 }
 export type Located = Change & { range: Range };
 
@@ -129,7 +132,7 @@ export function split(doc: ScreenplayDoc, edit: Located, paragraphs: number, len
 }
 
 /** Body offsets count the break at the start of each paragraph. Keep the original IDs and rich runs. */
-function fragment(paragraphs: readonly Paragraph[], from: number, to: number): BodyFragment {
+export function fragment(paragraphs: readonly Paragraph[], from: number, to: number): BodyFragment {
   const result: BodyFragment = { runs: [], paragraphs: [] };
   if (from === to) return result;
   let at = 0;
@@ -617,14 +620,14 @@ function collectEdits(doc: ScreenplayDoc, { writer, displayFor, tied }: {
 }
 
 /** Everything to review, in the order of the script. */
-export function changes(doc: ScreenplayDoc): Change[] {
-  return withScenes(doc, edits(doc));
+export function changes(doc: ScreenplayDoc, label?: (p: Paragraph) => string): Change[] {
+  return withScenes(doc, edits(doc), label);
 }
 
-function withScenes(doc: ScreenplayDoc, pending: Change[]): Change[] {
+function withScenes(doc: ScreenplayDoc, pending: Change[], label?: (p: Paragraph) => string): Change[] {
   const top = (id: string) => doc.has(id) ? doc.range(id).start : 0;
   const list = pending.map(c => c.kept ? { ...c, range: { from: top(c.paragraphId), to: top(c.paragraphId) } } : c);
-  return [...list, ...movedScenes(doc, list)].sort((a, b) => (a.range?.from ?? Infinity) - (b.range?.from ?? Infinity));
+  return [...list, ...movedScenes(doc, list, label)].sort((a, b) => (a.range?.from ?? Infinity) - (b.range?.from ?? Infinity));
 }
 
 /** The place of a change, also when the text after a deletion has moved away: the gap is still behind the text before it. */
@@ -1352,6 +1355,12 @@ export function watchChanges(session: DocumentSession, name: () => string): () =
         };
         const lines = joinLines([...(merged?.previous ?? []).toSorted((a, b) => a.time - b.time).flatMap(c => c.lines ?? []), ...parts.flatMap(part => takenLine(doc, before, part))]);
         if (lines.length) proposed.lines = lines;
+        if (removed.runs.length) {
+          const host = before.paragraphs.find(p => p.id === proposed.paragraphId);
+          if (host && !NON_PRINTING.has(host.type) && !host.boneyard && !isOmitted(host) &&
+              !merged?.previous.some(old => old.removed.runs.length && !old.removedFromPrint))
+            proposed.removedFromPrint = true;
+        }
         localProposals.add(proposed);
         doc.meta.set(CHANGE + id, proposed);
         if (patch && advanceProposals(doc, before, step, patch, proposed)) return remember({ id, proposal: proposed });

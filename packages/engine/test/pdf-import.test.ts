@@ -101,3 +101,30 @@ test("a long name over speech in a PDF is a name even when both lines look cente
   const other = script(page(span(108, 90, "INT. DEPOT - NIGHT"), span(266, 114, "BILL"), span(180, 126, "Hi."), span(266, 150, "WOMAN AT COUNTER"), span(190, 162, speech)));
   assert.deepEqual(other.paragraphs.map((p) => p.type), ["sceneHeading", "character", "dialogue", "character", "dialogue"]);
 });
+
+test("revision marks in the right margin stay out of headings, cues and speech", () => {
+  for (const x of [550, 580]) {
+    const mark = (y: number) => span(x, y, "*");
+    const s = script(page(span(54, 90, "7A"), span(108, 90, "INT. CABIN - DAY 1"), span(525, 90, "7A"), mark(90),
+      span(108, 114, "The pier is empty."), mark(114), mark(126), span(252, 150, "LIV"), mark(150), span(182, 162, "We leave on the tide."), mark(162),
+      span(108, 190, "INT. PIER - DAY"), span(533, 190, "8 *", 21)));
+    assert.deepEqual(elements(s), [["sceneHeading", "INT. CABIN - DAY 1"], ["action", "The pier is empty."], ["character", "LIV"],
+      ["dialogue", "We leave on the tide."], ["sceneHeading", "INT. PIER - DAY"]]);
+    assert.deepEqual(s.paragraphs.filter(p => p.type === "sceneHeading").map(p => p.sceneNumber), ["7A", "8"]);
+  }
+  assert.deepEqual(elements(script(page(span(108, 90, "INT. CABIN - DAY"), span(108, 114, "A sign: * CLOSED *")))).at(-1), ["action", "A sign: * CLOSED *"]);
+});
+
+test("numbered CONTINUED lines are dropped and numbered OMITTED lines stay as omitted scenes", () => {
+  const both = (y: number, label: string, text: string) => [span(54, y, label), span(108, y, text), span(525, y, label)];
+  const s = script(page(...both(90, "12", "INT. CABIN - DAY"), span(108, 114, "Rain."), ...both(140, "13", "OMITTED")),
+    page(...both(48, "12", "CONTINUED:"), ...both(90, "14", "EXT. PIER - DAY"), span(108, 114, "Fog.")),
+    page(...both(72, "14", "CONTINUED: (2)"), span(108, 100, "The fog lifts.")));
+  assert.deepEqual(elements(s), [["sceneHeading", "INT. CABIN - DAY"], ["action", "Rain."], ["sceneHeading", "OMITTED"],
+    ["sceneHeading", "EXT. PIER - DAY"], ["action", "Fog."], ["action", "The fog lifts."]]);
+  assert.equal(s.paragraphs[2]!.sceneNumber, "13");
+  // A number close to its heading joins it into one piece; the page's left margin is still the heading's.
+  const near = (y: number, label: string, text: string) => [span(72, y, label, 18), span(108, y, text), span(520, y, label, 18)];
+  const tight = script(page(...near(90, "112", "INT. CABIN - DAY"), span(252, 114, "ANN"), span(180, 126, "Hello there."), ...near(160, "113", "OMITTED")));
+  assert.deepEqual(elements(tight), [["sceneHeading", "INT. CABIN - DAY"], ["character", "ANN"], ["dialogue", "Hello there."], ["sceneHeading", "OMITTED"]]);
+});

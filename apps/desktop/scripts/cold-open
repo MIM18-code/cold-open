@@ -1,6 +1,8 @@
 #!/bin/bash
 # Cold Open's command line, for scripts and agents:
 #
+#   cold-open inspect script.fdx --lines --json
+#   cold-open edit script.fdx --changes edits.json --out edited.screenplay
 #   cold-open export script.fdx --pdf script.pdf
 #   cold-open mcp
 #   cold-open --help
@@ -16,12 +18,20 @@
 #   COLD_OPEN_APP=/path/to/Cold\ Open.app   use that app (either copy)
 #   COLD_OPEN_SOURCE=1                      use this checkout's build (run `npm run build` in apps/desktop first)
 set -euo pipefail
+# An editor's terminal may inherit this from its own Electron process.
+unset ELECTRON_RUN_AS_NODE
 
 usage="Usage: cold-open export"
 case "${1:-}" in
-  mcp) usage="cold-open mcp " ;;
-  export|help|--help|-h|--version) ;;
+  mcp|inspect|edit|outline|review) usage="cold-open $1 " ;;
+  export)
+    for arg in "$@"; do
+      case "$arg" in --sex|--sex=*) usage="[--sex FILE]" ;; esac
+    done ;;
+  help|--help|-h|--version)
+    if [[ "${2:-}" == --json ]]; then usage="cold-open help --json"; fi ;;
   "") set -- --help ;;
+  import-pdf) usage="cold-open import-pdf " ;;
   *) echo "cold-open: unknown command \"$1\". Run \"cold-open --help\" for the options." >&2; exit 2 ;;
 esac
 
@@ -35,7 +45,7 @@ script_dir() {
   cd "$(dirname "$path")" && pwd -P
 }
 
-# An older app can export but would open a window for mcp. Check for the requested command
+# An older app can open a window for a command it doesn't know. Check for the requested command
 # in the usage text of the bundled main process before starting a separately installed app.
 has_cli() {
   LC_ALL=C grep -aqF "$usage" "$1/Contents/Resources/app.asar" 2>/dev/null
@@ -72,8 +82,8 @@ if [ -z "$electron" ] || [ ! -x "$electron" ] || [ ! -f "$desktop/dist/main/inde
   echo "or build this checkout: cd \"$desktop\" && npm ci && npm run build" >&2
   exit 1
 fi
-if [ "$1" = mcp ] && ! LC_ALL=C grep -aqF "$usage" "$desktop/dist/main/index.js"; then
-  echo "cold-open: rebuild this checkout before starting mcp. Run npm run build in apps/desktop." >&2
+if ! LC_ALL=C grep -aqF "$usage" "$desktop/dist/main/index.js"; then
+  echo "cold-open: rebuild this checkout before running $1. Run npm run build in apps/desktop." >&2
   exit 1
 fi
 exec "$electron" "$desktop" "$@"

@@ -336,6 +336,10 @@ class Writer {
       if (count.ends < least.ends || count.ends === least.ends && (isBreak || count.sets < least.sets)) [place, least] = [this.place, count];
     }
     this.place = place;
+    // An empty line can lose its fields in the same paste that supplies its
+    // new text. Keep that text past the old closing markers too. If Undo
+    // restores them, a co-writer's split in the paste stays outside them.
+    while (this.right?.deleted && isMarker(this.right) && this.right.content.value === null) this.forward();
   }
 
   endAll(keys: Iterable<string>): void { for (const key of keys) this.mark(key, null); }

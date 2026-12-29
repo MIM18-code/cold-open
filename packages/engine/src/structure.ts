@@ -34,14 +34,56 @@ export interface SceneBlock {
   /** Index of the heading in the paragraph list, and one past the scene's last paragraph. */
   start: number;
   end: number;
+  /** From movableScenes: the scene goes on after a printed act break, so its act lines sit inside it. */
+  playsOn?: true;
 }
 
 /**
- * Scenes as blocks that can move. A scene runs from its heading to the next heading, except that a section
- * (an act or sequence title) ends it: the section and whatever follows it belong to the section, not to the
- * scene before it, so moving a scene never drags an act title along.
+ * The script's scenes. A scene runs from its heading to the next heading, except that a section (an act or
+ * sequence title) ends it: the section and whatever follows it belong to the section, not to the scene before it.
+ * Printed act lines are part of the scene here, since a scene can play on after a commercial break. To move
+ * scenes, use movableScenes.
  */
 export function sceneBlocks(paragraphs: readonly Paragraph[]): SceneBlock[] {
+  return blocksEndedBy(paragraphs, SECTION);
+}
+
+/**
+ * Scenes as blocks that can move. Each also ends at a printed act line, so an act's title and closing line stay in
+ * place. A scene that plays on after an act break keeps its whole range and is marked: moving it would take the act
+ * lines along or leave half of it behind, so moveScenes refuses it.
+ */
+export function movableScenes(paragraphs: readonly Paragraph[]): SceneBlock[] {
+  const whole = sceneBlocks(paragraphs);
+  return blocksEndedBy(paragraphs, SECTION_OR_ACT).map((block, index) => {
+    const { end } = whole[index]!;
+    return end > block.end && paragraphs.slice(block.end, end).some(isSceneContent) ? { ...block, end, playsOn: true } : block;
+  });
+}
+
+/** Act lines, transitions and a new act's "FADE IN:" are not part of the scene before them. */
+function isSceneContent(paragraph: Paragraph): boolean {
+  if (SECTION_OR_ACT.has(paragraph.type) || paragraph.type === "transition" || NON_PRINTING.has(paragraph.type)) return false;
+  const text = plainText(paragraph.runs).trim();
+  return text !== "" && !/^(?:(?:SLOW )?FADE (?:IN|OUT|UP|TO)|(?:SMASH |MATCH |HARD )?CUT (?:TO|IN)|DISSOLVE TO)\b[^\p{Ll}]*$/u.test(text);
+}
+
+/** A move that would leave part of a scene in one act and the rest under another scene. */
+export class SplitSceneError extends Error {}
+
+/** Refuse to move a scene that plays on after an act break, or to put scenes in the middle of one. */
+export function refuseSplitScene(paragraphs: readonly Paragraph[], chosen: readonly SceneBlock[], anchor: number): void {
+  const name = ({ start }: SceneBlock) => plainText(paragraphs[start]!.runs).trim() || "Untitled scene";
+  const moving = chosen.find((block) => block.playsOn && (anchor < block.start || anchor > block.end));
+  if (moving) throw new SplitSceneError(`Can't move “${name(moving)}” while it crosses an act break. Move the act break first.`);
+  const around = movableScenes(paragraphs).find((block) => block.playsOn && anchor > block.start && anchor < block.end);
+  if (around) throw new SplitSceneError(`“${name(around)}” crosses that act break. Choose a spot before or after the whole scene.`);
+}
+
+const SECTION: ReadonlySet<string> = new Set(["section"]);
+const SECTION_OR_ACT: ReadonlySet<string> = new Set(["section", "newAct", "endOfAct"]);
+
+function blocksEndedBy(paragraphs: readonly Paragraph[], ends: ReadonlySet<string>): SceneBlock[] {
   const blocks: SceneBlock[] = [];
   let open: SceneBlock | undefined;
   paragraphs.forEach((paragraph, index) => {
@@ -49,7 +91,7 @@ export function sceneBlocks(paragraphs: readonly Paragraph[]): SceneBlock[] {
       if (open) open.end = index;
       open = { sceneId: paragraph.sceneId ?? paragraph.id, headingId: paragraph.id, start: index, end: paragraphs.length };
       blocks.push(open);
-    } else if (paragraph.type === "section" && open) {
+    } else if (open && ends.has(paragraph.type)) {
       open.end = index;
       open = undefined;
     }
@@ -140,16 +182,19 @@ function moveRanges(doc: ScreenplayDoc, paragraphs: readonly Paragraph[], ranges
 /**
  * Move scenes, kept in script order, so they sit together just before another scene. `beforeId` is a scene ID,
  * the ID of any paragraph (a section title, to land before the section), or null for the end of the script.
- * Every paragraph and scene ID is kept. Returns false when nothing changed (the scenes are already there).
+ * Every paragraph and scene ID is kept. Returns false when nothing changed (the scenes are already there). Throws a
+ * SplitSceneError for a scene that plays on after an act break.
  */
 export function moveScenes(doc: ScreenplayDoc, sceneIds: readonly string[], beforeId: string | null): boolean {
   const paragraphs = doc.toScript().paragraphs;
   const wanted = new Set(sceneIds);
-  const blocks = sceneBlocks(paragraphs);
+  const blocks = movableScenes(paragraphs);
   const chosen = blocks.filter((block) => wanted.has(block.sceneId));
   if (chosen.length !== wanted.size) throw new RangeError("Some of those scenes do not exist.");
   if (!chosen.length) return false;
-  return moveRanges(doc, paragraphs, chosen.map((block): [number, number] => [block.start, block.end]), anchorIndex(paragraphs, beforeId));
+  const anchor = anchorIndex(paragraphs, beforeId);
+  refuseSplitScene(paragraphs, chosen, anchor);
+  return moveRanges(doc, paragraphs, chosen.map((block): [number, number] => [block.start, block.end]), anchor);
 }
 
 export function moveScene(doc: ScreenplayDoc, sceneId: string, beforeId: string | null): boolean {
@@ -179,7 +224,7 @@ export function moveParagraphs(doc: ScreenplayDoc, firstId: string, lastId: stri
 
 /** The ID to pass as `beforeId` to land just after a scene: the paragraph that follows it, or null at the end of the script. */
 export function sceneEndAnchor(script: Script, sceneId: string): string | null {
-  const block = sceneBlocks(script.paragraphs).find((b) => b.sceneId === sceneId);
+  const block = movableScenes(script.paragraphs).find((b) => b.sceneId === sceneId);
   if (!block) throw new RangeError(`No scene with ID ${sceneId}.`);
   return script.paragraphs[block.end]?.id ?? null;
 }

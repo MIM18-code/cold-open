@@ -1874,6 +1874,23 @@ test("the SmartType list opens above a line at the bottom of the window and foll
   await expect(page.locator(".editor-smarttype")).toHaveCount(0);
 });
 
+test("Find and Replace take one row each beside the sidebar in a small window", async () => {
+  await load(page, [["action", "Maya waits. Maya sits."]]);
+  await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(900, 700));
+  try {
+    await page.evaluate(() => (window as any).__app.togglePanel("navigator", true));
+    await command(page, "editor.replace");
+    await page.getByLabel("Find", { exact: true }).fill("maya");
+    await expect(page.locator(".editor-find-count")).toHaveText("2 matches");
+    const rows = page.locator(".editor-find-row");
+    await expect.poll(() => rows.evaluateAll((all) => all.map((row) => {
+      const middles = [...row.children].filter((el) => el.checkVisibility() && el.getBoundingClientRect().width).map((el) => { const box = el.getBoundingClientRect(); return box.top + box.height / 2; });
+      return Math.max(...middles) - Math.min(...middles) < 8;
+    }))).toEqual([true, true]);
+    await page.keyboard.press("Escape");
+  } finally { await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1280, 860)); }
+});
+
 test("after the last match is replaced the keyboard stays in the Find bar, and Escape closes it from any control", async () => {
   await load(page, [["action", "Maya waits. Maya sits."]]);
   const bar = page.locator(".editor-find");

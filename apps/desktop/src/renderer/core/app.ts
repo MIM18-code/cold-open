@@ -1,7 +1,7 @@
 // The renderer's app object: the open document, the editor bridge, UI state (view, panels, modals, toasts)
 // and the feature registry. Features are folders under src/renderer/features with an index.tsx whose default
 // export is a Feature; they are discovered automatically, so adding one touches no shared file.
-import type { ComponentType } from "react";
+import type { ComponentType, Ref } from "react";
 
 import { matchesKey } from "../../shared/accelerator.ts";
 import { observeNavigation } from "./location-history.ts";
@@ -58,6 +58,8 @@ export interface ViewDef {
 
 export interface ModalProps<P = any> {
   close(): void;
+  /** A dialog with unsaved work can handle Escape, Close and backdrop clicks before calling close(). */
+  dismissRef?: Ref<() => void>;
   props: P;
 }
 
@@ -126,6 +128,8 @@ type Listener = () => void;
 export class App {
   session: DocumentSession;
   editor: EditorBridge | null = null;
+  /** Set by a dialog holding work that isn't in the script. Resolves false when the writer wants to go back to it. */
+  closeGuard: (() => Promise<boolean>) | null = null;
   ui: UiState = { view: "script", leftPanel: "navigator", rightPanel: null, modal: null, paletteOpen: false, toasts: [] };
   settings: Record<string, unknown> = {};
   readonly features: Feature[] = [];

@@ -7,6 +7,11 @@ import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { MAX_READ_ONLY_OPEN_BYTES } from "../../../shared/api.ts";
 
 export async function readPdf(data: Uint8Array, signal: AbortSignal, progress: (status: string) => void) {
+  return inspectPdf(await readPdfPages(data, signal, progress));
+}
+
+/** Share the same text and position extraction with the sandboxed command-line importer. */
+export async function readPdfPages(data: Uint8Array, signal: AbortSignal, progress: (status: string) => void) {
   signal.throwIfAborted();
   if (data.byteLength > MAX_READ_ONLY_OPEN_BYTES) throw new Error("Choose a PDF under 50 MB.");
   const port = new Worker(workerUrl, { type: "module" });
@@ -39,7 +44,7 @@ export async function readPdf(data: Uint8Array, signal: AbortSignal, progress: (
       pages.push({ width: viewport.width, height: viewport.height, items });
       page.cleanup();
     }
-    return inspectPdf(pages);
+    return pages;
   } catch (error) {
     if (error instanceof Error) {
       if (error.name === "PasswordException") throw new Error("This PDF needs a password. Open an unlocked copy to import it.");

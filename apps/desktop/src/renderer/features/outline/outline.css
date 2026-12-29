@@ -27,6 +27,7 @@
   min-height: 30px; border-bottom: 1px solid var(--line-strong); background: var(--bg-raised);
 }
 .outline-title { margin: 0 0 0 -4px; font-weight: 700; font-size: var(--text-m); color: var(--ink); }
+.outline-printed { grid-column: 2 / 4; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .outline-section-3 .outline-title { color: var(--ink-2); font-weight: 600; }
 .outline-section-end { display: flex; align-items: center; gap: 2px; }
 .outline-section-end .structure-length { min-width: 4.8em; }
@@ -47,4 +48,45 @@
   .outline-scene > .structure-oneline { grid-area: text; margin-left: -5px; }
   .outline-scene > .structure-oneline:has(+ .outline-cast:empty) { grid-column-end: -1; }
   .outline-section { grid-template-columns: 14px minmax(0, 1fr) minmax(0, 1fr) auto; }
+}
+
+/* In Plan scenes the checkboxes take the color buttons' places. The script caret keeps its edge marker. */
+.outline-plan-toggle[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent-line); }
+.outline-pick { width: 14px; height: 14px; margin: 0; }
+.outline-scene:has(.outline-pick:checked) { background: var(--accent-soft); }
+.outline-scene:has(.outline-pick:checked) .outline-heading { color: var(--accent); }
+.outline-planner {
+  flex: none; container-type: inline-size; max-height: 48%; overflow: auto; padding: 8px 14px;
+  border-bottom: 1px solid var(--line-strong); font-size: var(--text-s); background: var(--bg-raised);
+}
+.outline-move { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.outline-move .button, .outline-planner select, .outline-planner input {
+  min-height: var(--control-height-small); font-size: var(--text-s); padding: 2px 7px;
+}
+.outline-planner select, .outline-planner input {
+  color: var(--ink); background-color: var(--paper); border: 1px solid var(--line-strong); border-radius: var(--radius-s);
+}
+.outline-move select { min-width: 0; flex: 1 1 140px; text-overflow: ellipsis; }
+.outline-move select:last-of-type { flex-grow: 1.3; }
+.outline-acts { display: flex; overflow-x: auto; padding: 6px 0; font-variant-numeric: tabular-nums; }
+.outline-act {
+  display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; align-items: baseline;
+  flex: 1 0 min(190px, 100%); max-width: 340px; padding: 0 12px; border-left: 1px solid var(--line);
+}
+.outline-act:first-child { padding-left: 0; border-left: 0; }
+.outline-act-name { grid-column: 1 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.outline-pages { grid-column: 1 / -1; white-space: nowrap; }
+.outline-pages strong { font-weight: 600; }
+.outline-act label, .outline-act > span { color: var(--ink-2); font-size: var(--text-xs); }
+.outline-act input { width: 6.2em; }
+.outline-act .over { color: var(--error); }
+.outline-plan-note { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 3px 12px; color: var(--ink-2); font-size: var(--text-xs); }
+@container (max-width: 535px) {
+  .outline .plan-controls { gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+  .outline .plan-controls .button { padding-inline: 5px; }
+  .outline-move select { flex-basis: 100%; }
+  .outline-move .primary { order: 1; }
+}
+@container (max-width: 660px) {
+  .outline-scene > .outline-pick { grid-area: color; }
 }

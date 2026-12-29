@@ -1,7 +1,11 @@
 import { expect, test, type ElectronApplication } from "@playwright/test";
 import { TextReader, Uint8ArrayWriter, ZipWriter } from "@zip.js/zip.js/lib/zip-native.js";
 import { PDFDocument, StandardFonts } from "pdf-lib";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { parseFdx, plainText } from "@screenplay/engine";
+import { execFile } from "node:child_process";
+import { createRequire } from "node:module";
+import { titleFields } from "../src/renderer/features/title-page/titlepage.ts";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { close, launch, runCommand } from "./helpers.ts";
@@ -26,6 +30,7 @@ async function makePdf(blank = false) {
     title.drawText("Written by Ana Bell", { font, size: 12, x: 240, y: 500 });
     const page = pdf.addPage([612, 792]);
     page.drawText("1.", { font, size: 12, x: 510, y: 750 });
+    page.drawText("7A", { font, size: 12, x: 54, y: 712 });
     page.drawText("EXT. HARBOR - NIGHT", { font, size: 12, x: 108, y: 712 });
     page.drawText("A horn sounds.", { font, size: 12, x: 108, y: 688 });
     page.drawText("RUTH", { font, size: 12, x: 252, y: 664 });
@@ -33,6 +38,48 @@ async function makePdf(blank = false) {
   }
   return Buffer.from(await pdf.save());
 }
+
+test("import-pdf previews the same script in Terminal and writes a new FDX for scheduling", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "cold open import #"));
+  // On a fresh checkout the first require installs Electron before the shell launcher looks for it.
+  createRequire(import.meta.url)("electron");
+  const cli = join(import.meta.dirname, "../scripts/cold-open");
+  const call = (...args: string[]) => new Promise<{ code: number | string; text: string; error: string }>(resolve => {
+    execFile(cli, ["import-pdf", ...args, "--json"], {
+      cwd, env: { ...process.env, COLD_OPEN_SOURCE: "1" }, timeout: 25_000,
+    }, (error, text, stderr) => resolve({ code: error ? error.code ?? 1 : 0, text, error: stderr }));
+  });
+  try {
+    const input = "Last boat #2.pdf", output = "Harbor.fdx", original = await makePdf();
+    writeFileSync(join(cwd, input), original);
+    const preview = await call(input, "--lines");
+    expect(preview.code, preview.error).toBe(0);
+    const report = JSON.parse(preview.text);
+    expect(report).toMatchObject({
+      ok: true, titlePage: true, pages: 2, scenes: 1, emptyPages: [],
+      lines: [
+        { type: "sceneHeading", sceneNumber: "7A", text: "EXT. HARBOR - NIGHT" }, { type: "action", text: "A horn sounds." },
+        { type: "character", text: "RUTH" }, { type: "dialogue", text: "Wait for me." },
+      ],
+    });
+    expect(existsSync(join(cwd, output))).toBe(false);
+    const save = await call(input, "--expect-hash", report.sourceHash, "--out", output);
+    expect(save.code, save.error).toBe(0);
+    const copy = readFileSync(join(cwd, output), "utf8");
+    const script = parseFdx(copy);
+    expect(script.paragraphs[0]?.sceneNumber).toBe("7A");
+    expect(titleFields(script).some(field => field.values.includes("LAST BOAT"))).toBe(true);
+    expect(script.paragraphs.map(p => plainText(p.runs))).toEqual(report.lines.map((p: { text: string }) => p.text));
+    expect((await call(input, "--out", output)).code).toBe(4);
+    expect(readFileSync(join(cwd, output), "utf8")).toBe(copy);
+    expect(readFileSync(join(cwd, input))).toEqual(original);
+    writeFileSync(join(cwd, "Scan.pdf"), await makePdf(true));
+    const scan = await call("Scan.pdf", "--out", "Scan.fdx");
+    expect(scan.code).toBe(3);
+    expect(JSON.parse(scan.text).error).toMatch(/OCR/);
+    expect(existsSync(join(cwd, "Scan.fdx"))).toBe(false);
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
 
 test("Import PDF previews the title and layout, then saves and reopens a new editable copy", async () => {
   const { electronApp, page, userData } = await launch();

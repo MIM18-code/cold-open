@@ -354,6 +354,150 @@ test("the outline edits section titles and synopses, adds sections, collapses an
   });
 });
 
+test("Outline moves a TV sequence between printed act breaks and undoes it in one step", async () => {
+  await withApp(async page => {
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    const tv = smallScript().map(p => p.type === "section" ? { id: p.id, type: "newAct", text: p.text } : p);
+    tv.splice(tv.findIndex(p => p.id === "act2"), 0, { id: "end1", type: "endOfAct", text: "END OF ACT ONE" });
+    tv.push({ id: "end2", type: "endOfAct", text: "END OF ACT TWO" });
+    await loadScript(page, tv);
+    const original = await rows(page);
+    await page.evaluate(() => (window as any).__app.setView("outline"));
+    await page.getByRole("button", { name: "Plan scenes" }).click();
+    const plan = page.getByRole("region", { name: "Plan scene moves" });
+    const first = page.locator('.outline-section[data-section-id="act1"]');
+    await expect(first).toContainText("ACT ONE");
+    await expect(first.locator("input, textarea")).toHaveCount(0);
+    await expect(first.getByLabel("Remove section")).toHaveCount(0);
+    await page.locator('.outline-scene[data-scene-id="s2"] .outline-pick').check();
+    await page.locator('.outline-scene[data-scene-id="s3"] .outline-pick').check();
+    await plan.getByLabel("Destination section").selectOption({ label: "ACT TWO" });
+    const move = plan.getByRole("button", { name: "Move scenes" });
+    await expect(move).toBeEnabled();
+    const counts = plan.locator(".outline-act", { hasText: "ACT TWO" }).locator(".outline-pages");
+    const projected = await counts.locator("strong").innerText();
+    await first.getByLabel("Collapse section").click();
+    await expect(plan).toContainText("2 selected (2 hidden)");
+    expect(await rows(page)).toEqual(original);
+    await move.click();
+    const from = original.indexOf("newAct:ACT ONE") + 1;
+    const end = original.indexOf("endOfAct:END OF ACT ONE");
+    await expect.poll(() => rows(page)).toEqual([...original.slice(0, from), ...original.slice(end, -1),
+      ...original.slice(from, end), original.at(-1)]);
+    await expect(counts).toHaveText(`Current ${projected} pp.`);
+    await expect(first).toContainText("0 scenes");
+    await page.evaluate(() => (window as any).__app.setView("script"));
+    await runCommand(page, "editor.undo");
+    await expect.poll(() => rows(page)).toEqual(original);
+    expect(errors).toEqual([]);
+  });
+});
+
+test("Outline previews act lengths, moves selected scenes together and keeps the script selection", async () => {
+  await withApp(async page => {
+    await loadScript(page, smallScript());
+    const selection = { anchor: { paragraphId: "a3", offset: 2 }, head: { paragraphId: "a3", offset: 8 } };
+    await page.evaluate(({ anchor, head }) => (window as any).__app.editor.setSelection(anchor, head), selection);
+    await page.evaluate(() => (window as any).__app.setView("outline"));
+    await page.getByRole("button", { name: "Plan scenes" }).click();
+    const plan = page.getByRole("region", { name: "Plan scene moves" });
+    const pick = (id: string) => page.locator(`.outline-scene[data-scene-id="${id}"] .outline-pick`);
+    const move = plan.getByRole("button", { name: "Move scenes" });
+    const first = plan.locator(".outline-act", { hasText: "ACT ONE" });
+    const second = plan.locator(".outline-act", { hasText: "ACT TWO" });
+    await plan.getByLabel("Page target for ACT ONE").fill("1");
+    const target = plan.getByLabel("Page target for ACT TWO");
+    await target.fill("1/3");
+    await expect(target).toHaveAttribute("aria-invalid", "true");
+    await target.fill("1 1/8");
+    await target.press("ArrowDown");
+    await expect(target).toHaveValue("1");
+    await target.fill("1/8");
+    await expect(target).not.toHaveAttribute("aria-invalid", "true");
+    await pick("s1").check();
+    await pick("s3").press("Shift+Space");
+    await expect(pick("s2")).toBeChecked();
+    await pick("s2").uncheck();
+    await page.locator('.outline-section[data-section-id="act2"]').getByLabel("Collapse section").click();
+    await plan.getByLabel("Destination section").selectOption({ label: "ACT TWO" });
+    await plan.getByLabel("Position in section").selectOption("s5");
+    await expect(move).toBeEnabled();
+    await expect(first).toContainText("under");
+    await expect(second).toContainText("over");
+    const expected = await second.locator(".outline-pages strong").innerText();
+    expect(await headings(page)).toEqual([OPEN, OFFICE, YARD, DINER, ROAD]);
+    await move.click();
+    await expect.poll(() => headings(page)).toEqual([OFFICE, DINER, OPEN, YARD, ROAD]);
+    await expect(pick("s1")).toBeFocused();
+    await expect(pick("s1")).toBeChecked();
+    await expect(pick("s3")).toBeChecked();
+    await expect(plan.getByRole("status")).toContainText("already there");
+    await expect(second.locator(".outline-pages")).toHaveText(`Current ${expected} pp.`);
+    await expect(move).toBeDisabled();
+    await page.evaluate(() => (window as any).__app.setView("script"));
+    await expect.poll(() => page.evaluate(() => (window as any).__app.editor?.getSelection())).toEqual(selection);
+    await runCommand(page, "editor.undo");
+    await expect.poll(() => headings(page)).toEqual([OPEN, OFFICE, YARD, DINER, ROAD]);
+    await page.evaluate(() => (window as any).__app.setView("outline"));
+    await expect(plan.getByLabel("Page target for ACT ONE")).toHaveValue("1");
+    await expect(pick("s3")).toBeChecked();
+    await expect(move).toBeEnabled();
+    // A co-writer turns a selected scene into action. Never move only the surviving part of the selection.
+    await peerEdit(page, doc => doc.setType("s3", "action"));
+    await expect(plan.getByRole("status")).toContainText("selection changed");
+    await expect(move).toBeDisabled();
+    await plan.getByRole("button", { name: "Clear selection" }).click();
+    await expect(pick("s1")).not.toBeChecked();
+    await page.evaluate(() => (window as any).__app.session.setReadOnly(true));
+    await pick("s1").check();
+    await expect(plan.getByRole("status")).toContainText("read-only");
+    await expect(move).toBeDisabled();
+  });
+});
+
+test("a range moved to the last act of a long script stays in view and undoes as one edit", async () => {
+  await withApp(async page => {
+    const script: Spec[] = [];
+    for (let n = 1; n <= 150; n++) {
+      if (n % 50 === 1) {
+        const act = Math.ceil(n / 50);
+        script.push({ id: "act" + act, type: "section", depth: 1, text: "ACT " + act });
+      }
+      script.push({ id: "s" + n, type: "sceneHeading", text: `INT. ROOM ${n} - DAY` });
+      for (let line = 1; line <= 8; line++) script.push({
+        id: `p${n}-${line}`, type: "action",
+        text: `At the far end of the hall, a radio crackles. Nell checks the lock on door ${n}. The signal cuts out again.`,
+      });
+    }
+    await loadScript(page, script);
+    const original = await rows(page);
+    await page.evaluate(() => (window as any).__app.setView("outline"));
+    await page.getByRole("button", { name: "Plan scenes" }).click();
+    const plan = page.getByRole("region", { name: "Plan scene moves" });
+    const move = plan.getByRole("button", { name: "Move scenes" });
+    const pick = (id: number) => page.locator(`.outline-scene[data-scene-id="s${id}"] .outline-pick`);
+    await pick(11).check();
+    await pick(30).click({ modifiers: ["Shift"] });
+    await expect(plan).toContainText("20 selected");
+    await page.getByRole("button", { name: "Collapse all" }).click();
+    await expect(plan).toContainText("20 selected (20 hidden)");
+    await plan.getByLabel("Destination section").selectOption({ label: "ACT 3" });
+    await expect(move).toBeEnabled();
+    expect(await rows(page)).toEqual(original);
+    await move.click();
+    await expect(pick(11)).toBeFocused();
+    await expect(pick(11)).toBeInViewport({ ratio: 0.9 });
+    await expect(pick(30)).toBeChecked();
+    const expected = [...original];
+    expected.push(...expected.splice(1 + 10 * 9, 20 * 9));
+    expect(await rows(page)).toEqual(expected);
+    await page.evaluate(() => (window as any).__app.setView("script"));
+    await runCommand(page, "editor.undo");
+    await expect.poll(() => rows(page)).toEqual(original);
+  });
+});
+
 test("scene navigation keeps the focused row in view across group boundaries", async () => {
   await withApp(async (page) => {
     await loadScript(page, Array.from({ length: 320 }, (_, n) => ({

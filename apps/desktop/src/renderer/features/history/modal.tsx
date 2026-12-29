@@ -11,6 +11,7 @@ import { desktop, messageBox } from "../../core/platform.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import { MenuButton } from "../../shell/MenuButton.tsx";
 import { ChangedScenes, sceneCounts } from "../compare/changes.tsx";
+import { nativeDraft } from "../compare/load.ts";
 import { against, compareDraft, openComparison, type Result } from "../compare/state.ts";
 import { historyId } from "./identity.ts";
 import { snapshot } from "./index.tsx";
@@ -21,10 +22,6 @@ import "./history.css";
 const PREVIEW_CHARACTERS = 30_000;
 
 const readVersion = (session: DocumentSession, id: string) => desktop.invoke<Uint8Array>(HISTORY.read, historyId(session), id);
-function scriptOf(data: Uint8Array): Script {
-  const { doc } = decodeNative(data);
-  try { return doc.toScript(); } finally { doc.ydoc.destroy(); }
-}
 
 /** Put a version, or one scene of it, into the open script as one undoable edit, after keeping the current draft. */
 async function restore(session: DocumentSession, entry: HistoryEntry, scene: string): Promise<boolean> {
@@ -58,12 +55,12 @@ function VersionText({ script, scene }: { script: Script; scene: string }) {
   </details>;
 }
 
-function Preview({ entry, held, busy, onCompare, onOpen, onRestore }: {
-  entry: HistoryEntry; held: Result; busy: boolean; onCompare(): void; onOpen(): void; onRestore(scene: string): void;
+function Preview({ entry, newer, held, busy, onCompare, onOpen, onRestore }: {
+  entry: HistoryEntry; newer: HistoryEntry[]; held: Result; busy: boolean; onCompare(later?: HistoryEntry): void; onOpen(): void; onRestore(scene: string): void;
 }) {
   const session = useSession();
   const [scene, setScene] = useState("");
-  const { comparison, base } = against(held, session.script());
+  const { comparison, earlier: { script: base } } = against(held, session.script());
   const scenes = useMemo(() => scenesOf(base.paragraphs).map((s) => ({ id: s.sceneId, title: plainText(base.paragraphs[s.start]!.runs) || "(empty heading)" })), [base]);
   const { wordsAdded, wordsDeleted } = comparison.counts;
   return <>
@@ -71,7 +68,11 @@ function Preview({ entry, held, busy, onCompare, onOpen, onRestore }: {
       <div className="history-title"><strong>{versionTitle(entry)}</strong><time dateTime={entry.at}>{versionDate(entry.at)}</time></div>
       {entry.exports?.map((e) => <div key={e.at + e.name} className="history-export">Exported as {e.name}, {versionDate(e.at)}</div>)}
       <div className="history-actions">
-        <button className="button" disabled={busy} onClick={onCompare}>Compare with current</button>
+        <button className="button" disabled={busy} onClick={() => onCompare()}>Compare with current</button>
+        {newer.length > 0 && <MenuButton className="button" menuLabel="Later versions" align="right" disabled={busy}
+          groups={[{ label: "Compare with a later version", items: newer.map(later => ({
+            id: later.id, label: versionTitle(later), hint: versionDate(later.at), run: () => onCompare(later),
+          })) }]}>Compare saved versions…</MenuButton>}
         <button className="button" disabled={busy} onClick={onOpen}>Open as new draft</button>
       </div>
     </header>
@@ -118,13 +119,13 @@ export function HistoryModal() {
   const load = async (id: string) => {
     const data = await readVersion(session, id);
     if (app.session !== session) throw new Error("Another script is open now.");
-    return { data, script: scriptOf(data) };
+    return { data, draft: nativeDraft(data, "") };
   };
   useEffect(() => {
     if (!selected) { setHeld(null); return; }
     let stale = false;
-    void load(selected).then(({ data, script }) => {
-      if (!stale) { setHeld({ id: selected, data, result: compareDraft(session, "", script, "inline") }); setError(""); }
+    void load(selected).then(({ data, draft }) => {
+      if (!stale) { setHeld({ id: selected, data, result: compareDraft(session, draft, "inline") }); setError(""); }
     }).catch((e) => { if (!stale) { setHeld(null); setError(errorMessage(e)); } });
     return () => { stale = true; };
   }, [selected, session]);
@@ -154,13 +155,17 @@ export function HistoryModal() {
     setBusy(true); setError("");
     void task().catch((e) => setError(errorMessage(e))).finally(() => setBusy(false));
   };
-  const scriptFor = async (entry: HistoryEntry) => held?.id === entry.id ? { data: held.data, script: held.result.base } : load(entry.id);
-  const compare = (entry: HistoryEntry) => perform(async () => {
-    const { script } = await scriptFor(entry);
-    openComparison(session, `${versionTitle(entry)}, ${versionDate(entry.at)}`, script);
+  const draftFor = async (entry: HistoryEntry) => {
+    const draft = held?.id === entry.id ? held.result.earlier : (await load(entry.id)).draft;
+    return { ...draft, name: `${versionTitle(entry)}, ${versionDate(entry.at)}` };
+  };
+  const compare = (entry: HistoryEntry, later?: HistoryEntry) => perform(async () => {
+    const modal = app.ui.modal;
+    const base = await draftFor(entry), target = later && await draftFor(later);
+    if (app.session === session && app.ui.modal === modal) openComparison(session, base, target);
   });
   const openDraft = (entry: HistoryEntry) => perform(async () => {
-    await openAsNewDraft((await scriptFor(entry)).data, draftName(session.name, entry));
+    await openAsNewDraft(held?.id === entry.id ? held.data : (await load(entry.id)).data, draftName(session.name, entry));
     app.closeModal();
   });
   const remove = (entry: HistoryEntry) => perform(async () => {
@@ -202,8 +207,8 @@ export function HistoryModal() {
     </div>
     <section className="history-preview" aria-label="Selected version">
       {error ? <p role="alert">{error}</p> : null}
-      {entry && held?.id === entry.id ? <Preview key={entry.id} entry={entry} held={held.result} busy={busy}
-        onCompare={() => compare(entry)} onOpen={() => openDraft(entry)}
+      {entry && held?.id === entry.id ? <Preview key={entry.id} entry={entry} newer={entries!.slice(0, entries!.indexOf(entry))} held={held.result} busy={busy}
+        onCompare={later => compare(entry, later)} onOpen={() => openDraft(entry)}
         onRestore={(scene) => perform(async () => { if (await restore(session, entry, scene)) await refresh(); })} /> : null}
     </section>
   </div>;

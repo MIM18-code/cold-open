@@ -24,6 +24,7 @@ const targets = [
   { ...common, entryPoints: [join(root, "src/main/entry.ts")], outfile: join(root, "dist/main/index.js"), format: "esm",
     banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" } },
   { ...common, entryPoints: [join(root, "src/preload/index.ts")], outfile: join(root, "dist/preload/index.cjs"), format: "cjs" },
+  { ...common, entryPoints: [join(root, "src/preload/import-pdf.ts")], outfile: join(root, "dist/preload/import-pdf.cjs"), format: "cjs" },
 ];
 
 // The dictation formatter reads its prompt next to its own module at run time.

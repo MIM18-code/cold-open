@@ -384,6 +384,41 @@ test("applyTextEdits gives the same document as one edit at a time, with formatt
   assert.equal(plainText(after.paragraphs[2]!.runs), "BARTHOLOMEW (V.O.)");
 });
 
+test("a long rename keeps multiple mentions in each run, a co-writer's change, Undo and Redo", () => {
+  const source: Script = { titlePage: [], paragraphs: Array.from({ length: 300 }, (_, i) => ({
+    id: `a${i}`, type: "action", runs: [
+      { text: "🛰 Vern runs. A voice calls Vern, then VERN.", bold: true },
+      { text: " A pause.".repeat(40) },
+    ],
+  })) };
+  const doc = ScreenplayDoc.fromScript(source);
+  const peer = ScreenplayDoc.fromUpdate(doc.encodeState());
+  const local = Symbol("local");
+  const undo = new ScriptUndoManager(doc, { trackedOrigins: new Set([local]) });
+  try {
+    assert.ok(doc.body.length > 100_000);
+    const plan = planRename(doc.toScript(), "VERN", "Mara");
+    assert.equal(plan.mentions, 900);
+    peer.insertText("a150", 0, "Outside. ");
+    const before = peer.toScript();
+    doc.ydoc.transact(() => applyTextEdits(doc, plan.edits), local);
+    doc.applyUpdate(peer.encodeState(), "remote");
+    peer.applyUpdate(doc.encodeState(), "remote");
+    const after = doc.toScript();
+    assert.deepEqual(after, peer.toScript());
+    assert.equal(plainText(after.paragraphs[150]!.runs), "Outside. 🛰 Mara runs. A voice calls Mara, then MARA." + " A pause.".repeat(40));
+    assert.deepEqual(after.paragraphs[100]!.runs[0], { text: "🛰 Mara runs. A voice calls Mara, then MARA.", bold: true });
+    assert.ok(undo.undo());
+    peer.applyUpdate(doc.encodeState(), "remote");
+    assert.deepEqual(doc.toScript(), before);
+    assert.deepEqual(peer.toScript(), before);
+    assert.ok(undo.redo());
+    peer.applyUpdate(doc.encodeState(), "remote");
+    assert.deepEqual(doc.toScript(), after);
+    assert.deepEqual(peer.toScript(), after);
+  } finally { undo.destroy(); peer.ydoc.destroy(); doc.ydoc.destroy(); }
+});
+
 test("Undo restores a renamed character whose first letter is a surrogate pair", () => {
   const doc = ScreenplayDoc.fromScript({ titlePage: [], paragraphs: [
     { id: "cue", type: "character", runs: [{ text: "𠮷田", bold: true }, { text: " (V.O.)" }] },
@@ -714,6 +749,22 @@ test("a rename reaches names in letters without capitals", () => {
   }
   // A number is no name to look for in the text.
   assert.deepEqual(findMentions("Room 12 is open.", "12"), []);
+});
+
+test("a rename reaches names that run into the next word in writing without spaces, and nobody else's", () => {
+  for (const [from, to, line, after] of [
+    ["田中", "鈴木", "田中さんが走る。小田中さんも走る。田中は笑った。", "鈴木さんが走る。小田中さんも走る。鈴木は笑った。"],
+    ["李明", "王芳", "田中看着李明说话。", "田中看着王芳说话。"],
+    ["สมชาย", "มานี", "สมชายเดินเข้ามาในห้อง", "มานีเดินเข้ามาในห้อง"],
+    ["JOHN", "MARA", "Johnは笑った。", "Maraは笑った。"],
+  ] as const) {
+    const doc = ScreenplayDoc.fromScript(parseFountain(`\n${line}\n\n@${from}\n...\n`));
+    applyPlan(doc, planRename(doc.toScript(), from, to));
+    assert.equal(plainText(doc.paragraphs()[0]!.runs), after);
+  }
+  // 李 also starts 李明, and 田中2 is another part.
+  assert.deepEqual(findMentions("李明白了。李明来了。", "李"), []);
+  assert.deepEqual(findMentions("田中2が走る。", "田中"), []);
 });
 
 test("a name is one character whether its accents are stored apart or not", () => {

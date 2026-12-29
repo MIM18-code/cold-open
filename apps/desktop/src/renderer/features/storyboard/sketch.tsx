@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type PointerEvent } from "react";
 import { app, type ModalProps } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
-import { onEscape } from "../../core/escape.ts";
 import { messageBox } from "../../core/platform.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import { edited } from "../rewrite/drafts.ts";
@@ -23,7 +22,7 @@ function line(canvas: HTMLCanvasElement, a: Point, b: Point, color: string) {
   ctx.stroke();
 }
 
-export function Sketch({ props: { session, shot }, close }: ModalProps<SketchProps>) {
+export function Sketch({ props: { session, shot }, close, dismissRef }: ModalProps<SketchProps>) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [ready, setReady] = useState(!shot.image);
   const [problem, setProblem] = useState("");
@@ -57,14 +56,28 @@ export function Sketch({ props: { session, shot }, close }: ModalProps<SketchPro
     return () => { active = false; base.current?.close(); };
   }, [shot.image]);
 
-  useEffect(() => onEscape(() => {
+  const asking = useRef(false);
+  /** False when the writer keeps the drawing open. */
+  async function mayClose(): Promise<boolean> {
+    if (asking.current) return false;
     const drawn = strokes.current.length || current.current;
-    if (!drawn && !(clear && shot.image)) return false;
-    void messageBox({ type: "warning", defaultId: 0, cancelId: 0,
-      ...(drawn ? { message: "Discard this drawing?", buttons: ["Keep Editing", "Discard"] } : { message: "Close without removing the picture?", buttons: ["Go Back", "Close"] }) })
-      .then((answer) => { if (answer === 1) close(); });
-    return true;
-  }), [clear, shot.image]);
+    if (!drawn && !(clear && shot.image)) return true;
+    asking.current = true;
+    try {
+      const answer = await messageBox({ type: "warning", defaultId: 0, cancelId: 0,
+        ...(drawn ? { message: "Discard this drawing?", buttons: ["Keep Editing", "Discard"] }
+          : { message: "Close without removing the picture?", buttons: ["Go Back", "Close"] }) });
+      return answer === 1;
+    } catch (error) { setProblem(errorMessage(error)); return false; }
+    finally { asking.current = false; }
+  }
+  const requestClose = async () => { if (await mayClose()) close(); };
+  useImperativeHandle(dismissRef, () => requestClose);
+  // Closing the window or quitting would lose the drawing too.
+  useEffect(() => {
+    app.closeGuard = mayClose;
+    return () => { if (app.closeGuard === mayClose) app.closeGuard = null; };
+  });
 
   function mark(event: PointerEvent<HTMLCanvasElement>) {
     if (!current.current || current.current.pointer !== event.pointerId) return;
@@ -107,7 +120,7 @@ export function Sketch({ props: { session, shot }, close }: ModalProps<SketchPro
     }} onPointerMove={mark} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end} />
     {problem && <div role="alert">{problem}</div>}
     <div className="modal-actions">
-      <button className="button" onClick={close}>Cancel</button>
+      <button className="button" onClick={requestClose}>Cancel</button>
       <button className="button primary" disabled={!ready || !(count || (clear && shot.image))} onClick={save}>
         {count || !clear ? "Use drawing" : "Remove picture"}
       </button>

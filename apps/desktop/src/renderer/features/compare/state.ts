@@ -3,14 +3,15 @@ import { compareScripts, type Comparison, type Script } from "@screenplay/engine
 import { app } from "../../core/app.ts";
 import type { EditorBridge } from "../../core/editor-bridge.ts";
 import type { DocumentSession } from "../../core/session.ts";
+import type { Draft } from "./load.ts";
 
 export interface Result {
   /** One per earlier draft chosen; it stays while the script changes. */
   id: number;
   sessionId: string;
-  fileName: string;
-  /** The earlier draft, kept so the comparison can be made again as the script changes. */
-  base: Script;
+  earlier: Draft;
+  /** When comparing two saved drafts, neither side follows the open script. */
+  later?: Draft;
   /** The version of this script the comparison was made against: its paragraph offsets are only good for that one. */
   revised: Script;
   comparison: Comparison;
@@ -25,28 +26,28 @@ let results = 0;
 export const lastResult = (session: DocumentSession): Result | null => last?.sessionId === session.id ? last : null;
 export function clearLastResult(): void { last = null; }
 
-export function compareDraft(session: DocumentSession, fileName: string, base: Script, layout: Result["layout"]): Result {
-  const revised = session.script();
-  return { id: ++results, sessionId: session.id, fileName, base, revised, comparison: compareScripts(base, revised), layout };
+export function compareDraft(session: DocumentSession, earlier: Draft, layout: Result["layout"], later?: Draft): Result {
+  const revised = later?.script ?? session.script();
+  return { id: ++results, sessionId: session.id, earlier, later, revised, comparison: compareScripts(earlier.script, revised), layout };
 }
 
 /** Compare the open script with an earlier draft and keep the result for the dialog. */
-export function compareWith(session: DocumentSession, fileName: string, base: Script, layout: Result["layout"]): Result {
-  return last = compareDraft(session, fileName, base, layout);
+export function compareWith(session: DocumentSession, earlier: Draft, layout: Result["layout"], later?: Draft): Result {
+  return last = compareDraft(session, earlier, layout, later);
 }
 
 /** Open Compare Drafts on a draft already in hand, in two columns. */
-export function openComparison(session: DocumentSession, name: string, base: Script): void {
+export function openComparison(session: DocumentSession, earlier: Draft, later?: Draft): void {
   // Highlights in the script belong to the comparison before this one.
   if (highlighted()) clearHighlights();
-  compareWith(session, name, base, "side");
+  compareWith(session, earlier, "side", later);
   app.openModal("compare.main");
 }
 
 /** The result compared against `script`: the same object when it already is, otherwise compared again. */
 export function against(result: Result, script: Script): Result {
-  if (result.revised === script) return result;
-  const next = { ...result, revised: script, comparison: compareScripts(result.base, script) };
+  if (result.later || result.revised === script) return result;
+  const next = { ...result, revised: script, comparison: compareScripts(result.earlier.script, script) };
   if (last?.id === result.id) last = next;
   return next;
 }

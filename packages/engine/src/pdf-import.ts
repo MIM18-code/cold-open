@@ -19,6 +19,9 @@ function pageLines(page: PdfPage): Line[] {
   const items = page.items.filter(i => i.text.trim()).sort((a, b) => a.y - b.y);
   for (const item of items) {
     const span = { x: item.x * sx, y: item.y * sy, width: item.width * sx, height: item.height * sy, text: item.text };
+    // Revised pages mark each changed line with asterisks in the right margin, sometimes in one item with the scene number.
+    if (span.x > 530 && /^[\s*]+$/.test(span.text)) continue;
+    if (span.x > 470) span.text = span.text.replace(/^(\s*[A-Z]?\d[A-Z0-9.-]*)[\s*]*\*\s*$/i, "$1");
     const row = rows.at(-1);
     if (row && span.y - row[0]!.y <= 2.5) row.push(span);
     else rows.push([span]);
@@ -40,7 +43,13 @@ function pageLines(page: PdfPage): Line[] {
   });
 }
 
+/** A scene label a shooting script prints in both margins of one line, as in "12 CONTINUED: (2) 12". */
+const labelled = /^([A-Z]?\d[A-Z0-9.-]*)\s+(.+?)\s+\1$/i;
+const isContinued = (line: Line) => /^CONTINUED:?(?:\s*\(\d+\))?$/i.test(labelled.exec(line.text)?.[2] ?? "");
+
 function heading(line: Line): { text: string; x: number; number?: string } | undefined {
+  const omitted = labelled.exec(line.text);
+  if (omitted && /^OMITTED$/i.test(omitted[2]!)) return { text: "OMITTED", x: line.parts[0]!.text === omitted[1] ? line.parts[1]!.x : line.x, number: omitted[1] };
   const left = /^([A-Z]?\d[\dA-Z.-]*)\s+(.+)$/i.exec(line.text);
   let text = left?.[2] ?? line.text;
   if (!isSceneHeadingText(text)) return;
@@ -97,8 +106,8 @@ export function inspectPdf(pages: PdfPage[]) {
   for (const page of rows) {
     for (const name of new Set(page.filter(margin).map(header))) counts.set(name, (counts.get(name) ?? 0) + 1);
   }
-  const furniture = new Set(rows.flat().filter(l => margin(l) &&
-    (number.test(l.text) || /^\(?CONTINUED\)?[:.]?$/i.test(header(l)) || (counts.get(header(l)) ?? 0) >= 2)));
+  const furniture = new Set(rows.flat().filter(l => isContinued(l) || margin(l) &&
+    (number.test(l.text) || /^\(?CONTINUED\)?[:.]?(?:\s*\(\d+\))?$/i.test(header(l)) || (counts.get(header(l)) ?? 0) >= 2)));
   const emptyPages = rows.flatMap((page, i) => page.every(line => furniture.has(line)) ? [i + 1] : []);
   if (emptyPages.length === pages.length) throw new Error("No selectable text found. Run OCR on a scanned PDF before importing it.");
   return { rows, titlePage, furniture, emptyPages };

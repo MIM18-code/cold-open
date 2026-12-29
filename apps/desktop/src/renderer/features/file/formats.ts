@@ -1,6 +1,6 @@
 // Reading a script file of any supported format into a session, and writing a script as FDX or Fountain. Shared
 // by the File feature and `cold-open export` in the main process, so no DOM and no app state in here.
-import { ScreenplayDoc, XmlError, decodeScriptFile, parseFdx, parseFountain, withCastNames, writeFdx, writeFountain, type Script } from "@screenplay/engine";
+import { ScreenplayDoc, XmlError, decodeScriptFile, parseFdx, parseFountain, sceneEighths, sexFromScript, withCastNames, writeFdx, writeFountain, writeSex, type Pagination, type Script } from "@screenplay/engine";
 
 import { editorFormat } from "../../../shared/import-formats.ts";
 import type { OpenedFile } from "../../../shared/api.ts";
@@ -73,6 +73,15 @@ function readFdx(text: string, warnings: string[]): Script {
     if (error instanceof XmlError) throw new Error("It isn't a Final Draft file Cold Open can read. It may be damaged, or saved by another program.");
     throw error;
   }
+}
+
+/** Movie Magic uses the first page number and the length in eighths from the Scenes report. */
+export function schedulingBreakdown(script: Script, pagination: Pagination): Uint8Array {
+  const pages = new Map<string, string>();
+  for (const page of pagination.pages) {
+    for (const sceneId of page.sceneIds) if (!pages.has(sceneId)) pages.set(sceneId, page.number);
+  }
+  return writeSex(sexFromScript(script, { pages, lengths: sceneEighths(script, pagination) }));
 }
 
 /** The script as Final Draft XML, with what Final Draft can't hold (notes, sections, synopses) listed in `warnings`. */

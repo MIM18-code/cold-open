@@ -162,7 +162,7 @@
 /* Find. */
 .editor-find-match { background: color-mix(in srgb, var(--accent) 18%, transparent); border-radius: 2px; }
 .editor-find-current { background: color-mix(in srgb, var(--accent) 38%, transparent); border-radius: 2px; box-shadow: 0 0 0 1px var(--accent); }
-.editor-find { position: relative; display: grid; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--bg-raised); }
+.editor-find { container-type: inline-size; position: relative; display: grid; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--bg-raised); }
 .editor-find-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
 .editor-find .editor-find-input { width: 260px; flex: none; font-size: var(--text-s); }
 .editor-find select, .editor-find input[aria-label="Search character"] {
@@ -172,6 +172,16 @@
 .editor-find input[aria-label="Search character"] { width: 140px; padding-right: 8px; }
 @media (max-width: 1000px) { .editor-find .editor-find-input { width: 170px; } .editor-find select { max-width: 130px; } }
 .editor-find-row:first-child { padding-right: 32px; }
+.editor-find-short { display: none; }
+/* Beside a sidebar in a small window: one row, and a second for Replace. */
+@container (max-width: 740px) {
+  .editor-find .editor-find-row { column-gap: 6px; }
+  .editor-find .editor-find-input { flex: 1 1 100px; min-width: 0; max-width: 170px; }
+  .editor-find select { max-width: 112px; }
+  .editor-find .editor-find-count { min-width: 60px; }
+  .editor-find-long { display: none; }
+  .editor-find-short { display: inline; }
+}
 .editor-find-row > [aria-label="Close find"] { position: absolute; top: 8px; right: 14px; }
 .editor-find-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
 .replace-preview { margin: 2px -14px -8px; padding: 4px 6px; max-height: 32vh; overflow: auto; list-style: none; border-top: 1px solid var(--line); background: var(--bg); }

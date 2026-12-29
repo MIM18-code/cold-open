@@ -1,6 +1,6 @@
 // New, Open, Save, Save As, Import, Export (FDX, Fountain and Movie Magic), Revert, recent files,
 // crash-recovery backups, and asking to save before a window closes. PDF export lives in the print feature.
-import { assertUniqueSceneNumbers, isTemplateId, plainText, sceneEighths, sexFromScript, writeSex } from "@screenplay/engine";
+import { assertUniqueSceneNumbers, isTemplateId, plainText } from "@screenplay/engine";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { CHANNELS, NATIVE_EXTENSION, type OpenedFile } from "../../../shared/api.ts";
@@ -9,7 +9,7 @@ import { ownTemplateName } from "../../../shared/channels/templates.ts";
 import { app, type App, type Feature, type ModalProps } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useSession, useSessionState } from "../../core/hooks.ts";
-import { baseName, fdxText, fountainText, isPdf, readSession, windowTitle } from "./formats.ts";
+import { baseName, fdxText, fountainText, isPdf, readSession, schedulingBreakdown, windowTitle } from "./formats.ts";
 import { EditorImport } from "./editor-import-modal.tsx";
 import { PdfImport } from "./pdf-import.tsx";
 import { exchangeLosses, exchangeQuestion, type ExchangeAnswer, type Loss } from "./preflight.ts";
@@ -420,12 +420,7 @@ async function exportSex(): Promise<void> {
   const script = session.script();
   const headings = new Set(script.paragraphs.filter(p => p.type === "sceneHeading").map(p => p.id));
   if (!await confirmFormat(app, script, "export", headings)) return;
-  const pagination = currentPagination(app, script), pages = new Map<string, string>();
-  for (const page of pagination.pages) {
-    for (const sceneId of page.sceneIds) if (!pages.has(sceneId)) pages.set(sceneId, page.number);
-  }
-  // Scene lengths fill Movie Magic's page-count column; they're the same eighths the Scenes report shows.
-  const data = writeSex(sexFromScript(script, { pages, lengths: sceneEighths(script, pagination) })), keep = holdExportedVersion(session);
+  const data = schedulingBreakdown(script, currentPagination(app, script)), keep = holdExportedVersion(session);
   const path = await chooseDestination(session, {
     title: "Export Movie Magic Scheduling",
     defaultPath: `${session.name}.sex`,
@@ -448,6 +443,7 @@ const askOnNextClose = new WeakSet<DocumentSession>();
  * the writer has answered (or there was nothing to ask), before any save starts.
  */
 export async function confirmDiscard(action = "closing", answered?: () => void): Promise<boolean> {
+  if (app.closeGuard && !await app.closeGuard()) { answered?.(); return false; }
   // A pending draft makes the document dirty, so closing asks instead of dropping it.
   if (!app.flushPending() && await messageBox({
     type: "warning", message: "Some of what you typed isn't in the script yet.",
