@@ -259,3 +259,11 @@ test("opens on the speaker at the caret from a planning view too", async () => {
   await expect(dialog().getByLabel("Character", { exact: true })).toHaveValue("OTTO");
   await expect(line("o1")).toBeFocused();
 });
+
+test("a script with no dialogue shows only what to do", async () => {
+  await load([["h", "sceneHeading", "INT. BOATHOUSE - DAY"]]);
+  await runCommand(page, "dialogue.review");
+  await expect(dialog().getByText("Write some dialogue to see it here.")).toBeVisible();
+  await expect(dialog().getByRole("combobox")).toHaveCount(0);
+  await expect(dialog().getByRole("searchbox")).toHaveCount(0);
+});

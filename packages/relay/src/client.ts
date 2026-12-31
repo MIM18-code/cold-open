@@ -11,6 +11,7 @@ import * as Y from "yjs";
 import {
   CLOSE_BAD_MESSAGE, CLOSE_DENIED, CLOSE_FULL, CLOSE_NOT_OPEN, CLOSE_NO_ROOM, CLOSE_TOO_LARGE, MESSAGE_AUTH, MESSAGE_AWARENESS, MESSAGE_QUERY_AWARENESS, MESSAGE_SYNC, roomUrl,
 } from "./protocol.ts";
+import { passOn, watchMissing } from "./waiting.ts";
 
 /**
  * connecting: opening the socket. connected: open and in sync. reconnecting: lost, retrying with backoff.
@@ -39,6 +40,11 @@ export interface RelayClientOptions {
    * The script arrives as one message, so this has to cover a large script on a slow link. Default 5 minutes.
    */
   syncTimeout?: number;
+  /**
+   * How long an edit that others build on can be missing before `incomplete` says so, in milliseconds. After a fifth of
+   * it the client asks the relay for the edit, and it keeps asking, each time after six times this. Default 10 seconds.
+   */
+  missingTimeout?: number;
   /** Stop rather than take a single message from the relay larger than this, in bytes. Default 64 MiB. */
   maxFrameBytes?: number;
   /**
@@ -124,11 +130,17 @@ export class RelayClient {
    * wrote while we were away may be missing. Set before the status is "connected".
    */
   forgotten = false;
+  /**
+   * Connected, but the script here lacks an edit that others build on, and asking the relay for it did not help. Part of
+   * what the others wrote is not shown.
+   */
+  incomplete = false;
   private readonly url: string;
   private readonly Socket: typeof WebSocket;
   private readonly maxBackoff: number;
   private readonly connectTimeout: number;
   private readonly syncTimeout: number;
+  private readonly missingTimeout: number;
   private readonly maxFrameBytes: number;
   private readonly maxDocBytes: number;
   /** Bytes of document changes taken from the relay since the document was last measured. */
@@ -153,6 +165,9 @@ export class RelayClient {
   private openTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly statusListeners = new Set<(status: ConnectionStatus) => void>();
   private readonly syncListeners = new Set<() => void>();
+  private readonly incompleteListeners = new Set<(incomplete: boolean) => void>();
+  private readonly stopPassingOn: () => void;
+  private stopWatching: (() => void) | undefined;
 
   constructor(options: RelayClientOptions) {
     this.doc = options.doc;
@@ -167,10 +182,11 @@ export class RelayClient {
     this.maxBackoff = options.maxBackoff ?? 30_000;
     this.connectTimeout = options.connectTimeout ?? 10_000;
     this.syncTimeout = options.syncTimeout ?? 300_000;
+    this.missingTimeout = options.missingTimeout ?? 10_000;
     // Above the relay's own 32 MiB message limit, so a script any relay accepts still loads.
     this.maxFrameBytes = options.maxFrameBytes ?? 64 * 1024 * 1024;
     this.maxDocBytes = options.maxDocBytes ?? 256 * 1024 * 1024;
-    this.doc.on("update", this.onDocUpdate);
+    this.stopPassingOn = this.readOnly ? () => undefined : passOn(this.doc, this.sendUpdate, (origin) => origin === this);
     this.awareness.on("update", this.onAwarenessUpdate);
     this.connect();
   }
@@ -183,6 +199,11 @@ export class RelayClient {
   onSynced(listener: () => void): () => void {
     this.syncListeners.add(listener);
     return () => this.syncListeners.delete(listener);
+  }
+
+  onIncomplete(listener: (incomplete: boolean) => void): () => void {
+    this.incompleteListeners.add(listener);
+    return () => this.incompleteListeners.delete(listener);
   }
 
   /**
@@ -217,7 +238,8 @@ export class RelayClient {
     clearTimeout(this.proofTimer);
     // Sends our removal while the socket is still open, so other cursors vanish at once.
     awarenessProtocol.removeAwarenessStates(this.awareness, [this.doc.clientID], "local");
-    this.doc.off("update", this.onDocUpdate);
+    this.stopPassingOn();
+    this.stopWatching?.();
     this.awareness.off("update", this.onAwarenessUpdate);
     const socket = this.socket;
     this.socket = null;
@@ -248,10 +270,7 @@ export class RelayClient {
       // step 2 is the whole script in one frame and shows no progress while it arrives.
       clearTimeout(this.openTimer);
       this.openTimer = setTimeout(() => socket.close(), this.connectTimeout);
-      const encoder = encoding.createEncoder();
-      encoding.writeVarUint(encoder, MESSAGE_SYNC);
-      syncProtocol.writeSyncStep1(encoder, this.doc);
-      this.send(encoding.toUint8Array(encoder));
+      this.askForMissing();
     };
     socket.onmessage = (event) => {
       if (this.destroyed || this.socket !== socket) return;
@@ -293,6 +312,7 @@ export class RelayClient {
 
   private onClose(code: number, reason: string): void {
     clearTimeout(this.openTimer);
+    this.stopWatching?.();
     this.socket = null;
     // A relay that says it is stopping (1001) has sent us everything it had, so nothing is missed when it forgets it.
     if (this.synced && code === 1001) this.held = undefined;
@@ -378,7 +398,8 @@ export class RelayClient {
       // Our reply to the relay's step 1 carries our state; a read-only client keeps it to itself.
       if (encoding.length(encoder) > 1 && !this.readOnly) this.send(encoding.toUint8Array(encoder));
       if (step === syncProtocol.messageYjsSyncStep1) {
-        this.forgotten = this.lacksHeld(payload);
+        // Later on it only asks because it misses something that builds on what it has.
+        if (!this.synced) this.forgotten = this.lacksHeld(payload);
         if (!this.readOnly) this.prove();
         // Announced as something new, which sends it (onAwarenessUpdate). Everyone passes over a presence they have heard
         // before, so after a dropped connection they would not see this writer again until its caret moves.
@@ -392,6 +413,7 @@ export class RelayClient {
         this.attempts = 0;
         this.syncedAt = Date.now();
         this.synced = true;
+        this.stopWatching = watchMissing(this.doc, this.missingTimeout, this.setIncomplete, () => this.askForMissing());
         this.setStatus("connected");
         for (const listener of [...this.syncListeners]) {
           try {
@@ -502,6 +524,7 @@ export class RelayClient {
     this.reason = reason;
     this.refused = true;
     clearTimeout(this.openTimer);
+    this.stopWatching?.();
     const socket = this.socket;
     this.socket = null;
     this.synced = false;
@@ -531,9 +554,27 @@ export class RelayClient {
     if (others.length) awarenessProtocol.removeAwarenessStates(this.awareness, others, this);
   }
 
-  private readonly onDocUpdate = (update: Uint8Array, origin: unknown, _doc: Y.Doc, { beforeState }: Y.Transaction) => {
-    if (origin === this || this.readOnly) return;
-    if (this.synced && !this.proof) this.held = beforeState;
+  /** Sync step 1: what we have, which the relay answers with everything else. */
+  private askForMissing(): void {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, MESSAGE_SYNC);
+    syncProtocol.writeSyncStep1(encoder, this.doc);
+    this.send(encoding.toUint8Array(encoder));
+  }
+
+  private readonly setIncomplete = (incomplete: boolean) => {
+    this.incomplete = incomplete;
+    for (const listener of [...this.incompleteListeners]) {
+      try {
+        listener(incomplete);
+      } catch (error) {
+        reportListenerError(error);
+      }
+    }
+  };
+
+  private readonly sendUpdate = (update: Uint8Array, transaction: Y.Transaction) => {
+    if (this.synced && !this.proof) this.held = transaction.beforeState;
     const encoder = encoding.createEncoder();
     encoding.writeVarUint(encoder, MESSAGE_SYNC);
     syncProtocol.writeUpdate(encoder, update);

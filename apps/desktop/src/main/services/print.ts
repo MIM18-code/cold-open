@@ -42,7 +42,7 @@ async function render(request: PrintRequest, pdfOnly: boolean): Promise<PrintRes
     }
     const pageSize={width:Math.round(request.width*MICRONS_PER_INCH),height:Math.round(request.height*MICRONS_PER_INCH)};
     return await new Promise<PrintResult>((resolve)=>window!.webContents.print({silent:false,printBackground:false,margins:{marginType:"none"},pageSize},
-      (printed,reason)=>resolve({printed,...(reason?{reason}:{})})));
+      (printed,reason)=>resolve({printed,...(reason?{reason:reason==="Print job canceled"?"cancelled":reason}:{})})));
   } finally {window?.destroy();await rm(file,{force:true}).catch(()=>undefined);active--;}
 }
 /** The system-font PDF renderer on its own, for `cold-open export` (no window or service context needed). */

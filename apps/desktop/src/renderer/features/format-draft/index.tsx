@@ -1,10 +1,10 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { app, type Feature, type ModalProps } from "../../core/app.ts";
 import { useEditor, useSessionState, useSetting } from "../../core/hooks.ts";
 import { desktop } from "../../core/platform.ts";
 import { inOtherTextField } from "../../core/keyboard.ts";
 import { buildTakeContext } from "../dictation/context.ts";
-import { cancelAiRetry, openAiSetup, openAiSetupFor, retryWhenAiReady } from "../assistant/setup.ts";
+import { cancelAiRetry, openAiSetup, openAiSetupFor, openOverSettings, retryWhenAiReady } from "../assistant/setup.ts";
 import { ELEMENT_LABELS } from "../editor/rules.ts";
 import { DICTATION, formattedByText, type FormatterFix, type FormatterReadiness } from "../../../shared/channels/dictation.ts";
 import { formatAccelerator } from "../../shell/Shell.tsx";
@@ -13,13 +13,14 @@ import { DraftFormatController } from "./controller.ts";
 import { hasSelection, linesFor } from "./target.ts";
 import { AUTO_INCOMING, AUTO_INCOMING_DEFAULT, IncomingFormatter } from "./incoming.ts";
 import { FormatterGate, type FormatterProblem } from "./gate.ts";
+import { announceEdit, announceInserted } from "./announce.ts";
 import "./format-draft.css";
 
 const SHORTCUT = "CmdOrCtrl+Shift+Enter";
 export const formatterGate = new FormatterGate({
   check: () => desktop.invoke<FormatterReadiness>(DICTATION.readiness),
   openSetup: (purpose) => purpose ? openAiSetupFor(purpose) : openAiSetup(),
-  showProblem: (problem, purpose) => app.openModal("format-draft.problem", { ...problem, purpose }),
+  showProblem: (problem, purpose) => openOverSettings("format-draft.problem", { ...problem, purpose }),
   modalOpen: () => !!app.ui.modal,
   subscribe: (listener) => app.subscribe(listener),
   whenSetupDone: retryWhenAiReady,
@@ -30,6 +31,7 @@ export async function turnOnAutoFormat(): Promise<void> {
   const on = () => void app.setSetting(AUTO_INCOMING, true);
   if (await formatterGate.ensure(on, "Auto-format")) on();
 }
+const REVIEW_NOTICE = "format-draft.review", APPLIED_NOTICE = "format-draft.applied", MESSAGE_NOTICE = "format-draft.message";
 export const draftFormatter = new DraftFormatController({
   session: () => app.session, editor: () => app.editor,
   context: (target) => buildTakeContext(app.session.script(), target.from.paragraphId, target.from.offset),
@@ -39,7 +41,12 @@ export const draftFormatter = new DraftFormatController({
   ensureReady: (resume) => formatterGate.ensure(resume, "Format Draft"),
   cancelReady: () => formatterGate.cancel(),
   review: () => app.openModal("format-draft.review"),
-  notify: (message, error) => app.toast(message, error === true ? "error" : error === false ? "info" : "success"),
+  reviewLater: (earlier) => app.toast(earlier ? "Format Draft changes from earlier are ready to review." : "Format Draft is ready to review.", "info", REVIEW_NOTICE, { label: "Review", stays: true,
+    run: () => draftFormatter.showReview(), close: { label: "Keep original", run: () => draftFormatter.cancel() } }),
+  announce: (message, at) => announceInserted(APPLIED_NOTICE, message, at),
+  applied: (message) => announceEdit(APPLIED_NOTICE, message),
+  notify: (message, error) => app.toast(message, error ? "error" : "info", MESSAGE_NOTICE),
+  clearNotice: () => app.clearToast(MESSAGE_NOTICE),
   takeHeld: (session, target) => incomingFormatter.takeHeld(session, target),
   heldContinuation: (session, selection, caret) => incomingFormatter.heldContinuation(session, selection, caret),
   clearHeld: (target) => incomingFormatter.clearHeld(target),
@@ -65,14 +72,20 @@ function FormatButton() {
     update(); return editor?.onSelectionChange(update);
   }, [editor]);
   if (!editor) return null;
-  return <div className="draft-format-toolbar" role="group" aria-label="Draft formatting">
-    <button className="button draft-format-button" disabled={readOnly || state.phase !== "idle"}
+  // These buttons come, go and move as they are pressed, so the second click of a double-click could land on another one.
+  return <div className="draft-format-toolbar" role="group" aria-label="Draft formatting"
+    onClickCapture={(event) => { if (event.detail > 1) { event.preventDefault(); event.stopPropagation(); } }}>
+    <button className="button draft-format-button" disabled={readOnly || state.phase === "working"}
       title={`Turn the ${scope} into screenplay format (${formatAccelerator(app.commands.find((c)=>c.id==="draftFormat.run")?.accelerator ?? SHORTCUT)}). Undo brings the original back.`}
       onMouseDown={(event) => event.preventDefault()} onClick={() => void app.runCommand("draftFormat.run")}>
       <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h12M2 7h7M5 11h9M5 14h9" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
       {state.phase === "working" ? "Formatting…" : "Format Draft"}
     </button>
-    {state.phase === "working" ? <button className="icon-button" onClick={() => draftFormatter.cancel()}>Cancel</button> : null}
+    {state.phase === "working" ? <button className="icon-button" onMouseDown={(event) => event.preventDefault()} onClick={(event) => {
+      const held = document.activeElement === event.currentTarget;
+      draftFormatter.cancel();
+      if (held) editor.focus();
+    }}>Cancel</button> : null}
     <button className="button auto-format-toggle" disabled={checkingAuto} aria-label="Auto-format incoming text" aria-pressed={automatic}
       title={`Auto-format is ${automatic ? "on" : "off"}. When on, text you dictate or paste is put into screenplay format as it arrives.`}
       onMouseDown={event => event.preventDefault()} onClick={() => {
@@ -90,9 +103,13 @@ function FormatButton() {
 function Review({ close }: ModalProps) {
   const state = useDraftFormat();
   const { readOnly } = useSessionState();
-  useEffect(() => () => { if (draftFormatter.snapshot().phase === "review") draftFormatter.cancel(); }, []);
+  // Once this result is answered, an earlier one can be waiting in its place.
+  useEffect(() => () => { const now = draftFormatter.snapshot(); if (now.phase === "review" && now.take === state.take) draftFormatter.cancel(); }, []);
+  // The dialog itself takes the keyboard first, so a key pressed as it opens answers nothing.
+  const body = useRef<HTMLDivElement>(null);
+  useEffect(() => { body.current?.focus(); }, []);
   if (!state.take || !state.target) return <p>Your original draft has not been changed.</p>;
-  return <div className="draft-format-review">
+  return <div className="draft-format-review" ref={body} tabIndex={-1}>
     <p>Only this passage will change. One Undo restores the original.{state.take.formattedBy ? ` ${formattedByText(state.take.formattedBy)}.` : ""}</p>
     {!!state.warnings?.length && <div className="draft-format-warnings" role="status"><strong>Check these before applying</strong><ul>{state.warnings.map((w) => <li key={w}>{w}</li>)}</ul></div>}
     <div className="draft-format-columns">
@@ -133,7 +150,7 @@ function FormatSettings() {
 const feature: Feature = {
   id: "format-draft",
   commands: [{ id: "draftFormat.run", label: "Format Draft", menu: "Format", group: "draft", accelerator: SHORTCUT,
-    enabled: (a) => !!a.editor && a.ui.view === "script" && !a.session.readOnly && !a.ui.modal && !inOtherTextField() && draftFormatter.snapshot().phase === "idle",
+    enabled: (a) => !!a.editor && a.ui.view === "script" && !a.session.readOnly && !a.ui.modal && !inOtherTextField() && draftFormatter.snapshot().phase !== "working",
     run: () => draftFormatter.format() }],
   toolbar: [{ id: "format-draft", order: 30, component: FormatButton }],
   modals: [{ id: "format-draft.review", title: "Review Draft Formatting", width: 920, component: Review },
@@ -154,7 +171,7 @@ const feature: Feature = {
       editor = a.editor;
       offPaste = editor?.onPlainTextPaste(incomingFormatter.accept);
     });
-    draftFormatter.subscribe(() => a.refreshMenu());
+    draftFormatter.subscribe(() => { if (draftFormatter.snapshot().phase !== "review") a.clearToast(REVIEW_NOTICE); a.refreshMenu(); });
     // UI testing uses the same controller; this does not expose any credentials or file access.
     (window as unknown as { __draftFormatter: unknown }).__draftFormatter = draftFormatter;
   },

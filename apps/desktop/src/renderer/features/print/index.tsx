@@ -1,6 +1,6 @@
 // PDF export, printing, the print preview, the Printing settings, page breaks in the editor and the page count
 // in the status bar. Pagination comes from the engine (Final Draft's rules); see options.ts and pages.ts.
-import { assertUniqueSceneNumbers, type Script } from "@screenplay/engine";
+import { assertUniqueSceneNumbers, type Pagination, type Script } from "@screenplay/engine";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import { CHANNELS } from "../../../shared/api.ts";
@@ -18,6 +18,7 @@ import { currentPagination, startLivePagination, usePagination } from "./live.ts
 import { SETTINGS, readPrintSettings } from "./options.ts";
 import { pageAt, pageSvg, printDocument, type PageDrawing } from "./pages.ts";
 import { buildPdf, describeUnprintable, pdfCharacters, unprintable } from "./pdf.ts";
+import { reportPrint } from "./result.ts";
 import "./print.css";
 
 /**
@@ -109,8 +110,7 @@ async function sendToPrinter(target: App, script: Script, { drawings, page, incl
   const request: PrintRequest = { html, width: page.width, height: page.height, title };
   const result = await desktop.invoke<PrintResult>(PRINT_CHANNELS.print, request);
   if (result.testBytes !== undefined) target.toast(`Rendered ${drawings.length} pages for printing.`, "info");
-  else if (result.printed) target.toast("Sent to the printer.", "success");
-  else if (result.reason && result.reason !== "cancelled") target.toast(`Printing failed: ${result.reason}`, "error");
+  else reportPrint(result);
 }
 
 // ----- Print preview ---------------------------------------------------------------------------------------
@@ -152,7 +152,7 @@ function PreviewModal({ close }: ModalProps) {
       </div>
       <div className="print-pages">
         {drawings.length ? drawings.map((drawing) => (
-          <div key={drawing.key} className={`print-page ${drawing.key === "title" ? "print-title" : ""}`} data-page={drawing.key}
+          <div key={drawing.key} className={`print-page ${drawing.key.startsWith("title") ? "print-title" : ""}`} data-page={drawing.key}
             style={{ aspectRatio: `${page.width} / ${page.height}` }} dangerouslySetInnerHTML={{ __html: pageSvg(drawing, page) }} />
         )) : <p className="empty-note">No pages have revision marks. Uncheck Revised pages only to print the full draft.</p>}
       </div>
@@ -237,6 +237,30 @@ function PrintingSettings() {
 
 // ----- Status bar ------------------------------------------------------------------------------------------
 
+/** The page a reader has scrolled to, near the top of the view. Null while the caret's paragraph is in view. */
+function pageOnScreen(pagination: Pagination, caret: string | null): number | null {
+  const scroll = document.querySelector(".editor-scroll");
+  if (!scroll) return null;
+  const view = scroll.getBoundingClientRect(), line = view.top + view.height / 4;
+  const own = caret && scroll.querySelector(`.editor-p[data-id="${CSS.escape(caret)}"]`)?.getBoundingClientRect();
+  if (!own || (own.bottom > view.top && own.top < view.bottom)) return null;
+  // Whole groups first: those off screen have no layout of their own to measure.
+  const last = (found: Iterable<Element>) => {
+    const elements = [...found];
+    let low = 0, high = elements.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (elements[middle]!.getBoundingClientRect().top <= line) low = middle + 1; else high = middle;
+    }
+    return elements[Math.max(0, low - 1)];
+  };
+  const paragraph = last(last(scroll.querySelectorAll(".editor-group"))?.querySelectorAll(".editor-p[data-id]") ?? []);
+  if (!paragraph) return null;
+  const page = pageAt(pagination, paragraph.getAttribute("data-id")!);
+  const passed = [...paragraph.querySelectorAll(".editor-pagebreak-inline")].filter((mark) => mark.getBoundingClientRect().bottom <= line).length;
+  return page < 0 ? null : page + passed;
+}
+
 function PageStatus() {
   const pagination = usePagination();
   const editor = useEditor();
@@ -252,7 +276,19 @@ function PageStatus() {
   const [index, setIndex] = useState(pageIndex);
   useEffect(() => {
     setIndex(pageIndex());
-    return editor?.onSelectionChange(() => setIndex(pageIndex()));
+    if (!pagination || !editor) return;
+    // Someone reading has left the caret behind: then it is the page on screen. Measured once a frame, and only for
+    // scrolling and new pages, since measuring at every keystroke would slow typing.
+    let frame = 0;
+    const look = () => { frame ||= requestAnimationFrame(() => { frame = 0; setIndex(pageOnScreen(pagination, editor.currentParagraphId()) ?? pageIndex()); }); };
+    const scrolled = (event: Event) => { if (event.target instanceof Element && event.target.matches(".editor-scroll")) look(); };
+    look();
+    document.addEventListener("scroll", scrolled, { capture: true, passive: true });
+    // The editor also reports a selection that has not moved, as when it loses focus. That leaves a reader's page alone.
+    const place = () => { const caret = editor.getSelection()?.head; return caret ? `${caret.paragraphId}:${caret.offset}` : editor.currentParagraphId(); };
+    let last = place();
+    const off = editor.onSelectionChange(() => { const now = place(); if (now !== last) { last = now; setIndex(pageIndex()); } });
+    return () => { cancelAnimationFrame(frame); document.removeEventListener("scroll", scrolled, { capture: true }); off(); };
   }, [editor, pagination]);
   if (!pagination) return null;
   const total = pagination.pages.length;

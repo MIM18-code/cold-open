@@ -272,7 +272,7 @@ function draftHarness(ready: boolean) {
         elements: [{ type: "character", text: "MAYA", uncertainty: "" }, { type: "dialogue", text: "No.", uncertainty: "" }],
         timings: { transcribeMs: 0, formatMs: 1, totalMs: 1 } } satisfies TakeResult;
     }) as DesktopBridge["invoke"],
-    alwaysReview: () => false, review: () => undefined, notify: (m) => notices.push(m), offerFormatterSetup: () => notices.push("setup"),
+    alwaysReview: () => false, review: () => undefined, applied: (m) => notices.push(m), notify: (m) => notices.push(m), offerFormatterSetup: () => notices.push("setup"),
     ensureReady: async (r) => { resume = r; return ready; },
   });
   return { s, controller, channels, notices, resume: () => resume?.() };

@@ -189,7 +189,7 @@ try {
 
   // The reading UI calls the real player and browser Audio; model/network work alone is a fixture.
   await load();
-  await page.getByRole("button", { name: "Listen", exact: true }).click();
+  await page.getByRole("button", { name: "Table Read", exact: true }).click();
   await page.getByLabel("Voice engine", { exact: true }).waitFor();
   assert.deepEqual(await page.evaluate(() => window.__downloads), []); check("opening Table Read never downloads weights automatically");
   await page.getByLabel("Reading range", { exact: true }).selectOption("all");
@@ -199,10 +199,10 @@ try {
   await page.getByRole("button", { name: "Stop", exact: true }).click();
   assert.equal(await page.locator(".table-read-speaking").count(), 0); check("reader submits source text and Stop clears highlighting");
   await page.getByLabel("Voice engine", { exact: true }).selectOption("phonon");
-  assert.equal(await page.getByRole("button", { name: "Play", exact: true }).isDisabled(), true);
+  assert.equal(await page.getByRole("button", { name: "Play", exact: true }).count(), 0);
   const installAndLoad = async (engine) => {
     const before = await page.evaluate(() => window.__downloads.length);
-    await page.getByRole("button", { name: "Set up voice packs…", exact: true }).click();
+    await page.getByRole("button", { name: "Manage voice packs…", exact: true }).click();
     const pack = page.getByRole("region", { name: `${engine} fixture`, exact: true });
     await pack.getByRole("button", { name: "Install…", exact: true }).click();
     assert.equal(await page.evaluate(() => window.__downloads.length), before, "opening setup and reviewing a pack never downloads it");
@@ -222,9 +222,9 @@ try {
   assert.equal(await page.getByLabel("Lock MARA").isChecked(), true); check("Fast mode is consent-gated and manual casting locks the voice");
   if (output) { await mkdir(output, { recursive: true }); await page.screenshot({ path: join(output, "table-read-fast.png") }); }
   await page.getByLabel("Voice engine", { exact: true }).selectOption("ming");
-  assert.equal(await page.getByRole("button", { name: "Play", exact: true }).isDisabled(), true);
-  assert.ok((await page.locator(".table-reader").innerText()).includes("Three English voices"));
+  assert.equal(await page.getByRole("button", { name: "Play", exact: true }).count(), 0);
   await installAndLoad("ming");
+  assert.ok((await page.locator(".table-reader").innerText()).includes("Three English voices"));
   check("Premium local has a separate readiness state and honest voice-count limitation");
   await page.getByRole("button", { name: "Reports", exact: true }).click();
   await page.getByRole("tab", { name: "Dialogue", exact: true }).click();
@@ -291,7 +291,7 @@ try {
     await page.evaluate(() => window.__app.session.edit(() => window.__app.session.doc.setField("scene2", "sceneNumber", "12B")));
     const beforeSides = await page.evaluate(() => JSON.stringify(window.__app.session.script()));
     await page.evaluate(() => window.__app.runCommand("delivery.open"));
-    await page.getByLabel("Delivery type", { exact: true }).selectOption("sides");
+    await page.getByRole("combobox", { name: "Pages", exact: true }).selectOption("sides");
     await page.getByLabel("Sides character", { exact: true }).selectOption("MARA");
     await page.getByRole("checkbox", { name: "Fit scenes on fewer pages", exact: true }).check();
     const frame = page.frameLocator('iframe[title="Delivery page preview"]');

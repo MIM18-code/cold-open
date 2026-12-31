@@ -90,7 +90,12 @@ export function AiSetup({ close }: ModalProps) {
   };
   const pausing = useRef(false);
   const percent = progress?.total && progress.completed !== undefined ? Math.min(100, Math.round(progress.completed / progress.total * 100)) : undefined;
-  return <div className="ai-setup">
+  // The sheet opens with only the API key button to focus. Once the choices are there, start at the first one.
+  const sheet = useRef<HTMLDivElement>(null), apiKey = useRef<HTMLButtonElement>(null), loaded = !!status;
+  useEffect(() => {
+    if (loaded && (document.activeElement === apiKey.current || document.activeElement === document.body)) sheet.current?.querySelector<HTMLElement>("button:not([disabled])")?.focus();
+  }, [loaded]);
+  return <div className="ai-setup" ref={sheet}>
     <section className="rewrite-item" aria-label="Use your ChatGPT plan">
       {!status ? <p role="status">Checking ChatGPT sign-in…</p>
         : signedIn ? step !== "chatgpt-ready" && <button className="button" onClick={() => setUseChatgpt(true)}>Use ChatGPT</button>
@@ -106,9 +111,9 @@ export function AiSetup({ close }: ModalProps) {
             : "Cold Open will start Ollama and download a writing model if needed (about 4 GB)."} Your script stays on this Mac.</p>
           {app.setting<string>(AI_SETTINGS.ollamaEndpoint, DEFAULT_OLLAMA_ENDPOINT).trim().replace(/\/+$/, "") !== DEFAULT_OLLAMA_ENDPOINT &&
             <p>This switches AI from the server in Settings to this Mac.</p>}
-          <button className="button primary" disabled={busy} onClick={() => void pull(true)}>Set up local AI</button></>}
+          <button className="button" disabled={busy} onClick={() => void pull(true)}>Set up local AI</button></>}
         {(step === "no-model" || step === "paused") && <><p>{step === "paused" ? "Download paused. Completed files are saved." : "Ollama needs a writing model (about 4 GB)."}</p>
-          <button className="button primary" disabled={busy} onClick={() => void pull()}>{step === "paused" ? "Resume model download" : error ? "Retry model download" : "Download writing model"}</button></>}
+          <button className={`button${step === "paused" ? " primary" : ""}`} disabled={busy} onClick={() => void pull()}>{step === "paused" ? "Resume model download" : error ? "Retry model download" : "Download writing model"}</button></>}
         {(step === "preparing" || step === "downloading") && <><progress aria-label="AI download" value={percent} max={100} />
           <p>{progress?.state === "preparing" ? progress.status : progress?.state === "verifying" ? "Checking the download…" : percent === undefined ? "Preparing download…" : `Downloading: ${percent}%`}</p>
           <button className="button" disabled={!canPause || pausing.current} onClick={() => {
@@ -119,7 +124,7 @@ export function AiSetup({ close }: ModalProps) {
           : <button className="button" onClick={local_}>Use AI on this Mac</button>)}
       </div>
     </section>
-    <div><button className="button" onClick={() => app.openModal("workspace.settings", { section: "ai" })}>Add an API key in Settings…</button></div>
+    <div><button ref={apiKey} className="button" onClick={() => app.openModal("workspace.settings", { section: "ai" })}>Add an API key in Settings…</button></div>
     {error && <p className="ai-settings-error" role="alert">{error}</p>}
     <div className="ai-setup-actions"><button className="button" onClick={close}>{busy ? "Close setup" : "Not now"}</button>
       {((step === "ready" && localChosen) || step === "chatgpt-ready") && <button className="button primary" onClick={close}>Done</button>}</div>

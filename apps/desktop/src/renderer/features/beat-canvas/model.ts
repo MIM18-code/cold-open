@@ -102,12 +102,13 @@ export function removeBeat(doc: ScreenplayDoc, id: string): boolean {
     return true;
 }
 
-/** The first open place for a new card, scanning rows from the corner of the board the writer is looking at. */
-export function freeSpot(taken: readonly { x: number; y: number }[], corner = { x: 0, y: 0 }): { x: number; y: number } {
+/** The first open place for a new card, scanning rows as wide as the board on screen from the corner the writer is looking at. */
+export function freeSpot(taken: readonly { x: number; y: number }[], corner = { x: 0, y: 0 }, width = 1196): { x: number; y: number } {
     const left = Math.min(2800, corner.x + 24), top = Math.min(1800, corner.y + 24);
+    const right = Math.min(2800, Math.max(left, corner.x + width - CARD.width - 12));
     const open = (x: number, y: number) => taken.every((card) => Math.abs(card.x - x) >= CARD.width + 12 || Math.abs(card.y - y) >= CARD.height + 12);
     for (let y = top; y <= 1800; y += 20)
-        for (let x = left; x <= Math.min(2800, left + 900); x += 20)
+        for (let x = left; x <= right; x += 20)
             if (open(x, y))
                 return { x, y };
     return { x: left, y: top };

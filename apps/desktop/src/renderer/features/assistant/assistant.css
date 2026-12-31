@@ -14,7 +14,7 @@
   background: var(--paper); border: 1px solid var(--line); box-shadow: var(--shadow-1);
 }
 .assistant-actions .button:hover:not(:disabled) { border-color: var(--line-strong); }
-.assistant-needs { display: block; color: var(--ink-2); font-size: var(--text-xs); font-weight: 400; }
+.assistant-needs { display: block; margin-top: 3px; color: var(--ink-2); font-size: var(--text-xs); font-weight: 400; }
 
 .assistant-log {
   flex: 1; overflow: auto; padding: 12px 14px; display: flex; flex-direction: column;
@@ -47,6 +47,7 @@
 .assistant-steps div { padding: 2px 0; }
 .assistant-note { color: var(--ink-3); font-size: var(--text-xs); }
 .assistant-error, .assistant-problem { color: var(--error); font-size: var(--text-s); font-weight: 500; }
+.assistant-error .button { display: flex; margin-top: 8px; }
 
 .assistant-suggestion {
   border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper);
@@ -85,7 +86,9 @@
 
 .ai-settings { max-width: 520px; }
 .ai-settings-row { display: flex; align-items: center; gap: 8px; }
-.ai-settings-row input { flex: 1; }
+.ai-settings-row input, .ai-settings-row select { flex: 1; min-width: 0; }
+.ai-settings-row .button { flex: none; white-space: nowrap; }
+.ai-settings-state { flex: none; font-size: var(--text-s); color: var(--ink-2); }
 .ai-settings-hint { color: var(--ink-3); font-size: var(--text-xs); }
 .ai-settings-error { color: var(--error); font-size: var(--text-s); font-weight: 500; }
 .ai-settings-ok { color: var(--ok); }
@@ -108,9 +111,10 @@
 .ai-setup { display: grid; gap: 16px; line-height: 1.5; }
 .ai-setup > p { margin: 0; }
 .ai-setup .rewrite-item { padding: 16px; }
+.ai-setup .rewrite-item .field { margin-bottom: 0; }
 .ai-setup .rewrite-item p:first-child { margin-top: 0; }
 .ai-setup .rewrite-item p:last-child { margin-bottom: 0; }
 .ai-setup progress { display: block; width: 100%; }
 .ai-setup-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
-.ai-settings-setup, .ai-settings details, .ai-settings > .ai-settings-row { margin-bottom: 14px; }
+.ai-settings details, .ai-settings > .ai-settings-row { margin-bottom: 14px; }

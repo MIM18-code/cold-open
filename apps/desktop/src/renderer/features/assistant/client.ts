@@ -4,7 +4,7 @@ import { AI_CHANNELS, CHATGPT_USAGE_URL, PLAN_LIMIT_MESSAGE, type AiErrorCode, t
 import { errorMessage } from "../../core/errors.ts";
 import { desktop, messageBox } from "../../core/platform.ts";
 import { offerAiSetup } from "./setup.ts";
-import { AI_SETUP_MESSAGE } from "./setup-state.ts";
+import { AI_SETUP_MESSAGE, LOCAL_AI_STOPPED } from "./setup-state.ts";
 
 export class AiClientError extends Error {
   readonly code: AiErrorCode;
@@ -60,11 +60,12 @@ export function runAiTurn(request: Omit<AiRequest, "id">, onDelta?: (text: strin
   let status: AiStatus | undefined;
   const failure = (code: AiErrorCode, message: string): AiClientError => {
     // The sheet sets up ChatGPT or the local model; a cloud provider missing its key keeps its own message.
+    // A local model that stops answering is already set up, so it needs starting, not the sheet.
     const provider = request.provider ?? status?.active.provider;
-    const setup = (provider === "ollama" && (code === "unreachable" || code === "not-configured"))
+    const setup = (provider === "ollama" && code === "not-configured")
       || (provider === "chatgpt" && status?.chatgpt.signedIn === false && code === "not-configured");
     if (setup && !options.quiet && !cancelled) offerAiSetup();
-    return new AiClientError(code, setup ? AI_SETUP_MESSAGE : message, setup);
+    return new AiClientError(code, setup ? AI_SETUP_MESSAGE : provider === "ollama" && code === "unreachable" ? LOCAL_AI_STOPPED : message, setup);
   };
   let rejectDone!: (error: AiClientError) => void;
   const done = new Promise<AiTurn>((resolve, reject) => {

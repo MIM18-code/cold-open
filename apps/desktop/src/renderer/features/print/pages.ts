@@ -6,7 +6,7 @@ import {
 } from "@screenplay/engine";
 
 import type { PageBreakMark, PrintMarks } from "../../core/editor-bridge.ts";
-import type { TitleLine } from "../title-page/titlepage.ts";
+import { titleSheets, type TitleLine } from "../title-page/titlepage.ts";
 import type { SceneNumberSide } from "./options.ts";
 
 export const POINTS = 72;
@@ -32,7 +32,7 @@ export interface TextItem {
 }
 
 export interface PageDrawing {
-  /** "title" for the title page, otherwise the script page number. */
+  /** "title" for the title page ("title 2" for its second sheet), otherwise the script page number. */
   key: string;
   items: TextItem[];
   /** Paper color, "#RRGGBB", for a revised page printed in its revision's color. */
@@ -137,10 +137,11 @@ export function drawPages(script: Script, pagination: Pagination, options: DrawO
   const revisions = options.revisions;
   const revised = revisions ? pageRevisions(script, pagination, revisions.state) : [];
   if (options.titlePage && !revisions?.revisedOnly) {
-    drawings.push({
-      key: "title",
-      items: options.titlePage.flatMap((line) => runItems(line.runs, line.x * POINTS, lineTop(page, line.y) + BASELINE, step)),
-    });
+    // A title page too long for one sheet goes on to another.
+    titleSheets(options.titlePage, page).forEach((lines, index) => drawings.push({
+      key: index ? `title ${index + 1}` : "title",
+      items: lines.flatMap((line) => runItems(line.runs, line.x * POINTS, lineTop(page, line.y) + BASELINE, step)),
+    }));
   }
   pagination.pages.forEach((sheet, index) => {
     const items: TextItem[] = [];

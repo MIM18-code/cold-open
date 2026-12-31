@@ -243,7 +243,7 @@ export interface StoryMapScene {
   headingId: string;
   /** Position on the timeline in pages from the top of page 1. */
   start: number;
-  /** Pages long: to the next scene, or to the end of the script. */
+  /** Pages long: to the next scene, or for the last printed scene to the end of its last line. */
   length: number;
   /** The printed page the scene starts on. */
   page: string;
@@ -264,11 +264,18 @@ export interface StoryMap {
   scenes: StoryMapScene[];
 }
 
+/** Where the script's last printed line ends, in pages from the top of page 1. */
+function endOfText(pagination: Pagination, perPage: number): number {
+  const page = pagination.pages.findLastIndex(({ lines }) => lines.length > 0);
+  const last = pagination.pages[page]?.lines.at(-1);
+  return last ? page + Math.min(1, (last.y + 1) / Math.max(1, perPage)) : 0;
+}
+
 /**
- * Lay the scenes out on the page timeline. Blocks tile the script: one runs until the next scene starts, and the
- * last runs to the end. The revision on a block is the latest set with revised text or a deletion inside that
- * scene, so a shared page does not color the scene before it. A view that already has the scene summaries passes
- * them in, so the script is not scanned twice.
+ * Lay the scenes out on the page timeline. A block runs until the next scene starts. The last one ends after the
+ * script's last printed line, so the empty rest of the final page belongs to no scene. The revision on a block is
+ * the latest set with revised text or a deletion inside that scene, so a shared page does not color the scene before
+ * it. A view that already has the scene summaries passes them in, so the script is not scanned twice.
  */
 export function storyMap(
   script: Script,
@@ -290,15 +297,18 @@ export function storyMap(
     for (let i = (order.get(summary.headingId) ?? Infinity) + 1; !at && i < script.paragraphs.length; i++) at = pagination.positions.get(script.paragraphs[i]!.id);
     return at;
   });
+  // Scenes after this one print nothing and have no length.
+  const lastPrinted = positions.findLastIndex((at) => at !== undefined);
   positions.forEach((at, i) => { positions[i] = at ?? positions[i - 1]; });
   const starts = positions.map((at) => at ? Math.min(pages, Math.max(0, at.page + at.line / Math.max(1, perPage))) : 0);
+  const textEnd = endOfText(pagination, perPage);
   const rank = new Map((revisions?.sets ?? []).map((set, index) => [set.id, index]));
   return {
     pages,
     pageLabels,
     scenes: sceneList.map((summary, index) => {
       const start = starts[index]!;
-      const end = index + 1 < sceneList.length ? starts[index + 1]! : pages;
+      const end = index < lastPrinted ? starts[index + 1]! : index === lastPrinted ? textEnd : start;
       let latest: RevisionSet | undefined;
       const note = (id: string) => {
         if (!revisions) return;

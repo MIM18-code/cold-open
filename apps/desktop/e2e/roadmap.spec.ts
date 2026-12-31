@@ -103,7 +103,7 @@ finally {
 test("breakdown authoring reaches tag reports and FDX without changing screenplay words", async () => { const r = await launch(); try {
     await draft(r.page);
     await runCommand(r.page, "tags.selection");
-    await r.page.getByLabel("Breakdown element name").fill("BRASS KEY");
+    await r.page.getByRole("combobox", { name: "Element name" }).fill("BRASS KEY");
     await r.page.getByRole("button", { name: "Apply breakdown tag" }).click();
     expect(await words(r.page, "a")).toBe("A brass key rests on the table.");
     await runCommand(r.page, "reports.open");
@@ -189,7 +189,7 @@ test("scene duplicate preview creates a distinct scene and one Undo restores the
     await draft(r.page);
     const before = await script(r.page);
     await runCommand(r.page, "scenes.operations");
-    await r.page.getByLabel("Scene operation", { exact: true }).selectOption("duplicate");
+    await r.page.getByRole("combobox", { name: "Action", exact: true }).selectOption("duplicate");
     await r.page.getByRole("button", { name: "Duplicate scene" }).click();
     await expect.poll(async () => (await script(r.page)).paragraphs.filter((p: any) => p.type === "sceneHeading").length).toBe(3);
     await r.page.evaluate(() => (window as any).__app.session.undo.undo());
@@ -336,6 +336,7 @@ test("saved phone inbox survives a stopped connection; accepting a note leaves s
         await r.page.evaluate(() => { const s = (window as any).__app.session; s.edit(() => s.doc.insertText("a", 0, "Now ")); });
         const before = await script(r.page);
         // Phone notes need no review: refreshing files the saved note straight into project notes.
+        await r.page.locator("summary", { hasText: "Remembered iPhones and Review inbox" }).click();
         await r.page.getByRole("button", { name: "Refresh connection" }).click();
         await expect(r.page.getByRole("region", { name: "Phone Companion" }).getByText("Hold on the key.", { exact: true })).toHaveCount(0);
         await expect.poll(() => r.page.evaluate(() => [...(window as any).__app.session.doc.meta.keys()]
@@ -375,6 +376,8 @@ test("a phone note a full script can't take stays listed with Discard, and the P
         const folder = join(r.userData, "phone-inbox");
         mkdirSync(folder, { recursive: true });
         writeFileSync(join(folder, key + ".json"), JSON.stringify([{ id: "phone-message-0003", kind: "note", text: "No room for me.", cueId: "c", paragraphId: "", revision: "r", created: "2026-10-31T00:00:00Z", sourceText: "" }]));
+        // The section opens by itself once the panel has read the item, which may be before this.
+        await r.page.locator(".phone-manage").evaluate((section: HTMLDetailsElement) => { section.open = true; });
         await r.page.getByRole("button", { name: "Refresh connection" }).click();
         const panel = r.page.getByRole("region", { name: "Phone Companion" });
         await expect(panel.getByText("No room for me.", { exact: true })).toBeVisible();

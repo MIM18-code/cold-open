@@ -54,6 +54,10 @@ test("a 900 by 700 window keeps every writing panel discoverable", async () => {
       await menu.getByRole("menuitemradio", { name: title, exact: true }).click();
       await expect(header).toHaveText(title);
     }
+    // Ask takes the keyboard, as its command does, so a question can be typed at once.
+    await header.click();
+    await menu.getByRole("menuitemradio", { name: "Ask", exact: true }).click();
+    await expect(page.locator(".sidepanel-right textarea")).toBeFocused();
     const clippedLabels = await page.locator(".titlebar button, .panel-picker button, .panel-picker-title span").evaluateAll((buttons) =>
       buttons.filter((button) => button.scrollWidth > button.clientWidth + 1).map((button) => button.textContent?.trim()));
     expect(clippedLabels, "header actions and the panel name must show their complete labels").toEqual([]);

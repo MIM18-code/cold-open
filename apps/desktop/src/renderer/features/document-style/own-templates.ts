@@ -139,6 +139,7 @@ export function sessionFromTemplate(data: Uint8Array): DocumentSession {
     const session = new DocumentSession(cleanCopy(template, true), { historyId: null });
     session.undo.clear();
     session.dirty = false;
+    session.fromTemplate = true;
     return session;
   } finally {
     template.ydoc.destroy();

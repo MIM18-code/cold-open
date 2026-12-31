@@ -1,5 +1,5 @@
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from "@playwright/test";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -143,7 +143,8 @@ test("an idle dirty document keeps its backup and repairs a changed or missing o
     const exists = () => existsSync(path);
     const read = () => new Uint8Array(readFileSync(path));
     await tick();
-    await expect(page.locator(".recovery-health")).toContainText("Local backup only");
+    await expect(page.locator('.save-state[data-backup="saved"]')).toBeVisible();
+    await expect(page.locator(".recovery-health")).toHaveCount(0);
     const first = read();
     await tick();
     await expect.poll(() => electronApp.evaluate(() => (globalThis as any).checks)).toBe(1);
@@ -266,6 +267,143 @@ test("closing with unsaved changes asks, and Cancel keeps the window", async () 
     (globalThis as any).e2eMessageBox = () => 1;
   });
   await electronApp.close();
+});
+
+test("cancelling Quit leaves every window open, edited ones still edited, and Don't Save is asked again next time", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "screenplay-file-"));
+  const paths = ["One", "Two", "Three", "Four"].map((name) => join(dir, `${name}.fountain`));
+  for (const path of paths) writeFileSync(path, "INT. ROOM - DAY\n\nMaya waits.\n");
+  const { electronApp, page } = await launch(paths);
+  let ended = false;
+  electronApp.on("close", () => { ended = true; });
+  const titles = () => electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => `${w.getTitle()}${w.isDocumentEdited() ? "*" : ""}`).sort());
+  /** Answers by script name, in the order the questions came. */
+  const answer = (answers: Record<string, number>) => electronApp.evaluate((_electron, answers) => {
+    const g = globalThis as any;
+    g.asked = [];
+    g.e2eMessageBox = (options: any) => {
+      const name = /"(\w+)/.exec(options.message)![1]!;
+      g.asked.push(name);
+      return answers[name];
+    };
+  }, answers);
+  const asked = () => electronApp.evaluate(() => (globalThis as any).asked as string[]);
+  const quitApp = () => electronApp.evaluate(({ app }) => app.quit());
+  try {
+    await expect.poll(() => electronApp.windows().length).toBe(4);
+    await expect.poll(titles).toEqual(["Four.fountain", "One.fountain", "Three.fountain", "Two.fountain"]);
+    const named = async (name: string) => {
+      for (const window of electronApp.windows()) if (await window.locator(".titlebar-name").innerText() === name) return window;
+      throw new Error(`No window for ${name}`);
+    };
+    const edit = async (name: string, text: string) => (await named(name)).evaluate((text) => {
+      const s = (window as any).__app.session;
+      s.edit(() => s.doc.insertText(s.doc.toScript().paragraphs[1].id, 0, text));
+    }, text);
+    await edit("Two", "Later, "); await edit("Four", "Early, ");
+    const open = ["Four.fountain*", "One.fountain", "Three.fountain", "Two.fountain*"];
+    await expect.poll(titles).toEqual(open);
+
+    // Both ways round, one is answered Don't Save and the other Cancel, whichever is asked first.
+    for (const answers of [{ Two: 1, Four: 2 }, { Two: 2, Four: 1 }]) {
+      await answer(answers);
+      await quitApp();
+      await expect.poll(async () => (await asked()).some((name) => answers[name as "Two" | "Four"] === 2)).toBe(true);
+      await page.waitForTimeout(300);
+      expect(await titles()).toEqual(open);
+    }
+    // A later close asks as usual, and Cancel keeps that window too.
+    await answer({ Two: 2 });
+    await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle().startsWith("Two"))!.close());
+    await expect.poll(asked).toEqual(["Two"]);
+    expect(await titles()).toEqual(open);
+    // A saved window still closes by itself, without a question, and the app goes on.
+    await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle().startsWith("One"))!.close());
+    await expect.poll(titles).toEqual(["Four.fountain*", "Three.fountain", "Two.fountain*"]);
+
+    // Save and Don't Save together: each is asked once and the app quits.
+    await answer({ Two: 0, Four: 1 });
+    await quitApp().catch(() => undefined);
+    await expect.poll(() => ended, { timeout: 15_000 }).toBe(true);
+    expect(readFileSync(paths[1]!, "utf8")).toContain("Later, Maya waits.");
+    expect(readFileSync(paths[3]!, "utf8")).not.toContain("Early, ");
+  } finally { if (!ended) await quit(electronApp); }
+});
+
+test("Quit with nothing to save closes every window without a question", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "screenplay-file-"));
+  const paths = ["One", "Two"].map((name) => join(dir, `${name}.fountain`));
+  for (const path of paths) writeFileSync(path, "INT. ROOM - DAY\n\nMaya waits.\n");
+  const { electronApp } = await launch(paths);
+  let ended = false;
+  electronApp.on("close", () => { ended = true; });
+  try {
+    await expect.poll(() => electronApp.windows().length).toBe(2);
+    await expect.poll(() => electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.getTitle()).sort())).toEqual(["One.fountain", "Two.fountain"]);
+    await electronApp.evaluate(({ app }) => {
+      (globalThis as any).e2eMessageBox = (options: any) => options.cancelId;
+      app.quit();
+    }).catch(() => undefined);
+    await expect.poll(() => ended, { timeout: 15_000 }).toBe(true);
+  } finally { if (!ended) await quit(electronApp); }
+});
+
+test("a script that is already open comes forward instead of opening twice, however it is asked for", async () => {
+  test.setTimeout(90_000);
+  const dir = mkdtempSync(join(tmpdir(), "screenplay-file-"));
+  const alpha = join(dir, "Alpha.fountain"), beta = join(dir, "Beta\u0301.fountain"), link = join(dir, "Link.fountain");
+  for (const path of [alpha, beta]) writeFileSync(path, "INT. ROOM - DAY\n\nMaya waits.\n");
+  symlinkSync(beta, link);
+  // The same file named twice at launch is one window.
+  const { electronApp, page } = await launch([alpha, beta, alpha]);
+  try {
+    await expect.poll(() => electronApp.windows().length).toBe(2);
+    await expect.poll(() => electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.getTitle()).sort()[1])).toContain("Bet");
+    await electronApp.evaluate(({ BrowserWindow, dialog }) => {
+      const g = globalThis as any;
+      g.front = [];
+      for (const w of BrowserWindow.getAllWindows()) { const focus = w.focus.bind(w); w.focus = () => { g.front.push(w.getTitle().slice(0, 3)); focus(); }; }
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [g.pick] })) as any;
+    });
+    const windows = electronApp.windows();
+    const first = await windows[0]!.locator(".titlebar-name").innerText() === "Alpha" ? windows[0]! : windows[1]!;
+    const asks = async (what: string, front: string, ask: () => Promise<unknown>) => {
+      await electronApp.evaluate(() => { (globalThis as any).front = []; });
+      await ask();
+      await expect.poll(() => electronApp.evaluate(() => (globalThis as any).front.at(-1)), what).toBe(front);
+      await page.waitForTimeout(200);
+      expect(electronApp.windows(), what).toHaveLength(2);
+    };
+    const pick = async (path: string) => {
+      await electronApp.evaluate((_electron, path) => { (globalThis as any).pick = path; }, path);
+      await first.evaluate(() => (window as any).__app.runCommand("file.open"));
+    };
+    await asks("File > Open", "Bet", () => pick(beta));
+    await asks("File > Open, its own script", "Alp", () => pick(alpha));
+    await asks("composed name", "Bet", () => pick(beta.normalize("NFC")));
+    await asks("other case", "Bet", () => pick(join(dir, "BETA\u0301.fountain")));
+    await asks("link", "Bet", () => pick(link));
+    await asks("Finder", "Bet", () => electronApp.evaluate(({ app }, path) => { app.emit("open-file", { preventDefault() {} } as any, path); }, beta));
+    await asks("second copy of the app", "Alp", () => electronApp.evaluate(({ app }, path) => { app.emit("second-instance", {} as any, ["app", path], "/"); }, alpha));
+    await asks("new window", "Bet", () => first.evaluate((path) => (window as any).desktop.invoke("shell:new-window", path), beta));
+    await asks("new tab", "Bet", () => first.evaluate((path) => (window as any).desktop.invoke("shell:new-tab", path), beta));
+    await first.evaluate(() => (window as any).__app.runCommand("file.recent"));
+    await asks("Open Recent", "Bet", () => first.getByRole("dialog").getByRole("button", { name: /^Bet/ }).first().click());
+  } finally { await quit(electronApp); }
+});
+
+test("a script asked for again while its window is still opening is not opened twice", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "screenplay-file-"));
+  const beta = join(dir, "Beta.fountain");
+  writeFileSync(beta, "INT. ROOM - DAY\n\nMaya waits.\n");
+  const { electronApp, page } = await launch();
+  try {
+    await page.evaluate(write);
+    await electronApp.evaluate(({ app }, path) => { for (let i = 0; i < 3; i++) app.emit("open-file", { preventDefault() {} } as any, path); }, beta);
+    await expect.poll(() => electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some((w) => w.getTitle() === "Beta.fountain"))).toBe(true);
+    await page.waitForTimeout(500);
+    expect(electronApp.windows()).toHaveLength(2);
+  } finally { await quit(electronApp); }
 });
 
 test("a save that fails while closing says why, offers Save As, and the window can still close", async () => {
@@ -780,7 +918,7 @@ test("a recovered script keeps its title, and Save clears the recovery status", 
   try {
     await first.page.evaluate(write);
     // The 30-second backup runs first, so the status has an old "saved" entry for Save to clear.
-    await expect(first.page.locator(".recovery-health")).toHaveText("Local backup only · Choose a file…", { timeout: 45_000 });
+    await expect(first.page.locator('.save-state[data-backup="saved"]')).toBeVisible({ timeout: 45_000 });
     await first.electronApp.evaluate(({ dialog }, path) => {
       dialog.showSaveDialog = (async () => ({ canceled: false, filePath: path })) as any;
     }, native);
@@ -789,14 +927,13 @@ test("a recovered script keeps its title, and Save clears the recovery status", 
       s.name = "Night Kitchen";
       s.edit(() => s.doc.insertText(s.doc.toScript().paragraphs[1].id, 0, "Earlier, "));
     });
-    await expect(first.page.locator(".recovery-health")).toHaveText("Backup pending · Choose a file…");
-    await first.page.locator(".recovery-save").click();
+    await first.page.locator(".save-state").click();
     await expect.poll(() => first.page.evaluate(() => (window as any).__app.session.dirty)).toBe(false);
     await first.page.evaluate(() => {
       const s = (window as any).__app.session;
       s.edit(() => s.doc.insertText(s.doc.toScript().paragraphs[1].id, 0, "Later, "));
     });
-    await expect(first.page.locator(".recovery-health")).toHaveText("Backup pending · Save changes");
+    await expect(first.page.locator('.save-state[data-backup="waiting"]')).toHaveText("Save changes");
   } finally {
     await close(first.electronApp, first.page);
   }
@@ -836,6 +973,127 @@ test("an opened script shows its proofreading marks before any edit, and keeps t
   } finally {
     await close(electronApp, page);
   }
+});
+
+test("typing goes on in the script after a click on Save, a sidebar button or the Write tab", async () => {
+  const path = join(mkdtempSync(join(tmpdir(), "screenplay-file-")), "Typed.screenplay");
+  const { electronApp, page } = await launch();
+  try {
+    const heading = page.locator(".editor-p").first();
+    await heading.click();
+    await page.keyboard.type("INT. A");
+    await electronApp.evaluate(({ dialog }) => { dialog.showSaveDialog = (async () => ({ canceled: true })) as any; });
+    await page.locator(".save-state").click();
+    await page.keyboard.type("B");
+    await electronApp.evaluate(({ dialog }, filePath) => { dialog.showSaveDialog = (async () => ({ canceled: false, filePath })) as any; }, path);
+    await page.locator(".save-state").click();
+    await expect.poll(() => page.evaluate(() => (window as any).__app.session.path)).toBe(path);
+    await page.keyboard.type("C");
+    for (const [name, letters] of [["Toggle left sidebar", "DE"], ["Toggle right sidebar", "FG"]] as const) {
+      for (const letter of letters) {
+        await page.getByRole("button", { name }).click();
+        await page.keyboard.type(letter);
+      }
+    }
+    await page.getByRole("navigation", { name: "Writing workspace" }).getByRole("button", { name: "Write" }).click();
+    await page.keyboard.type("H");
+    await expect(heading).toHaveText("INT. ABCDEFGH");
+  } finally { await close(electronApp, page); }
+});
+
+test("New gives a blank page over an untouched template, in the same window", async () => {
+  const { electronApp, page } = await launch();
+  try {
+    const run = (id: string) => page.evaluate((command) => (window as any).__app.runCommand(command), id);
+    await run("template.new");
+    await page.getByRole("button", { name: /^One-hour TV drama/ }).click();
+    await expect(page.locator(".editor-p").first()).toHaveText("TEASER");
+    await run("file.new");
+    await expect(page.locator(".editor-p")).toHaveCount(1);
+    expect(await page.evaluate(() => (window as any).__app.session.script().fdx)).toBeUndefined();
+    await page.keyboard.type("INT. ROOM");
+    await expect(page.locator(".editor-p")).toHaveText("INT. ROOM");
+    expect(electronApp.windows()).toHaveLength(1);
+  } finally { await close(electronApp, page); }
+});
+
+test("New with a dialog open keeps the words typed in the dialog, and opens its own window", async () => {
+  const { electronApp, page } = await launch();
+  try {
+    const run = (id: string) => page.evaluate((command) => (window as any).__app.runCommand(command), id);
+    await run("template.new");
+    await page.getByRole("button", { name: /^One-hour TV drama/ }).click();
+    await run("title-page.edit");
+    await page.getByRole("dialog").getByRole("textbox", { name: "Title", exact: true }).fill("Night Kitchen");
+    const [second] = await Promise.all([electronApp.waitForEvent("window"), run("file.new")]);
+    await expect(second!.locator(".editor-p")).toHaveCount(1);
+    await page.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(await page.evaluate(() => JSON.stringify((window as any).__app.session.script().titlePage))).toContain("Night Kitchen");
+    await expect(page.locator(".editor-p").first()).toHaveText("TEASER");
+  } finally { await quit(electronApp); }
+});
+
+test("opening a file with a dialog open keeps the words typed in the dialog, and gives the file its own window", async () => {
+  const path = join(mkdtempSync(join(tmpdir(), "screenplay-file-")), "Harbor.fountain");
+  writeFileSync(path, "INT. ROOM - DAY\n\nMaya waits.\n");
+  const { electronApp, page } = await launch();
+  try {
+    await page.evaluate(() => (window as any).__app.runCommand("title-page.edit"));
+    await page.getByRole("dialog").getByRole("textbox", { name: "Title", exact: true }).fill("Night Kitchen");
+    const [second] = await Promise.all([electronApp.waitForEvent("window"),
+      electronApp.evaluate(({ app }, file) => { app.emit("open-file", { preventDefault() {} } as any, file); }, path)]);
+    await expect(second!.locator(".titlebar-name")).toHaveText("Harbor");
+    await expect(page.getByRole("dialog").getByRole("textbox", { name: "Title", exact: true })).toHaveValue("Night Kitchen");
+    await page.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click();
+    expect(await page.evaluate(() => JSON.stringify((window as any).__app.session.script().titlePage))).toContain("Night Kitchen");
+  } finally { await quit(electronApp); }
+});
+
+test("a script opened at launch or into a second window has the caret ready", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "screenplay-file-")), one = join(folder, "Harbor.fountain"), two = join(folder, "Kitchen.fountain");
+  for (const path of [one, two]) writeFileSync(path, "INT. ROOM - DAY\n\nMaya waits.\n");
+  const { electronApp, page } = await launch([one]);
+  const typesFirst = async (window: typeof page) => {
+    await expect(window.locator(".editor-p").first()).toHaveText("INT. ROOM - DAY");
+    await expect(window.locator(".editor-pm")).toBeFocused();
+    await window.keyboard.type("q");
+    await expect(window.locator(".editor-p").first()).toHaveText("QINT. ROOM - DAY");
+  };
+  try {
+    await typesFirst(page);
+    await electronApp.evaluate(({ dialog }, path) => { dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [path] })) as any; }, two);
+    const [second] = await Promise.all([electronApp.waitForEvent("window"), page.evaluate(() => (window as any).__app.runCommand("file.open"))]);
+    await expect(second!.locator(".titlebar-name")).toHaveText("Kitchen");
+    await typesFirst(second!);
+  } finally { await quit(electronApp); }
+});
+
+test("cancelling an import closes the window it opened, and never one the writer had", async () => {
+  test.setTimeout(90_000);
+  const broken = join(mkdtempSync(join(tmpdir(), "screenplay-file-")), "Broken.highland");
+  writeFileSync(broken, "not a project");
+  const { electronApp, page } = await launch();
+  const pick = async () => {
+    await electronApp.evaluate(({ dialog }, path) => { dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [path] })) as any; }, broken);
+    await page.evaluate(() => (window as any).__app.runCommand("file.importEditor"));
+  };
+  try {
+    // On the blank page the app starts with, Cancel only closes the dialog.
+    await pick();
+    await expect(page.getByRole("dialog").getByRole("alert")).toContainText("damaged");
+    await page.getByRole("dialog").getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(electronApp.windows()).toHaveLength(1);
+    await page.evaluate(write);
+    for (const dismiss of [(p: typeof page) => p.getByRole("dialog").getByRole("button", { name: "Cancel", exact: true }).click(), (p: typeof page) => p.keyboard.press("Escape")]) {
+      const [second] = await Promise.all([electronApp.waitForEvent("window"), pick()]);
+      await expect(second!.getByRole("dialog").getByRole("alert")).toContainText("damaged");
+      await dismiss(second!).catch(() => undefined);
+      await expect.poll(() => electronApp.windows().length).toBe(1);
+      await expect(page.locator(".ProseMirror")).toContainText("Maya stands at the sink.");
+    }
+  } finally { await quit(electronApp); }
 });
 
 test("a blank script's sidebar lists recent scripts under their own heading, and the tabs come back with writing", async () => {

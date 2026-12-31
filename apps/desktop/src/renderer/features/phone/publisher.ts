@@ -25,7 +25,7 @@ function productionNames(): (json: string) => string {
 }
 
 // A separate room lets Stop revoke just the phone, even during an existing co-writing session.
-export function publishToPhone(invite: Invite, doc: ScreenplayDoc, presence: () => PhonePresence) {
+export function publishToPhone(invite: Invite, doc: ScreenplayDoc, presence: () => PhonePresence, onPhones?: (count: number) => void) {
     const client = new RelayClient({ ...invite, doc: doc.ydoc });
     const productionId = productionNames();
     // Awareness resends the whole state on every set, so send it only when something the phone reads has changed.
@@ -69,6 +69,7 @@ export function publishToPhone(invite: Invite, doc: ScreenplayDoc, presence: () 
     // A phone that joins, reconnects, or takes in a summary says so in its own state; send again with or without it.
     const peers = ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }) => {
         if ([...added, ...updated, ...removed].some(peer => peer !== client.awareness.clientID)) refresh();
+        if (added.length || removed.length) onPhones?.([...client.awareness.getStates().keys()].filter(peer => peer !== client.awareness.clientID).length);
     };
     client.awareness.on("change", peers);
     const offConnected = client.onStatus(status => { if (status === "connected") { fullNext = true; sent = ""; refresh(); } });

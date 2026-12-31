@@ -15,6 +15,7 @@ import { useOtherNames } from "./use-names.ts";
 import { caretParagraph, revealScene } from "../navigator/structure-data.ts";
 import "../navigator/navigator.css";
 import "./characters.css";
+import { writtenScript } from "../navigator/structure-model.ts";
 
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
@@ -34,7 +35,7 @@ function useCaretSpeech(index: SpeechIndex) {
 /** The scene the writer is in: the one a menu's "Add to scene" means. */
 function sceneHere(): { sceneId: string; number: string } | null {
   const at = caretParagraph(app.session);
-  const scenes = scenesOf(app.session.script().paragraphs), index = at ? scenes.findIndex((scene) => scene.paragraphIds.includes(at)) : -1;
+  const scenes = scenesOf(writtenScript(app.session.script()).paragraphs), index = at ? scenes.findIndex((scene) => scene.paragraphIds.includes(at)) : -1;
   return index < 0 ? null : { sceneId: scenes[index]!.sceneId, number: scenes[index]!.number?.trim() || String(index + 1) };
 }
 

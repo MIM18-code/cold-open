@@ -177,19 +177,69 @@ test("closing the panel or swapping documents cancels pending work and clears hi
   }
 });
 
-test("next scene clears review choices and read-only sessions cannot tag", () => {
+test("suggestions and the writer's choices stay with their scene while the caret is elsewhere, and read-only sessions cannot tag", async () => {
   const f = fixture();
+  const go = (index: number) => f.app.editor.setSelection({ paragraphId: f.session.script().paragraphs[index]!.id });
+  const rows = () => [...f.store.rows].map(row => [row.label, row.checked]);
   try {
+    f.answers.push('{"elements":[{"category":"Props","label":"Gun","text":"revolver"}]}');
+    await f.store.suggest(false);
     f.store.update(f.store.rows[0]!.id, { label: "Changed name", checked: false });
+    f.store.update(f.store.rows[1]!.id, { label: "Service revolver" });
     f.store.next();
     assert.equal(f.store.sceneIndex, 1);
     assert.equal(f.store.rows.length, 0);
-    f.app.editor.setSelection({ paragraphId: f.session.script().paragraphs[0]!.id });
-    assert.equal(f.store.rows[0]!.label, "MAYA");
-    assert.equal(f.store.rows[0]!.checked, true);
+    go(0);
+    assert.deepEqual(rows(), [["Changed name", false], ["Service revolver", true]]);
+
+    // A scene added above moves this one. An edit that takes the name away takes its row away.
+    go(5);
+    f.session.edit(() => { f.session.doc.insertParagraph(0, { id: "new", type: "sceneHeading", runs: [{ text: "INT. HALL - DAY" }] }); });
+    go(1);
+    assert.deepEqual(rows(), [["Changed name", false], ["Service revolver", true]]);
+    f.store.tag();
+    assert.deepEqual(engine.tagDefinitions(f.session.script()).map(d => d.label), ["Service revolver"]);
+    go(0); go(1);
+    assert.deepEqual(rows(), [["Changed name", false]]);
+
+    f.panel("notes"); f.panel("breakdown");
+    assert.deepEqual(rows(), [["Changed name", false]]);
+    f.store.update(f.store.rows[0]!.id, { checked: true });
     f.session.setReadOnly(true);
     f.store.tag();
-    assert.equal(engine.tagDefinitions(f.session.script()).length, 0);
+    assert.equal(engine.tagDefinitions(f.session.script()).length, 1);
+    f.swap(DocumentSession.untitled());
+    assert.equal(f.store.rows.length, 0);
+  } finally { f.close(); }
+});
+
+test("a request goes on when the caret moves, and its answer is kept for the scene it was asked for", async () => {
+  const f = fixture();
+  const go = (index: number) => f.app.editor.setSelection({ paragraphId: f.session.script().paragraphs[index]!.id });
+  try {
+    let answer!: (text: string) => void;
+    f.answers.push(new Promise<string>(resolve => { answer = resolve; }));
+    const pending = f.store.suggest(false);
+    while (!f.requests.length) await new Promise(resolve => setImmediate(resolve));
+    f.store.update(f.store.rows[0]!.id, { label: "Maya Ruiz" });
+    f.store.next();
+    assert.equal(f.store.busy, true);
+    assert.equal(f.store.busyHere, false);
+    // The line it was asked about has moved along by the time the answer comes.
+    const line = f.session.script().paragraphs[1]!;
+    f.session.edit(() => { f.session.doc.insertText(line.id, 0, "Slowly, "); });
+    answer('{"elements":[{"category":"Props","label":"Gun","text":"revolver"}]}');
+    await pending;
+    assert.equal(f.cancellations(), 0);
+    assert.equal(f.store.busy, false);
+    assert.equal(f.store.rows.length, 0);
+    assert.equal(f.store.message, "");
+    go(0);
+    assert.deepEqual([...f.store.rows].map(row => row.label), ["Maya Ruiz", "Gun"]);
+    assert.match(f.store.message, /^Review the names/);
+    f.store.tag();
+    const tagged = f.session.script().paragraphs.flatMap(p => p.runs.filter(run => run.fdx?.TagNumber)).map(run => run.text);
+    assert.deepEqual(tagged, ["Maya", "revolver"]);
   } finally { f.close(); }
 });
 

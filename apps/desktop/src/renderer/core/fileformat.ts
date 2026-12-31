@@ -6,7 +6,7 @@ import { ScreenplayDoc, SCHEMA_VERSION } from "@screenplay/engine";
 import { toBase64 } from "lib0/buffer";
 import * as Y from "yjs";
 
-import { captureForSave, rememberOpened } from "./draft-snapshot.ts";
+import { captureForSave, lastComplete, rememberOpened } from "./draft-snapshot.ts";
 import { compactState, packDraft, type CapturedDraft } from "./native-state.ts";
 import { pendingOfflineEdits, restoreOfflineEdits, sealOfflineEdits } from "./offline-edits.ts";
 import { runWorker } from "./worker-task.ts";
@@ -104,6 +104,12 @@ export async function encodeForSave(doc: ScreenplayDoc, title?: string, historyI
   const packed = typeof Worker === "undefined" ? packDraft(draft) : await packOnce(doc, draft);
   remember(packed.state);
   return nativeBytes(packed, title, historyId);
+}
+
+/** A file of the script as it was opened, saved or backed up last with nothing missing. */
+export function encodeLastComplete(doc: ScreenplayDoc, title?: string, historyId?: string | null): Uint8Array | undefined {
+  const state = lastComplete(doc);
+  return state && nativeBytes({ state, localEdits: undefined }, title, historyId);
 }
 
 function nativeBytes({ state, localEdits }: ReturnType<typeof packDraft>, title?: string, historyId?: string | null) {

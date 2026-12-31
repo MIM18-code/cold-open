@@ -22,6 +22,11 @@ test("New from Template starts a script with the chosen act structure", async ()
     };
   });
   expect(script).toEqual({ template: "multiCamera", acts: ["COLD OPEN", "ACT ONE", "ACT TWO", "TAG"] });
+  // Typing goes into the first scene, not the act title above it.
+  await expect(page.locator(".editor-pm")).toBeFocused();
+  await page.keyboard.type("int. diner");
+  expect(await page.evaluate(() => (window as any).__app.session.script().paragraphs.slice(0, 2)
+    .map((part: { runs: { text: string }[] }) => part.runs.map((run) => run.text).join("")))).toEqual(["COLD OPEN", "INT. DINER"]);
   expect(errors).toEqual([]);
   await close(electronApp, page);
 });

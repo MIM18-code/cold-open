@@ -62,6 +62,8 @@ test("Replace keeps to the chosen match when a co-writer edits above it, and lea
     }, [id, text] as const);
     await runCommand(page, "editor.replace");
     await page.getByLabel("Find", { exact: true }).fill("locker");
+    await page.keyboard.press("Tab");
+    await expect(page.getByLabel("Replace with")).toBeFocused();
     await page.getByLabel("Search scope").selectOption("dialogue");
     await page.getByLabel("Replace with").fill("booth");
     await page.getByRole("button", { name: "Preview", exact: true }).click();

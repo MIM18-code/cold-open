@@ -162,9 +162,9 @@ test("SmartType completes character names and scene headings", async () => {
   await page.keyboard.press("Tab");
   await page.keyboard.type("ma");
   await expect(page.locator(".editor-smarttype li")).toHaveText(["MARA"]);
+  // Return finishes the name and starts the speech.
   await page.keyboard.press("Enter");
   await expect(page.locator(".editor-smarttype")).toHaveCount(0);
-  await page.keyboard.press("Enter");
   await page.keyboard.type("Again.");
   await page.keyboard.press("Enter");
   await page.keyboard.press("Shift+Tab");
@@ -176,7 +176,108 @@ test("SmartType completes character names and scene headings", async () => {
   await expect(page.locator(".editor-smarttype li").first()).toHaveText("DAY");
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
-  expect((await rows(page)).slice(3)).toEqual([["character", "MARA"], ["dialogue", "Again."], ["sceneHeading", "EXT. KITCHEN - NIGHT"]]);
+  expect((await rows(page)).slice(3)).toEqual([["character", "MARA"], ["dialogue", "Again."], ["sceneHeading", "EXT. KITCHEN - NIGHT"], ["action", ""]]);
+});
+
+test("Return on a finishing suggestion completes the line and goes on in one Undo step, and Tab only completes it", async () => {
+  const [, , last] = await load(page, [["sceneHeading", "INT. KITCHEN - NIGHT"], ["character", "MARA"], ["dialogue", "Hi."]]);
+  await select(page, [last!, 3]);
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("ma");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("Again.");
+  expect((await rows(page)).slice(3)).toEqual([["character", "MARA"], ["dialogue", "Again."]]);
+  await command(page, "editor.undo");
+  expect((await rows(page)).slice(3)).toEqual([["character", "MARA"], ["dialogue", ""]]);
+  await command(page, "editor.undo");
+  expect((await rows(page)).slice(3)).toEqual([["character", "MA"]]);
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type("a");
+  // A second Return right after, from habit, leaves the new line alone. The one after that works as usual.
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  expect((await rows(page)).slice(3)).toEqual([["character", "MARA"], ["dialogue", ""]]);
+  await page.keyboard.press("Enter");
+  expect((await rows(page)).slice(3)).toEqual([["character", "MARA"], ["action", ""]]);
+  await command(page, "editor.undo");
+  expect((await rows(page)).slice(3)).toEqual([["character", "MARA"], ["dialogue", ""]]);
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.type("ma");
+  await page.keyboard.press("Tab");
+  await expect(page.locator(".editor-smarttype")).toHaveCount(0);
+  expect((await rows(page)).at(-1)).toEqual(["character", "MARA"]);
+  await command(page, "editor.element.transition");
+  await page.keyboard.press("Meta+Shift+ArrowLeft");
+  await page.keyboard.type("cu");
+  await page.keyboard.press("Enter");
+  expect((await rows(page)).slice(-2)).toEqual([["transition", "CUT TO:"], ["sceneHeading", ""]]);
+});
+
+test("Return on the line a suggestion began works as usual once the writer has been elsewhere", async () => {
+  const [heading, , last] = await load(page, [["sceneHeading", "INT. KITCHEN - NIGHT"], ["character", "MARA"], ["dialogue", "Hi."]]);
+  await select(page, [last!, 3]);
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("ma");
+  await page.keyboard.press("Enter");
+  expect((await rows(page)).slice(3)).toEqual([["character", "MARA"], ["dialogue", ""]]);
+  await page.locator(`.editor-pm [data-id="${heading}"]`).click();
+  await expect.poll(async () => (await selection(page)).head.paragraphId).toBe(heading);
+  await page.locator(".editor-pm .editor-t-dialogue").last().click();
+  await expect.poll(async () => (await selection(page)).head.paragraphId).not.toBe(heading);
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("She runs.");
+  expect((await rows(page)).slice(3)).toEqual([["character", "MARA"], ["action", "She runs."]]);
+  // And once the menu has changed the line.
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("ma");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(700);
+  await command(page, "editor.element.action");
+  await page.keyboard.press("Enter");
+  expect((await rows(page)).slice(5)).toEqual([["character", "MARA"], ["action", ""], ["action", ""]]);
+});
+
+test("an opening parenthesis on an empty dialogue line starts a parenthetical", async () => {
+  const [, , last] = await load(page, [["sceneHeading", "INT. KITCHEN - NIGHT"], ["character", "MARA"], ["dialogue", ""]]);
+  await select(page, [last!, 0]);
+  await page.keyboard.type("(");
+  expect((await rows(page)).at(-1)).toEqual(["parenthetical", "()"]);
+  await command(page, "editor.undo");
+  expect((await rows(page)).at(-1)).toEqual(["dialogue", ""]);
+  await page.keyboard.type("(not looking up)");
+  expect((await rows(page)).at(-1)).toEqual(["parenthetical", "(not looking up)"]);
+  await page.keyboard.press("Enter");
+  // With words on the line it is only a parenthesis.
+  await page.keyboard.type("I did (twice).");
+  expect((await rows(page)).slice(2)).toEqual([["parenthetical", "(not looking up)"], ["dialogue", "I did (twice)."]]);
+  await page.keyboard.press("Enter");
+  await command(page, "editor.element.dialogue");
+  await page.evaluate(() => (window as any).__app.editor.pasteData(undefined, "("));
+  expect((await rows(page)).at(-1)).toEqual(["dialogue", "("]);
+});
+
+test("Bold turned on with nothing selected is for the next letters there, not after the caret moves away", async () => {
+  const [, first, second] = await load(page, [["sceneHeading", "INT. KITCHEN - NIGHT"], ["action", "One."], ["action", "Two."]]);
+  const bold = () => page.evaluate(() => (window as any).__app.session.script().paragraphs.flatMap((p: any) => p.runs.filter((r: any) => r.bold).map((r: any) => r.text)));
+  await select(page, [first!, 4]);
+  await command(page, "editor.bold");
+  await page.keyboard.type(" Bold.");
+  expect(await bold()).toEqual([" Bold."]);
+  await select(page, [second!, 4]);
+  await command(page, "editor.bold");
+  await page.evaluate((id) => (window as any).__app.editor.setSelection({ paragraphId: id, offset: 1 }), first);
+  expect(await page.evaluate(() => (window as any).__app.editor.activeMarks())).toEqual({});
+  await page.keyboard.type("x");
+  await select(page, [first!, 1]);
+  await command(page, "editor.italic");
+  await page.keyboard.press("ArrowDown");
+  await expect.poll(async () => (await selection(page)).head.paragraphId).toBe(second);
+  await page.keyboard.type("y");
+  expect(await bold()).toEqual([" Bold."]);
+  expect(await page.evaluate(() => (window as any).__app.session.script().paragraphs.some((p: any) => p.runs.some((r: any) => r.italic)))).toBe(false);
 });
 
 test("undo closes the SmartType list, so it cannot replace text that is no longer there", async () => {
@@ -273,11 +374,16 @@ test("undo and redo step through the shared document and put the caret back", as
   await page.keyboard.press("Enter");
   await page.keyboard.type("Second.");
   expect(await rows(page)).toEqual([["action", "Hello world"], ["action", "Second."]]);
+  // Return starts a new step, and so does a pause.
+  await page.keyboard.press("Meta+z");
+  expect(await rows(page)).toEqual([["action", "Hello world"]]);
+  expect(await selection(page)).toEqual({ anchor: { paragraphId: first, offset: 11 }, head: { paragraphId: first, offset: 11 } });
   await page.keyboard.press("Meta+z");
   expect(await rows(page)).toEqual([["action", "Hello"]]);
   expect(await selection(page)).toEqual({ anchor: { paragraphId: first, offset: 5 }, head: { paragraphId: first, offset: 5 } });
   await command(page, "editor.undo");
   expect(await rows(page)).toEqual([["action", ""]]);
+  await command(page, "editor.redo");
   await command(page, "editor.redo");
   await command(page, "editor.redo");
   expect(await rows(page)).toEqual([["action", "Hello world"], ["action", "Second."]]);
@@ -422,9 +528,11 @@ test("find highlights matches and Replace All is one undo step", async () => {
   // The character cue stores the replacement in caps, as typing would.
   expect(await rows(page)).toEqual([["action", "Nell sees Nell."], ["character", "NELL"], ["dialogue", "Marathon."]]);
   await expect(page.locator(".editor-find-count")).toHaveText("0 matches");
-  // Undo acts on the script once the script has focus again (in the find field it does nothing).
-  await page.evaluate(() => (window as any).__app.editor.focus());
-  await command(page, "editor.undo");
+  // Undo takes back the replacement, as the message says, and leaves the keyboard in the bar.
+  await page.getByLabel("Replace with").focus();
+  await page.keyboard.press("Meta+z");
+  await expect(page.getByLabel("Replace with")).toBeFocused();
+  await expect(page.getByLabel("Replace with")).toHaveValue("Nell");
   expect(await rows(page)).toEqual([["action", "Mara sees Mara."], ["character", "MARA"], ["dialogue", "Marathon."]]);
   await input.press("Escape");
   await expect(page.locator(".editor-find")).toHaveCount(0);
@@ -511,9 +619,23 @@ test("element commands, marks, a co-writer's edit, and the drawing channels", as
   await expect(page.locator(".test-mark")).toHaveCount(0);
 
   // Zoom is a setting the sheet follows.
+  const zoom = () => page.evaluate(() => Number(document.querySelector<HTMLElement>(".editor-view")!.style.getPropertyValue("--editor-zoom")));
+  await command(page, "editor.zoomReset");
   await command(page, "editor.zoomIn");
   expect(await page.evaluate(() => (window as any).__app.setting("editor.zoom", 1))).toBe(1.1);
+  // From Fit width, a step starts at the size on screen.
+  for (const [step, sign] of [["editor.zoomIn", 1], ["editor.zoomOut", -1]] as const) {
+    await command(page, "editor.zoomFit");
+    await expect.poll(zoom).not.toBe(1.1);
+    const fit = await zoom();
+    await command(page, step);
+    await expect.poll(async () => Math.sign(await zoom() - fit)).toBe(sign);
+  }
   await command(page, "editor.zoomReset");
+  expect(await page.evaluate(() => (window as any).__app.setting("editor.zoom", 1))).toBe(1);
+  // Another view doesn't show the sheet, so the zoom leaves it alone.
+  await page.evaluate(() => (window as any).__app.setView("cards"));
+  await command(page, "editor.zoomIn");
   expect(await page.evaluate(() => (window as any).__app.setting("editor.zoom", 1))).toBe(1);
 });
 
@@ -1843,9 +1965,8 @@ test("Return keeps a name, location or time that is complete, though a longer on
   await page.keyboard.press("ArrowUp");
   await expect(editor).toHaveAttribute("aria-activedescendant", "editor-smarttype-item-0");
   await page.keyboard.press("Enter");
-  expect((await rows(page)).at(-1)).toEqual(["character", "MAYA'S MOTHER"]);
+  expect((await rows(page)).slice(-2)).toEqual([["character", "MAYA'S MOTHER"], ["dialogue", ""]]);
   // An unfinished name still takes the first suggestion, though the line itself now reads as one.
-  await page.keyboard.press("Enter");
   await page.evaluate(() => (window as any).__app.editor.setElementType("sceneHeading"));
   await page.keyboard.type("int. kitchen - day");
   await expect(page.locator(".editor-smarttype li")).toHaveText(["DAY TWO"]);

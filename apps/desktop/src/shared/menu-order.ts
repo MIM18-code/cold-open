@@ -66,7 +66,10 @@ export const MENU_SECTIONS: Record<MenuName, readonly (readonly string[])[]> = {
     ["ai"],
     ["production"],
     ["settings"],
-    ["help"],
+  ],
+  Help: [
+    ["guide"],
+    ["shortcuts", "errors"],
   ],
 };
 

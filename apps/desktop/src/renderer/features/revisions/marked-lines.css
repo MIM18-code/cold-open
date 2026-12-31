@@ -1,0 +1,7 @@
+.marked-lines {
+  max-height: 24vh; overflow: auto; user-select: text; padding: 8px 0;
+  background: var(--paper); color: var(--ink); border: 1px solid var(--line-strong); border-radius: var(--radius-s);
+}
+.marked-lines > div { padding: 2px 10px; }
+.marked-lines > .differs { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent-line); }
+.marked-lines .script-excerpt { font-size: var(--text-m); }

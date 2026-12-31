@@ -293,3 +293,30 @@ test("dictation slips format cleanly without CHECK notes or toast and keep Undo 
     expect(await rows(run.page)).toEqual([["action", "Earlier writing."], ["action", passage], ["action", ""]]);
   } finally { await close(run.electronApp, run.page); }
 });
+
+test("a double-click on Format Draft does not cancel it, and Undo takes its message away", async () => {
+  const run = await launch();
+  try {
+    await setup(run);
+    await run.electronApp.evaluate(() => { (globalThis as any).__holdIncoming = true; });
+    await run.page.evaluate(value => {
+      const a = (window as any).__app, id = a.session.script().paragraphs[0].id;
+      a.session.edit(() => a.session.doc.insertText(id, 0, value + " "));
+      a.session.undo.stopCapturing();
+      a.editor.setSelection({ paragraphId: id, offset: 0 }, { paragraphId: id, offset: value.length });
+    }, FIRST);
+    const tools = run.page.getByRole("group", { name: "Draft formatting" });
+    // Cancel comes up under the right end of the button.
+    const box = (await tools.getByRole("button", { name: /^Format Draft/ }).boundingBox())!;
+    await run.page.mouse.dblclick(box.x + box.width - 20, box.y + box.height / 2, { delay: 60 });
+    await expect(tools.getByRole("button", { name: /Cancel/ })).toBeVisible();
+    await expect.poll(() => run.electronApp.evaluate(() => !!(globalThis as any).__releaseIncoming)).toBe(true);
+    await run.electronApp.evaluate(() => (globalThis as any).__releaseIncoming());
+    const message = run.page.getByText(/^Formatted 2 screenplay elements/);
+    await expect(message).toBeVisible();
+    await run.page.evaluate(() => (window as any).__app.editor.focus());
+    await run.page.keyboard.press("Meta+z");
+    await expect(message).toHaveCount(0, { timeout: 1000 });
+    expect((await rows(run.page))[0]![1]).toContain(FIRST);
+  } finally { await close(run.electronApp, run.page); }
+});

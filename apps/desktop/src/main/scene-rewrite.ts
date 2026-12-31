@@ -7,7 +7,7 @@ import { realLocation } from "./safe-fs.ts";
 interface Rewrite {
   source: BrowserWindow;
   seed?: RewriteSeed;
-  answer?: (error: string | null) => void;
+  answer?: (answer: unknown) => void;
   disconnect: () => void;
   detach: () => void;
 }
@@ -16,7 +16,8 @@ const disconnected = "The original window closed or reloaded. Save this rewrite 
 
 const originalPaths = new WeakMap<WebContents, () => (string | undefined)[]>();
 
-function destinationOf(path: string): string {
+/** The file a path leads to, spelled as it is on disk, so two ways to write one file compare equal. */
+export function destinationOf(path: string): string {
   // Native realpath resolves the on-disk spelling on case-insensitive Mac volumes.
   try { return realpathSync.native(path); }
   catch { return realLocation(path) ?? path; }
@@ -83,16 +84,16 @@ export function registerSceneRewrites(ctx: ServiceContext, create: () => Browser
     const link = rewrites.get(sender.id);
     if (!link || link.source.isDestroyed()) throw new Error(disconnected);
     if (link.answer) throw new Error("This rewrite is already being applied.");
-    return new Promise<string | null>((resolve) => {
+    return new Promise<unknown>((resolve) => {
       link.answer = resolve;
       ctx.send(link.source, REWRITE.apply, sender.id, request);
     });
   });
-  ctx.handle(REWRITE.result, ({ sender }, id: number, error: string | null) => {
+  ctx.handle(REWRITE.result, ({ sender }, id: number, answer: unknown) => {
     const link = rewrites.get(id);
     if (!link?.answer || link.source.webContents !== sender) return;
-    link.answer(error);
+    link.answer(answer);
     delete link.answer;
-    if (!error) link.disconnect();
+    if (!answer) link.disconnect();
   });
 }

@@ -608,6 +608,34 @@ test("a replacement type wins even when its deletion arrives first", () => {
   }
 });
 
+test("a line gets no type back while part of a co-writer's update is missing", () => {
+  const since = (doc: ScreenplayDoc, other: ScreenplayDoc) => Y.encodeStateAsUpdate(doc.ydoc, Y.encodeStateVector(other.ydoc));
+  // Of two types given at once, the one from the higher client ID stays.
+  for (const [cleoId, devId] of [[2, 3], [3, 2]] as const) for (const isLost of [false, true]) {
+    const { a: ana, b: cleo } = pair(), dev = ScreenplayDoc.fromUpdate(ana.encodeState());
+    for (const [doc, id] of [[ana, 1], [cleo, cleoId], [dev, devId]] as const) doc.ydoc.clientID = id;
+    const [heading, action] = ana.toScript().paragraphs as [Paragraph, Paragraph];
+    ana.insertText(action.id, 0, "Later, ");
+    cleo.applyUpdate(since(ana, cleo));
+    // Cleo writes after Ana's words, and then makes the scene heading action. An older version could also take its type out.
+    cleo.insertText(action.id, 7, "tired ");
+    cleo.setRepairs(!isLost);
+    if (isLost) cleo.ydoc.transact((transaction) => {
+      let item = cleo.body._start!;
+      while (!(item.content instanceof Y.ContentFormat && item.content.key === "type")) item = item.right!;
+      item.delete(transaction);
+    });
+    else cleo.setType(heading.id, "action");
+    // Dev reconnects. What Cleo wrote comes before Ana's words, so only its deletions apply at first.
+    dev.applyUpdate(since(cleo, ana));
+    assert.ok(dev.ydoc.store.pendingStructs);
+    dev.applyUpdate(since(ana, dev));
+    cleo.applyUpdate(since(dev, cleo));
+    for (const doc of [cleo, dev]) assert.equal(doc.paragraph(heading.id).type, isLost ? "sceneHeading" : "action");
+    assert.deepEqual(dev.toScript(), cleo.toScript());
+  }
+});
+
 test("peers that give a lost type back at the same time agree", () => {
   const { a, b, sync } = pair();
   const heading = a.toScript().paragraphs[4]!;

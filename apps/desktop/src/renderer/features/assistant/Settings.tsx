@@ -13,8 +13,9 @@ import { COMPLETE_SETTING, type CompleteMode } from "../autocomplete/complete.ts
 import { desktop, messageBox } from "../../core/platform.ts";
 import logoBlack from "./brand/chatgpt-logo-black.svg";
 import logoWhite from "./brand/chatgpt-logo-white.svg";
-import { isLoopbackAddress } from "./provider.ts";
+import { isLoopbackAddress, preferredProvider } from "./provider.ts";
 import { openAiSetup } from "./setup.ts";
+import { AI_SETUP_MESSAGE, activeReady } from "./setup-state.ts";
 
 function TextSetting({ label, name, placeholder, list, hint }: { label: string; name: string; placeholder?: string; list?: string; hint?: string }) {
   const [value, setValue] = useSetting<string>(name, "");
@@ -116,7 +117,7 @@ export function ChatgptRow({ status, refresh, setup = false, onSignIn }: { statu
         )}
       </div>
       {status.signedIn && status.planUsageGranted ? <span>Using ChatGPT plan</span> : null}
-      <div className="ai-settings-row">
+      {!setup || status.pending || status.paused || (status.signedIn && !status.planUsageGranted) ? <div className="ai-settings-row">
         {status.signedIn && !status.planUsageGranted ? <button className="button" disabled={status.pending}
           onClick={() => { onSignIn?.(); void run(AI_CHANNELS.chatgptLogin, { consent: true }); }}>Enable ChatGPT plan usage</button> : null}
         {!setup && (status.profiles?.length || status.signedIn) ? <button className="button" disabled={!status.available || status.pending}
@@ -124,7 +125,7 @@ export function ChatgptRow({ status, refresh, setup = false, onSignIn }: { statu
         {!setup && <button className="button" onClick={() => void run(CHANNELS.openExternal, CHATGPT_USAGE_URL)}>Manage usage</button>}
         {status.paused ? <button className="button" onClick={() => void run(AI_CHANNELS.chatgptResume)}>Resume ChatGPT requests</button> : null}
         {status.pending ? <button className="button" onClick={() => void run(AI_CHANNELS.chatgptCancelLogin)}>Cancel sign-in</button> : null}
-      </div>
+      </div> : null}
       {!setup && <small className="ai-settings-hint">With plan usage on, requests count toward your ChatGPT plan.</small>}
       {status.note ? <small className="ai-settings-hint" role="status">{status.note}</small> : null}
       {error ? <small className="ai-settings-error">{error}</small> : null}
@@ -132,8 +133,10 @@ export function ChatgptRow({ status, refresh, setup = false, onSignIn }: { statu
   );
 }
 
-function CompleteSetting() {
+function CompleteSetting({ status }: { status: AiStatus | null }) {
   const [mode, setMode] = useSetting<CompleteMode>(COMPLETE_SETTING, "off");
+  // The shortcut can fall back to the local model; a pause uses only the chosen provider.
+  const ready = !status || (mode === "pause" ? activeReady(status) : status.providers.some((p) => p.provider === preferredProvider(status) && p.ready));
   return (
     <label className="field">
       <span>Sentence completion</span>
@@ -142,7 +145,7 @@ function CompleteSetting() {
         <option value="shortcut">When I press ⌘Return</option>
         <option value="pause">When I pause while typing</option>
       </select>
-      {mode !== "off" && <small className="ai-settings-hint">Press → to accept a suggestion or keep typing to ignore it.</small>}
+      {mode !== "off" && <small className="ai-settings-hint">{ready ? "Press → to accept a suggestion or keep typing to ignore it." : AI_SETUP_MESSAGE}</small>}
     </label>
   );
 }
@@ -247,17 +250,21 @@ export function AiSettings() {
 
   return (
     <div className="ai-settings">
-      <div className="ai-settings-setup"><button className="button" onClick={openAiSetup}>Set up AI…</button></div>
-      <label className="field">
+      <div className="field">
         <span>Provider</span>
-        <select aria-label="Provider" value={provider} onChange={(e) => setProvider(e.target.value as ProviderId)}>
-          {PROVIDERS.map((id) => <option key={id} value={id}>{PROVIDER_LABELS[id]}</option>)}
-        </select>
+        <div className="ai-settings-row">
+          <select aria-label="Provider" value={provider} onChange={(e) => setProvider(e.target.value as ProviderId)}>
+            {PROVIDERS.map((id) => <option key={id} value={id}>{PROVIDER_LABELS[id]}</option>)}
+          </select>
+          {providerStatus ? <span className={providerStatus.ready ? "ai-settings-state ai-settings-ok" : "ai-settings-state"} role="status">{providerStatus.ready ? "Ready" : "Not set up"}</span> : null}
+          {/* ChatGPT and the API providers have their own sign-in or key field just below. */}
+          {provider === "ollama" && providerStatus?.ready === false ? <button className="button primary" onClick={openAiSetup}>Set up AI…</button> : null}
+        </div>
         <small className="ai-settings-hint">
           {provider === "ollama" ? (isLoopbackAddress(endpoint) ? "Your text stays on this Mac."
             : "Your text goes to the Ollama server under Advanced.") : "This provider receives the text you send."}
         </small>
-      </label>
+      </div>
 
       {provider === "ollama" ? <details><summary>Advanced</summary>
         <TextSetting label="Ollama address" name={AI_SETTINGS.ollamaEndpoint} placeholder={DEFAULT_OLLAMA_ENDPOINT} />
@@ -285,7 +292,7 @@ export function AiSettings() {
 
       <label className="check"><input type="checkbox" checked={wholeScript} onChange={(e) => setWholeScript(e.target.checked)} />
         <span>Let Ask look up other scenes{!wholeScript && <small>Each question sends the current scene, nearby scenes and a list of the rest.</small>}</span></label>
-      <CompleteSetting />
+      <CompleteSetting status={status} />
       <BacklotRow />
     </div>
   );

@@ -6,6 +6,7 @@ import { errorMessage } from "../../core/errors.ts";
 import { useApp, useEditor, useSession, useSessionState } from "../../core/hooks.ts";
 import { ScriptExcerpt } from "../../shell/ScriptExcerpt.tsx";
 import { revealScene } from "../navigator/structure-data.ts";
+import { starterHeading } from "../navigator/structure-model.ts";
 import { applySceneOperation, newSceneAtSelection, newSceneTarget, type SceneOperation } from "./model.ts";
 import "./scene-operations.css";
 function Operations({ close }: ModalProps) {
@@ -49,7 +50,7 @@ function Operations({ close }: ModalProps) {
     <div className="roadmap-dialog">
       <label className="field">
         <span>Scene</span>
-        <select aria-label="Scene operation source" value={id} onChange={(e) => setId(e.target.value)}>
+        <select value={id} onChange={(e) => setId(e.target.value)}>
           {scenes.map((s) => (
             <option key={s.sceneId} value={s.sceneId}>
               {plainText(source.paragraphs[s.start]!.runs)}
@@ -59,7 +60,7 @@ function Operations({ close }: ModalProps) {
       </label>
       <label className="field">
         <span>Action</span>
-        <select aria-label="Scene operation" value={kind} onChange={(e) => setKind(e.target.value as SceneOperation["kind"])}>
+        <select value={kind} onChange={(e) => setKind(e.target.value as SceneOperation["kind"])}>
           <option value="duplicate">Duplicate after this scene</option>
           <option value="move">Move before another scene</option>
           <option value="split">Split at cursor</option>
@@ -75,7 +76,7 @@ function Operations({ close }: ModalProps) {
       {kind === "move" && (
         <label className="field">
           <span>Move before</span>
-          <select aria-label="Move scene before" value={before} onChange={(e) => setBefore(e.target.value)}>
+          <select value={before} onChange={(e) => setBefore(e.target.value)}>
             <option value="">End of draft</option>
             {scenes
               .filter((s) => s.sceneId !== id)
@@ -90,7 +91,7 @@ function Operations({ close }: ModalProps) {
       {kind === "split" && (
         <label className="field">
           <span>New scene heading</span>
-          <input aria-label="Split scene heading" maxLength={300} value={heading} onChange={(e) => setHeading(e.target.value)} />
+          <input maxLength={300} value={heading} onChange={(e) => setHeading(e.target.value)} />
         </label>
       )}
       <p className="roadmap-note">
@@ -137,20 +138,75 @@ function newSceneAtSelectionCommand(a: App): void {
   editor?.revealParagraph(id, { select: true, ifNeeded: true });
   editor?.focus();
 }
-const BUTTON_HEIGHT = 28,
-  GAP = 6;
+const BUTTON = 24,
+  /** The least height of a blank line that takes the button. */
+  BLANK = 14;
+interface Room {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  /** Which end of the room the button stands at. */
+  at: "start" | "end";
+}
 /**
- * "New scene here", floating above where a selection starts, like the SmartType list floats under the caret. Not
- * shown while a selection is being dragged, while the script does not have focus, for a selection inside one word
- * or reaching into another scene, or in a read-only script. Escape or typing in the script puts it away until the
- * selection changes.
+ * Room for the button that has no text in it: the page's left margin beside the line a selection starts on (`rect`), or
+ * on a page scrolled sideways past its margin, the blank line above that passage. Null when there is neither.
+ */
+function roomBeside(line: HTMLElement, rect: { left: number; top: number; bottom: number }): Room | null {
+  const pm = line.closest(".editor-pm"),
+    sheet = line.closest(".editor-sheet"),
+    scroll = line.closest(".editor-scroll");
+  if (!pm || !sheet || !scroll) return null;
+  const area = scroll.getBoundingClientRect(),
+    top = Math.max(area.top + 2, (rect.top + rect.bottom - BUTTON) / 2),
+    bottom = top + BUTTON;
+  const textLeft = (el: HTMLElement) => {
+    const style = getComputedStyle(el),
+      // Their # and = stand 0.3 inch before the text, which is 1.8 of its 12 points.
+      marked = el.matches(".editor-t-section, .editor-t-synopsis") ? parseFloat(style.fontSize) * 1.8 : 0;
+    return el.getBoundingClientRect().left + parseFloat(style.paddingLeft) + Math.min(0, parseFloat(style.textIndent)) - marked;
+  };
+  const lines = document.createTreeWalker(pm, NodeFilter.SHOW_ELEMENT, (el) =>
+    (el as Element).matches(".editor-p") ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP);
+  // Two columns of dialogue have one margin, left of both.
+  const blockLeft = (el: HTMLElement) => Math.min(...Array.from(el.closest(".editor-dual")?.querySelectorAll<HTMLElement>(".editor-p") ?? [el], textLeft));
+  let text = blockLeft(line);
+  for (const step of ["previousNode", "nextNode"] as const) {
+    lines.currentNode = line;
+    for (let el = lines[step]() as HTMLElement | null; el; el = lines[step]() as HTMLElement | null) {
+      const box = el.getBoundingClientRect();
+      if (box.bottom <= top || box.top >= bottom) break;
+      text = Math.min(text, blockLeft(el));
+    }
+  }
+  // The frame trims the sheet's own margin in a narrow window. Without pages it has no box.
+  const frame = sheet.closest(".editor-frame")?.getBoundingClientRect(),
+    left = Math.max(sheet.getBoundingClientRect().left, frame?.width ? frame.left : 0, area.left) + 2;
+  // A margin note's marker stands just before the text.
+  const gap = 4 + (sheet.querySelector(".editor-note-marker") ? parseFloat(getComputedStyle(pm).fontSize) * 0.6 : 0);
+  const width = text - gap - left;
+  if (width >= BUTTON - 2) return { left, top, width, height: BUTTON, at: "end" };
+  lines.currentNode = line;
+  for (let below = line, above = lines.previousNode() as HTMLElement | null; above; below = above, above = lines.previousNode() as HTMLElement | null) {
+    const end = below.getBoundingClientRect().top,
+      height = Math.min(BUTTON, end - above.getBoundingClientRect().bottom);
+    if (end - height < area.top) break;
+    if (height >= BLANK) return { left: Math.max(left, Math.min(rect.left, area.right - 160)), top: end - height, width: 150, height, at: "start" };
+  }
+  return null;
+}
+/**
+ * "New scene here", in the page margin beside the line a selection starts on, where it covers no text. Not shown
+ * while a selection is being dragged, while the script does not have focus, for a selection inside one word or reaching
+ * into another scene, or in a read-only script. Escape or typing in the script puts it away until the selection changes.
  */
 function NewSceneButton() {
   const editor = useEditor(),
     session = useSession(),
     { readOnly } = useSessionState();
   const active = useApp((a) => a.ui.view === "script" && !a.ui.modal);
-  const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
+  const [place, setPlace] = useState<Room | null>(null);
   const shown = useRef(false);
   useEffect(() => {
     if (!editor || !active || readOnly) return setPlace(null);
@@ -163,13 +219,11 @@ function NewSceneButton() {
       if (key !== selected) ((selected = key), (dismissed = false));
       const target = dismissed ? null : newSceneTarget(session.doc.paragraphs(), selection);
       hasTarget = !!target;
-      const rect = target && editor.selectionRectAt?.(target.at);
-      shown.current = !!rect;
-      if (!rect) return setPlace(null);
-      const above = rect.top - GAP - BUTTON_HEIGHT;
-      const maxLeft = (rect.areaRight ?? window.innerWidth) - 160;
-      const next = { left: Math.max(8, Math.min(rect.left, maxLeft)), top: above >= rect.areaTop + 2 ? above : rect.bottom + GAP };
-      setPlace((prev) => (prev && prev.left === next.left && prev.top === next.top ? prev : next));
+      const rect = target && editor.selectionRectAt?.(target.at),
+        line = rect && document.querySelector<HTMLElement>(`.editor-pm [data-id="${CSS.escape(target.at.paragraphId)}"]`);
+      const room = rect && line ? roomBeside(line, rect) : null;
+      shown.current = !!room;
+      setPlace((prev) => (prev && room && (Object.keys(room) as (keyof Room)[]).every((key) => prev[key] === room[key]) ? prev : room));
     };
     const onScroll = (event: Event) => {
       if (!hasTarget) return;
@@ -216,16 +270,21 @@ function NewSceneButton() {
   }, [editor, session, active, readOnly]);
   if (!place) return null;
   return createPortal(
-    <button
-      className="scene-split-float"
-      style={{ left: place.left, top: place.top, height: BUTTON_HEIGHT }}
-      title="Start a new scene before the selection"
-      // Keep the selection and the caret in the script: a click must not move focus away from the editor.
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={() => void app.runCommand("scenes.newAtSelection")}
-    >
-      New scene here
-    </button>,
+    <div className="scene-split-room" style={{ left: place.left, top: place.top, width: place.width, height: place.height, justifyContent: place.at }}>
+      <button
+        className="scene-split-float"
+        aria-label="New scene here"
+        title="Start a new scene before the selection"
+        // Keep the selection and the caret in the script: a click must not move focus away from the editor.
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => void app.runCommand("scenes.newAtSelection")}
+      >
+        <span>New scene here</span>
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+          <path d="M6 1.5v9M1.5 6h9" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        </svg>
+      </button>
+    </div>,
     document.body,
   );
 }
@@ -237,7 +296,7 @@ const feature: Feature = {
       label: "Duplicate, Move, Split or Merge Scene…",
       menu: "Script",
       group: "structure",
-      enabled: () => !app.session.readOnly,
+      enabled: (a) => !a.session.readOnly && !starterHeading({ paragraphs: a.session.doc.paragraphs() }),
       run: (a) => {
         a.flushPending();
         a.openModal("scenes.operations");

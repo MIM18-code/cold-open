@@ -20,6 +20,8 @@ export interface ChatMessage {
   streaming?: boolean;
   error?: string;
   setupRequired?: boolean;
+  /** The provider stopped answering. The same question can be sent again. */
+  retryable?: boolean;
   /** What the answer was based on, shown under it. */
   note?: string;
   steps?: string[];
@@ -43,6 +45,7 @@ export class Chat {
   /** Bumped when the conversation is cleared, so an answer still on its way for the old one is dropped. */
   private generation = 0;
   private nextId = 1;
+  private again: (() => void) | null = null;
   private readonly listeners = new Set<() => void>();
   private readonly app: App;
 
@@ -64,6 +67,7 @@ export class Chat {
 
   clear(): void {
     cancelAiRetry(this);
+    this.again = null;
     this.generation++;
     this.controller?.abort();
     this.controller = null;
@@ -78,6 +82,11 @@ export class Chat {
     cancelAiRetry(this);
     this.controller?.abort();
     this.run?.cancel();
+  }
+
+  /** Send the question whose answer was cut off again. */
+  retry(): void {
+    if (!this.busy) this.again?.();
   }
 
   /** The label of the scene holding the caret, for quick actions. */
@@ -109,6 +118,7 @@ export class Chat {
     const question = text.trim();
     if (!question || this.busy) return;
     cancelAiRetry(this);
+    this.again = null;
     const generation = this.generation;
     const controller = new AbortController();
     this.controller = controller;
@@ -154,7 +164,8 @@ export class Chat {
           },
           onStep: (line) => update({ steps: [...reply.steps ?? [], line] }),
           onProposal: (proposal) => update({ proposals: [...reply.proposals ?? [], proposal] }),
-          onStarted: (started) => { model = started.model; update({ note: `${model} · Script lookup` }); },
+          // Only the finished answer can say whether the lookup worked.
+          onStarted: (started) => { model = started.model; update({ note: model }); },
           onDelta: (delta) => update({ text: reply.text + delta }),
         });
         update({ text: answer.text, streaming: false, proposals: answer.proposals,
@@ -176,12 +187,17 @@ export class Chat {
     } catch (error) {
       const cancelled = error instanceof AiClientError && error.code === "cancelled";
       const setupRequired = needsAiSetup(error);
-      update({ streaming: false, setupRequired, ...(cancelled ? { note: "Stopped" } : { error: errorMessage(error) }) });
-      if (setupRequired && generation === this.generation) retryWhenAiReady(this, () => {
+      const retryable = !cancelled && error instanceof AiClientError && error.code === "unreachable";
+      const again = () => {
         if (generation !== this.generation || this.busy) return;
         this.messages = this.messages.filter((m) => m.id !== reply.id && m.id !== reply.id - 1);
         void this.send(question, options);
-      });
+      };
+      if (generation === this.generation) {
+        if (setupRequired) retryWhenAiReady(this, again);
+        if (retryable) this.again = again;
+      }
+      update({ streaming: false, setupRequired, ...(retryable ? { retryable } : {}), ...(cancelled ? { note: "Stopped" } : { error: errorMessage(error) }) });
     } finally {
       if (generation === this.generation) {
         this.run = null;

@@ -352,6 +352,8 @@ class Summaries {
 
   private follow = (): void => {
     this.checkQueued = false;
+    // Part of the script is missing, perhaps the scene itself. Text that arrives with it brings another check.
+    if (app.session.doc.isWaiting) return;
     const arrived = this.arrived;
     this.arrived = new Set();
     for (const watch of [...this.watches]) {

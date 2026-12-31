@@ -3,12 +3,12 @@
 import { advance } from "./world.ts";
 
 import assert from "node:assert/strict";
-import { plainText, ScreenplayDoc, type Paragraph, type Script } from "@screenplay/engine";
+import { plainText, REPAIR_ORIGIN, ScreenplayDoc, type Paragraph, type Script } from "@screenplay/engine";
 import { createRelay, readKeyFor, RelayClient, type Relay, type RoomKeys } from "@screenplay/relay";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 
-import { DocumentSession } from "../../src/renderer/core/session.ts";
+import { DocumentSession, SCENE_NUMBERS_ORIGIN } from "../../src/renderer/core/session.ts";
 import { trackSession } from "../../src/renderer/features/revisions/tracking.ts";
 import { followUndo } from "../../src/renderer/features/rewrite/records.ts";
 import { followCues, writeCast } from "../../src/renderer/features/table-read/cast-store.ts";
@@ -67,6 +67,10 @@ export class Peer {
 
 export class Room {
   readonly peers: Peer[] = [];
+  /** What each has written, one update each, which a sync folder can bring to anyone at any time. */
+  readonly written: { by: Peer; update: Uint8Array }[] = [];
+  /** Repairs that did not wait for the rest of the script. */
+  readonly early: string[] = [];
   keys: RoomKeys;
   private readonly ids: () => number;
 
@@ -103,6 +107,10 @@ export class Room {
   private add(session: DocumentSession, isReader: boolean): Peer {
     const peer = new Peer(this, this.peers.length, session, isReader);
     this.peers.push(peer);
+    peer.doc.ydoc.on("update", (update: Uint8Array, origin: unknown, _doc: Y.Doc, { local }: Y.Transaction) => {
+      if (local) this.written.push({ by: peer, update });
+      if ((origin === REPAIR_ORIGIN || origin === SCENE_NUMBERS_ORIGIN || String(origin) === "Symbol(follow-move)") && peer.doc.isWaiting) this.early.push(`${peer.name} repaired a script that part of is missing`);
+    });
     return peer;
   }
 
@@ -123,7 +131,7 @@ export class Room {
       for (const { wire } of this.peers) moved += wire.carry("up") + wire.carry("down");
       advance(0);
       if (moved) { quiet = 0; continue; }
-      if (this.peers.some(({ client, wire }) => wire.waiting || client.status !== "connected")) {
+      if (this.peers.some(({ client, wire, doc }) => wire.waiting || client.status !== "connected" || doc.isWaiting)) {
         const lost = this.peers.find(({ client }) => !["connected", "connecting", "reconnecting"].includes(client.status));
         assert.ok(!lost, `${lost?.name} is ${lost?.client.status}: ${lost?.client.reason}`);
         // Backoff between attempts goes up to 30 seconds and a quarter more.
@@ -173,6 +181,7 @@ export function checkPresence(room: Room): void {
  */
 export function checkAgreement(room: Room, isOneCopy = true): void {
   const [host, ...others] = room.peers as [Peer, ...Peer[]];
+  assert.deepEqual(room.early, []);
   const script = host.doc.toScript(), state = Y.encodeStateVector(host.doc.ydoc), tracked = review(host.doc);
   for (const peer of room.peers) {
     checkCopy(peer);

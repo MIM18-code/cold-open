@@ -25,7 +25,7 @@ function TargetInput({ value, onCommit }: { value: number; onCommit: (n: number)
         commit(); }}/>;
 }
 const PRESET_LABELS = { writing: "Writing", rewriting: "Rewriting", rehearsal: "Rehearsal" } as const;
-const PRESET_TITLES = { writing: "Write view with only the Scenes sidebar open", rewriting: "Write view with the Scenes and Notes sidebars open", rehearsal: "Write view with the Scenes and Listen sidebars open" } as const;
+const PRESET_TITLES = { writing: "Write view with only the Scenes sidebar open", rewriting: "Write view with the Scenes and Notes sidebars open", rehearsal: "Write view with the Scenes and Table Read sidebars open" } as const;
 function Settings() { const [enabled, setEnabled] = useSetting("personal.goals", false), [target, setTarget] = useSetting("personal.wordGoal", 500), [custom, setCustom] = useSetting<{
     view: string;
     left: string | null;

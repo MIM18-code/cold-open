@@ -17,7 +17,7 @@ function AppearanceSettings() {
   return (
     <label className="field">
       <span>Theme</span>
-      <select aria-label="Appearance" value={theme} onChange={(event) => (setTheme(event.target.value), applyTheme(event.target.value))}>
+      <select value={theme} onChange={(event) => (setTheme(event.target.value), applyTheme(event.target.value))}>
         <option value="system">Match the system</option>
         <option value="light">Light</option>
         <option value="dark">Dark</option>
@@ -89,7 +89,8 @@ const dynamicCommands = (): Command[] => [
   ...app.panels.map((panel): Command => ({
     id: `panel.${panel.id}`, label: panel.title, menu: "View", group: `panels-${panel.side}`,
     checked: (a) => (a.ui.leftPanel === panel.id && !scenesAside(a)) || a.ui.rightPanel === panel.id,
-    run: (a) => panel.side === "left" ? toggleLeftPanel(a, panel.id) : a.togglePanel(panel.id),
+    // Ask opens with its question box ready, whichever command opens it.
+    run: (a) => panel.id === "assistant" ? a.runCommand("assistant.open") : panel.side === "left" ? toggleLeftPanel(a, panel.id) : a.togglePanel(panel.id),
   })),
 ];
 

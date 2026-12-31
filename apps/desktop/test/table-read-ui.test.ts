@@ -45,6 +45,7 @@ const mockModules: Record<string, string> = {
     export const useState = (value) => globalThis.hooks.useState(value);
     export const useMemo = (fn) => fn();
     export const useEffect = (fn, deps) => globalThis.hooks.useEffect(fn, deps);
+    export const useLayoutEffect = () => {};
     export const useSyncExternalStore = (_, snapshot) => snapshot();
     export const useRef = (value) => globalThis.hooks.useState(() => ({ current: value }))[0];
   `,
@@ -359,7 +360,6 @@ test("pack UI gates download on size/license confirmation and low-memory consent
   progress!({ packId: "phonon", completedBytes: 524288, totalBytes: 1048576 }); root = f.render(f.api.VoicePacks);
   assert(elements(root).some((e) => e.type === "progress"));
   button(root, "Cancel download").props.onClick!(); await settle(); root = f.render(f.api.VoicePacks);
-  assert(button(root, "Retry…"));
   button(root, "Retry…").props.onClick!(); root = f.render(f.api.VoicePacks);
   assert.equal(button(root, "Confirm download").props.disabled, true, "retry needs fresh low-memory acknowledgement");
 });

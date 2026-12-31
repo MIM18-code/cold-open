@@ -219,3 +219,25 @@ test("Undo after sharing follows the restored word without revisiting the whole 
     doc.ydoc.destroy();
   }
 });
+
+test("the last step alone: when a co-writer has left nothing of it, the step before stays", () => {
+  for (const action of ["undo", "redo"] as const) for (const isLeft of [true, false]) {
+    const doc = ScreenplayDoc.fromScript({ titlePage: [], paragraphs: SCRIPT }), other = ScreenplayDoc.fromUpdate(doc.encodeState());
+    const undo = new ScriptUndoManager(doc, options()), stack = undo[`${action}Stack`];
+    const type = () => doc.ydoc.transact(() => doc.insertText("a1", 0, "Typed. "), EDIT), pair = () => doc.ydoc.transact(() => doc.sceneCopies.set("h2", "h1"), EDIT);
+    if (action === "undo") { type(); pair(); } else { pair(); type(); undo.undo(); undo.undo(); }
+    const step = stack.at(-1), before = doc.toScript();
+    if (!isLeft) {
+      other.applyUpdate(doc.encodeState());
+      other.sceneCopies.set("h2", "h3");
+      doc.applyUpdate(other.encodeState());
+    }
+    assert.equal(undo.onlyLast(action), isLeft ? step : null);
+    assert.equal(doc.sceneCopies.get("h2"), isLeft ? action === "undo" ? undefined : "h1" : "h3");
+    assert.deepEqual(doc.toScript(), before);
+    assert.equal(stack.length, 1);
+    // The ordinary one goes on to the typing.
+    assert.ok(undo[action]());
+    assert.equal(plainText(doc.paragraph("a1").runs), action === "undo" ? "Hay falls slowly." : "Typed. Hay falls slowly.");
+  }
+});

@@ -112,5 +112,16 @@ test("shortcut reference, focus mode and page navigation work in the hidden app"
     await run.page.getByRole("textbox", { name: "Page number" }).fill("1");
     await run.page.getByRole("button", { name: "Go", exact: true }).click();
     await expect(run.page.getByRole("dialog")).toHaveCount(0);
+    // Opened from the status bar, it still leaves the writer typing at that page.
+    await run.page.locator("button.print-status").click();
+    await run.page.keyboard.type("1");
+    await run.page.keyboard.press("Enter");
+    await expect(run.page.locator(".editor-pm")).toBeFocused();
+
+    // Words that are no command's name are looked for in the script.
+    await run.page.evaluate(() => (window as any).__app.setPalette(true));
+    await run.page.getByRole("combobox", { name: "Command", exact: true }).fill("zyzzyva");
+    await run.page.keyboard.press("Enter");
+    await expect(run.page.locator(".editor-find-input").first()).toHaveValue("zyzzyva");
   } finally { await close(run.electronApp, run.page); }
 });

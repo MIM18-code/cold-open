@@ -184,6 +184,8 @@ export function HistoryModal() {
       <form className="history-create" onSubmit={(e) => { e.preventDefault(); perform(async () => {
         app.flushPending();
         const made = await snapshot(session, label, true);
+        // Saving empties the name, which switches its button off.
+        focusRow.current = !(document.activeElement instanceof HTMLInputElement);
         setLabel("");
         await refresh(made.id);
       }); }}>

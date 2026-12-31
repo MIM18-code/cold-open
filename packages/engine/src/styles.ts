@@ -23,11 +23,12 @@ export function returnKeyFlow(script: Pick<Script, "fdx">): Partial<Record<Eleme
     return result;
 }
 export function readStyle(script: Script): DocumentStyle { return structuredClone({ ...resolveLayout(fdxPaginationOptions(script)), returns: returnKeyFlow(script) }); }
+const MARGIN_NAMES = { top: "Top", bottom: "Bottom", header: "Header", footer: "Footer" } as const;
 export function validateStyle(style: DocumentStyle): void {
     const p = style.page;
-    for (const name of ["top", "bottom", "header", "footer"] as const)
+    for (const name of Object.keys(MARGIN_NAMES) as (keyof typeof MARGIN_NAMES)[])
         if (!Number.isFinite(p[name]) || p[name] < 0 || p[name] > 3)
-            throw new Error(`${name} must be between 0 and 3 inches.`);
+            throw new Error(`${MARGIN_NAMES[name]} margin must be between 0 and 3 inches.`);
     if (p.top + p.bottom > p.height - 2)
         throw new Error("Keep at least two inches of printable page height.");
     for (const type of ELEMENT_TYPES) {

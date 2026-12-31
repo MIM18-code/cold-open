@@ -1,5 +1,6 @@
 import { scenesOf, type Scene, type ScreenplayDoc } from "@screenplay/engine";
-import { memo, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState, type DragEvent, type MouseEvent } from "react";
+import { flushSync } from "react-dom";
 import { CHANNELS } from "../../../shared/api.ts";
 import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
@@ -8,9 +9,9 @@ import { desktop, isDesktop } from "../../core/platform.ts";
 import { chooseDestination } from "../../core/save-sheet.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import { PlanHeader, KeepPlanningNotice, ReadOnlyNotice, SynopsisField } from "../navigator/shared.tsx";
-import { caretParagraph, revealScene, useCaretPlace, useCaretScene } from "../navigator/structure-data.ts";
+import { caretParagraph, revealScene, useArrivalFocus, useCaretPlace, useCaretScene } from "../navigator/structure-data.ts";
 import { edited } from "../rewrite/drafts.ts";
-import { thumbnail } from "./art.ts";
+import { thumbnail, wrongPicture } from "./art.ts";
 import {
   addShot, captionShot, frameShot, FRAMINGS, linkShot, MAX_NOTE, moveShot, removeShot, setArt, SHOT_PREFIX, shots,
   type Framing, type Shot,
@@ -39,17 +40,23 @@ async function exportBoard(session: DocumentSession) {
   app.toast(`Exported ${path.split("/").pop()}`, "success");
 }
 
-const Frame = memo(function Frame({ shot, number, scenes, previous, next, readOnly, current }: {
+type Direction = -1 | 1;
+
+const Frame = memo(function Frame({ shot, number, scenes, previous, next, readOnly, current, onMove }: {
   shot: Shot; number: number; scenes: Scene[]; previous: boolean; next: boolean; readOnly: boolean; current: boolean;
+  onMove: (id: string, direction: Direction, event: MouseEvent) => void;
 }) {
   const session = useSession();
   const file = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
   const [choosing, setChoosing] = useState(false);
+  const [dropping, setDropping] = useState(false);
   const index = scenes.findIndex(s => s.sceneId === shot.sceneId);
   const scene = scenes[index];
   const id = shot.id;
   async function importPicture(file: File) {
+    const wrong = wrongPicture(file);
+    if (wrong) { app.toast(wrong); return; }
     setLoading(true);
     try {
       const image = await thumbnail(file);
@@ -57,6 +64,7 @@ const Frame = memo(function Frame({ shot, number, scenes, previous, next, readOn
     } catch (error) { app.toast(errorMessage(error), "error"); }
     finally { setLoading(false); }
   }
+  const takes = (event: DragEvent) => !readOnly && !loading && event.dataTransfer.types.includes("Files");
   return <article className="shot" data-shot={id} data-scene-id={shot.sceneId} aria-current={current ? "true" : undefined} aria-label={`Shot ${number}`} tabIndex={-1}>
     <header className="shot-row">
       <strong>Shot {number}</strong>
@@ -65,12 +73,26 @@ const Frame = memo(function Frame({ shot, number, scenes, previous, next, readOn
         {FRAMINGS.map(option => <option key={option}>{option}</option>)}
       </select>
       <button className="icon-button" title="Move earlier in this scene" aria-label={`Move shot ${number} earlier`} disabled={!previous || readOnly}
-        onClick={() => edit(session, doc => moveShot(doc, id, -1))}>←</button>
+        data-move={-1} onClick={event => onMove(id, -1, event)}>←</button>
       <button className="icon-button" title="Move later in this scene" aria-label={`Move shot ${number} later`} disabled={!next || readOnly}
-        onClick={() => edit(session, doc => moveShot(doc, id, 1))}>→</button>
+        data-move={1} onClick={event => onMove(id, 1, event)}>→</button>
     </header>
-    <div className="shot-frame">
-      {shot.image ? <img src={shot.image} alt={shot.note || `Shot ${number}`} loading="lazy" /> :
+    <div className={`shot-frame${dropping ? " dropping" : ""}`}
+      onDragOver={event => {
+        if (!takes(event)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        setDropping(true);
+      }}
+      onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false); }}
+      onDrop={event => {
+        setDropping(false);
+        const dropped = event.dataTransfer.files[0];
+        if (!takes(event) || !dropped) return;
+        event.preventDefault();
+        void importPicture(dropped);
+      }}>
+      {shot.image ? <img src={shot.image} alt={shot.note || `Shot ${number}`} loading="lazy" draggable={false} /> :
         <span>{readOnly ? "No picture" : "Draw or add a picture"}</span>}
     </div>
     {!readOnly && <div className="shot-row shot-tools">
@@ -87,8 +109,12 @@ const Frame = memo(function Frame({ shot, number, scenes, previous, next, readOn
         {loading ? "Opening…" : shot.image ? "Replace…" : "Add picture…"}
       </button>
       <button className="icon-button" disabled={loading} title="Remove shot" aria-label={`Remove shot ${number}`}
-        onClick={() => {
-          if (edit(session, doc => { removeShot(doc, id); return true; })) app.toast("Shot removed. Undo brings it back.");
+        onClick={event => {
+          const card = event.currentTarget.closest(".shot")!;
+          const next = card.nextElementSibling ?? card.previousElementSibling ?? card.closest(".storyboard")!.querySelector(".plan-controls .primary");
+          if (!edit(session, doc => { removeShot(doc, id); return true; })) return;
+          (next as HTMLElement).focus();
+          app.toast("Shot removed. Undo brings it back.");
         }}>×</button>
     </div>}
     <SynopsisField className="shot-note" value={shot.note} label={`Description of shot ${number}`} placeholder="Action, lens or camera movement"
@@ -148,6 +174,21 @@ export default function Storyboard() {
   const [exporting, setExporting] = useState(false);
   const container = useRef<HTMLDivElement>(null);
   useCaretPlace("storyboard", container, current, 0);
+  useArrivalFocus(container);
+  // Two shots trade places under a still pointer. A second click there is meant for the shot that just moved, not for
+  // the one now under it.
+  const pressed = useRef<{ id: string; direction: Direction; x: number; y: number } | null>(null);
+  const near = (x: number, y: number) => !!pressed.current && Math.hypot(x - pressed.current.x, y - pressed.current.y) < 5;
+  const move = useCallback((target: string, direction: Direction, event: MouseEvent) => {
+    const { clientX: x, clientY: y, detail } = event, clicked = detail > 0, last = pressed.current;
+    const id = clicked && last?.direction === direction && near(x, y) ? last.id : target;
+    pressed.current = clicked ? { id, direction, x, y } : null;
+    flushSync(() => { edit(session, doc => moveShot(doc, id, direction)); });
+    const card = container.current?.querySelector(`[data-shot="${CSS.escape(id)}"]`);
+    // At the end of its scene that arrow is off, so the keyboard goes to the other one.
+    const arrow = card?.querySelector<HTMLElement>(`[data-move="${direction}"]:enabled`) ?? card?.querySelector<HTMLElement>("[data-move]:enabled");
+    arrow?.focus({ preventScroll: clicked });
+  }, [session]);
   function add() {
     const paragraph = caretParagraph(session), now = session.doc.scenes();
     const scene = now.find(s => paragraph && s.paragraphIds.includes(paragraph)) ?? now[0];
@@ -172,7 +213,8 @@ export default function Storyboard() {
     </PlanHeader>
     <ReadOnlyNotice />
     <KeepPlanningNotice />
-    <div className="storyboard-scroll" ref={container}>
+    <div className="storyboard-scroll" tabIndex={-1} ref={container} onWheel={() => { pressed.current = null; }}
+      onPointerMove={event => { if (!near(event.clientX, event.clientY)) pressed.current = null; }}>
       {frames.length === 0 ? <div className="storyboard-intro">
         <svg width="86" height="50" viewBox="0 0 86 50" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
           <rect x="1" y="1" width="84" height="48" rx="2"/><path d="M1 39l24-18 17 12 19-6 24 13M30 32l13-19 11 16" /><circle cx="67" cy="13" r="6" />
@@ -180,7 +222,7 @@ export default function Storyboard() {
         <h2>{readOnly ? "No shots yet" : "Plan your first shot"}</h2>
         {!readOnly && <p>Choose New shot to sketch a frame or add a picture. Move a scene and its shots move with it.</p>}
       </div> : <div className="storyboard-grid">
-        {frames.map((shot, i) => <Frame shot={shot} key={shot.id} current={shot.sceneId === current} number={i + 1} scenes={scenes} readOnly={readOnly}
+        {frames.map((shot, i) => <Frame shot={shot} key={shot.id} current={shot.sceneId === current} number={i + 1} scenes={scenes} readOnly={readOnly} onMove={move}
           previous={shot.sceneId === frames[i - 1]?.sceneId} next={shot.sceneId === frames[i + 1]?.sceneId} />)}
       </div>}
     </div>

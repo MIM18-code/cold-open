@@ -10,6 +10,8 @@ import { MAX_SECONDS, Recorder } from "./capture.ts";
 import { buildTakeContext } from "./context.ts";
 import { applyMatches, findMatches } from "./edits.ts";
 import { captureDelivery, deliverElements, scriptEnd, type DeliveryTarget } from "./delivery.ts";
+import { announceEdit, announceInserted } from "../format-draft/announce.ts";
+import { caretLeft, markPlace, movedOn, type Place } from "../format-draft/place.ts";
 import { INITIAL_STATE, prepareMessage, store } from "./store.ts";
 import { transcribing } from "./transcribe.ts";
 
@@ -38,6 +40,8 @@ let starting = false;
 let stopWhenReady = false;
 let delivery: DeliveryTarget | null = null;
 let directDelivery = false;
+/** Where the writer was when the recording was handed over. */
+let place: Place | null = null;
 
 export function continueAtEnd(): void {
   const end = scriptEnd(app.session);
@@ -98,10 +102,10 @@ export async function downloadSpeechModel(): Promise<boolean> {
   } catch (error) {
     const msg = errorMessage(error);
     if (/^Download cancelled\.?$|operation was aborted/i.test(msg)) {
-      store.set({ modelDownload: { state: "idle", progress: null, message: "Download paused. Resume keeps what already downloaded." } });
+      store.set({ modelDownload: { state: "idle", progress: null, message: "Download paused. Resume keeps what's already downloaded." } });
     } else {
       const sentence = /[.!?]$/.test(msg) ? msg : `${msg}.`;
-      const keepNote = /disk space|verification|discarded/i.test(msg) ? "" : " Retry keeps what already downloaded.";
+      const keepNote = /disk space|verification|discarded/i.test(msg) ? "" : " Retry keeps what's already downloaded.";
       store.set({ modelDownload: { state: "error", progress: null, message: `${sentence}${keepNote}` } });
     }
     void refreshSpeechModel();
@@ -244,6 +248,7 @@ export async function processAudio(wav: Uint8Array, extractCommands = true, dire
     return app.toast(errorMessage(error), "error");
   }
   directDelivery = direct;
+  place = markPlace(app.editor);
   const takeId = ++takeCounter;
   currentTake = takeId;
   lastAudio = wav;
@@ -311,7 +316,7 @@ function show(take: TakeResult, submittedDraft?: string): void {
     replacing: !!delivery?.replacement,
     selectedText: delivery?.replacement?.text ?? "",
   });
-  if (directDelivery && !delivery?.replacement && autoApplySafe(take)) insert();
+  if (directDelivery && !delivery?.replacement && autoApplySafe(take)) insert(true);
   else app.togglePanel(PANEL, true);
 }
 
@@ -348,24 +353,30 @@ export function insertPlainTranscript(): void {
   } catch (error) {
     return app.toast(errorMessage(error), "error");
   }
-  app.toast("Inserted plain transcript. Undo restores the previous draft.", "success");
+  announceEdit("dictation", "Inserted plain transcript. Undo restores the previous draft.");
   store.set({ inserted: true, editing: false });
   settle();
 }
 
-function insert(): void {
+/** `arrived`: the take came back by itself, so the caret goes with it only if the writer has not gone elsewhere. */
+function insert(arrived = false): void {
   const { take, inserted } = store.state;
   if (!take?.elements.length || inserted) return;
   if (!delivery) return;
   try {
-    const caret = deliverElements(app.session, delivery, take.elements);
-    app.editor?.setSelection(caret);
-    app.editor?.focus();
+    const { editor } = app, stay = arrived && !!place && movedOn(editor, place);
+    const writingOn = stay && caretLeft(editor, place!) ? editor?.getSelection()?.head.paragraphId : undefined;
+    const end = deliverElements(app.session, delivery, take.elements, writingOn);
+    if (stay) announceInserted("dictation", "Dictation inserted.", end);
+    else {
+      editor?.setSelection(end);
+      editor?.focus();
+      const by = take.formattedBy ? ` (${formattedByText(take.formattedBy).replace(/^Formatted /, "")})` : "";
+      announceEdit("dictation", `Inserted ${take.elements.length} screenplay ${take.elements.length === 1 ? "element" : "elements"}${by}. Undo restores the previous draft.`);
+    }
   } catch (error) {
     return app.toast(errorMessage(error), "error");
   }
-  const by = take.formattedBy ? ` (${formattedByText(take.formattedBy).replace(/^Formatted /, "")})` : "";
-  app.toast(`Inserted ${take.elements.length} screenplay ${take.elements.length === 1 ? "element" : "elements"}${by}. Undo restores the previous draft.`, "success");
   store.set({ inserted: true });
   settle();
 }

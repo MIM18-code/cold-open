@@ -119,7 +119,7 @@ export function productionSourceLabel(result: { source: "service" } | { source: 
 
 /** The panel's note when Backlot's live list was cut to fit the session's presence. */
 export function partialListNote(shown: number, total: number | undefined): string {
-  return total === undefined ? "Backlot sent part of the list." : `Backlot sent part of the list (${shown.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} scenes).`;
+  return total === undefined ? "Backlot sent part of the list." : `Backlot sent part of the list (${shown.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} ${total === 1 ? "scene" : "scenes"}).`;
 }
 
 /** "as of 18:04", for flags kept from earlier in the session while Backlot is closed. */

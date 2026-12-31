@@ -36,14 +36,22 @@
 .revisions-row-meta { color: var(--ink-3); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .revisions-new { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .revisions-new .field:first-child { grid-column: 1 / -1; }
+/* The dialog's footer strip, as every other dialog has. The form sits too deep for the shell's own rule. */
+.revisions-new .modal-actions {
+  grid-column: 1 / -1; margin: 10px calc(-1 * var(--modal-pad-x)) -20px; padding: 12px var(--modal-pad-x);
+  border-top: 1px solid var(--line); background: var(--bg-sunken); position: sticky; bottom: -20px; z-index: 1;
+}
 .revisions-checks { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 4px; }
 .revisions-check { display: flex; align-items: center; gap: 8px; font-size: var(--text-s); }
 .revisions-empty { color: var(--ink-3); margin: 0; font-size: var(--text-s); }
-.move-copy {
-  max-height: 16vh; overflow: auto; user-select: text;
-  background: var(--paper); color: var(--ink); border: 1px solid var(--line-strong); border-radius: var(--radius-s);
-  padding: 8px 10px;
-}
-.move-copy .script-excerpt { font-size: var(--text-m); }
-.move-copy .script-excerpt > div + div { margin-top: 4px; }
-.field:has(.move-copy) { margin-top: 8px; }
+.field:has(.marked-lines) { margin-top: 8px; }
+/* Scene Number Conflicts and Scene Move Conflicts. */
+.conflicts-dialog fieldset { margin: 0 0 14px; padding: 10px 14px 14px; border: 1px solid var(--line-strong); border-radius: var(--radius); }
+.conflicts-dialog p[role="alert"] { color: var(--error); }
+.conflicts-dialog .modal-actions { flex-wrap: wrap; }
+.conflicts-scene { display: grid; gap: 8px; }
+.conflicts-dialog .conflicts-scene + .conflicts-scene { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.conflicts-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.conflicts-heading strong { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.conflicts-heading .button { flex: none; }
+.conflicts-scene > .button { justify-self: start; }

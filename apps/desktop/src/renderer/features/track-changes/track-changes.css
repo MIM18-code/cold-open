@@ -38,3 +38,5 @@
 .track-jump { border: 0; background: none; color: var(--link); padding: 0; cursor: pointer; font: inherit; }
 .track-jump:hover { text-decoration: underline; }
 .track-empty { border-top: 1px solid var(--line); padding-top: 14px; }
+/* It only holds the keyboard after the last decision; there is nothing to press. */
+.track-empty:focus { outline: none; }

@@ -41,9 +41,10 @@ before(async () => {
       export const useKeptScroll = () => () => {};
       export const keptViews = () => new Map();
       export const useCaretScene = () => null;
+      export const useArrivalFocus = () => {};
       export const revealScene = () => {};
     `,
-    "shared.tsx": "export const EditableText = () => null; export const PlanHeader = () => null; export const PlanningNotice = () => null; export const ReadOnlyNotice = () => null;",
+    "shared.tsx": "export const EditableText = () => null; export const leaveField = (field) => field.blur(); export const PlanHeader = () => null; export const PlanningNotice = () => null; export const ReadOnlyNotice = () => null;",
   };
   const result = await build({
     entryPoints: [fileURLToPath(new URL("../src/renderer/features/story-map/view.tsx", import.meta.url))],
@@ -231,12 +232,15 @@ test("the presence chart draws each character's scenes at the place and width of
   const track = find(view, (e) => typeof e.type === "function" && e.props.pixelsPerPage !== undefined);
   const blocks = elements(f.render(track.type as Component, track.props));
   const nell = f.render(rows[0]!.type as Component, rows[0]!.props);
-  assert.equal(nell.props["aria-label"], "NELL, in 3 scenes, 3 pages, Longest gap between lines: 2 pages, scenes 1 to 4");
+  // Two whole pages, and three lines on the last one.
+  assert.equal(nell.props["aria-label"], "NELL, in 3 scenes, 2 pages, Longest gap between lines: 2 pages, scenes 1 to 4");
   const marks = elements(nell).filter((e) => e.type === "button");
   assert.equal(marks.length, 3);
   for (const mark of marks) {
     const block = blocks.find((e) => e.props["data-scene-id"] === mark.props["data-scene-id"])!;
     assert.deepEqual([mark.props.style.left, mark.props.style.width], [block.props.style.left, block.props.style.width]);
+    // At least 3 px wide, so a scene of a few lines can still be seen and clicked.
+    assert.ok(Number.parseFloat(block.props.style.width) >= 3);
     assert.equal(mark.props.className.includes("speaks"), mark.props["data-scene-id"] !== "s2");
   }
   assert.equal(marks[1]!.props["aria-label"], "NELL, scene 2, INT. ROOM 2 - DAY, no lines");

@@ -12,12 +12,12 @@ import { drawPages, pageSvg, POINTS } from "../print/pages.ts";
 import "./layout-dialog.css";
 
 /** A number field that keeps what is typed and passes up only valid numbers. */
-function NumField({ value, onValue, ...rest }: { value: number; onValue: (n: number) => void } & Omit<React.InputHTMLAttributes<HTMLInputElement>, "value" | "onChange" | "type">) {
+function NumField({ value, onValue, onEmpty, ...rest }: { value: number; onValue: (n: number) => void; onEmpty?: (empty: boolean) => void } & Omit<React.InputHTMLAttributes<HTMLInputElement>, "value" | "onChange" | "type">) {
   const [text, setText] = useState(String(value));
   useEffect(() => { setText((t) => (t.trim() !== "" && Number(t) === value ? t : String(value))); }, [value]);
   return <input {...rest} type="number" value={text}
-    onChange={(e) => { setText(e.target.value); const n = Number(e.target.value); if (e.target.value.trim() !== "" && Number.isFinite(n)) onValue(n); }}
-    onBlur={() => setText(String(value))} />;
+    onChange={(e) => { setText(e.target.value); onEmpty?.(!e.target.value.trim()); const n = Number(e.target.value); if (e.target.value.trim() !== "" && Number.isFinite(n)) onValue(n); }}
+    onBlur={() => { setText(String(value)); onEmpty?.(false); }} />;
 }
 
 const MARGINS = { top: "Top", bottom: "Bottom", header: "Header", footer: "Footer" } as const;
@@ -68,6 +68,8 @@ export function PageLayoutDialog({ close }: ModalProps) {
   const [style, setStyle] = useState<DocumentStyle>(() => readStyle(source)), [type, setType] = useState<ElementType>("action"), [error, setError] = useState("");
   const [template, setTemplate] = useState<TemplateId | "">(source.template ?? "");
   const [underline, setUnderline] = useState(false), [parenthesize, setParenthesize] = useState(false);
+  /** The margin whose field has been cleared and is still being typed in. */
+  const [cleared, setCleared] = useState<keyof typeof MARGINS | null>(null);
   const current = style.elements[type];
   const effectiveTemplate = template || source.template;
   const baseline = useMemo(() => paginateForPrint(source, readPrintSettings(app.settings)), [source]);
@@ -111,6 +113,7 @@ export function PageLayoutDialog({ close }: ModalProps) {
   };
 
   const before = baseline.pages.length, after = preview.pagination?.pages.length ?? 0;
+  const problem = cleared ? `Enter a ${MARGINS[cleared].toLowerCase()} margin.` : preview.error;
   const pages = (n: number) => `${n} ${n === 1 ? "page" : "pages"}`;
   return <div className="layout-dialog">
     <div className="layout-body">
@@ -126,7 +129,7 @@ export function PageLayoutDialog({ close }: ModalProps) {
         <section role="group" aria-labelledby="layout-margins">
           <h3 id="layout-margins">Page margins <small>inches</small></h3>
           <div className="layout-grid">{(Object.keys(MARGINS) as (keyof typeof MARGINS)[]).map((key) => <label className="layout-field" key={key}><span>{MARGINS[key]}</span>
-            <NumField className="input" aria-label={`${MARGINS[key]} margin`} min={0} max={3} step={0.05} value={style.page[key]} onValue={(n) => setStyle({ ...style, page: { ...style.page, [key]: n } })} /></label>)}</div>
+            <NumField className="input" aria-label={`${MARGINS[key]} margin`} min={0} max={3} step={0.05} value={style.page[key]} onValue={(n) => setStyle({ ...style, page: { ...style.page, [key]: n } })} onEmpty={(empty) => setCleared(empty ? key : null)} /></label>)}</div>
         </section>
         <section role="group" aria-labelledby="layout-element">
           <h3 id="layout-element">Element</h3>
@@ -147,7 +150,7 @@ export function PageLayoutDialog({ close }: ModalProps) {
     </div>
     {error && <p role="alert">{error}</p>}
     <div className="modal-actions">
-      <span role="status" className={preview.error ? "layout-status layout-error" : "layout-status"}>{preview.error || (before === after ? `Stays at ${pages(before)}` : `${pages(before)} now, ${after} with this layout`)}</span>
+      <span role="status" className={problem ? "layout-status layout-error" : "layout-status"}>{problem || (before === after ? `Stays at ${pages(before)}` : `${pages(before)} now, ${after} with this layout`)}</span>
       <button className="button" onClick={close}>Cancel</button><button className="button primary" disabled={!!preview.error || session.readOnly} onClick={apply}>Apply layout</button>
     </div>
   </div>;

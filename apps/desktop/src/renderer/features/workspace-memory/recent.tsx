@@ -1,12 +1,13 @@
 // The scripts opened lately, pinned ones first: the Open Recent dialog, and the list a blank new script starts with.
 import { paragraphText } from "@screenplay/engine";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useSetting } from "../../core/hooks.ts";
 import { desktop } from "../../core/platform.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import { CHANNELS } from "../../../shared/api.ts";
+import { runFromButton, thenScript } from "../../shell/script-focus.ts";
 import { openFailed, openPath } from "../file/index.tsx";
 import "./recent.css";
 
@@ -16,10 +17,13 @@ function useRecent() {
   const [stored, setPins] = useSetting<string[]>("workspace.pinnedScripts", []);
   useEffect(() => {
     let active = true;
-    void desktop.invoke<string[]>(CHANNELS.recentFiles).then(
+    const read = () => void desktop.invoke<string[]>(CHANNELS.recentFiles).then(
       (files) => { if (active) setRecent(files); },
       (failure) => { if (active) { setRecent([]); setError(errorMessage(failure)); } });
-    return () => { active = false; };
+    read();
+    // Back from Finder, where a script may have been deleted.
+    window.addEventListener("focus", read);
+    return () => { active = false; window.removeEventListener("focus", read); };
   }, []);
   const pins = Array.isArray(stored) ? stored.filter((path) => typeof path === "string").slice(0, 20) : [];
   // Only offer entries still present in the main-process verified recent-file collection.
@@ -44,11 +48,13 @@ function PinIcon({ on }: { on: boolean }) {
 export function RecentScripts() {
   const { paths, pins, error, loading, togglePin } = useRecent();
   const [failed, setFailed] = useState("");
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (!loading) root.current?.querySelector<HTMLElement>(".recent-open")?.focus(); }, [loading]);
   const open = (path: string) => void openPath(path).then(() => {
     // Opening can put up its own dialog, such as restoring a saved cast. Close only this one.
     if (app.ui.modal?.id === "file.recent") app.closeModal();
   }, (reason) => setFailed(openFailed(path, reason)));
-  return <div className="recent-scripts">
+  return <div className="recent-scripts" ref={root}>
     {(failed || error) && <p role="alert">{failed || error}</p>}
     {paths.length ? <ul>{paths.map((path) => {
       const pinned = pins.includes(path);
@@ -77,12 +83,12 @@ export function StartList() {
     {paths.length ? <section aria-labelledby="start-recent">
       <h3 id="start-recent">Recent scripts</h3>
       {paths.slice(0, SHOWN).map((path) => <button type="button" key={path} title={path}
-        onClick={() => void openPath(path).catch((reason) => app.toast(openFailed(path, reason), "error"))}>
+        onClick={(event) => void thenScript(event.currentTarget, openPath(path).catch((reason) => app.toast(openFailed(path, reason), "error")))}>
         <strong>{nameOf(path)}</strong><small>{folderOf(path)}</small></button>)}
       {paths.length > SHOWN ? <button type="button" className="start-all" onClick={() => void app.runCommand("file.recent")}>Show all {paths.length}…</button> : null}
     </section> : null}
     <div className="start-actions">
-      <button type="button" className="button" onClick={() => void app.runCommand("file.open")}>Open…</button>
+      <button type="button" className="button" onClick={(event) => void runFromButton(event.currentTarget, "file.open")}>Open…</button>
       <button type="button" className="button" onClick={() => void app.runCommand("template.new")}>New from template…</button>
     </div>
   </div>;

@@ -12,7 +12,7 @@ export function PanelPicker({ panels, current }: { panels: PanelDef[]; current: 
         label: group.label,
         items: group.panels.map((panel) => ({
           id: panel.id, label: panel.title, checked: panel.id === current.id,
-          run: () => app.togglePanel(panel.id, true),
+          run: () => { app.togglePanel(panel.id, true); panel.focus?.(); },
         })),
       }))}>
       <span>{current.title}</span><Chevron />

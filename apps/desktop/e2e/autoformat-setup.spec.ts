@@ -77,6 +77,23 @@ test("no AI: Auto-format opens AI setup, and cancelling leaves it off with no er
   } finally { await close(electronApp, page); }
 });
 
+test("no AI: Settings keeps a sentence completion choice, and AI setup opened there goes back to it", async () => {
+  const { electronApp, page } = await launch();
+  try {
+    await noAi(electronApp);
+    await page.evaluate(() => (window as any).__app.openModal("workspace.settings", { section: "ai" }));
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await settings.getByLabel("Sentence completion").selectOption("pause");
+    await expect(settings.getByText("Set up AI to use this feature.")).toBeVisible();
+    expect(await page.evaluate(() => (window as any).__app.setting("ai.complete", "off"))).toBe("pause");
+    await settings.getByRole("checkbox", { name: /Auto-format text/ }).click();
+    await sheet(page).getByRole("button", { name: "Not now" }).click();
+    await expect(settings.getByLabel("Sentence completion")).toHaveValue("pause");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  } finally { await close(electronApp, page); }
+});
+
 test("finishing AI setup turns Auto-format on", async () => {
   const { electronApp, page } = await launch();
   try {

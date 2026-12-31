@@ -32,7 +32,7 @@ test("phone production changes follow the Mac and scene suggestions require a de
     const addresses = await page.evaluate(async () => (await (window as any).desktop.invoke("phone:status")).addresses);
     const lan = addresses.find((a: { tailscale?: boolean }) => !a.tailscale);
     test.skip(!lan, "Requires a private LAN interface.");
-    await page.getByLabel("Phone network address").selectOption(lan.address);
+    await page.getByRole("combobox", { name: "Connect through" }).selectOption(lan.address);
     await page.getByRole("button", { name: "Start phone pairing…" }).click();
     const pair = decodePairing(await page.evaluate(async () => (await (window as any).desktop.invoke("phone:status")).pairing), nodeLinkCrypto);
     let rows: Row[] = [], presence: Presence | null = null;
@@ -69,6 +69,13 @@ test("phone production changes follow the Mac and scene suggestions require a de
     await expect.poll(() => rows.at(-1)?.text).toBe(ending.text);
     // The accepted item leaves the inbox a moment after its words reach the script.
     await expect(page.getByRole("button", { name: "Accept scene", exact: true })).toHaveCount(0);
+    // The message goes with the scene when it is undone.
+    const message = page.getByText("Scene inserted at the end of the script.", { exact: true });
+    await expect(message).toBeVisible();
+    await page.evaluate(() => (window as any).__app.session.undo.undo());
+    await expect(message).toHaveCount(0, { timeout: 1000 });
+    await page.evaluate(() => (window as any).__app.session.undo.redo());
+    await expect.poll(() => rows.at(-1)?.text).toBe(ending.text);
     const stale: Take = { ...take, id: randomUUID(), paragraphId: "heading-2", sourceText: "EXT. ROAD - DAY", text: "Choose my destination." };
     await page.evaluate(() => {
       const s = (window as any).__app.session;

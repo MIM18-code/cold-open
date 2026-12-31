@@ -5,6 +5,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { SYNC } from "../src/shared/channels/sync.ts";
 import { close, launch, runCommand } from "./helpers.ts";
 
 const COUNT = 90;
@@ -204,7 +205,8 @@ test("a Brainstorm note becomes a beat, and the beat a scene's synopsis, one und
       a.session.edit(() => a.session.doc.meta.set(`${key}x`, { ...value, id: `${value.id}x`, text: "What if she drives?", author: "Dana" }));
     });
     await expect(note.filter({ hasText: "What if she drives?" }).locator(".note-meta")).toContainText("Dana");
-    await expect(note.filter({ hasText: "The girl keeps" }).locator(".note-meta")).toContainText("Writer");
+    await expect(note.filter({ hasText: "The girl keeps" }).locator(".note-meta")).toContainText(
+      await page.evaluate((channel) => (window as any).desktop.invoke(channel), SYNC.userName));
   });
 });
 

@@ -71,6 +71,22 @@ test("typing, navigation, individual decisions and Undo preserve the writer and 
   await expect(editor).toContainText("Are we late?");
 });
 
+test("Space on Accept goes through the changes and never reaches the tracking checkbox", async () => {
+  const panel = page.locator(".track-review");
+  await select("action", 0, 0);
+  await page.keyboard.type("A");
+  await select("speech", 0, 0);
+  await page.keyboard.type("B");
+  await expect(panel).toContainText("of 2");
+  await panel.getByRole("button", { name: "Accept", exact: true }).focus();
+  await page.keyboard.press("Space");
+  await expect(panel).toContainText("1 of 1");
+  await page.keyboard.press("Space");
+  await expect(panel.getByText("No changes to review")).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(panel.getByRole("checkbox", { name: "Track changes", exact: true })).toBeChecked();
+});
+
 test("compare tracked edits by writer and edit date between saved versions or against the open script", async () => {
   const history = page.getByRole("dialog", { name: "Draft History" });
   const compare = page.getByRole("dialog", { name: "Compare Drafts" });

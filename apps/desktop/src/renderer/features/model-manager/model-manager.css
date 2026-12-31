@@ -1,3 +1,5 @@
+.workspace-settings-page > section:has(> .model-manager-untitled) { margin-top: 12px; padding-top: 0; border-top: 0; }
+section:has(> .model-manager-untitled) > .workspace-settings-heading { display: none; }
 .model-manager-installed { color: var(--ink); }
 .model-manager-version { display: flex; align-items: center; gap: 6px; padding: 7px 0; border-top: 1px solid var(--line); }
 .model-manager-version > span { display: grid; flex: 1; min-width: 0; }

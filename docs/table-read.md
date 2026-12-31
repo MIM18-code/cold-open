@@ -18,7 +18,7 @@ Open **Table read > Manage voice packs…**, or **Tools > Local Features and Mod
 
 Downloads show byte progress and Cancel download. Cancelling or closing setup retains partial files. Retry resumes retained bytes and verified files; checksum failures never become installed packs. Remove deletes the selected pack, including incomplete files, to free space. Refresh voice packs rechecks installed state. No test downloads production weights.
 
-The table read refreshes its engine and voice inventory after setup changes without restarting. Select an installed engine and click Load voice engine. Uninstalled engines link to the same setup screen rather than starting an unconfirmed download. Mac voices remain available without a neural pack. Qwen uses the preferred installed Base variant for this Mac (0.6B below 32 GB, 1.7B at 32 GB or above), falling back to the other variant when only it is installed.
+The table read refreshes its engine and voice inventory after setup changes without restarting. Select an installed engine and click Load voice engine. An uninstalled engine shows Download voice with its size; the download starts only on that click, continues if the panel closes, and loads the engine when it finishes. Mac voices remain available without a neural pack. Qwen uses the preferred installed Base variant for this Mac (0.6B below 32 GB, 1.7B at 32 GB or above), falling back to the other variant when only it is installed.
 
 `sizeBytes` is the exact transfer payload, not allocated filesystem blocks; `diskBytes` includes partial downloads and derived files. An unresolved manifest entry is unavailable and never shown as a zero-byte download.
 

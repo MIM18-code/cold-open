@@ -2,7 +2,9 @@ import * as React from "react";
 import { app, type Feature, type ModalProps } from "../../core/app.ts";
 import { FocusModalBody } from "../../shell/FocusModalBody.tsx";
 import { followCues } from "./cast-store.ts";
+import { LookingForVoices } from "./looking.tsx";
 import { currentPlayback, getReader, runSessionReset } from "./runtime.ts";
+import { openVoiceSettings, useVoiceDownload } from "./voice-download.ts";
 import "./shared.css";
 
 export { getReader };
@@ -10,7 +12,7 @@ export { getReader };
 let LazyReaderPanel: React.LazyExoticComponent<React.ComponentType> | null = null;
 function ReaderPanelLoader() {
   const Panel = (LazyReaderPanel ??= React.lazy(() => import("./panel.tsx")));
-  return <React.Suspense fallback={null}><Panel /></React.Suspense>;
+  return <React.Suspense fallback={<div className="reader-loading"><LookingForVoices /></div>}><Panel /></React.Suspense>;
 }
 
 let LazyVoiceDesign: React.LazyExoticComponent<React.ComponentType<ModalProps>> | null = null;
@@ -32,9 +34,15 @@ function ReaderStatusItem() {
   return p.active ? <button className="reader-status-button" onClick={() => { app.setFocusMode(false); app.togglePanel("tableRead", true); }}>● Table Read · {stateLabel}</button> : null;
 }
 
+function VoiceDownloadStatus() {
+  const { busy, progress } = useVoiceDownload();
+  const percent = progress?.totalBytes ? ` ${Math.floor(progress.completedBytes / progress.totalBytes * 100)}%` : "";
+  return busy ? <button className="reader-status-button" onClick={openVoiceSettings}>Downloading voice…{percent}</button> : null;
+}
+
 const feature: Feature = {
   id: "tableRead",
-  panels: [{ id: "tableRead", title: "Listen", side: "right", order: 10, component: ReaderPanelLoader }],
+  panels: [{ id: "tableRead", title: "Table Read", side: "right", order: 10, component: ReaderPanelLoader }],
   modals: [
     { id: "tableRead.voiceDesign", title: "Design a Voice", width: 520, component: VoiceDesignLoader },
     { id: "tableRead.restore", title: "Attach Table Read", width: 620, component: RestoreReviewLoader },
@@ -49,7 +57,7 @@ const feature: Feature = {
     { id: "tableRead.stop", label: "Stop Table Read", menu: "Tools", group: "listen", inDialogs: true, enabled: () => getReader().active, run: () => getReader().stop() },
     { id: "tableRead.toggle", label: "Pause / Resume Table Read", menu: "Tools", group: "listen", accelerator: "CmdOrCtrl+Shift+Space", inDialogs: true, enabled: () => getReader().active, run: () => { const p = getReader(); p.state === "paused" ? p.resume() : p.pause(); } },
   ],
-  status: [{ id: "tableRead.status", order: 90, component: ReaderStatusItem }],
+  status: [{ id: "tableRead.status", order: 90, component: ReaderStatusItem }, { id: "tableRead.download", order: 91, component: VoiceDownloadStatus }],
   activate(a) {
     let off = () => {};
     const watch = () => {

@@ -25,7 +25,7 @@
 .structure-swatch.set { border: 1px solid rgb(0 0 0 / 0.2); }
 /* An uncolored scene shows its color control only while the pointer or the keyboard is on the scene. */
 .structure-swatch:not(.set) { opacity: 0; }
-[data-scene-id]:hover .structure-swatch, [data-scene-id]:focus-within .structure-swatch, .structure-swatch:focus-visible, .structure-swatch[aria-expanded="true"] { opacity: 1; }
+[data-scene-id]:hover .structure-swatch, [data-scene-id]:is(:focus-visible, :has(:focus-visible)) .structure-swatch, .structure-swatch:focus-visible, .structure-swatch[aria-expanded="true"] { opacity: 1; }
 .structure-swatch:not(.set) { border-color: var(--ink-3); background: var(--paper); }
 .structure-swatch:hover { border-color: var(--ink-2); transform: scale(1.1); }
 .structure-swatch.on { box-shadow: 0 0 0 2px var(--paper), 0 0 0 3.5px var(--accent); }
@@ -51,6 +51,9 @@
 .structure-axis-x.structure-drop-before::before { top: 0; bottom: 0; left: 0; width: 4px; }
 .structure-axis-x.structure-drop-after::after { top: 0; bottom: 0; right: 0; width: 4px; }
 .structure-dragging { opacity: 0.45; }
+
+/* A whole view with the keyboard needs no ring. */
+:is(.cards-scroll, .outline-scroll, .storyboard-scroll, .story-map-scroll, .beats-scroll, .beats-list):focus { outline: none; }
 
 .structure-notice {
   margin: 0; padding: 7px 16px; font-size: var(--text-s); color: var(--ink-2);

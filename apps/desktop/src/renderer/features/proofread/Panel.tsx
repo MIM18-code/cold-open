@@ -1,8 +1,10 @@
 import { FINDING_KINDS, FINDING_KIND_LABELS, type Finding, plainText } from "@screenplay/engine";
-import { useState, useSyncExternalStore } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 
 import { useSessionState } from "../../core/hooks.ts";
-import { openAiSetup } from "../assistant/setup.ts";
+import { useHeldRow } from "../../shell/held-focus.ts";
+import { keepFocus } from "../../shell/script-focus.ts";
+import { openAiSetup, withAi } from "../assistant/setup.ts";
 import { type AiScope, type ProofreadStore } from "./store.ts";
 
 /** Button text for a replacement; spaces and nothing at all need words. */
@@ -34,14 +36,14 @@ function Item({ finding, store, readOnly }: { finding: Finding; store: Proofread
     <li className={`proofread-item ${selected ? "on" : ""}`} data-kind={finding.kind} onClick={() => store.reveal(finding)}>
       <div className="proofread-message">{finding.message}</div>
       <Snippet finding={finding} store={store} />
-      <div className="proofread-actions" onClick={(event) => event.stopPropagation()}>
-        {fix !== undefined ? <button className="button primary" {...locked} onClick={() => store.accept(finding)}>Accept{fix.length <= 18 ? `: ${describeFix(fix)}` : ""}</button> : null}
+      <div className="proofread-actions" onMouseDown={keepFocus} onClick={(event) => event.stopPropagation()}>
+        {fix !== undefined ? <button className="button primary" data-action="accept" {...locked} onClick={() => store.accept(finding)}>Accept{fix.length <= 18 ? `: ${describeFix(fix)}` : ""}</button> : null}
         {finding.alternatives?.slice(1, 4).map((option) => (
           <button key={option} className="button" {...locked} onClick={() => store.accept(finding, option)}>{option}</button>
         ))}
-        {finding.kind === "spelling" ? <button className="button" onClick={() => store.learn(finding)}>Learn</button> : null}
+        {finding.kind === "spelling" ? <button className="button" data-action="learn" onClick={() => store.learn(finding)}>Learn</button> : null}
         <button className="button" aria-label={`Show in script: ${finding.message}`} onClick={() => store.reveal(finding)}>Show</button>
-        <button className="button" onClick={() => store.ignore(finding)}>Ignore</button>
+        <button className="button" data-action="ignore" onClick={() => store.ignore(finding)}>Ignore</button>
       </div>
     </li>
   );
@@ -53,8 +55,12 @@ export function ProofreadPanel({ store }: { store: ProofreadStore }) {
   const [limits, setLimits] = useState<Record<string, number>>({});
   const groups = FINDING_KINDS.map((kind) => ({ kind, items: store.findings.filter((finding) => finding.kind === kind) })).filter((group) => group.items.length);
   const { ai } = store;
+  // Accepting or ignoring a suggestion takes away the button that had the keyboard: go on to the same one in the next.
+  const panel = useRef<HTMLDivElement>(null);
+  const held = useHeldRow(panel, ".proofread-item", (item, was) => item?.querySelector<HTMLElement>(`[data-action="${was.dataset.action}"]:enabled`)
+    ?? item?.querySelector<HTMLElement>("button:enabled") ?? panel.current?.querySelector<HTMLElement>(":is(button, select):enabled"), [store.findings]);
   return (
-    <div className="proofread">
+    <div className="proofread" ref={panel} {...held}>
       {(store.findings.length > 0 || store.ignoredCount > 0) && <div className="proofread-summary panel-header">
         {store.findings.length > 0 && <span>{store.findings.length} suggestion{store.findings.length === 1 ? "" : "s"}</span>}
         {store.ignoredCount > 0 && <button className="icon-button" title="Show ignored suggestions again" onClick={() => store.restoreIgnored()}>Restore ignored ({store.ignoredCount})</button>}
@@ -69,12 +75,14 @@ export function ProofreadPanel({ store }: { store: ProofreadStore }) {
         </select>
         {ai.running
           ? <button className="button" onClick={() => store.cancelAi()}>Stop</button>
-          : <button className="button" onClick={() => void store.checkWithAi(store.aiScope)}>Check with AI</button>}
+          : <button className="button" onClick={() => void withAi(() => void store.checkWithAi(store.aiScope))}>Check with AI</button>}
         <span className="proofread-ai-status" role="status">
-          {ai.running ? ai.progress : ai.error ? <span className="proofread-error">{ai.error}{ai.setupRequired && <button className="button" onClick={openAiSetup}>Set up AI…</button>}</span> : ai.kept !== undefined ? `${ai.kept} found` : ""}
+          {ai.running ? ai.progress : ai.kept !== undefined ? `${ai.kept} found` : ""}
         </span>
       </div>}
       <div className="proofread-list">
+        {!store.formatReview && !ai.running && ai.error && <div className="proofread-error"><p role="status">{ai.error}</p>
+          {ai.setupRequired && <button className="button" onClick={openAiSetup}>Set up AI…</button>}</div>}
         {groups.length === 0 && (store.formatReview || (!ai.running && !ai.error)) ?
           <div className="empty-note">{store.formatReview ? "No formatting issues to review." : store.checked ? "No suggestions to review." : "Checking…"}</div> : null}
         {groups.map((group) => (

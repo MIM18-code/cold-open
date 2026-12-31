@@ -190,6 +190,7 @@ export function register(ctx: ServiceContext,
         server: PhoneServer;
         url: string;
         pairing: string;
+        room: string;
         revision: string;
         title: string;
         documentId: string;
@@ -309,7 +310,7 @@ export function register(ctx: ServiceContext,
         const session = sessions.get(event.sender.id);
         return {
             addresses: await networks(), active: !!session,
-            liveRemembered: [...remembered.values()].some(c => c.windowId === event.sender.id), url: session?.url ?? "", pairing: session?.pairing,
+            liveRemembered: [...remembered.values()].some(c => c.windowId === event.sender.id), url: session?.url ?? "", pairing: session?.pairing, room: session?.room,
             revision: session?.revision ?? "", urlEncrypted: session?.encrypted ?? false,
             expiresAt: session?.expiresAt ?? null,
             keepAwake: ctx.settings.get("phone.keepAwake") === true, awake: blocker !== undefined,
@@ -319,6 +320,7 @@ export function register(ctx: ServiceContext,
                 ...(outdatedPhone(d) ? { pairAgain: true } : {}),
                 // Only a pairing made through Tailscale reaches this Mac away from its Wi-Fi.
                 ...(d.hostname ? { tailscale: true } : {}),
+                ...(remembered.has(d.id) ? { room: remembered.get(d.id)!.publisher.room } : {}),
             })), port: stablePort(), folderChosen: !!devices.folder(), folderError: folderScanError || folderPublishError, connectionError,
             inbox: owns(event.sender, key) ? await store.list(key) : [],
         };
@@ -359,7 +361,7 @@ export function register(ctx: ServiceContext,
                     (remember ? "This iPhone follows this saved script until you revoke it. "
                         : `Pairing expires after two hours. Stop Phone Link revokes ${hasSafariLink ? "both links" : "the link"}. `) +
                     "On an editable script, notes go straight into Notes. Writing, dictation and scene suggestions wait in the Review inbox until you accept or discard them.",
-                buttons: ["Cancel", "Start Private-Network Link"], defaultId: 0, cancelId: 0,
+                buttons: ["Cancel", "Start Pairing"], defaultId: 0, cancelId: 0,
             });
             if (answer.response !== 1 || event.sender.isDestroyed() || generation !== (generations.get(id) ?? 0))
                 return null;
@@ -392,7 +394,7 @@ export function register(ctx: ServiceContext,
                 return null;
             }
             sessions.set(id, Object.assign(target, {
-                server, deviceId, url: info.url, pairing: info.pairing, revision: snapshot.revision, title: snapshot.title,
+                server, deviceId, url: info.url, pairing: info.pairing, room: info.publisher.room, revision: snapshot.revision, title: snapshot.title,
                 encrypted: info.encrypted, expiresAt: info.expiresAt,
             }));
             trackWindow(event.sender);

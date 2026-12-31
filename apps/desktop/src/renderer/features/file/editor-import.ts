@@ -1,7 +1,7 @@
 // The opening window owns the bytes. Read only a project's main text, in memory. Nothing from an
 // archive is extracted to disk, executed as HTML, or used as a path for a later save.
 import {
-  ERR_BAD_FORMAT, ERR_CENTRAL_DIRECTORY_NOT_FOUND, ERR_INVALID_CRC32, ERR_UNSUPPORTED_FORMAT,
+  ERR_BAD_FORMAT, ERR_CENTRAL_DIRECTORY_NOT_FOUND, ERR_EOCDR_LOCATOR_ZIP64_NOT_FOUND, ERR_EOCDR_NOT_FOUND, ERR_INVALID_CRC32, ERR_UNSUPPORTED_FORMAT,
   Uint8ArrayReader, ZipReader, type FileEntry,
 } from "@zip.js/zip.js/lib/zip-native.js";
 import { parseFountain, plainText, ScreenplayDoc, setRevisionState, writeInline, type RevisionState, type Script } from "@screenplay/engine";
@@ -52,12 +52,22 @@ async function readEntry(entry: FileEntry, signal?: AbortSignal): Promise<string
   return decode(data);
 }
 
+/** Only the top of the text can be a title page, so a header or footer above one goes below it. */
+function titleFirst(source: string): string {
+  const above = /^\s*(?:\{\{(?:HEADER|FOOTER):.*\}\}\s*)+/i.exec(source)?.[0];
+  if (!above) return source;
+  const rest = source.slice(above.length);
+  if (!parseFountain(rest).titlePage.length) return source;
+  const end = /\r?\n[ \t]*\r?\n/.exec(rest)?.index ?? rest.length;
+  return `${rest.slice(0, end)}\n\n${above.trim()}\n${rest.slice(end)}`;
+}
+
 function highland(path: string, source: string): ImportedScript {
   const fountain = /\.fountain$/i.test(path);
   const warnings = ["Only the current text comes across. Images, the Bin, document settings and revision history stay in Highland."];
   if (!fountain) warnings.push("This is a plain text document. Check the paragraph types before saving.");
   // Preserve print directives as notes, never as spoken lines. Never follow a path from an INCLUDE.
-  const text = source.replace(/^[ \t]*(\{\{(?:HEADER:|FOOTER:|INCLUDE:|%m\b).*?\}\})[ \t]*$/gim, (_, line: string) =>
+  const text = titleFirst(source).replace(/^[ \t]*(\{\{(?:HEADER:|FOOTER:|INCLUDE:|%m\b).*?\}\})[ \t]*$/gim, (_, line: string) =>
     `\n${writeInline([{ note: true, text: line }])}\n`);
   if (source !== text) warnings.push("Highland instructions appear as notes. Insert any linked scenes separately.");
   return { script: parseFountain(text), warnings };
@@ -123,7 +133,7 @@ export async function inspectEditorFile(file: OpenedFile, signal?: AbortSignal):
     return choices;
   } catch (error) {
     signal?.throwIfAborted();
-    if (error instanceof Error && [ERR_BAD_FORMAT, ERR_INVALID_CRC32, ERR_CENTRAL_DIRECTORY_NOT_FOUND, ERR_UNSUPPORTED_FORMAT].includes(error.message)) {
+    if (error instanceof Error && [ERR_BAD_FORMAT, ERR_INVALID_CRC32, ERR_CENTRAL_DIRECTORY_NOT_FOUND, ERR_EOCDR_NOT_FOUND, ERR_EOCDR_LOCATOR_ZIP64_NOT_FOUND, ERR_UNSUPPORTED_FORMAT].includes(error.message)) {
       throw new Error("This project is damaged or in an older format. Export it as FDX or Fountain from its original app.");
     }
     throw error;

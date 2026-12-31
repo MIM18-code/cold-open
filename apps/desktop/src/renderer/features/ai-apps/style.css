@@ -4,6 +4,6 @@
 .ai-apps p:last-child { margin: 8px 0 0; }
 .ai-apps h4 { color: var(--ink-2); font-size: var(--text-xs); }
 .ai-apps blockquote, .ai-apps pre { white-space: pre-wrap; margin: 0 0 14px; font-family: var(--mono, monospace); }
-.ai-apps pre { font-size: var(--text-xs); }
+.ai-apps details pre { margin-top: 10px; max-height: 8em; overflow: auto; font-size: var(--text-xs); }
 .ai-apps summary { cursor: pointer; padding: 12px 0; font-weight: 600; }
 .ai-apps-actions { display: flex; flex-wrap: wrap; gap: 6px; }

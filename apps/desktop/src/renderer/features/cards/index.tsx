@@ -10,13 +10,14 @@ import { AI_CHANNELS, AI_SETTINGS } from "../../../shared/channels/ai.ts";
 import type { Feature } from "../../core/app.ts";
 import { useSessionState, useSetting } from "../../core/hooks.ts";
 import { desktop } from "../../core/platform.ts";
+import { useHeldFocus } from "../../shell/held-focus.ts";
 import { MenuButton } from "../../shell/MenuButton.tsx";
 import { destinationName } from "../assistant/provider.ts";
 import { reorderClass, useReorderItem, useReorderMonitor } from "../navigator/reorder.ts";
 import { ColorButton, EditableText, PlanHeader, PlanningNotice, ReadOnlyNotice, SynopsisField } from "../navigator/shared.tsx";
 import {
-  editSceneColor, editSectionTitle, editSynopsis, flattenOutline, moveByDrop, moveSceneByKey, revealScene, topScene, toTopScene, useCaretPlace, useCaretScene,
-  useStructure,
+  editSceneColor, editSectionTitle, editSynopsis, flattenOutline, moveByDrop, moveSceneByKey, revealScene, topScene, toTopScene, useArrivalFocus, useCaretPlace, useCaretScene,
+  useStructure, walkScenes,
 } from "../navigator/structure-data.ts";
 import { cardTexts, type CardText } from "./preview.ts";
 import { summaries, useSummaries } from "./summaries.ts";
@@ -99,7 +100,7 @@ function Card({ scene, active, locked, text, ai, busy, running }: {
 function Divider({ section }: { section: OutlineSection }) {
   const { ref, edge } = useReorderItem<HTMLDivElement>("cards", { kind: "section", id: section.id }, { drag: false, axis: "y" });
   return (
-    <div ref={ref} className={`cards-divider cards-divider-${Math.min(section.depth, 3)} ${reorderClass({ edge, dragging: false })}`}>
+    <div ref={ref} tabIndex={-1} className={`cards-divider cards-divider-${Math.min(section.depth, 3)} ${reorderClass({ edge, dragging: false })}`}>
       <EditableText className="cards-divider-title" value={section.title} label="Section title" placeholder="Section title"
         onCommit={(change) => editSectionTitle(section.id, change)} />
     </div>
@@ -112,6 +113,9 @@ function Cards() {
   const caret = useCaretScene(structure);
   const scroller = useRef<HTMLDivElement>(null);
   useCaretPlace("cards", scroller, caret, 1);
+  useArrivalFocus(scroller);
+  const root = useRef<HTMLDivElement>(null);
+  useHeldFocus(root);
   /** Another size puts other scenes at the same scroll position, so scroll to the ones in view. */
   const resize = (next: CardSize) => {
     const area = scroller.current!, at = topScene(area);
@@ -132,7 +136,7 @@ function Cards() {
   const aiName = ai.provider ? destinationName(ai.provider, ollamaEndpoint) : null;
   const missing = structure.summaries.filter((s) => !s.synopsis && texts.get(s.sceneId)?.summarizable).length;
   return (
-    <div className="cards" data-size={size}>
+    <div className="cards" data-size={size} ref={root}>
       <PlanHeader count={`${count} ${count === 1 ? "card" : "cards"}`}>
         {ai.batch ? (
           <span className="cards-batch" role="status">
@@ -154,7 +158,7 @@ function Cards() {
       </PlanHeader>
       <ReadOnlyNotice />
       <PlanningNotice />
-      <div ref={scroller} className="cards-scroll" onKeyDown={(event) => moveSceneByKey(event, readOnly)}>
+      <div ref={scroller} className="cards-scroll" tabIndex={-1} onKeyDown={(event) => { walkScenes(event); moveSceneByKey(event, readOnly); }}>
         {count || items.length ? (
           <div className="cards-grid">
             {items.map((item) => {

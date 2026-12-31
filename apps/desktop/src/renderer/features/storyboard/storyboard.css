@@ -14,9 +14,11 @@
 .shot-row .button, .storyboard .plan-controls .button { font-size: var(--text-s); min-height: var(--control-height-small); padding: 3px 7px; }
 .shot-row .icon-button { flex: none; font-size: 16px; padding: 3px; }
 .shot-frame { aspect-ratio: 16/9; background: var(--bg-sunken); display: grid; place-items: center; font-size: var(--text-s); color: var(--ink-2); }
+.shot-frame.dropping { outline: var(--focus-ring); }
 .shot-frame img { width: 100%; height: 100%; object-fit: contain; }
 .shot-tools .icon-button { margin-left: auto; }
 .shot-note { width: 100%; min-height: 42px; resize: none; overflow: hidden; line-height: 1.4; }
+.shot .shot-note:enabled::placeholder { opacity: 1; }
 .shot-sketch { display: grid; gap: 12px; }
 .shot-sketch canvas { width: 100%; aspect-ratio: 16/9; background: white; cursor: crosshair; touch-action: none; border-radius: 3px; box-shadow: var(--shadow-1); }
 .plan-beside .storyboard-scroll { padding: 8px; }

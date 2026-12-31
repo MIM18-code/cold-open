@@ -88,7 +88,7 @@ test("inline notes, dual dialogue and numbered scenes are not silently destroyed
 });
 test("oversize, blank and invalid model output leave the original unchanged", () => {
   assert.throws(() => captureDraftTarget(session([paragraph("rough", "x".repeat(MAX_DRAFT_CHARS + 1))]), null, "rough"), /shorter passage/);
-  assert.throws(() => captureDraftTarget(session([paragraph("rough", "  ")]), null, "rough"), /no draft text/);
+  assert.throws(() => captureDraftTarget(session([paragraph("rough", "  ")]), null, "rough"), /Click in the text/);
   const s = session(), target = captureDraftTarget(s, null, "rough"), before = structuredClone(s.script());
   assert.throws(() => applyDraftFormatting(s, target, []), /invalid/);
   assert.throws(() => applyDraftFormatting(s, target, [{ type: "bad" as any, text: "a", uncertainty: "" }]), /invalid/);
@@ -116,7 +116,7 @@ function harness(extra: Partial<TakeResult> = {}, manual = false) {
       assert.equal(request.extractCommands, false);
       return new Promise<TakeResult>((resolve) => { finish = resolve; });
     }) as DesktopBridge["invoke"],
-    alwaysReview: () => manual, offerFormatterSetup: () => notices.push("formatter setup"), review: () => { review++; }, notify: (m) => notices.push(m),
+    alwaysReview: () => manual, offerFormatterSetup: () => notices.push("formatter setup"), review: () => { review++; }, applied: (m) => notices.push(m), notify: (m) => notices.push(m),
   });
   return { controller, notices, channels, session: () => current, swap: () => { current = session(); }, reviews: () => review,
     finish: () => finish({ takeId: requested, source: "text", transcript: "Maya says, No.", elements: formatted, diagnostics: [], warnings: [], commands: [], timings: { transcribeMs: 0, formatMs: 1, totalMs: 1 }, autoApplyErrors: [], ...extra }) };
@@ -203,7 +203,7 @@ test("Format Draft doesn't stop for a speaker that the cue above settles", async
     const elements: ProposedElement[] = [{ type: "character", text: "UNKNOWN", uncertainty: "Nobody is named." }, { type: "dialogue", text: "No.", uncertainty: "" }];
     const controller = new DraftFormatController({
       session: () => s, editor: () => ({ getSelection: () => null, currentParagraphId: () => "rough", setSelection() {}, focus() {} }) as unknown as EditorBridge,
-      context: () => EMPTY_CONTEXT, alwaysReview: () => false, review: () => { reviews++; }, offerFormatterSetup() {}, notify() {},
+      context: () => EMPTY_CONTEXT, alwaysReview: () => false, review: () => { reviews++; }, offerFormatterSetup() {}, applied() {}, notify() {},
       invoke: (async () => ({ takeId: 1, source: "text", transcript: "no", elements, warnings: [], autoApplyErrors: [], commands: [],
         diagnostics: [{ code: "unknown_speaker", severity: "error", message: "This line has no speaker.", elementIndex: 0 }],
         timings: { transcribeMs: 0, formatMs: 0, totalMs: 0 } }) satisfies TakeResult) as unknown as DesktopBridge["invoke"],
@@ -220,7 +220,7 @@ test("a cue that a co-writer changes during the review doesn't get the line", as
   const notices: string[] = [];
   const controller = new DraftFormatController({
     session: () => s, editor: () => ({ getSelection: () => null, currentParagraphId: () => "rough", setSelection() {}, focus() {} }) as unknown as EditorBridge,
-    context: () => EMPTY_CONTEXT, alwaysReview: () => true, review() {}, offerFormatterSetup() {}, notify: (message) => notices.push(message),
+    context: () => EMPTY_CONTEXT, alwaysReview: () => true, review() {}, offerFormatterSetup() {}, applied: (message) => notices.push(message), notify: (message) => notices.push(message),
     invoke: (async () => ({ takeId: 1, source: "text", transcript: "maya says no", elements: formatted, warnings: [], autoApplyErrors: [], commands: [], diagnostics: [],
       timings: { transcribeMs: 0, formatMs: 0, totalMs: 0 } }) satisfies TakeResult) as unknown as DesktopBridge["invoke"],
   });
@@ -234,4 +234,80 @@ test("a cue that a co-writer changes during the review doesn't get the line", as
   controller.apply();
   assert.deepEqual(source(s), [["character", "MAYA"], ["dialogue", "No."]]);
   assert.deepEqual(notices, ["Formatted 2 screenplay elements. Undo restores the rough draft.", "Formatted 1 screenplay element. Undo restores the rough draft."]);
+});
+
+function writing(extra: Partial<TakeResult> = {}) {
+  const s = session([paragraph("rough", "Maya says, No."), paragraph("later", "A door.")]);
+  const at = (paragraphId: string, offset: number) => ({ anchor: { paragraphId, offset }, head: { paragraphId, offset } });
+  let selection = at("rough", 4), finish!: () => void;
+  const seen: string[] = [];
+  const editor = { getSelection: () => selection, currentParagraphId: () => selection.head.paragraphId,
+    setSelection: (to: { paragraphId: string }) => { seen.push(`caret to ${s.doc.paragraph(to.paragraphId).type}`); }, focus: () => { seen.push("focus"); } } as unknown as EditorBridge;
+  const controller = new DraftFormatController({
+    session: () => s, editor: () => editor, context: () => EMPTY_CONTEXT, alwaysReview: () => false, offerFormatterSetup() {},
+    review: () => { seen.push("review"); }, reviewLater: (earlier) => { seen.push(earlier ? "earlier review later" : "review later"); },
+    announce: (message, to) => { seen.push(`announce ${s.doc.paragraph(to.paragraphId).type}: ${message}`); }, applied: (message) => { seen.push(message); }, notify: (message) => { seen.push(message); },
+    invoke: ((_channel: string, request: any) => new Promise<TakeResult>((resolve) => { finish = () => resolve({ takeId: request.takeId, source: "text", transcript: "", elements: formatted,
+      warnings: [], autoApplyErrors: [], commands: [], diagnostics: [], timings: { transcribeMs: 0, formatMs: 0, totalMs: 0 }, ...extra }); })) as unknown as DesktopBridge["invoke"],
+  });
+  return { s, seen, controller, moveTo: (id: string, offset: number) => { selection = at(id, offset); }, finish: () => finish() };
+}
+const DONE = "Formatted 2 screenplay elements. Undo restores the rough draft.";
+test("formatting that finishes while the writer types in another line leaves their caret alone and offers the result", async () => {
+  const moved = writing(), waiting = moved.controller.format();
+  moved.moveTo("later", 7); moved.finish(); await waiting;
+  assert.deepEqual(moved.seen, [`announce dialogue: ${DONE}`]);
+  assert.deepEqual(source(moved.s), [["character", "MAYA"], ["dialogue", "No."], ["action", "A door."]]);
+
+  // Anywhere in the passage itself, the caret goes to its end as before.
+  const stayed = writing(), done = stayed.controller.format();
+  stayed.moveTo("rough", 9); stayed.finish(); await done;
+  assert.deepEqual(stayed.seen, ["caret to dialogue", "focus", DONE]);
+});
+test("a review never opens over a writer who has moved on; the result waits until they ask for it", async () => {
+  const h = writing({ autoApplyErrors: ["Words were dropped"] }), done = h.controller.format();
+  h.moveTo("later", 7); h.finish(); await done;
+  assert.deepEqual(h.seen, ["review later"]);
+  assert.equal(h.controller.snapshot().phase, "review");
+  h.s.edit(() => h.s.doc.insertText("later", 7, " It opens."));
+  h.controller.showReview();
+  assert.deepEqual(h.seen, ["review later", "review"]);
+  assert.equal(h.controller.apply(), true);
+  assert.deepEqual(h.seen.at(-1), `announce dialogue: ${DONE}`);
+  assert.deepEqual(source(h.s), [["character", "MAYA"], ["dialogue", "No."], ["action", "A door. It opens."]]);
+});
+test("Format Draft on another passage formats that one and keeps the waiting result for its own review", async () => {
+  const h = writing({ autoApplyErrors: ["Words were dropped"] }), first = h.controller.format();
+  h.moveTo("later", 7); h.finish(); await first;
+  const waiting = h.controller.snapshot().take;
+  const second = h.controller.format();
+  assert.equal(h.controller.snapshot().phase, "working");
+  assert.deepEqual(h.controller.snapshot().target!.paragraphIds, ["later"]);
+  h.finish(); await second;
+  assert.deepEqual(h.seen, ["review later", "review"]);
+  assert.equal(h.controller.apply(), true);
+  assert.deepEqual(h.seen.slice(-2), [DONE, "earlier review later"]);
+  assert.equal(h.controller.snapshot().take, waiting);
+  // Asked for again on its own passage, it opens instead of being formatted twice.
+  h.moveTo("rough", 4);
+  await h.controller.format();
+  assert.equal(h.seen.at(-1), "review");
+  assert.equal(h.controller.apply(), true);
+  assert.deepEqual(source(h.s), [["character", "MAYA"], ["dialogue", "No."], ["character", "MAYA"], ["dialogue", "No."]]);
+  assert.equal(h.controller.snapshot().phase, "idle");
+});
+test("a waiting review whose passage changed is dropped and the writer's words stay", async () => {
+  const h = writing({ autoApplyErrors: ["Words were dropped"] }), done = h.controller.format();
+  h.moveTo("later", 7); h.finish(); await done;
+  h.s.edit(() => h.s.doc.insertText("rough", 0, "Wait. "));
+  h.controller.showReview();
+  assert.equal(h.controller.snapshot().phase, "idle");
+  assert.match(h.seen.at(-1)!, /The passage changed before you reviewed it/);
+  assert.equal(source(h.s)[0]![1], "Wait. Maya says, No.");
+});
+test("each warning is listed once and names the line it is about", async () => {
+  const h = writing({ warnings: ["Two speakers may be mixed."], elements: [formatted[0]!, { ...formatted[1]!, text: "No, I will not go back there.", uncertainty: "Could be Dana." }],
+    diagnostics: [{ code: "mixed", severity: "error", message: "Two speakers may be mixed.", elementIndex: 0 }, { code: "who", severity: "error", message: "Could be Dana.", elementIndex: 1 }] });
+  const done = h.controller.format(); h.finish(); await done;
+  assert.deepEqual(h.controller.snapshot().warnings, ["“No, I will not go…”: Could be Dana.", "“MAYA”: Two speakers may be mixed."]);
 });

@@ -7,5 +7,13 @@
 }
 
 .voice-pack-state { font-weight: normal; font-size: 0.85em; color: var(--ink-2); margin-left: 6px; }
+.local-features .rewrite-item > h4 { margin-top: 0; }
 .voice-pack-meta { color: var(--ink-2); }
 .voice-pack-license { background: none; border: 0; padding: 0; color: var(--link); text-decoration: underline; cursor: pointer; font: inherit; }
+.voice-pack-more, .voice-pack-details { margin-bottom: 12px; }
+.voice-pack-more > summary, .voice-pack-details > summary { cursor: pointer; }
+.voice-pack-more[open] > summary { margin-bottom: 8px; }
+
+/* The panel's own padding and note style, before its stylesheet has loaded. */
+.reader-loading { padding: var(--panel-pad); }
+.reader-looking { margin: 0; color: var(--ink-2); font-size: var(--text-s); line-height: 1.55; }

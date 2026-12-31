@@ -1,6 +1,6 @@
 // A button that opens a menu, with the keyboard behavior a Mac menu has. The panel picker, the view switcher in a
 // narrow window and the navigator's scene menu all use it. A popup drawn its own way takes useMenu.
-import { useEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import { onEscape } from "../core/escape.ts";
 
@@ -88,10 +88,19 @@ export function MenuButton({ children, label, menuLabel, title, className, align
   disabled?: boolean;
 }) {
   const { open, root, trigger, close, toggle, onKeyDown, onBlur } = useMenu();
+  const menu = useRef<HTMLDivElement>(null);
+  const [side, setSide] = useState(align);
+  // A menu that would run past the edge of the window hangs from the button's other side.
+  useLayoutEffect(() => {
+    if (!open) return setSide(align);
+    const box = menu.current!.getBoundingClientRect();
+    if (align === "left" && box.right > window.innerWidth) setSide("right");
+    else if (align === "right" && box.left < 0) setSide("left");
+  }, [open, align]);
   return <div className="menu-button" ref={root} onKeyDown={onKeyDown} onBlur={onBlur}>
     <button ref={trigger} type="button" className={className} aria-label={label} title={title} disabled={disabled}
       aria-haspopup="menu" aria-expanded={open} onClick={toggle}>{children}</button>
-    {open && <div className={`menu menu-${align}`} role="menu" aria-label={menuLabel}>
+    {open && <div ref={menu} className={`menu menu-${side}`} role="menu" aria-label={menuLabel}>
       {groups.filter((group) => group.items.length).map((group, index) => <div key={group.label ?? index} role="group" aria-label={group.label} className="menu-group">
         {group.label ? <div className="menu-group-label" aria-hidden="true">{group.label}</div> : null}
         {group.items.map((item) => <button key={item.id} type="button" data-label={item.label} tabIndex={-1}

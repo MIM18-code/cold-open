@@ -44,6 +44,7 @@
 .navigator-foot { padding: 7px 14px; border-top: 1px solid var(--line); color: var(--ink-3); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .navigator .navigator-foot { display: flex; align-items: center; justify-content: space-between; padding: 3px 8px 3px 14px; }
 .navigator-foot .menu { top: auto; bottom: calc(100% + 5px); }
+.navigator-menu { position: fixed; top: 0; left: 0; outline: none; }
 .navigator-more { width: 26px; min-height: 26px; padding: 0; }
 
 .navigator-goto { display: grid; gap: 8px; margin: calc(-1 * var(--modal-pad-y)) calc(-1 * var(--modal-pad-x)) -20px; }
@@ -52,4 +53,4 @@
 .navigator-goto li { display: grid; grid-template-columns: 3em minmax(0, 1fr) auto; gap: 8px; padding: 6px 10px; border-radius: 6px; }
 .navigator-goto li.on { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent-line); }
 .navigator-goto-heading { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.navigator-goto-none { color: var(--ink-3); }
+.navigator-goto li.navigator-goto-none { display: block; color: var(--ink-3); }

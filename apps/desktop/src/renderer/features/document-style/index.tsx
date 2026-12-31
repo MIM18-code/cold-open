@@ -10,6 +10,14 @@ import { DocumentSession } from "../../core/session.ts";
 import { PageLayoutDialog } from "./layout-dialog.tsx";
 import { installRenameEscape, loadTemplates, MyTemplates, openTemplate, SaveTemplateDialog } from "./own-templates-ui.tsx";
 
+/** Show the new script with the keyboard in it. The dialog would otherwise give the focus back to the button that opened it. */
+function startWriting(session: DocumentSession, close: () => void): void {
+  app.setSession(session);
+  close();
+  // The page behind the dialog takes no focus until the dialog is gone.
+  requestAnimationFrame(() => app.editor?.focus());
+}
+
 function NewTemplateDialog({ close }: ModalProps) {
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const start = async (make: () => DocumentSession | Promise<DocumentSession>, ref: string) => {
@@ -18,11 +26,7 @@ function NewTemplateDialog({ close }: ModalProps) {
     try {
       // Made before anything opens or closes, so a template that cannot be read says so here.
       const session = await make();
-      if (app.session.pristine) {
-        app.setSession(session);
-        close();
-        return;
-      }
+      if (app.session.pristine) return startWriting(session, close);
       if (isDesktop) {
         // Another document stays open in this window; the new script gets its own.
         session.destroy();
@@ -36,8 +40,7 @@ function NewTemplateDialog({ close }: ModalProps) {
         buttons: ["New Script", "Cancel"], defaultId: 0, cancelId: 1,
       });
       if (response !== 0) return;
-      app.setSession(session);
-      close();
+      startWriting(session, close);
     } catch (failure) {
       setError(errorMessage(failure));
     } finally {

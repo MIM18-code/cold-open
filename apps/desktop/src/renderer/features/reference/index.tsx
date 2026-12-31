@@ -8,6 +8,7 @@ import { app, type Feature } from "../../core/app.ts";
 import { CLIPBOARD_TYPE } from "../editor/clipboard.ts";
 import { copySelection, referenceCss, type TextPoint } from "./model.ts";
 import { cancelReference, chooseReference, clearReferenceError, closeReference, dropReference, referenceStore, type Reference } from "./store.ts";
+import { useHeldFocus } from "../../shell/held-focus.ts";
 import { RunText } from "../../shell/ScriptExcerpt.tsx";
 import "./reference.css";
 
@@ -83,6 +84,7 @@ function ReferencePanel() {
   const panel = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const textRoot = useRef<HTMLDivElement>(null);
+  useHeldFocus(panel);
   const css = useMemo(() => reference ? referenceCss(reference.script) : "", [reference]);
 
   // Come back to the same place after another panel was shown.

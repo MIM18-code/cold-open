@@ -6,8 +6,8 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardE
 import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useDocVersion, useScript, useSession, useSessionState, useSetting } from "../../core/hooks.ts";
-import { EditableText, PlanHeader, PlanningNotice, ReadOnlyNotice, SynopsisField } from "../navigator/shared.tsx";
-import { revealScene, useKept, useKeptScroll } from "../navigator/structure-data.ts";
+import { EditableText, leaveField, PlanHeader, PlanningNotice, ReadOnlyNotice, SynopsisField } from "../navigator/shared.tsx";
+import { revealScene, useArrivalFocus, useKept, useKeptScroll } from "../navigator/structure-data.ts";
 import { edited } from "../rewrite/drafts.ts";
 import { RECORD_PREFIX, type ProjectRecord } from "../rewrite/records.ts";
 import { arriveAt, useArrival } from "./arrive.ts";
@@ -16,6 +16,7 @@ import {
   type BeatPlacement,
 } from "./model.ts";
 import "./canvas.css";
+import { writtenScript } from "../navigator/structure-model.ts";
 
 const ZOOMS = [0.5, 0.75, 1, 1.25];
 /** How far to scroll the board this frame for a card held near or past its edge. */
@@ -64,7 +65,7 @@ function LaneField({ name, position, disabled, onCommit }: { name: string; posit
         if (typed.current === null) startedFrom.current = position.lane;
         typed.current = event.currentTarget.value;
       }}
-      onBlur={() => commit.current()} onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} />
+      onBlur={() => commit.current()} onKeyDown={(event) => { if (event.key === "Enter") leaveField(event.currentTarget); }} />
   );
 }
 
@@ -154,8 +155,11 @@ const Beat = memo(function Beat({ record, stored, index, board, zoom, scenes, ba
   );
   const remove = (
     <button type="button" className="icon-button beats-remove" aria-label={`Remove ${name}`} title="Remove this beat" disabled={readOnly}
-      onClick={() => {
-        if (edit(() => removeBeat(app.session.doc, record.id))) app.toast("Beat removed. Undo brings it back.");
+      onClick={(event) => {
+        const card = event.currentTarget.closest("[data-beat-id]")!, next = card.nextElementSibling ?? card.previousElementSibling;
+        if (!edit(() => removeBeat(app.session.doc, record.id))) return;
+        (next as HTMLElement | null)?.focus();
+        app.toast("Beat removed. Undo brings it back.");
       }}>×</button>
   );
   const source = sourced ? (
@@ -164,9 +168,12 @@ const Beat = memo(function Beat({ record, stored, index, board, zoom, scenes, ba
     </button>
   ) : null;
   const synopsis = linked && !readOnly && bare.has(linked.sceneId) && beatSynopsis(record) ? (
-    <button type="button" className="beats-synopsis" title={`Fill the empty synopsis of ${linked.heading || "this scene"} with this beat`} onClick={() => {
+    <button type="button" className="beats-synopsis" title={`Fill the empty synopsis of ${linked.heading || "this scene"} with this beat`} onClick={(event) => {
       app.flushPending();
-      if (edit(() => { beatToSynopsis(app.session.doc, record.id); return true; })) app.toast("Added to the scene as its synopsis.", "success");
+      if (!edit(() => { beatToSynopsis(app.session.doc, record.id); return true; })) return;
+      // The button goes away with the empty synopsis.
+      event.currentTarget.closest<HTMLElement>("[data-beat-id]")?.focus();
+      app.toast("Added to the scene as its synopsis.", "success");
     }}>Use as synopsis</button>
   ) : null;
   const links = (
@@ -192,11 +199,11 @@ const Beat = memo(function Beat({ record, stored, index, board, zoom, scenes, ba
           <svg width="8" height="12" viewBox="0 0 8 12" aria-hidden="true"><path d="M2 2h.01M6 2h.01M2 6h.01M6 6h.01M2 10h.01M6 10h.01" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
         </button>
         {title}
-        {source}
-        {remove}
       </header>
       <div className="beats-body">{text}</div>
       <footer className="beats-foot">{links}{synopsis}</footer>
+      {/* Drawn in the top right corner. Last here, so Tab goes from the title to the text and not to ×. */}
+      <span className="beats-corner">{source}{remove}</span>
     </article>
   );
 });
@@ -210,10 +217,10 @@ export function BeatsView() {
   const [zoom, setZoom] = useKept("beats.zoom", 1);
   const [filter, setFilter] = useState("");
   const [focusId, setFocusId] = useState<string | null>(null);
-  const scroll = useRef<HTMLDivElement>(null), main = useRef<HTMLDivElement>(null);
+  const scroll = useRef<HTMLDivElement>(null), list = useRef<HTMLDivElement>(null), main = useRef<HTMLDivElement>(null);
   const board = mode !== "list";
   const scrollRef = useKeptScroll("beats.board", scroll);
-  const scenes = useMemo(() => scenesOf(script.paragraphs), [script]);
+  const scenes = useMemo(() => scenesOf(writtenScript(script).paragraphs), [script]);
   const bare = useMemo(() => new Set(scenes.filter((scene) => synopsisIsEmpty(script.paragraphs, scene)).map((scene) => scene.sceneId)), [scenes, script]);
   const all = useMemo(() => beatsInOrder(session.doc).map((record, index) => ({ record, index, stored: session.doc.meta.get(CANVAS_PREFIX + record.id), sourced: !!record.noteId && session.doc.meta.has(RECORD_PREFIX + record.noteId) })), [session, version]);
   const query = filter.trim().toLowerCase();
@@ -233,12 +240,13 @@ export function BeatsView() {
     beat.scrollIntoView({ block: "center", inline: "center" });
     beat.focus({ preventScroll: true });
   }, [arrival]);
+  useArrivalFocus(board ? scroll : list);
 
   const add = useCallback((spot?: { x: number; y: number }) => {
     app.flushPending();
     const { doc } = app.session, view = scroll.current;
     const corner = board && view ? { x: view.scrollLeft / zoom, y: view.scrollTop / zoom } : undefined;
-    const id = edit(() => createBeat(doc, spot ?? freeSpot(takenSpots(doc), corner)));
+    const id = edit(() => createBeat(doc, spot ?? freeSpot(takenSpots(doc), corner, corner && view!.clientWidth / zoom)));
     if (!id) return;
     setFilter("");
     setFocusId(id);
@@ -278,12 +286,12 @@ export function BeatsView() {
       <PlanningNotice />
       <div className="beats-main" ref={main}>
         {board ? (
-          <div key="board" className="beats-scroll" ref={scrollRef}>
+          <div key="board" className="beats-scroll" tabIndex={-1} ref={scrollRef}>
             <div className="beats-surface" style={{ width: `${BOARD.width * zoom}px`, height: `${BOARD.height * zoom}px` }} onDoubleClick={addAt}>
               <div className="beats-plane" style={{ transform: `scale(${zoom})` }}>{beats}</div>
             </div>
           </div>
-        ) : <div key="list" className="beats-list">{beats}</div>}
+        ) : <div key="list" className="beats-list" tabIndex={-1} ref={list}>{beats}</div>}
         {empty}
       </div>
     </section>

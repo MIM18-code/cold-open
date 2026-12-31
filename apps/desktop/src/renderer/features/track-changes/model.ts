@@ -468,7 +468,13 @@ function localRange(doc: ScreenplayDoc, edit: Edit): Range | undefined {
  * none of the old move or restoration records can gain live text.
  * A new record or a change from another writer discards this lookup. */
 function restoredFraction(doc: ScreenplayDoc, checkMoves = true) {
-  let restored: ReturnType<typeof deleteSetOf> | undefined;
+  let restored: ReturnType<typeof deleteSetOf> | undefined, moved: typeof restored;
+  /** What a move took along and has in its copy. Yjs's own links lead there only for writers who got the changes in one order. */
+  const inCopies = (source: Source) => cutParts(moved, source).flatMap(([client, clock, length]) =>
+    Array.from({ length }, (_, i): Source => [client, clock + i, 1])).filter(([client, clock]) => {
+      const { item } = currentAnchor(doc, new Y.RelativePosition(null, "body", Y.createID(client, clock), -1));
+      return !!item && !!follow(doc, [[item.client, item.clock, 1]])[0]?.live;
+    });
   return (source: Source) => {
     const [client, from, length] = source;
     // After a partial rejection, thousands of restored passages can sit
@@ -478,8 +484,9 @@ function restoredFraction(doc: ScreenplayDoc, checkMoves = true) {
       const returned = traces(doc).flatMap(([, { from, to, why }]) => why === HOME ? pair(from, to) : []);
       restored = deleteSetOf([...earlier, ...returned.flatMap(([old, now]) =>
         follow(doc, [now]).flatMap(({ from, live }) => live ? [partOf(old, now, from)] : []))]);
+      moved = deleteSetOf(recordedMoves(doc, true).flatMap(({ chars, copy }) => copy ? chars : []));
     }
-    const near = cutParts(restored, source);
+    const near = [...cutParts(restored, source), ...inCopies(source)];
     // Most cuts still point into a single deleted string in its original location.
     if (!near.length && from >= 0 && length > 0 && from + length <= Y.getState(doc.ydoc.store, client)) {
       const item = Y.getItem(doc.ydoc.store, Y.createID(client, from));

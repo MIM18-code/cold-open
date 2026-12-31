@@ -20,6 +20,7 @@ import {
   CLOSE_BAD_MESSAGE, CLOSE_DENIED, CLOSE_FULL, CLOSE_NOT_OPEN, CLOSE_NO_ROOM, CLOSE_TOO_LARGE, ID_PATTERN, MESSAGE_AUTH, MESSAGE_AWARENESS,
   MESSAGE_QUERY_AWARENESS, MESSAGE_SYNC, READ_KEY_PREFIX, ROOM_PREFIX, base64url, randomId,
 } from "./protocol.ts";
+import { hasAll, passOn, watchMissing } from "./waiting.ts";
 import type { LinkKeys } from "./sealed.ts";
 import { acceptSealed } from "./sealed-peer.ts";
 
@@ -59,6 +60,11 @@ export interface RelayOptions {
   readerSealed?: (id: string) => LinkKeys | undefined;
   /** Interval for WebSocket pings that drop dead connections, in milliseconds. */
   pingInterval?: number;
+  /**
+   * As in RelayClient: a fifth of it after an edit turns out to be missing here, the relay asks every writer for it. Later
+   * it asks again each time six times this has passed. In milliseconds, default 10 seconds.
+   */
+  missingTimeout?: number;
   /** How long a socket on the relay's own port may sit idle before it asks to join, in milliseconds. For tests. */
   handshakeTimeout?: number;
   /** Receives counts and errors. Never room keys. */
@@ -147,21 +153,28 @@ class Room {
    * deletes scattered characters splits text into many items and grows the document several times its own length.
    */
   since = 0;
-  /** Whether the update being applied can let in another writer's earlier edit, which was waiting for it. */
-  held = false;
+  private readonly stopAsking: () => void;
 
-  constructor(name: string, readKey: string, pinned: boolean) {
+  constructor(name: string, readKey: string, pinned: boolean, missingTimeout = 10_000) {
     this.name = name;
     this.readKey = readKey;
     this.pinned = pinned;
     // The relay is not a participant, so it has no presence of its own.
     this.awareness.setLocalState(null);
-    this.doc.on("update", (update: Uint8Array, origin: unknown) => {
+    passOn(this.doc, (update, { origin }) => {
       const encoder = encoding.createEncoder();
       encoding.writeVarUint(encoder, MESSAGE_SYNC);
       syncProtocol.writeUpdate(encoder, update);
       const message = encoding.toUint8Array(encoder);
-      for (const connection of this.connections.values()) if (connection !== origin || this.held) send(connection.socket, message);
+      for (const connection of this.connections.values()) if (connection !== origin) send(connection.socket, message);
+    });
+    // Any writer can have the edit that is missing here. What comes goes on to everyone, so nobody else has to ask for it.
+    this.stopAsking = watchMissing(this.doc, missingTimeout, () => undefined, () => {
+      const encoder = encoding.createEncoder();
+      encoding.writeVarUint(encoder, MESSAGE_SYNC);
+      syncProtocol.writeSyncStep1(encoder, this.doc);
+      const question = encoding.toUint8Array(encoder);
+      for (const { access, socket } of this.connections.values()) if (access === "write") send(socket, question);
     });
     this.awareness.on("update", ({ added, updated, removed }: AwarenessChange, origin: unknown) => {
       const changed = [...added, ...updated, ...removed];
@@ -191,6 +204,7 @@ class Room {
   /** CLOSE_NO_ROOM tells clients the session is over; 1001 (going away) lets them reconnect to a restarted relay. */
   destroy(code = CLOSE_NO_ROOM): void {
     clearTimeout(this.expiry);
+    this.stopAsking();
     for (const connection of this.connections.values()) connection.socket.close(code, code === CLOSE_NO_ROOM ? "room closed" : "relay stopped");
     this.connections.clear();
     this.awareness.destroy();
@@ -369,12 +383,20 @@ export async function createRelay(options: RelayOptions = {}): Promise<Relay> {
    * Whether an update keeps the room's document within maxDocBytes, counting it as accepted if so. Yjs cannot roll an
    * update back, so decide first. Measuring is O(document), so it runs once per sixteenth of the limit in input; the
    * updates accepted in between can take the document past the limit by what they add, about a third of it at most.
+   * The estimate counts an edit again each time it is sent, so it never refuses one by itself. A document counts as full
+   * a little under the limit, so that some input has to arrive between two such checks.
    */
   const accepts = (room: Room, update: Uint8Array): boolean => {
     const limit = options.maxDocBytes;
     if (limit === undefined) return true;
     const n = update.length;
-    if (n >= limit / 16) {
+    if (n < limit / 16 && room.since + n >= limit / 16) {
+      room.measured = Y.encodeStateAsUpdate(room.doc).length;
+      room.since = 0;
+    }
+    if (n >= limit / 16 || room.measured + room.since + n > limit) {
+      // A writer who comes back sends every deletion again.
+      if (hasAll(room.doc, update)) return true;
       // One update this large could add several times the limit, so try it on a copy. Its own size pays for that.
       const copy = new Y.Doc();
       let size: number;
@@ -385,16 +407,11 @@ export async function createRelay(options: RelayOptions = {}): Promise<Relay> {
       } finally {
         copy.destroy();
       }
-      if (size > limit) return false;
+      if (size > limit - limit / 256) return false;
       room.measured = size;
       room.since = 0;
       return true;
     }
-    if (room.since + n >= limit / 16) {
-      room.measured = Y.encodeStateAsUpdate(room.doc).length;
-      room.since = 0;
-    }
-    if (room.measured + room.since + n > limit) return false;
     room.since += n;
     return true;
   };
@@ -411,8 +428,6 @@ export async function createRelay(options: RelayOptions = {}): Promise<Relay> {
         return;
       }
       applying = true;
-      // After a restart a writer's edit can come before the script it was made in.
-      room.held = !!(room.doc.store.pendingStructs || room.doc.store.pendingDs);
       Y.applyUpdate(room.doc, update, connection);
     } catch (error) {
       // Yjs may have kept none of it or part of it before failing, so measure the document rather than guess. The
@@ -514,7 +529,7 @@ export async function createRelay(options: RelayOptions = {}): Promise<Relay> {
       // restart or expiry) must not become the room's key, or a reader would gain write access and lock writers out.
       if (!sameKey(roomFor(key), name)) return deny(socket, CLOSE_NOT_OPEN, "the session is not open yet");
       if (roomsFull() || connectionsFull()) return deny(socket, CLOSE_FULL, "the relay is full");
-      room = new Room(name, readKeyFor(key), false);
+      room = new Room(name, readKeyFor(key), false, options.missingTimeout);
       rooms.set(name, room);
       log(`room opened (${rooms.size} open)`);
     }
@@ -561,7 +576,7 @@ export async function createRelay(options: RelayOptions = {}): Promise<Relay> {
       if (rooms.has(roomFor(key))) throw new Error("Room already exists.");
       if (roomsFull()) throw new Error(`The relay is full: it already has ${options.maxRooms} rooms open.`);
       const keys = { room: roomFor(key), key, readKey: readKeyFor(key) };
-      rooms.set(keys.room, new Room(keys.room, keys.readKey, true));
+      rooms.set(keys.room, new Room(keys.room, keys.readKey, true, options.missingTimeout));
       return keys;
     },
     closeRoom(name, code = CLOSE_NO_ROOM) {

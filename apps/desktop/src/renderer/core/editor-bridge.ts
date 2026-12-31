@@ -88,7 +88,7 @@ export interface EditorBridge {
   focus(): void;
   getSelection(): Selection | null;
   setSelection(anchor: Position, head?: Position): void;
-  /** Scroll a paragraph into view, optionally placing the caret at its start. */
+  /** Scroll a paragraph into view, optionally placing the caret in it: at `offset`, or else at the end of a scene heading and the start of any other line. */
   revealParagraph(paragraphId: string, options?: { select?: boolean; offset?: number; ifNeeded?: boolean }): void;
   /** The paragraph holding the caret. */
   currentParagraphId(): string | null;

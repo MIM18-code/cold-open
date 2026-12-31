@@ -211,7 +211,7 @@
 /* Title bar and status bar. */
 .editor-element-picker {
   border: 1px solid var(--line); background-color: var(--paper); border-radius: var(--radius); padding: 3px 24px 3px 9px;
-  font-size: var(--text-s); font-weight: 500; color: var(--ink); min-width: 132px; height: 26px;
+  font-size: var(--text-s); font-weight: 500; color: var(--ink); min-width: 132px; min-height: 26px;
   box-shadow: 0 1px 1px rgb(20 24 30 / 0.04); transition: border-color 120ms var(--ease);
 }
 .editor-element-picker:hover { border-color: var(--line-strong); }
@@ -219,15 +219,16 @@
 .editor-settings table.data td { padding: 4px 10px; }
 .editor-settings table.data td:first-child { color: var(--ink-2); }
 
-/* An empty script: the first heading shows an example, and a line above the page explains Enter and Tab. */
+/* An empty script: the first heading shows an example, and a line above the page explains Return and Tab. */
 .editor-placeholder::after {
   content: attr(data-placeholder); position: absolute; left: 0; top: 0; color: var(--ink-3); pointer-events: none; user-select: none;
 }
+/* In the gap above the page (.editor-scroll's padding) and scrolling with it: it takes no room and never covers the page. */
 .editor-hint {
-  display: flex; justify-content: space-between; align-items: center; gap: 8px;
-  margin: 0; padding: 7px 16px; border-bottom: 1px solid var(--line); background: var(--bg-raised);
-  color: var(--ink-2); font-size: var(--text-s); text-align: center;
+  position: sticky; left: 0; display: flex; justify-content: center; align-items: center; gap: 12px;
+  height: 28px; margin-top: -28px; color: var(--ink-2); font-size: var(--text-s); white-space: nowrap; cursor: default;
 }
+.editor-hint > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .editor-hint kbd, .editor-banner kbd {
   font: 500 var(--text-xs)/1 var(--ui-font); padding: 2px 6px; border-radius: var(--radius-s);
   background: var(--paper); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line-strong), 0 1px 0 var(--line-strong);

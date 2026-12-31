@@ -775,7 +775,7 @@ function endsInGap(left: Y.Item, origin: Y.ID | null): boolean {
  * New lines can arrive from a co-writer between the text that this writer has just marked and the end of the mark, and
  * with them a whole scene. They aren't part of what was marked, so the mark ends before them.
  */
-export function endMarks(body: Y.Text, { beforeState, afterState }: Y.Transaction, repair: Y.Transaction): void {
+export function endMarks(body: Y.Text, { beforeState, afterState }: Pick<Y.Transaction, "beforeState" | "afterState">, repair: Y.Transaction): void {
   const { clientID, store } = repair.doc, isNew = ({ client, clock }: Y.ID) => clock >= (beforeState.get(client) ?? 0);
   const ends: [Y.Item, Set<string>][] = [];
   for (const [client, to] of afterState) {
@@ -789,7 +789,7 @@ export function endMarks(body: Y.Text, { beforeState, afterState }: Y.Transactio
         if (isText(item)) hasBreak ||= !isSoft && item.content instanceof Y.ContentString && item.content.str.includes("\n");
         else if (!isMarker(item) || item.deleted) continue;
         else if (item.content.key === "soft") isSoft = item.content.value === true;
-        else if (hasBreak && item.id.client === clientID && item.content.value === null && endsInGap(first.left!, item.origin)) keys.add(item.content.key);
+        else if (hasBreak && item.id.client === clientID && item.id.clock < (afterState.get(clientID) ?? 0) && item.content.value === null && endsInGap(first.left!, item.origin)) keys.add(item.content.key);
       }
       if (keys.size) ends.push([first.left!, keys]);
     }

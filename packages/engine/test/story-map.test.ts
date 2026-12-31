@@ -4,7 +4,7 @@ import * as Y from "yjs";
 
 import {
   ScreenplayDoc, addStructurePoint, addStructurePointPreset, clampPosition, formatPointPage, pageDelta, pagePosition,
-  lockPages, pageLocks, paginate, parsePointPosition, pointOffset, pointPage, presenceExtent, removeStructurePoint, revisionState, setRevisionState,
+  linesPerPage, lockPages, pageLocks, paginate, parsePointPosition, pointOffset, pointPage, presenceExtent, removeStructurePoint, revisionState, sceneEighths, setRevisionState,
   storyMap, structurePoints, updateStructurePoint, writeFdx, type Paragraph, type RevisionState, type Script,
 } from "../src/index.ts";
 
@@ -151,7 +151,7 @@ test("points are not written to Final Draft files", () => {
   assert.ok(!xml.includes("The Midpoint Beat"));
 });
 
-test("the story map tiles the script in pages, in scene order", () => {
+test("the story map runs from scene to scene and stops where the text does", () => {
   const doc = twoScenes();
   const script = doc.toScript();
   const pagination = paginate(script);
@@ -162,9 +162,65 @@ test("the story map tiles the script in pages, in scene order", () => {
   assert.equal(map.scenes[0]!.start, 0);
   assert.equal(map.scenes[0]!.page, "1");
   assert.ok(map.scenes[1]!.start > 0);
-  const last = map.scenes.at(-1)!;
-  assert.ok(Math.abs(last.start + last.length - map.pages) < 1e-9);
-  assert.ok(Math.abs(map.scenes.reduce((total, scene) => total + scene.length, 0) - map.pages) < 1e-9);
+  const [first, last] = [map.scenes[0]!, map.scenes[1]!];
+  assert.equal(first.length, last.start);
+  const end = pagination.pages.length - 1 + (pagination.pages.at(-1)!.lines.at(-1)!.y + 1) / linesPerPage(pagination.layout.page);
+  assert.ok(end < map.pages - 0.1, "the last page is not full");
+  assert.ok(Math.abs(last.start + last.length - end) < 1e-9);
+});
+
+/** Scenes of one heading and so many one-line action paragraphs, two printed lines each. */
+function shortScenes(...actions: number[]): Script {
+  return { titlePage: [], paragraphs: actions.flatMap((count, scene) => [
+    { id: `h${scene}`, sceneId: `h${scene}`, type: "sceneHeading" as const, runs: [{ text: `INT. ROOM ${scene} - DAY` }] },
+    ...Array.from({ length: count }, (_, i) => ({ id: `h${scene}a${i}`, type: "action" as const, runs: [{ text: "Rain." }] })),
+  ]) };
+}
+
+test("the last scene is as long as its text, on one page and on several", () => {
+  for (const actions of [[0], [3], [8, 2], [30, 25, 4], [20, 40, 1], [2, 80]]) {
+    const script = shortScenes(...actions), pagination = paginate(script), map = storyMap(script, pagination);
+    const perPage = linesPerPage(pagination.layout.page), eighths = sceneEighths(script, pagination);
+    const last = map.scenes.at(-1)!, bottom = Math.max(...pagination.pages.at(-1)!.lines.map((line) => line.y + 1));
+    assert.ok(Math.abs(last.start + last.length - (map.pages - 1 + bottom / perPage)) < 1e-9, `${actions}: ends at the last line`);
+    // The navigator's length for the scene, which counts printed lines and nothing under an eighth.
+    assert.ok(Math.abs(Math.max(1, last.length * 8) - eighths.get(last.sceneId)!) <= 1, `${actions}: ${last.length * 8} against ${eighths.get(last.sceneId)}`);
+    assert.ok(map.scenes.every((scene) => scene.length > 0));
+  }
+  // The longest scene is the widest block, not the one at the end.
+  const map = storyMap(shortScenes(8, 2), paginate(shortScenes(8, 2)));
+  assert.equal(map.pages, 1);
+  assert.ok(map.scenes[1]!.length < map.scenes[0]!.length / 2);
+  // Someone in every scene is in as many pages as there is text.
+  const presence = { name: "DANA", speeches: 0, scenes: map.scenes.map(({ sceneId }) => ({ sceneId, speeches: 0, how: "named" as const })) };
+  assert.ok(presenceExtent(presence, map).pages < 0.5);
+});
+
+test("a last page that is full ends the last scene at the page count", () => {
+  let filled = 0;
+  for (let count = 20; count < 60; count++) {
+    const script = shortScenes(count);
+    script.paragraphs[1]!.runs = [{ text: "Rain on the deck. ".repeat(5) }]; // Two lines, to fill a page of an even number.
+    const pagination = paginate(script), map = storyMap(script, pagination), scene = map.scenes[0]!;
+    assert.ok(scene.length <= map.pages, `${count} paragraphs stay inside ${map.pages} pages`);
+    if (pagination.pages.at(-1)!.lines.at(-1)!.y + 1 === linesPerPage(pagination.layout.page)) {
+      filled++;
+      assert.equal(scene.length, map.pages);
+    }
+  }
+  assert.ok(filled > 0);
+});
+
+test("a last scene of dual dialogue ends under its longer column", () => {
+  const speech = (side: 1 | 2, text: string): Paragraph[] => [
+    { id: `c${side}`, type: "character", dual: { block: "d", side }, runs: [{ text: side === 1 ? "DANA" : "LOU" }] },
+    { id: `d${side}`, type: "dialogue", dual: { block: "d", side }, runs: [{ text }] },
+  ];
+  const script: Script = { titlePage: [], paragraphs: [...shortScenes(1).paragraphs, ...speech(1, "Wait for me by the stairs. ".repeat(8)), ...speech(2, "No.")] };
+  const pagination = paginate(script), scene = storyMap(script, pagination).scenes[0]!;
+  const bottom = Math.max(...pagination.pages[0]!.lines.map((line) => line.y + 1));
+  assert.ok(bottom > pagination.positions.get("d2")!.line + 3, "the left column is the longer one");
+  assert.equal(scene.length, bottom / linesPerPage(pagination.layout.page));
 });
 
 test("a heading that holds only a note starts where its scene's first printed paragraph does", () => {
@@ -190,6 +246,9 @@ test("a heading that holds only a note starts where its scene's first printed pa
   assert.equal(last[4]!.start, last[3]!.start);
   assert.equal(last[4]!.page, last[3]!.page);
   assert.notEqual(last[4]!.page, last[0]!.page);
+  // It has no length, and the scene before it keeps its own.
+  assert.equal(last[4]!.length, 0);
+  assert.equal(last[3]!.length, scenes[3]!.length);
 });
 
 test("a scene block carries its scene color and the revision on its pages", () => {
@@ -331,6 +390,9 @@ test("locked page labels drive scene references and targets without changing phy
   const map = storyMap(doc.toScript(), locked);
   assert.deepEqual(map.scenes.map((scene) => scene.page), labels);
   assert.deepEqual(map.scenes.map((scene) => scene.start), [0, 1, 2, 3]);
+  // The last locked page holds one line, and the scene on it is one line long.
+  assert.deepEqual(map.scenes.slice(0, 3).map((scene) => scene.length), [1, 1, 1]);
+  assert.ok(Math.abs(map.scenes[3]!.length - 1 / linesPerPage(locked.layout.page)) < 1e-9);
   assert.equal(parsePointPosition("2A", 4, labels), 0.5);
   assert.equal(parsePointPosition("p. 2a", 4, labels), 0.5);
   assert.equal(parsePointPosition("page 3", 4, labels), 0.75);
@@ -343,6 +405,23 @@ test("locked page labels drive scene references and targets without changing phy
   assert.equal(formatPointPage(pointPage(1, 4, labels)), "p. 3");
 });
 
+
+test("text that outgrows the last locked page ends the last scene on its A-page", () => {
+  const doc = new ScreenplayDoc();
+  doc.load(shortScenes(20, 20));
+  lockPages(doc, paginate(doc.toScript()));
+  const before = paginate(doc.toScript(), { locks: pageLocks(doc)! });
+  assert.deepEqual(before.pages.map((page) => page.number), ["1", "2"]);
+  const script = doc.toScript();
+  script.paragraphs.splice(3, 0, ...Array.from({ length: 6 }, (_, i) => ({ id: `new${i}`, type: "action" as const, runs: [{ text: "Wind." }] })));
+  script.paragraphs.push(...Array.from({ length: 26 }, (_, i) => ({ id: `end${i}`, type: "action" as const, runs: [{ text: "Wind." }] })));
+  const pagination = paginate(script, { locks: pageLocks(doc)! });
+  assert.deepEqual(pagination.pages.map((page) => page.number), ["1", "1A", "2", "2A"]);
+  const map = storyMap(script, pagination), last = map.scenes.at(-1)!;
+  const end = 3 + (pagination.pages[3]!.lines.at(-1)!.y + 1) / linesPerPage(pagination.layout.page);
+  assert.ok(Math.abs(last.start + last.length - end) < 1e-9);
+  assert.ok(end < 4);
+});
 
 test("unreleased record formats are ignored without migration", () => {
   const doc = twoScenes();

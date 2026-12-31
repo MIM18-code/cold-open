@@ -29,9 +29,10 @@ export function isPdf(name: string, data: Uint8Array): boolean {
 }
 
 export function formatOf(name: string, data: Uint8Array): SourceFormat {
-  if (editorFormat(name) || data[0] === 0x50 && data[1] === 0x4b && data[2] === 3 && data[3] === 4) {
-    throw new Error("Use File > Import Screenplay… to open an editable copy of this project.");
-  }
+  if (editorFormat(name)) throw new Error("Use File > Import Screenplay… to open an editable copy of this project.");
+  if (/\.docx?$/i.test(name)) throw new Error("Cold Open can't read Word files. Save the file from Word as a PDF or plain text, then open that.");
+  if (data[0] === 0x50 && data[1] === 0x4b && data[2] === 3 && data[3] === 4) throw new Error("This isn't a script Cold Open can read.");
+  if (/\.fdr$/i.test(name)) throw new Error("This is an older Final Draft file. Open it in Final Draft and save it as .fdx.");
   if (isPdf(name, data)) throw new Error("Use File > Import PDF… to open an editable copy of a PDF.");
   // A .screenplay file must decode as one; a damaged one is an error, never re-read as Fountain.
   if (isNative(data) || name.toLowerCase().endsWith(`.${NATIVE_EXTENSION}`)) return "screenplay";
@@ -40,6 +41,12 @@ export function formatOf(name: string, data: Uint8Array): SourceFormat {
   const head = decodeScriptFile(data.subarray(0, 1600)).text.slice(0, 400);
   if (/<FinalDraft[\s>]/.test(head)) return "fdx";
   return "fountain";
+}
+
+/** Text has no use for control characters, apart from tabs, line and page breaks and an old end-of-file mark, or for
+ * characters Unicode has not defined, which binary data gives when it reads as UTF-16. A stray one is let through. */
+function isBinary(text: string): boolean {
+  return (text.match(/[\0-\x08\x0e-\x19\x1b-\x1f\p{Cn}\p{Co}]/gu)?.length ?? 0) > 1 + text.length / 100;
 }
 
 /** A file of any supported format as a session, with the repairs the FDX reader made. Throws on a damaged file. */
@@ -54,6 +61,8 @@ export function readSession(file: OpenedFile): { session: DocumentSession; warni
     settleStoredCast(session);
   } else {
     const { text, warning } = decodeScriptFile(file.data);
+    // Opened as Fountain it would be pages of symbols, and Save would write them over the original.
+    if (format === "fountain" && isBinary(text)) throw new Error("This isn't a script Cold Open can read.");
     if (warning) warnings.push(warning);
     const script = format === "fdx" ? readFdx(text, warnings) : parseFountain(text);
     const doc = format === "fdx" ? openDialogueAlts(script, warnings) : ScreenplayDoc.fromScript(script);

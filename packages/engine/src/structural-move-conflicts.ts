@@ -77,7 +77,7 @@ function typedAfter(doc: ScreenplayDoc, { origin }: Y.Item, [client, clock]: Mov
  * place of each text that Undo brought back somewhere else, by the ID of its first character.
  */
 export function straysOf(doc: ScreenplayDoc, transaction: Y.Transaction, carried: readonly Carried[], returned: ReadonlyMap<string, MoveSpan> = new Map(), known = new Map<number, number>()): Stray[] {
-  const copies = recordedMoves(doc).flatMap(({ typing, copy }) => typing || !copy ? [] : deleteSetOf(copy)), taken = Y.mergeDeleteSets([transaction.deleteSet]);
+  const copies = recordedMoves(doc).flatMap(({ typing, copy }) => typing || !copy ? [] : deleteSetOf(copy)), taken = Y.mergeDeleteSets([transaction.deleteSet, doc.deletedMeanwhile ?? Y.createDeleteSet()]);
   const placed = carried.filter(({ place }) => place), strays: Stray[] = [], attributes: Record<string, unknown> = {}, earlier: Record<string, unknown> = {};
   let before: { char: MoveSpan; paragraphId: string; movedBy: readonly Carried[] } | undefined;
   let between: Carried | undefined, loose: Carried | undefined, stray: Stray | undefined, theirs: MoveSpan | undefined;
@@ -314,7 +314,14 @@ export function placeTyping(doc: ScreenplayDoc, conflicts: readonly StructuralMo
     () => unwanted.flatMap(([copy, kept]): Pair[] => kept ? [[copy, kept]] : [])) : undefined;
   if (unwanted.length) doc.reclaimRestoredIds(unwanted);
   const ranges = doc.ydoc.transact(transaction => locateRanges(doc, transaction, conflicts));
-  const placed = [...ranges.keys()].filter(stray => stray.place && follow(doc, [stray.place])[0]!.live && !anchoredInSelf(doc, stray));
+  // Moves that came while part of the script was missing can each have a place for one text. It goes to the last of them.
+  let taken = Y.createDeleteSet();
+  const once = new Set(conflicts.toReversed().filter(({ place, spans }) => {
+    if (!place || spans.some(([client, clock, length]) => taken.clients.get(client)?.some(({ clock: at, len }) => at < clock + length && clock < at + len))) return false;
+    taken = Y.mergeDeleteSets([taken, deleteSetOf(spans)]);
+    return true;
+  }));
+  const placed = [...ranges.keys()].filter(stray => once.has(stray) && follow(doc, [stray.place!])[0]!.live && !anchoredInSelf(doc, stray));
   const put = placed.length ? recordMove(doc, transaction => putInPlace(doc, transaction, placed), true) : undefined;
   return [kept, put].filter(move => !!move);
 }

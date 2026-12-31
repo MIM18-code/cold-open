@@ -288,5 +288,126 @@ test("a direct take with slips formats cleanly without CHECK notes and leaves th
         ["character", "UNKNOWN"],
         ["dialogue", "Get out. Now."],
       ]);
+    // The message goes with the take, and not with the typing after it.
+    const message = run.page.getByText(/^Inserted 3 screenplay elements/);
+    await run.page.keyboard.press("Meta+z");
+    await expect(message).toBeVisible();
+    await run.page.keyboard.press("Meta+z");
+    await expect(message).toHaveCount(0, { timeout: 1000 });
+  } finally { await close(run.electronApp, run.page); }
+});
+
+test("a take that finishes while the writer types elsewhere leaves their words and caret alone, and Show finds it", async () => {
+  const run = await launch();
+  try {
+    await stubDictation(run);
+    await seed(run);
+    const { page } = run;
+    const caretAt = (index: number) => page.evaluate((i) => {
+      const a = (window as any).__app, p = a.session.script().paragraphs.at(i);
+      a.editor.setSelection({ paragraphId: p.id, offset: p.runs.map((r: any) => r.text).join("").length });
+      a.editor.focus();
+    }, index);
+    const take = async (typed: () => Promise<void>) => {
+      await run.electronApp.evaluate(() => { (globalThis as any).__holdDictation = true; (globalThis as any).__releaseDictation = null; });
+      const done = page.evaluate(() => (window as any).__dictation.processAudio(new Uint8Array(), true, true));
+      await expect.poll(() => run.electronApp.evaluate(() => !!(globalThis as any).__releaseDictation)).toBe(true);
+      await typed();
+      await run.electronApp.evaluate(() => (globalThis as any).__releaseDictation());
+      await done;
+    };
+    await take(async () => { await caretAt(0); await page.keyboard.type(" She wai"); });
+    await expect(page.locator(".editor-pm")).toBeFocused();
+    await page.keyboard.type("ts here.");
+    expect(await paragraphs(run)).toEqual(["Earlier text stays. She waits here.", "The script ends here.", "A dog waits outside."]);
+    const notice = page.locator(".toast", { hasText: "Dictation inserted." });
+    await notice.getByRole("button", { name: "Show" }).click();
+    await expect(notice).toHaveCount(0);
+    await expect(page.locator(".editor-pm")).toBeFocused();
+    await page.keyboard.type(" It barks.");
+    expect((await paragraphs(run)).at(-1)).toBe("A dog waits outside. It barks.");
+
+    // The writer has just started a line of their own at the end: the take goes above it.
+    await take(async () => { await caretAt(-1); await page.keyboard.press("Enter"); });
+    await page.keyboard.type("Mine.");
+    expect((await paragraphs(run)).slice(-3)).toEqual(["A dog waits outside. It barks.", "A dog waits outside.", "Mine."]);
+
+    // The same before END OF ACT, on an empty line that was there all along.
+    const last = (await paragraphs(run)).length;
+    await page.evaluate((at) => {
+      const { session } = (window as any).__app;
+      session.edit(() => { session.doc.insertParagraph(at, { type: "action" }); session.doc.insertParagraph(at + 1, { type: "endOfAct", runs: [{ text: "END OF ACT" }] }); });
+    }, last);
+    await caretAt(0);
+    await take(() => caretAt(-2));
+    await page.keyboard.type("Mine too.");
+    expect((await paragraphs(run)).slice(-4)).toEqual(["Mine.", "A dog waits outside.", "Mine too.", "END OF ACT"]);
+
+    // Typing in another field keeps the keyboard there.
+    await take(async () => {
+      await page.evaluate(() => (window as any).__app.togglePanel("assistant", true));
+      await page.getByLabel("Ask about the script").fill("Who is");
+    });
+    await page.keyboard.type(" June?");
+    await expect(page.getByLabel("Ask about the script")).toHaveValue("Who is June?");
+    await expect(notice).toBeVisible();
+  } finally { await close(run.electronApp, run.page); }
+});
+
+test("a Format Draft result that needs review waits for the writer, and no key they are typing answers it", async () => {
+  const run = await launch();
+  try {
+    await stubDictation(run);
+    await seed(run);
+    const { page } = run;
+    await run.electronApp.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler("dictation:format");
+      ipcMain.handle("dictation:format", async (_event, request) => {
+        await new Promise(resolve => { (globalThis as any).__releaseDictation = resolve; });
+        return { takeId: request.takeId, source: "text", transcript: request.text, elements: [{ type: "transition", text: "CUT TO:", uncertainty: "" }],
+          autoApplyErrors: ["Wording changed"], diagnostics: [], warnings: [], commands: [], timings: { transcribeMs: 0, formatMs: 1, totalMs: 1 } };
+      });
+    });
+    const caret = (index: number, offset: number) => page.evaluate(([i, at]) => {
+      const a = (window as any).__app;
+      a.editor.setSelection({ paragraphId: a.session.script().paragraphs[i!].id, offset: at });
+      a.editor.focus();
+    }, [index, offset]);
+    const release = async () => {
+      await expect.poll(() => run.electronApp.evaluate(() => !!(globalThis as any).__releaseDictation)).toBe(true);
+      await run.electronApp.evaluate(() => { (globalThis as any).__releaseDictation(); (globalThis as any).__releaseDictation = null; });
+    };
+    await caret(0, 3);
+    await page.keyboard.press("Meta+Shift+Enter");
+    await caret(1, 21);
+    await page.keyboard.type(" Or");
+    await release();
+    const notice = page.locator(".toast", { hasText: "Format Draft is ready to review." });
+    await expect(notice).toBeVisible();
+    await page.keyboard.type(" does it?");
+    await page.keyboard.press("Space");
+    expect(await paragraphs(run)).toEqual(["Earlier text stays.", "The script ends here. Or does it? "]);
+    await notice.getByRole("button", { name: "Review" }).click();
+    const dialog = page.getByRole("dialog", { name: "Review Draft Formatting" });
+    await expect(dialog.locator(".draft-format-review")).toBeFocused();
+    await page.keyboard.press("Space");
+    await page.keyboard.press("Enter");
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Apply formatting" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator(".editor-pm")).toBeFocused();
+    await page.keyboard.type("Yes.");
+    expect(await paragraphs(run)).toEqual(["CUT TO:", "The script ends here. Or does it? Yes."]);
+    await expect(page.locator(".toast", { hasText: "Formatted 1 screenplay element." }).getByRole("button", { name: "Show" })).toBeVisible();
+
+    // With the caret still on the passage, the review opens by itself, and Space still answers nothing.
+    await caret(1, 4);
+    await page.keyboard.press("Meta+Shift+Enter");
+    await release();
+    await expect(dialog.locator(".draft-format-review")).toBeFocused();
+    await page.keyboard.press("Space");
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Keep original" }).click();
+    expect((await paragraphs(run)).at(-1)).toBe("The script ends here. Or does it? Yes.");
   } finally { await close(run.electronApp, run.page); }
 });

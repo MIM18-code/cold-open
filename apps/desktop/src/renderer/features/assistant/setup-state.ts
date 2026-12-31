@@ -2,6 +2,7 @@ import type { AiStatus, LocalAiSetup } from "../../../shared/channels/ai.ts";
 import type { ModelProgress } from "../../../main/models/ollama.ts";
 
 export const AI_SETUP_MESSAGE = "Set up AI to use this feature.";
+export const LOCAL_AI_STOPPED = "AI on this Mac stopped answering. Check that Ollama is running, then try again.";
 export type SetupStep = "checking" | "preparing" | "not-installed" | "not-running" | "no-model" | "downloading" | "paused" | "ready" | "chatgpt-ready";
 
 /** `chatgptChosen` means the writer picked ChatGPT in the sheet, not merely that it's signed in: a signed-in ChatGPT

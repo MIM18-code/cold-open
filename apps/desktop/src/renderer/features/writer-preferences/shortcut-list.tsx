@@ -1,6 +1,6 @@
 // Every command and its shortcut, grouped by menu. Click the keys, or press Return on them, and press the new ones.
-// Settings and Tools > Keyboard Shortcuts… both show this list.
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+// Settings and Help > Keyboard Shortcuts… both show this list.
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 
 import { formatAccelerator } from "../../../shared/accelerator.ts";
 import { CHANNELS, MENUS, type OpenedFile } from "../../../shared/api.ts";
@@ -37,6 +37,8 @@ function grouped(commands: Command[]): { title: string; commands: Command[] }[] 
     { title: "Other", commands: commands.filter((command) => !command.menu) },
   ].filter((group) => group.commands.length);
 }
+
+const onControl = (event: ReactMouseEvent) => !!(event.target as HTMLElement).closest("button, .shortcut-note");
 
 type Note = { id: string; text: string; conflict?: { value: string | undefined } };
 
@@ -156,7 +158,10 @@ export function ShortcutList({ autoFocus = false }: { autoFocus?: boolean }) {
           const keys = keysOf(command.accelerator), on = recording?.id === command.id;
           const changed = !on && !sameShortcut(command.accelerator, original.get(command.id), mac);
           const tabIndex = command.id === active ? 0 : -1;
-          return <li key={command.id} className={on ? "recording" : undefined}>
+          return <li key={command.id} className={on ? "recording" : undefined}
+            // The whole row lights up, so all of it starts the recording. The keys button stays the one control for the keyboard.
+            onMouseDown={(event) => { if (!onControl(event)) event.preventDefault(); }}
+            onClick={(event) => { if (!on && !onControl(event)) { button(command.id)?.focus(); record(command); } }}>
             <span className="shortcut-name">{command.label}</span>
             {on ? <span className="shortcut-hint" id="shortcut-hint">Esc to cancel, Delete to clear</span> : null}
             {changed ? <button type="button" className="shortcut-reset" tabIndex={tabIndex} aria-label={`Reset ${command.label}`}

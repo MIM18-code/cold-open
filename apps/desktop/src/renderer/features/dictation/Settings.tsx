@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 
 import { CHANNELS } from "../../../shared/api.ts";
-import { AI_CHANNELS, AI_SETTINGS, CHATGPT_USAGE_URL } from "../../../shared/channels/ai.ts";
+import { AI_CHANNELS, AI_SETTINGS, CHATGPT_USAGE_URL, type AiStatus } from "../../../shared/channels/ai.ts";
 import {
   DICTATION, SETTING_DEFAULTS, SETTING_KEYS, SPEECH_ENGINES, type CheckResult, type FormattedBy, type FormatWith, type SpeechEngineName,
 } from "../../../shared/channels/dictation.ts";
@@ -12,6 +12,7 @@ import { errorMessage } from "../../core/errors.ts";
 import { useSetting } from "../../core/hooks.ts";
 import { desktop, messageBox } from "../../core/platform.ts";
 import { openAiSetup } from "../assistant/setup.ts";
+import { activeReady } from "../assistant/setup-state.ts";
 import { cancelSpeechModelDownload, downloadSpeechModel, prepareEngine, refreshSpeechModel, removeSpeechModel } from "./controller.ts";
 import { formatDownloadSize, useDictation } from "./store.ts";
 
@@ -110,10 +111,13 @@ export function FormatWithSetting() {
   const [localProvider] = useSetting(SETTING_KEYS.provider, SETTING_DEFAULTS.provider);
   const [localConfirmed] = useSetting(SETTING_KEYS.localConfirmed, SETTING_DEFAULTS.localConfirmed);
   const [current, setCurrent] = useState<FormattedBy | null>(null);
+  // While the provider chosen above is not set up, its own setup button is the one to use.
+  const [aiReady, setAiReady] = useState(false);
   const [localCheck, setLocalCheck] = useState<"checking" | "ready" | "missing-model" | "not-set-up">("checking");
   useEffect(() => {
     let active = true;
     const refresh = () => {
+      void desktop.invoke<AiStatus>(AI_CHANNELS.status).then((status) => { if (active) setAiReady(!!status && activeReady(status)); }, () => undefined);
       void desktop.invoke<FormattedBy>(DICTATION.formatter).then(
         (next) => {
           if (!active) return;
@@ -151,7 +155,7 @@ export function FormatWithSetting() {
         </select>
         <small className="dictation-hint">Used for Format Draft, Auto-format and dictation, on this Mac and from your iPhone. {formatWith === "local" ? "The text stays on this Mac." : "If that is an online model, the text is sent to it. Your voice never leaves the device."}</small>
       </label>
-      {current ? (
+      {current && (aiReady || formatWith === "local" || current.where === "cloud" || localCheck === "ready" || localCheck === "missing-model") ? (
         <p className="dictation-hint dictation-formatter" role="status">
           {current.where === "cloud" ? (
             <>
@@ -263,10 +267,10 @@ export function DictationSettings() {
           <option value="push">Hold to talk</option>
         </select>
       </label>
-      <div className="dictation-row dictation-prepare">
-        <button className="button" disabled={prepare.state === "busy" || (engine === "parakeet" && !!speechModel?.required)} onClick={() => void prepareEngine()}>Load speech engine</button>
+      {engine === "parakeet" && speechModel?.required ? null : <div className="dictation-row dictation-prepare">
+        <button className="button" disabled={prepare.state === "busy"} onClick={() => void prepareEngine()}>Load speech engine</button>
         {prepare.message ? <span className={`dictation-hint ${prepare.state === "error" ? "dictation-note-error" : ""}`} role="status">{prepare.message}</span> : null}
-      </div>
+      </div>}
 
       <p>The model chosen in <button type="button" className="link-button" onClick={() => app.openModal("workspace.settings", { section: "format-draft" })}>Settings &gt; AI</button> puts dictation into screenplay format.</p>
       <details>

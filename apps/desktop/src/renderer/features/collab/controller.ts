@@ -24,6 +24,8 @@ export interface CollabState {
   participants: Participant[];
   invite: string | null;
   readOnlyInvite: string | null;
+  /** Connected, but an edit that others build on never came: part of the script is missing here. */
+  incomplete: boolean;
   /** Where the main invites point: host:port, or the self-hosted relay URL. */
   address: string | null;
   /** Whether a local-network address or self-hosted relay is available. */
@@ -35,15 +37,19 @@ export interface CollabState {
   /** Backlot's production fields in this session's presence, one per project (advisory; see presence.ts). */
   backlotProduction: BacklotLiveProduction[];
   productionReaders: number;
+  /** The last session on this script ended without the writer choosing it: what happened, until they dismiss it. */
+  endedMessage: string | null;
 }
 
 const IDLE: Omit<CollabState, "folder"> = {
-  mode: "idle", status: "idle", participants: [], invite: null, readOnlyInvite: null, address: null, lan: true, tailscale: null, inviteRoute: null, readOnly: false,
-  backlotProduction: [], productionReaders: 0,
+  mode: "idle", status: "idle", incomplete: false, participants: [], invite: null, readOnlyInvite: null, address: null, lan: true, tailscale: null, inviteRoute: null, readOnly: false,
+  backlotProduction: [], productionReaders: 0, endedMessage: null,
 };
 
 /** How long Join waits to reach the session, or for its host's script, before it gives up. */
 const JOIN_TIMEOUT_MS = 15_000;
+
+export const INCOMPLETE = "Some changes from the other writers haven’t arrived, so this script is incomplete. Make sure everyone is connected.";
 
 export const NAME_SETTING = "collab.name";
 export const RELAY_SETTING = "collab.relayUrl";
@@ -109,6 +115,7 @@ export class CollabController {
       if (this.live && !this.live.joining && session !== this.live.session) {
         void this.stop("Co-writing stopped because this window opened a different script.");
       }
+      if (this.state.endedMessage) this.dismissEnded();
       this.folder.watch(session);
     });
     const offApp = this.app.subscribe(() => {
@@ -199,6 +206,7 @@ export class CollabController {
     if (!live || this.state.mode !== "host" || !this.selectedInvites) throw new Error("Share this script and choose a connection first.");
     if (!this.app.flushPending()) throw new Error("Finish the open edit before sharing the script.");
     if (!live.production) {
+      if (live.session.doc.isWaiting) throw new Error("Some changes haven’t arrived, so the script is incomplete. Try again once they arrive.");
       live.publishing ??= this.publishProduction(live).finally(() => { live.publishing = undefined; });
     }
     await live.publishing;
@@ -241,6 +249,8 @@ export class CollabController {
       if (timer) return;
       timer = setTimeout(() => {
         timer = undefined;
+        // What is missing would look cut. The rest of it brings another change.
+        if (live.session.doc.isWaiting) return;
         try { production.update(live.session.doc); }
         catch (error) {
           stop();
@@ -367,7 +377,7 @@ export class CollabController {
   }
 
   /** Stop sharing (host) or leave (guest). The script stays open in this window. */
-  async stop(notice?: string): Promise<void> {
+  async stop(notice?: string, ended = false): Promise<void> {
     const { live, undelivered } = this;
     if (!live) return;
     this.live = null;
@@ -377,10 +387,17 @@ export class CollabController {
     live.awareness.destroy();
     this.bindEditor();
     this.app.editor?.setRemoteCursors([]);
-    this.set({ ...IDLE });
+    const message = notice && undelivered ? `${notice} Your latest changes didn’t reach the other writers.` : notice;
+    this.set({ ...IDLE, ...(ended && message ? { endedMessage: message } : {}) });
     if (live.embedded) await desktop.invoke(SYNC.hostStop).catch(() => undefined);
-    if (notice && undelivered) this.app.toast(`${notice} Your latest changes didn’t reach the other writers.`, "error");
-    else if (notice) this.app.toast(notice);
+    // The open panel says it already. Changes that didn't get out are an error, which Recent Errors keeps.
+    const { rightPanel, focusMode, modal } = this.app.ui;
+    const shown = ended && !undelivered && rightPanel === "collab" && !focusMode && !modal;
+    if (message && !shown) this.app.toast(message, undelivered ? "error" : "info");
+  }
+
+  dismissEnded(): void {
+    this.set({ endedMessage: null });
   }
 
   get name(): string {
@@ -402,7 +419,10 @@ export class CollabController {
       session.setReadOnly(true);
       live.cleanup.push(() => session.setReadOnly(false));
     }
-    live.cleanup.push(client.onStatus((status) => this.onStatus(live, status)));
+    live.cleanup.push(client.onStatus((status) => this.onStatus(live, status)), client.onIncomplete((incomplete) => {
+      this.set({ incomplete });
+      if (incomplete) this.app.toast(INCOMPLETE, "error", "collab-incomplete");
+    }));
     const onAwareness = (_change: unknown, origin: unknown) => this.onAwareness(live, origin);
     const onUpdate = (_update: Uint8Array, origin: unknown) => { if (origin === client) this.drawCarets(); };
     awareness.on("change", onAwareness);
@@ -431,8 +451,8 @@ export class CollabController {
     this.set({ status: status === "reconnecting" && !live.connected ? "connecting" : status });
     if (live.joining) return;
     if (status === "connected" && live.client.forgotten) this.app.toast("The relay lost this session while you were disconnected. The other writers’ latest changes may be missing here.", "error");
-    if (status === "ended") void this.stop(this.state.mode === "guest" ? "The host stopped sharing. The script stays open here." : "The session ended.");
-    else if (status === "denied") void this.stop(`${wasConnected || this.state.mode === "host" ? "Co-writing stopped" : "The invite was refused"}: ${live.client.reason || "wrong key"}.`);
+    if (status === "ended") void this.stop(this.state.mode === "guest" ? "The host stopped sharing. The script stays open here." : "The session ended.", true);
+    else if (status === "denied") void this.stop(`${wasConnected || this.state.mode === "host" ? "Co-writing stopped" : "The invite was refused"}: ${live.client.reason || "wrong key"}.`, true);
   }
 
   private onAwareness(live: Live, origin: unknown): void {

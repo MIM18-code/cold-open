@@ -23,6 +23,9 @@ export type ReportViewState = {
 
 export const reportViews = new WeakMap<DocumentSession, ReportViewState>();
 
+/** Scripts whose report closed because a row took the writer to its line. */
+export const leftReport = new WeakSet<DocumentSession>();
+
 export async function saveText(
   title: string,
   defaultPath: string,

@@ -24,6 +24,7 @@ const react = {
     if (!slots[i]?.every((dep: unknown, k: number) => dep === deps[k])) effects.push(run);
     slots[i] = deps;
   },
+  useLayoutEffect: (run: () => void, deps: unknown[]) => react.useEffect(run, deps),
   useSyncExternalStore(subscribe: (onChange: () => void) => void, snapshot: () => unknown) {
     const { draw } = drawn;
     react.useEffect(() => subscribe(draw), []);
@@ -45,7 +46,7 @@ const stubs: Record<string, string> = {
   "react/jsx-runtime": "exports.jsx = exports.jsxs = () => null;",
   app: "exports.app = globalThis.fixture.app;",
   platform: "exports.desktop = globalThis.fixture.desktop;",
-  runtime: `Object.assign(exports, { rememberProductionBaseline() {}, snapshot: () => { globalThis.fixture.captures++; return {}; }, claimKey: async (key) => key, attachPublisher() {}, setOneOffLink() {} });`,
+  runtime: `Object.assign(exports, { rememberProductionBaseline() {}, snapshot: () => { globalThis.fixture.captures++; return {}; }, claimKey: async (key) => key, attachPublisher() {}, setOneOffLink() {}, waitingIn: () => 0, toReview: () => 0, setToReview() {}, onPhones: () => () => {} });`,
   worker: "module.exports = globalThis.fixture.Worker;",
   unused: "exports.historyId = () => null; exports.collab = { name: 'Ana' };",
 };

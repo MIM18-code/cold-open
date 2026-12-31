@@ -408,6 +408,17 @@ test("locked scene numbers: Number Scenes keeps every number and gives new scene
   assert.deepEqual(doc.scenes().map((s) => s.number), ["1", "2", "3", "4", "5", "6", "7"]);
 });
 
+test("Number Scenes numbers a script that was locked before it had any numbers", () => {
+  const doc = make();
+  setSceneNumbersLocked(doc, true);
+  assert.equal(numberScenes(doc), 5);
+  assert.deepEqual(doc.scenes().map((s) => s.number), ["1", "2", "3", "4", "5"]);
+  // From then on the lock protects them.
+  doc.insertParagraph(doc.indexOf(doc.scenes()[2]!.headingId), { type: "sceneHeading", runs: [{ text: "INT. HALL - DAY" }] });
+  assert.equal(numberScenes(doc), 1);
+  assert.deepEqual(doc.scenes().map((s) => s.number), ["1", "2", "2A", "3", "4", "5"]);
+});
+
 test("locked scene letters normalize case when picking a new letter", () => {
   assert.deepEqual(lockedSceneLetters(["a", undefined, "b"]), ["a", "AA", "b"]);
   assert.deepEqual(lockedSceneLetters(["A", undefined, "b", "aa"]), ["A", "AB", "b", "aa"]);

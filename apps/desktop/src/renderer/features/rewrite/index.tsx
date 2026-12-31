@@ -1,13 +1,15 @@
 import { plainText, type Paragraph } from "@screenplay/engine";
-import { useState } from "react";
+import { useEffect, useImperativeHandle, useRef, useState } from "react";
 import { app, type Feature, type ModalProps } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { inOtherTextField } from "../../core/keyboard.ts";
+import { messageBox } from "../../core/platform.ts";
+import { collab } from "../collab/index.tsx";
 import { selectedParagraphs } from "../editor/clipboard.ts";
 import { openQuickNote } from "../quick-notes/box.ts";
 import { openTray, rememberOwn } from "../quick-notes/tray.ts";
 import { draftRecord, edited, flushDraft, notesChanged, recordAnchor } from "./drafts.ts";
-import { NotesPanel, showNotes } from "./panel.tsx";
+import { NotesPanel, showNewEntry, showNotes } from "./panel.tsx";
 import { anchorAt, createRecord, followUndo, putRecord, resolveAnchor, type ProjectRecord, type RecordKind } from "./records.ts";
 import "./rewrite.css";
 
@@ -23,14 +25,14 @@ function capture(kind: RecordKind): ProjectRecord {
   const caret = { paragraphId: p.id, offset: 0 };
   const anchor = kind === "alternative" ? recordAnchor(doc, kind, { from: caret, to: caret }) : anchorAt(doc, from, to);
   const paragraphs: Paragraph[] | undefined = kind === "cut" ? (hasSelection ? selectedParagraphs(doc.paragraphs(), from, to) : [p]) : undefined;
-  return createRecord(kind, kind === "bookmark" ? text.slice(0, 100) : "", kind === "alternative" ? text : "", { anchor, ...(paragraphs ? { paragraphs } : {}), author: app.setting("collab.name", "Writer") });
+  return createRecord(kind, kind === "bookmark" ? text.slice(0, 100) : "", kind === "alternative" ? text : "", { anchor, ...(paragraphs ? { paragraphs } : {}), author: collab.name });
 }
 
 /** Bookmarks and alternatives are named or worded in the panel. */
 function draft(kind: "bookmark" | "alternative"): void {
   const record = capture(kind);
   draftRecord(app.session, record);
-  showNotes();
+  showNewEntry(kind);
 }
 
 /** A cut is only a copy, so it is kept at once and the caret stays in the script. */
@@ -44,25 +46,50 @@ function saveCut(): void {
 
 interface EditProps { sessionId: string; record: ProjectRecord; isNew?: boolean; }
 /** The form in a dialog, for beats, Brainstorm and the table read, which don't show the Notes panel. */
-function EditRecord({ props, close }: ModalProps<EditProps>) {
+function EditRecord({ props, close, dismissRef }: ModalProps<EditProps>) {
   const [title, setTitle] = useState(props.record.title), [text, setText] = useState(props.record.text), [error, setError] = useState("");
   const source = props.record.kind === "alternative" && !props.record.dialogueDraft && resolveAnchor(app.session.doc, props.record.anchor);
+  // A reply is only its words: its title is the app's own.
+  const reply = !!props.record.parentId, words = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => { if (reply) { words.current?.focus(); words.current?.setSelectionRange(text.length, text.length); } }, []);
   const save = () => {
     try {
+      if (reply && !text.trim()) throw new Error("Write a reply first.");
       if (app.session.id !== props.sessionId) throw new Error("The open document changed. Nothing was applied.");
       if (props.isNew) rememberOwn(props.record.id);
       edited(app.session, () => putRecord(app.session.doc, { ...props.record, title, text }, props.isNew ? undefined : props.record.revision));
       notesChanged();
       close();
-    } catch (e) { setError(errorMessage(e)); }
+      return true;
+    } catch (e) { setError(errorMessage(e)); return false; }
   };
-  return <form onSubmit={(e) => { e.preventDefault(); save(); }}>
-    <label className="field"><span>Title</span><input autoFocus aria-label="Title" value={title} maxLength={160} onChange={(e) => setTitle(e.target.value)} /></label>
-    <label className="field"><span>{props.record.kind === "alternative" ? "Alternate wording" : "Text"}</span><textarea aria-label={props.record.kind === "alternative" ? "Alternate wording" : "Text"} rows={8} maxLength={20000} value={text} onChange={(e) => setText(e.target.value)} /></label>
+  const label = reply ? "Reply" : props.record.kind === "alternative" ? "Alternate wording" : "Text";
+  const asking = useRef(false), changed = title !== props.record.title || text !== props.record.text;
+  /** False when the writer goes back to the form or it couldn't be saved. */
+  const mayClose = async () => {
+    if (asking.current) return false;
+    if (!changed || app.session.readOnly || app.session.id !== props.sessionId) return true;
+    asking.current = true;
+    try {
+      const name = reply ? "reply" : props.record.kind === "alternative" ? "alternate line" : props.record.kind;
+      const answer = await messageBox({ type: "warning", message: props.isNew ? `Save this ${name}?` : `Save changes to this ${name}?`, buttons: ["Save", "Don't Save", "Cancel"], defaultId: 0, cancelId: 2 });
+      return answer === 0 ? save() : answer === 1;
+    } finally { asking.current = false; }
+  };
+  useImperativeHandle(dismissRef, () => async () => { if (await mayClose()) close(); });
+  // Closing the window or quitting would lose the words too.
+  useEffect(() => {
+    app.closeGuard = mayClose;
+    return () => { if (app.closeGuard === mayClose) app.closeGuard = null; };
+  });
+  return <form onSubmit={(e) => { e.preventDefault(); save(); }}
+    onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!app.session.readOnly) save(); } }}>
+    {!reply && <label className="field"><span>Title</span><input autoFocus aria-label="Title" value={title} maxLength={160} onChange={(e) => setTitle(e.target.value)} /></label>}
+    <label className="field">{!reply && <span>{label}</span>}<textarea ref={words} aria-label={label} rows={8} maxLength={20000} value={text} onChange={(e) => setText(e.target.value)} /></label>
     {source && app.session.doc.paragraph(source.paragraphId).type === "dialogue" && <p>Final Draft files include this as alternate dialogue.</p>}
     {props.record.paragraphs && <pre className="rewrite-excerpt">{props.record.paragraphs.map((p) => plainText(p.runs)).join("\n\n")}</pre>}
     {error && <p role="alert">{error}</p>}
-    <div className="modal-actions"><button className="button" type="button" onClick={close}>Cancel</button><button className="button primary" disabled={app.session.readOnly}>Save</button></div>
+    <div className="modal-actions"><button className="button" type="button" onClick={close}>Cancel</button><button className="button primary" disabled={app.session.readOnly || reply && !text.trim()}>Save</button></div>
   </form>;
 }
 
@@ -72,7 +99,7 @@ const canWrite = () => !app.session.readOnly && !!app.editor && !inOtherTextFiel
 const feature: Feature = {
   id: "rewrite",
   panels: [{ id: "rewrite", title: "Notes", side: "right", order: 5, aliases: ["fdxNotes"], component: NotesPanel }],
-  modals: [{ id: "rewrite.edit", title: "Note or Beat", width: 720, component: EditRecord }],
+  modals: [{ id: "rewrite.edit", title: (props) => (props as EditProps).record.parentId ? "Reply" : "Note or Beat", width: 720, component: EditRecord }],
   commands: [
     { id: "rewrite.alternatives", label: "Alternate Dialogue", menu: "Script", group: "dialogue", run: () => showNotes("alternative") },
     // A note is a quick capture: a small box that saves as you type and works with the caret anywhere.

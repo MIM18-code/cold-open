@@ -2,7 +2,7 @@
 // clearing marks, locked pages and A-pages, locked scene numbers, and revised pages in print preview.
 import { expect, test, type Page } from "@playwright/test";
 
-import { close, launch, runCommand } from "./helpers.ts";
+import { close, confirmNextPrompt, launch, runCommand } from "./helpers.ts";
 
 const sentences = (count: number, word = "Sentence") => Array.from({ length: count }, (_, i) => `${word} ${i} is right here.`).join(" ");
 
@@ -138,7 +138,7 @@ test("revision sets: a new set, switching sets, clearing one set's marks, and th
   expect(await revisedRuns(page, "a2")).toEqual([["Blue text. ", "1"]]);
   await page.getByRole("button", { name: "Clear all marks" }).click();
   expect(await revisedRuns(page, "a2")).toEqual([]);
-  await page.getByRole("button", { name: "Done" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 
   expect(errors).toEqual([]);
   await close(electronApp, page);
@@ -182,6 +182,10 @@ test("locked pages: added text makes A-pages in the editor and print preview; re
   await page.keyboard.press("Escape");
 
   // Unlocking renumbers the pages 1 to N.
+  // It asks first, and Cancel leaves the locks: Undo would not bring them back.
+  await runCommand(page, "revisions.unlockPages");
+  expect(await numbers()).toContain("2A.");
+  await confirmNextPrompt(electronApp);
   await runCommand(page, "revisions.unlockPages");
   await expect.poll(numbers).not.toContain("2A.");
 
@@ -577,6 +581,25 @@ test("locked scene numbers: deleting, cutting, typing or pasting over whole scen
   }
 
   expect(errors).toEqual([]);
+  await close(electronApp, page);
+});
+
+test("a production message gives way to the next one about the same thing", async () => {
+  const { electronApp, page } = await launch();
+  await page.waitForSelector(".editor-pm");
+  await load(page, 2);
+  await typeAt(page, "a1", 3, "");
+  const says = async (command: string, ...messages: RegExp[]) => {
+    await runCommand(page, command);
+    await expect(page.locator(".toast-message"), command).toHaveText(messages);
+  };
+  await says("revisions.mode", /^Revision Mode is on/);
+  await says("revisions.mode");
+  await says("revisions.omitScene", /is omitted/);
+  await says("revisions.restoreScene", /^Restored/);
+  await says("revisions.lockPages", /^Restored/, /^Locked/);
+  await confirmNextPrompt(electronApp);
+  await says("revisions.unlockPages", /^Restored/, /^Unlocked/);
   await close(electronApp, page);
 });
 

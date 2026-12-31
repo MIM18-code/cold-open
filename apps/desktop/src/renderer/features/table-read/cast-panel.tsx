@@ -17,7 +17,6 @@ export interface CastRowProps {
   disabled: boolean;
   canAudition: boolean;
   designDisabled?: boolean;
-  designInstalled?: boolean;
   onDesign?(): void;
   onVoice(voice: string): void;
   onLock(locked: boolean): void;
@@ -26,7 +25,7 @@ export interface CastRowProps {
 }
 
 /** One speaking character: current voice, lock, a one-role recast and three auditions of their own line. */
-export function CastRow({ binding, engine, accent, voices, narratorVoice, subjects, current, shared, disabled, canAudition, onVoice, onLock, onRecast, onAudition, onDesign, designDisabled, designInstalled }: CastRowProps) {
+export function CastRow({ binding, engine, accent, voices, narratorVoice, subjects, current, shared, disabled, canAudition, onVoice, onLock, onRecast, onAudition, onDesign, designDisabled }: CastRowProps) {
   const choices = useMemo(
     () => auditionChoices({ subjects, voices: voiceInfos(voices, engine), narratorVoice, current, accent }, binding.id),
     [subjects, voices, engine, narratorVoice, current, binding.id, accent],
@@ -40,7 +39,7 @@ export function CastRow({ binding, engine, accent, voices, narratorVoice, subjec
     </select>
     <button className="icon-button" aria-label={`Audition ${name}`} disabled={!canAudition || !voice} onClick={() => onAudition(voice)}>▶</button>
     <button className="button" aria-label={`Recast ${name}`} disabled={disabled} onClick={onRecast}>Recast</button>
-    {onDesign && <button className="link-button reader-design" aria-label={`${designInstalled ? "Design a voice" : "Install Voice Design"} for ${name}`} disabled={designDisabled} onClick={onDesign}>{designInstalled ? "Design a voice…" : "Install Voice Design…"}</button>}
+    {onDesign && <button className="link-button reader-design" aria-label={`Design a voice for ${name}`} disabled={designDisabled} onClick={onDesign}>Design a voice…</button>}
     {choices.length > 0 && <details className="reader-auditions"><summary>Audition {choices.length} voice{choices.length === 1 ? "" : "s"}</summary>
       <ol>{choices.map((option, index) => <li key={option.id}>
         <span>{index + 1}. {option.name}</span>

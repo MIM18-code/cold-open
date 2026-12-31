@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeFdx } from "@screenplay/engine";
+import { fakeRead } from "./fakes.ts";
 import { close, launch, runCommand } from "./helpers.ts";
 
 test("installed Apple Premium voices synthesize actual WAV through trusted IPC without downloading models", async () => {
@@ -37,7 +38,7 @@ test("cast aliases are confirmed by the writer, stored per character, and recast
       const voices = ["Ava (Premium)", "Zoe (Premium)", "Tom (Enhanced)", "Evan (Enhanced)", "Karen (Premium)"].map((id) => ({ id, label: id, language: "en-US" }));
       ipcMain.removeHandler("table-read:status");
       ipcMain.handle("table-read:status", () => ({ cacheBytes: 0, engines: [
-        { id: "system", label: "Apple Premium voices", tier: "Built in", ready: true, available: true, voices, note: "Fixture" },
+        { id: "system", label: "Apple Premium voices", tier: "Apple", ready: true, available: true, voices, note: "Fixture" },
       ] }));
     });
     await run.page.evaluate(() => {
@@ -98,7 +99,7 @@ test("retyping one cue to another character's name moves the line and keeps both
       const voices = ["Ava (Premium)", "Tom (Enhanced)"].map((id) => ({ id, label: id, language: "en-US" }));
       ipcMain.removeHandler("table-read:status");
       ipcMain.handle("table-read:status", () => ({ cacheBytes: 0, engines: [
-        { id: "system", label: "Apple Premium voices", tier: "Built in", ready: true, available: true, voices, note: "Fixture" },
+        { id: "system", label: "Apple Premium voices", tier: "Apple", ready: true, available: true, voices, note: "Fixture" },
       ] }));
     });
     await run.page.evaluate(() => {
@@ -158,6 +159,12 @@ test("writing-first navigation and full dialogue reports use the actual document
     await run.page.getByRole("tab", { name: "Notes", exact: true }).click();
     await expect(run.page.getByRole("dialog").getByText("Check the ending.", { exact: true })).toBeVisible();
     await run.page.keyboard.press("Escape");
+    // With no voice ready the panel shows only its setup.
+    await run.electronApp.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler("table-read:status");
+      ipcMain.handle("table-read:status", () => ({ cacheBytes: 0, engines: ["phonon", "system"].map((id) => ({ id, label: id, tier: "Test", ready: true,
+        available: true, note: "", voices: [{ id: "Ava", label: "Ava", language: "en-US" }] })) }));
+    });
     await runCommand(run.page, "tableRead.open");
     await expect(run.page.getByLabel("Voice engine")).toBeVisible();
     await expect(run.page.getByLabel("Reading range", { exact: true })).toBeVisible();
@@ -203,38 +210,30 @@ test("the narrator audition plays the voice chosen now, not the one from the las
   } finally { await close(run.electronApp, run.page); }
 });
 
+test("the panel says it is checking for voices until it knows which there are", async () => {
+  const run = await launch();
+  try {
+    await fakeRead(run);
+    await run.electronApp.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler("table-read:status");
+      ipcMain.handle("table-read:status", () => new Promise((resolve) => { (globalThis as any).__answer = () => resolve({ cacheBytes: 0,
+        engines: [{ id: "system", label: "Fake voices", tier: "Test", ready: true, available: true, note: "", voices: [{ id: "fake", label: "Fake", language: "en-US" }] }] }); }));
+    });
+    await runCommand(run.page, "tableRead.open");
+    const checking = run.page.getByRole("status").filter({ hasText: "Checking for voices…" });
+    await expect(checking).toBeVisible();
+    await expect.poll(() => run.electronApp.evaluate(() => !!(globalThis as any).__answer)).toBe(true);
+    await expect(checking).toBeVisible();
+    await run.electronApp.evaluate(() => (globalThis as any).__answer());
+    await expect(run.page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+    await expect(checking).toHaveCount(0);
+  } finally { await close(run.electronApp, run.page); }
+});
+
 test("fake TTS drives modes, seeking, pause, notes and read-only listening", async () => {
   const run = await launch();
   try {
-    await run.electronApp.evaluate(({ ipcMain }) => {
-      for (const channel of ["table-read:status", "table-read:synthesize", "table-read:cancel"]) ipcMain.removeHandler(channel);
-      ipcMain.handle("table-read:status", () => ({ cacheBytes: 0, engines: [{ id: "system", label: "Fake voices", tier: "Test", ready: true,
-        available: true, note: "", voices: [{ id: "fake", label: "Fake", language: "en-US" }] }] }));
-      const calls: string[] = [];
-      (globalThis as any).__readCalls = calls;
-      ipcMain.handle("table-read:cancel", () => {});
-      ipcMain.handle("table-read:synthesize", (_event, request) => {
-        calls.push(request.text);
-        const bytes = Buffer.alloc(44 + 48000 * 5);
-        bytes.write("RIFF"); bytes.writeUInt32LE(bytes.length - 8, 4); bytes.write("WAVEfmt ", 8);
-        bytes.writeUInt32LE(16, 16); bytes.writeUInt16LE(1, 20); bytes.writeUInt16LE(1, 22);
-        bytes.writeUInt32LE(24000, 24); bytes.writeUInt32LE(48000, 28); bytes.writeUInt16LE(2, 32);
-        bytes.writeUInt16LE(16, 34); bytes.write("data", 36); bytes.writeUInt32LE(bytes.length - 44, 40);
-        return { audio: new Uint8Array(bytes), cached: false };
-      });
-    });
-    await run.page.evaluate(() => {
-      const app = (window as any).__app;
-      app.session.doc.load({ titlePage: [], paragraphs: [
-        { id: "s", sceneId: "s", type: "sceneHeading", runs: [{ text: "INT. KITCHEN" }] },
-        { id: "a", type: "action", runs: [{ text: "The door opens." }] },
-        { id: "c", type: "character", runs: [{ text: "MAYA" }] },
-        { id: "d", type: "dialogue", runs: [{ text: "Stay here." }] },
-        { id: "s2", sceneId: "s2", type: "sceneHeading", runs: [{ text: "EXT. ROAD" }] },
-        { id: "c2", type: "character", runs: [{ text: "ELI" }] },
-        { id: "d2", type: "dialogue", runs: [{ text: "Go now." }] },
-      ] });
-    });
+    await fakeRead(run);
     await runCommand(run.page, "tableRead.open");
     await run.page.getByLabel("Listening mode", { exact: true }).selectOption("dialogue");
     await run.page.getByRole("button", { name: "Play", exact: true }).click();
@@ -246,7 +245,7 @@ test("fake TTS drives modes, seeking, pause, notes and read-only listening", asy
     await run.page.getByRole("button", { name: "Note at this line", exact: true }).click();
     await run.page.getByLabel("Text", { exact: true }).fill("Try a longer pause.");
     await run.page.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click();
-    // Saving the note leaves the Listen panel where it was.
+    // Saving the note leaves the Table Read panel where it was.
     await run.page.getByRole("button", { name: "Stop", exact: true }).click();
     const note = await run.page.evaluate(() => [...(window as any).__app.session.doc.meta.values()].find((r: any) => r?.kind === "note"));
     expect(note.anchor.paragraphId).toBe("d2"); expect(note.readSession.revision).toBeTruthy();
@@ -275,6 +274,75 @@ test("fake TTS drives modes, seeking, pause, notes and read-only listening", asy
     await run.page.getByRole("button", { name: "Play", exact: true }).click();
     await expect(run.page.locator(".reader-line")).toHaveText("Go now.");
     await run.page.getByRole("button", { name: "Stop", exact: true }).click();
+  } finally { await close(run.electronApp, run.page); }
+});
+
+test("a role picked to rehearse stays picked and is left to the writer", async () => {
+  const run = await launch();
+  try {
+    await fakeRead(run);
+    await runCommand(run.page, "tableRead.open");
+    await run.page.getByLabel("Listening mode", { exact: true }).selectOption("dialogue");
+    const role = run.page.getByRole("combobox", { name: "Rehearse a role", exact: true });
+    await role.selectOption("MAYA");
+    await run.page.waitForTimeout(200);
+    await expect(role).toHaveValue("MAYA");
+    await run.page.getByRole("button", { name: "Play", exact: true }).click();
+    await expect(run.page.locator(".reader-line")).toHaveText("Stay here.");
+    await run.page.getByRole("button", { name: /^Your cue/ }).click();
+    await expect(run.page.locator(".reader-line")).toHaveText("Go now.");
+    const calls = await run.electronApp.evaluate(() => (globalThis as any).__readCalls as string[]);
+    expect(calls).toContain("Go now."); expect(calls).not.toContain("Stay here.");
+  } finally { await close(run.electronApp, run.page); }
+});
+
+test("an edit during a reading says so under the controls until it stops, and Stop leaves the keyboard on Play", async () => {
+  const run = await launch();
+  try {
+    await fakeRead(run);
+    await runCommand(run.page, "tableRead.open");
+    const play = run.page.getByRole("button", { name: "Play", exact: true }), stop = run.page.getByRole("button", { name: "Stop", exact: true });
+    const notice = run.page.getByText("The script changed.");
+    await run.page.getByLabel("Reading range", { exact: true }).selectOption("all");
+    await play.click();
+    await expect(run.page.locator(".reader-line")).toHaveText("The door opens.");
+    await run.page.evaluate(() => { const s = (window as any).__app.session; s.edit(() => s.doc.insertText("d2", 0, "Please ")); });
+    await expect(notice).toBeInViewport();
+    await stop.focus(); await run.page.keyboard.press("Enter");
+    await expect(notice).toHaveCount(0);
+    await expect(play).toBeFocused();
+    await run.page.keyboard.press("Enter");
+    await expect(run.page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+    await expect(notice).toHaveCount(0);
+  } finally { await close(run.electronApp, run.page); }
+});
+
+test("the page stays where the writer types during a reading, and Next takes it back to the reading", async () => {
+  const run = await launch();
+  try {
+    await fakeRead(run);
+    await run.page.evaluate(() => {
+      const a = (window as any).__app, paragraphs = a.session.script().paragraphs;
+      const lines = Array.from({ length: 80 }, (_, i) => ({ id: `line${i}`, type: "action", runs: [{ text: `Line ${i}.` }] }));
+      a.session.doc.load({ titlePage: [], paragraphs: [...paragraphs, ...lines] });
+    });
+    const caret = (id: string) => run.page.evaluate((id) => {
+      const e = (window as any).__app.editor;
+      e.setSelection({ paragraphId: id, offset: 0 }); e.revealParagraph(id); e.focus();
+    }, id);
+    const top = () => run.page.locator(".editor-scroll").evaluate((el) => el.scrollTop), spoken = run.page.locator(".table-read-speaking");
+    await caret("line60");
+    await runCommand(run.page, "tableRead.open");
+    await run.page.getByLabel("Reading range", { exact: true }).selectOption("caret");
+    await run.page.getByRole("button", { name: "Play", exact: true }).click();
+    await expect(spoken).toBeInViewport();
+    await caret("d2");
+    await run.page.keyboard.type("Well. ");
+    const typing = await top(), line = await spoken.textContent();
+    await expect(spoken).not.toHaveText(line!, { timeout: 15_000 });
+    expect(await top()).toBe(typing);
+    await run.page.getByRole("button", { name: "Next speech" }).click();
+    await expect(spoken).toBeInViewport();
   } finally { await close(run.electronApp, run.page); }
 });
 

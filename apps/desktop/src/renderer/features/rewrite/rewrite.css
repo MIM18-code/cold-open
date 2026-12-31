@@ -1,5 +1,5 @@
 /* The Notes panel, and the same note entries in Brainstorm. */
-.notes-panel { padding: 8px 0 12px; display: grid; gap: 8px; align-content: start; }
+.notes-panel { padding: 8px 0 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-content: start; }
 .notes-top { display: flex; gap: 6px; padding: 0 var(--panel-pad); }
 .notes-top input { flex: 1; min-width: 0; }
 .notes-top .button { flex: none; font-size: var(--text-s); }
@@ -32,7 +32,7 @@
 .note-script { font: var(--text-s)/1.45 var(--script-font); white-space: pre-wrap; overflow-wrap: anywhere; }
 .note-item:not([aria-current]) > .note-script { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
 .note-lost, .note-error { margin: 0; color: var(--error); font-size: var(--text-s); }
-.note-reply { margin-top: 7px; padding-left: 9px; border-left: 1px solid var(--line-strong); }
+.note-reply { position: relative; margin-top: 7px; padding-left: 9px; border-left: 1px solid var(--line-strong); }
 
 /* Over the author line while the pointer is there; a row of its own for the current note and for keyboard users. */
 .note-actions {
@@ -46,12 +46,15 @@
 .note-actions button, .note-link { min-height: 22px; padding: 1px 6px; border: 0; border-radius: var(--radius-s); background: transparent; color: var(--ink-2); font-size: var(--text-xs); white-space: nowrap; }
 .note-actions button:hover:not(:disabled), .note-link:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }
 .note-actions button:disabled, .note-link:disabled { display: none; }
+.note-reply > .note-actions { top: -4px; right: -6px; }
+.note-reply:hover > .note-actions, .note-reply:focus-within > .note-actions { opacity: 1; }
 
 .note-editor { display: grid; gap: 7px; padding: 10px var(--panel-pad); background: var(--bg-raised); min-width: 0; }
 .notes-panel > .note-editor { border-top: 1px solid var(--line); }
 .note-editor input:not([type]), .note-editor textarea { width: 100%; min-width: 0; }
 .note-editor textarea { resize: vertical; font-size: var(--text-m); line-height: 1.45; }
 .note-editor p { margin: 0; }
+.note-editor h3 { margin: 0; font-size: var(--text-s); font-weight: 600; }
 .note-hint { color: var(--ink-2); font-size: var(--text-s); }
 .note-fields { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: var(--text-s); }
 .note-fields input[aria-label="Author"] { flex: 1; }

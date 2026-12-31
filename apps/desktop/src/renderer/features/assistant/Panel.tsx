@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { CHANNELS } from "../../../shared/api.ts";
 import { AI_CHANNELS, AI_SETTINGS, CHATGPT_USAGE_URL, judgesWholeScript, PROVIDER_LABELS, type AiStatus, WHOLE_SCRIPT_NEEDS } from "../../../shared/channels/ai.ts";
@@ -10,7 +10,7 @@ import { applySuggestion } from "./apply.ts";
 import { type ChatMessage, Chat } from "./chat.ts";
 import { parseMarkdown, type Span } from "./markdown.ts";
 import { splitAnswer, type Suggestion } from "./suggestions.ts";
-import { openAiSetup } from "./setup.ts";
+import { openAiSetup, withAi } from "./setup.ts";
 
 let chat: Chat | null = null;
 export function getChat(): Chat {
@@ -53,6 +53,8 @@ function SuggestionCard({ suggestion }: { suggestion: Suggestion }) {
     const result = applySuggestion(app, suggestion);
     if ("error" in result) return setState(result.error);
     setState("applied");
+    // The button is spent, and the change is in the script.
+    app.editor?.focus();
   };
   const problem = state !== "idle" && state !== "applied" ? state : null;
   return (
@@ -68,7 +70,7 @@ function SuggestionCard({ suggestion }: { suggestion: Suggestion }) {
   );
 }
 
-function Message({ message }: { message: ChatMessage }) {
+function Message({ message, retry }: { message: ChatMessage; retry?: () => void }) {
   if (message.role === "user") return <div className="assistant-message assistant-user">{message.text}</div>;
   const pieces = message.toolAnswer ? [{ type: "text" as const, text: message.text }] : splitAnswer(message.text, message.scenes);
   const steps = message.steps?.map((line, index) => <div key={index}>{line}</div>);
@@ -82,7 +84,8 @@ function Message({ message }: { message: ChatMessage }) {
         : <SuggestionCard key={i} suggestion={piece.suggestion} />)}
       {message.proposals?.map((suggestion, index) => <SuggestionCard key={`proposal-${index}`} suggestion={suggestion} />)}
       {message.streaming && !message.text ? <div className="assistant-wait">Thinking</div> : null}
-      {message.error ? <div className="assistant-error">{message.error}{message.setupRequired && <button className="button" onClick={openAiSetup}>Set up AI…</button>}</div> : null}
+      {message.error ? <div className="assistant-error">{message.error}{message.setupRequired && <button className="button" onClick={openAiSetup}>Set up AI…</button>}
+        {message.retryable && retry && <button className="button" onClick={retry}>Try again</button>}</div> : null}
       {message.note ? <div className="assistant-note">{message.note}</div> : null}
     </div>
   );
@@ -90,6 +93,18 @@ function Message({ message }: { message: ChatMessage }) {
 
 // The side panel remounts when the writer switches tabs, so the unsent question lives outside the component.
 let questionDraft = "";
+// The last answer, so opening the panel again does not first draw it as if AI were ready.
+let lastStatus: AiStatus | null = null;
+let questionBox: HTMLTextAreaElement | null = null;
+const holdQuestionBox = (box: HTMLTextAreaElement | null) => { questionBox = box; };
+
+/** Once the panel has drawn: the writer chose Ask About the Script, so what they type next is the question. */
+export function focusQuestion(): void {
+  requestAnimationFrame(() => questionBox?.focus());
+}
+
+/** How close to the end of the conversation counts as following it, in pixels. */
+const FOLLOWING = 40;
 
 export function AssistantPanel() {
   const current = useChat();
@@ -102,54 +117,81 @@ export function AssistantPanel() {
   const setText = (value: string) => { questionDraft = value; setTextState(value); };
   const [useBacklot, setUseBacklot] = useState(true);
   const [useSelection, setUseSelection] = useState(true);
-  const [status, setStatus] = useState<AiStatus | null>(null);
+  const [status, setStatus] = useState<AiStatus | null>(lastStatus);
   const end = useRef<HTMLDivElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+  // As the writer last left the scroll position, so text that has just made the log longer does not count.
+  const following = useRef(true);
+  const asked = current.messages.findLast((message) => message.role === "user")?.id;
+  const lastAsked = useRef(asked);
 
-  // Refetch when the provider changes in Settings, so the continuity action follows it.
+  // Refetch when the provider changes, setup closes, or a sign-in or key changes, so the panel follows it.
   const [provider] = useSetting<string>(AI_SETTINGS.provider, "");
+  const modal = useApp((a) => a.ui.modal?.id);
   useEffect(() => {
-    void desktop.invoke<AiStatus>(AI_CHANNELS.status).then(setStatus, () => undefined);
-  }, [current.messages.length, provider]);
+    let active = true;
+    const refresh = () => void desktop.invoke<AiStatus>(AI_CHANNELS.status).then((next) => { if (active) setStatus(lastStatus = next); }, () => undefined);
+    refresh();
+    const off = desktop.on(AI_CHANNELS.statusChanged, refresh);
+    return () => { active = false; off(); };
+  }, [current.messages.length, provider, modal]);
   // The braces matter: an effect that returns a value makes React call it as a cleanup and crash the panel.
   useEffect(() => {
-    end.current?.scrollIntoView?.({ block: "end" });
+    if (asked !== lastAsked.current) following.current = true;
+    lastAsked.current = asked;
+    if (following.current) end.current?.scrollIntoView?.({ block: "end" });
   }, [current.version]);
+  // Stop, Ask and the scene buttons turn off once pressed. The question box takes the keyboard before it is lost.
+  useLayoutEffect(() => {
+    const held = document.activeElement;
+    if (held instanceof HTMLButtonElement && held.disabled && root.current?.contains(held)) questionBox?.focus();
+  });
 
   const options = { backlot: useBacklot && !!backlotPath, selection: useSelection && hasSelection };
   const submit = () => {
     if (!text.trim() || current.busy) return;
-    void current.send(text, options);
-    setText("");
+    void withAi(() => {
+      if (current.busy) return;
+      void current.send(text, options);
+      // Anything typed since stays.
+      if (questionDraft === text) setText("");
+    });
   };
+  const quick = (kind: "notes" | "summarize" | "continuity") => void withAi(() => void current.quick(kind, options));
   const active = status?.active;
   const ready = status?.providers.find((p) => p.provider === active?.provider)?.ready;
+  const notReady = !!status && !ready;
 
   return (
-    <div className="assistant">
-      <div className="assistant-head panel-header">
-        <span title="Change the provider in Settings > AI">
+    <div className="assistant" ref={root}>
+      {!notReady || current.messages.length ? <div className="assistant-head panel-header">
+        {notReady ? <span /> : <span title="Change the provider in Settings > AI">
           {active ? `${PROVIDER_LABELS[active.provider]}${active.model ? `, ${active.model}` : ""}` : "Ask"}
-        </span>
+        </span>}
         {current.messages.length ? <button className="icon-button" onClick={async () => {
           const response = await messageBox({ type: "warning", message: "Clear this conversation?", detail: "Every message in the conversation is removed.", buttons: ["Keep", "Clear"], defaultId: 0, cancelId: 0 });
-          if (response === 1) current.clear();
+          if (response === 1) { current.clear(); questionBox?.focus(); }
         }}>Clear</button> : null}
-      </div>
+      </div> : null}
       {active?.provider === "chatgpt" && ready ? <div className="assistant-plan">
         <span>Using ChatGPT plan</span>
         <button className="link-button" onClick={() => void desktop.invoke(CHANNELS.openExternal, CHATGPT_USAGE_URL)}>Manage usage</button>
       </div> : null}
-      <div className="assistant-actions">
-        <button className="button" disabled={current.busy} onClick={() => void current.quick("notes", options)}>Notes on this scene</button>
-        <button className="button" disabled={current.busy} onClick={() => void current.quick("summarize", options)}>Summarize this scene</button>
+      {!notReady && <div className="assistant-actions">
+        <button className="button" disabled={current.busy} onClick={() => quick("notes")}>Notes on this scene</button>
+        <button className="button" disabled={current.busy} onClick={() => quick("summarize")}>Summarize this scene</button>
         {active && !judgesWholeScript(active.provider)
-          ? <button className="button" disabled title={WHOLE_SCRIPT_NEEDS}>Find continuity issues <span className="assistant-needs">{WHOLE_SCRIPT_NEEDS}</span></button>
-          : <button className="button" disabled={current.busy} onClick={() => void current.quick("continuity", options)}>Find continuity issues</button>}
-      </div>
-      <div className="assistant-log" role="log" aria-live="polite">
-        {!current.messages.length && status && ready === false &&
-          <div><button className="button" onClick={openAiSetup}>Set up AI…</button></div>}
-        {current.messages.map((message) => <Message key={message.id} message={message} />)}
+          ? <div><button className="button" disabled aria-describedby="assistant-needs">Find continuity issues</button><span id="assistant-needs" className="assistant-needs">{WHOLE_SCRIPT_NEEDS}</span></div>
+          : <button className="button" disabled={current.busy} onClick={() => quick("continuity")}>Find continuity issues</button>}
+      </div>}
+      <div className="assistant-log" role="log" aria-live="polite" onScroll={(event) => {
+        const log = event.currentTarget;
+        following.current = log.scrollHeight - log.scrollTop - log.clientHeight <= FOLLOWING;
+      }}>
+        {current.messages.map((message) => <Message key={message.id} message={message}
+          {...(message === current.messages.at(-1) && !current.busy ? { retry: () => { current.retry(); questionBox?.focus(); } } : {})} />)}
+        {notReady && !current.messages.at(-1)?.setupRequired &&
+          <div><button className="button primary" onClick={openAiSetup}>Set up AI…</button></div>}
         <div ref={end} />
       </div>
       <div className="assistant-compose">
@@ -159,7 +201,7 @@ export function AssistantPanel() {
             {hasSelection ? <label><input type="checkbox" checked={useSelection} onChange={(e) => setUseSelection(e.target.checked)} /> Selection</label> : null}
           </div>
         ) : null}
-        <textarea
+        <textarea ref={holdQuestionBox}
           aria-label="Ask about the script" value={text} rows={3} placeholder={backlotPath ? "Which scenes need the stunt coordinator?" : "Ask about a scene, character, or continuity…"}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {

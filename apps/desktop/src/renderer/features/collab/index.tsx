@@ -1,5 +1,5 @@
 // Live co-writing (share, join, presence) and folder sync through iCloud Drive or Dropbox.
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { parseInvite } from "@screenplay/relay/protocol";
 import walkthrough from "../../../../../../docs/guide/videos/cowriting-tailscale.mp4?url";
@@ -7,7 +7,7 @@ import { app, type Feature, type ModalProps } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useSessionState, useSetting } from "../../core/hooks.ts";
 import { isDesktop, messageBox } from "../../core/platform.ts";
-import { CollabController, NAME_SETTING, RELAY_SETTING, type CollabState } from "./controller.ts";
+import { CollabController, INCOMPLETE, NAME_SETTING, RELAY_SETTING, type CollabState } from "./controller.ts";
 import "./collab.css";
 
 export const collab = new CollabController(app);
@@ -27,6 +27,7 @@ const STATUS_LABEL: Record<CollabState["status"], string> = {
 };
 
 function sessionStatus(state: CollabState): string {
+  if (state.incomplete) return "Script incomplete";
   // The host connects to its own relay before anyone else joins.
   if (state.mode === "host" && state.status === "connected" && !state.participants.some((person) => !person.self))
     return "Waiting for a co-writer";
@@ -197,6 +198,8 @@ function FolderSection() {
   );
 }
 
+export const disconnectNote = (others: number) => `${others} ${others === 1 ? "person is" : "people are"} connected and will be disconnected.`;
+
 /** Asks before disconnecting anyone else, or leaving with changes they don't have. False when the writer chose Keep. */
 async function confirmStop(): Promise<boolean> {
   const state = collab.state;
@@ -206,7 +209,7 @@ async function confirmStop(): Promise<boolean> {
   const hosting = state.mode === "host" && state.inviteRoute !== "relay";
   // A relay host has no invite of its own to rejoin with; sharing again makes a new room.
   const leaving = undelivered ? "Your latest changes haven’t reached the other writers. If you leave now, only this window will have them." : state.mode === "host" ? "Other writers can keep working. To return to this session, join with an invite you copied earlier. Sharing again starts a new session." : "You will stop receiving the other writers' changes until you rejoin.";
-  const response = await messageBox({ type: "warning", message: hosting ? "Stop sharing with your co-writers?" : "Leave this session?", detail: hosting ? `${others} ${others === 1 ? "person is" : "people are"} connected and will be disconnected.` : leaving, buttons: ["Keep", hosting ? "Stop Sharing" : "Leave"], defaultId: 0, cancelId: 0 });
+  const response = await messageBox({ type: "warning", message: hosting ? "Stop sharing with your co-writers?" : "Leave this session?", detail: hosting ? disconnectNote(others) : leaving, buttons: [hosting ? "Keep Sharing" : "Stay", hosting ? "Stop Sharing" : "Leave"], defaultId: 0, cancelId: 0 });
   return response === 1;
 }
 
@@ -218,17 +221,30 @@ async function confirmedStop(): Promise<void> {
 function CollabPanel() {
   const state = useCollab();
   const [stopping, setStopping] = useState(false);
+  const share = useRef<HTMLButtonElement>(null), panel = useRef<HTMLDivElement>(null), mode = useRef(state.mode);
+  // Sharing and stopping each take away the button that was pressed. The keyboard goes on to the first choice, or back to the script.
+  useLayoutEffect(() => {
+    if (mode.current === state.mode) return;
+    mode.current = state.mode;
+    if (document.activeElement !== document.body || app.ui.modal) return;
+    (state.mode === "idle" ? app.editor ?? share.current : panel.current?.querySelector<HTMLElement>(".collab-location input:enabled"))?.focus();
+  }, [state.mode]);
+  const dismissEnded = () => { collab.dismissEnded(); share.current?.focus(); };
   const stop = async () => {
     if (!await confirmStop()) return;
     setStopping(true);
     try { await collab.stop(); } finally { setStopping(false); }
   };
   return (
-    <div className="collab-panel">
+    <div className="collab-panel" ref={panel}>
       {state.mode === "idle" ? (
         <section className="collab-section">
+          {state.endedMessage ? <div className="collab-ended">
+            <p>{state.endedMessage}</p>
+            <button className="button" onClick={dismissEnded}>Dismiss</button>
+          </div> : null}
           <div className="collab-actions">
-            <button className="button primary" onClick={() => run(() => collab.share())}>Share for Co-writing</button>
+            <button ref={share} className="button primary" onClick={() => run(() => collab.share())}>Share for Co-writing</button>
             <button className="button" onClick={() => app.openModal("collab.join")}>Join…</button>
           </div>
         </section>
@@ -236,11 +252,12 @@ function CollabPanel() {
         <>
           <section className="collab-section">
             <div className="collab-status-line">
-              <span className={`collab-dot collab-dot-${state.status}`} aria-hidden="true" />
+              <span className={`collab-dot collab-dot-${state.incomplete ? "reconnecting" : state.status}`} aria-hidden="true" />
               <span className="collab-status-text" role="status">{sessionStatus(state)}</span>
               <span className="collab-note">{state.mode === "host" ? "Sharing" : "Joined"}{state.readOnly ? ", read-only" : ""}</span>
             </div>
             {state.mode === "guest" && state.status === "reconnecting" ? <p className="collab-note">If this continues, the session may have ended. Ask for a new invite.</p> : null}
+            {state.incomplete ? <p className="collab-error">{INCOMPLETE}</p> : null}
             {state.readOnly ? <p className="collab-note">This invite is read-only. You can follow the script here but not change it.</p> : null}
             {!state.readOnly && state.participants.some(p => p.olderWriter) && <p role="status">
               {state.participants.filter(p => p.olderWriter).map(p => p.name).join(", ")} must update Cold Open before you can safely move scenes together.
@@ -277,11 +294,13 @@ function CollabPanel() {
 
 function CollabStatus() {
   const state = useCollab();
+  if (state.mode === "idle" && state.endedMessage) return <button className="collab-statusbar" onClick={() => app.togglePanel("collab", true)} title={state.endedMessage}>
+    <span className="collab-dot" aria-hidden="true" />Co-writing ended</button>;
   if (state.mode === "idle") return state.folder.active || state.folder.error ? <button className="collab-statusbar" onClick={() => app.togglePanel("collab", true)} title="Show co-writing and folder sync status">{state.folder.error ? "Folder sync needs attention" : "Folder sync on"}</button> : null;
   const people = state.participants.length;
   return (
     <button className="collab-statusbar" onClick={() => app.togglePanel("collab", true)} title="Show co-writing">
-      <span className={`collab-dot collab-dot-${state.status}`} aria-hidden="true" />
+      <span className={`collab-dot collab-dot-${state.incomplete ? "reconnecting" : state.status}`} aria-hidden="true" />
       {sessionStatus(state)} · <span className="collab-count">{people}</span> {people === 1 ? "person" : "people"}
     </button>
   );

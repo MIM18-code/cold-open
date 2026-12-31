@@ -66,7 +66,7 @@ export function setupChecklist({ tailscale, remembered, folderChosen, showing }:
     {
       id: "folder", title: "This Mac has an iCloud Drive folder", done: folderChosen, optional: true,
       detail: "Optional. The iPhone saves what you write there when it can’t reach the Mac, and it arrives here once " +
-        "iCloud syncs. Choose the folder further down this panel, and the same one in the iPhone’s Status screen.",
+        "iCloud syncs the folder. Choose it under “Remembered iPhones and Review inbox” below, and choose the same folder in the iPhone’s Status screen.",
     },
   ];
 }

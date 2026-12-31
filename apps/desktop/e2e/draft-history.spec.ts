@@ -52,7 +52,7 @@ test("a version compares with the current draft, opens as a new draft, and says 
     await saveTo(join(dir, "Night Bus marked.pdf"));
     await runCommand(page, "delivery.open");
     await page.getByRole("button", { name: "Export PDF" }).click();
-    await expect(page.getByText("Exported 1 page.")).toBeVisible();
+    await expect(page.getByText("Exported Night Bus marked.pdf, 1 page.")).toBeVisible();
     await page.evaluate(() => (window as any).__app.closeModal());
     await saveTo(join(dir, "Night Bus.fdx"));
     await runCommand(page, "file.exportFdx");

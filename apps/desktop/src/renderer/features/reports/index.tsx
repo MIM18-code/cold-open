@@ -9,9 +9,10 @@ import { FocusModalBody } from "../../shell/FocusModalBody.tsx";
 import { daySidesHelp, openDelivery, type SidesSelection } from "../delivery/open.ts";
 import { holdExportedVersion } from "../history/exported.ts";
 import { useOtherNames } from "../characters/use-names.ts";
+import { writtenScript } from "../navigator/structure-model.ts";
 import { useCurrentPagination } from "../print/live.ts";
 import { confirmFormat } from "../proofread/format-check.ts";
-import { reportViews, saveText } from "./state.ts";
+import { leftReport, saveText } from "./state.ts";
 import "./sides.css";
 
 let LazyReportsModal: React.LazyExoticComponent<React.ComponentType> | null = null;
@@ -28,7 +29,7 @@ function SidesModal({ close, props }: ModalProps<SidesSelection | undefined>) {
   const script = useScript();
   const pagination = useCurrentPagination(script);
   const names = useOtherNames(script);
-  const scenes = React.useMemo(() => sceneReport(script, pagination, names), [script, pagination, names]);
+  const scenes = React.useMemo(() => sceneReport(writtenScript(script), pagination, names), [script, pagination, names]);
   const cast = React.useMemo(() => characterPresence(script, names), [script, names]);
   const appearances = (name: string) => new Map(cast.find((row) => row.name === name)?.scenes.map((scene) => [scene.sceneId, scene.how]));
   const sidesHint = React.useMemo(() => daySidesHelp(app, script), [script]);
@@ -112,7 +113,7 @@ function SidesModal({ close, props }: ModalProps<SidesSelection | undefined>) {
       <div ref={list} className="reports-sides-list">
         {scenes.map((scene) => (
           <label key={scene.sceneId} className="reports-sides-row">
-            <input type="checkbox" checked={chosen.has(scene.sceneId)} onChange={() => toggle(scene.sceneId)} aria-label={`Scene ${scene.number}`} />
+            <input type="checkbox" checked={chosen.has(scene.sceneId)} onChange={() => toggle(scene.sceneId)} aria-label={`Scene ${scene.number}, ${scene.heading || "Untitled scene"}`} />
             <span className="num">{scene.number}</span>
             <span>{scene.heading || "Untitled scene"}</span>
             <span className="how">{SIDES_HOW[present.get(scene.sceneId) ?? "speaks"]}</span>
@@ -136,7 +137,7 @@ function SidesModal({ close, props }: ModalProps<SidesSelection | undefined>) {
 function ReturnToReport() {
   const s = useSession();
   useApp((a) => a.ui.modal);
-  return reportViews.has(s) ? <button className="button" onClick={() => app.openModal("reports.main")}>Return to report</button> : null;
+  return leftReport.has(s) ? <button className="button" onClick={() => app.openModal("reports.main")}>Return to report</button> : null;
 }
 
 const feature: Feature = {

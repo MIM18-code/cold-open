@@ -1,9 +1,9 @@
 // New, Open, Save, Save As, Import, Export (FDX, Fountain and Movie Magic), Revert, recent files,
 // crash-recovery backups, and asking to save before a window closes. PDF export lives in the print feature.
 import { assertUniqueSceneNumbers, isTemplateId, plainText } from "@screenplay/engine";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState } from "react";
 
-import { CHANNELS, NATIVE_EXTENSION, type OpenedFile } from "../../../shared/api.ts";
+import { CHANNELS, NATIVE_EXTENSION, type OpenedFile, type QuitStep } from "../../../shared/api.ts";
 import { EDITOR_IMPORTS, editorFormat } from "../../../shared/import-formats.ts";
 import { ownTemplateName } from "../../../shared/channels/templates.ts";
 import { app, type App, type Feature, type ModalProps } from "../../core/app.ts";
@@ -12,8 +12,9 @@ import { useSession, useSessionState } from "../../core/hooks.ts";
 import { baseName, fdxText, fountainText, isPdf, readSession, schedulingBreakdown, windowTitle } from "./formats.ts";
 import { EditorImport } from "./editor-import-modal.tsx";
 import { PdfImport } from "./pdf-import.tsx";
+import { forgetRecoveryHealth, recoveryHealth, recoveryOffer, setRecoveryHealth, useRecoveryHealth, type RecoveryHealth, type SavedRecovery } from "./recovery-health.ts";
 import { exchangeLosses, exchangeQuestion, type ExchangeAnswer, type Loss } from "./preflight.ts";
-import { decodeNative, encodeForSave, encodeNative, mergeNativeFromDisk, nativeContents, sharesHistory } from "../../core/fileformat.ts";
+import { decodeNative, encodeForSave, encodeLastComplete, encodeNative, mergeNativeFromDisk, nativeContents, sharesHistory } from "../../core/fileformat.ts";
 import { desktop, isDesktop, messageBox } from "../../core/platform.ts";
 import { assertOpened, assertStillOpen, chooseDestination } from "../../core/save-sheet.ts";
 import { currentPagination } from "../print/live.ts";
@@ -22,11 +23,13 @@ import { holdExportedVersion } from "../history/exported.ts";
 import { historyId, recordVersion } from "../history/index.tsx";
 import { resolveSceneNumbersForDelivery } from "../revisions/settle.ts";
 import { chooseTableReadStorage, keepsTableReadFile, restoreTableReadForOpen, writeTableReadSidecar } from "../table-read/sidecar-files.ts";
+import { showUnsaved, titleWithoutWords } from "../rewrite/drafts.ts";
+import { keepFocus, runFromButton } from "../../shell/script-focus.ts";
 import { backlotScript } from "../backlot/link.ts";
-import { collab } from "../collab/index.tsx";
+import { collab, disconnectNote } from "../collab/index.tsx";
 import { openTemplate } from "../document-style/own-templates-ui.tsx";
 import { persistProductionBaseline, prepareProductionBaselineSave, productionHeadingIdentities, restoreProductionBaseline, sessionBaseline } from "../backlot/baseline.ts";
-import { DocumentSession, LOCAL_ORIGIN, type SourceFormat } from "../../core/session.ts";
+import { DocumentSession, fileName, LOCAL_ORIGIN, type SourceFormat } from "../../core/session.ts";
 
 const EDITOR_FILTER = { name: "Highland, Fade In, Open Screenplay Format and Celtx", extensions: [...EDITOR_IMPORTS] };
 const OPEN_FILTERS = [
@@ -87,8 +90,26 @@ async function writeTableReadAfterSave(session: DocumentSession, target: App): P
   catch (error) { target.toast(`Saved the script, but not the table read: ${errorMessage(error)}`, "error"); }
 }
 
-// A draft is free for a file when it's untouched and isn't waiting for another file this window was made for.
-const takesFile = (session: DocumentSession, path: string) => session.pristine && (session.opening === null || session.opening === path);
+/** Words typed in a dialog may belong to the script under it. These two only list files. */
+const inDialog = () => app.ui.paletteOpen || !!app.ui.modal && !["file.recent", "file.recover"].includes(app.ui.modal.id);
+// A draft is free for a file when it's untouched, isn't waiting for another file this window was made for, and has no
+// dialog over it.
+const takesFile = (session: DocumentSession, path: string) => session.pristine && (session.opening === path || session.opening === null && !inDialog());
+
+/** Open a file unless a window has it or is opening it. That one comes forward instead. */
+async function openOnce(path: string, open: () => Promise<void>): Promise<void> {
+  if (!isDesktop) return open();
+  if (!await desktop.invoke<boolean>(CHANNELS.claimDocument, path)) return;
+  try { await open(); } finally { await desktop.invoke(CHANNELS.releaseDocument, path); }
+}
+
+/** Save to a file the writer chose, unless another window has it or is opening it. */
+async function saveOnce<T>(path: string, write: () => Promise<T>): Promise<T> {
+  if (!isDesktop) return write();
+  const claimed = await desktop.invoke<boolean>(CHANNELS.claimDocument, path, true).catch((error) => { throw new WriteFailed(errorMessage(error)); });
+  if (!claimed) throw new WriteFailed(`${fileName(path)} wasn't saved because it's open in another window.`);
+  try { return await write(); } finally { await desktop.invoke(CHANNELS.releaseDocument, path); }
+}
 
 /** Verify a file parses before opening another window or tab for it, so a damaged file never leaves a blank one behind. */
 function checkReadable(file: OpenedFile): void {
@@ -100,8 +121,7 @@ function checkReadable(file: OpenedFile): void {
 async function openFile(file: OpenedFile, waitingIn = app.session): Promise<void> {
   app.flushPending();
   const preview = editorFormat(file.name) ? "file.importEditor" : isPdf(file.name, file.data) ? "file.importPdf" : null;
-  const importing = () => app.ui.modal?.id === "file.importPdf" || app.ui.modal?.id === "file.importEditor";
-  if (app.session !== waitingIn || !takesFile(waitingIn, file.path) || importing()) {
+  if (app.session !== waitingIn || !takesFile(waitingIn, file.path)) {
     if (!preview) checkReadable(file);
     await desktop.invoke(nextDocumentChannel(), file.path);
     return;
@@ -111,7 +131,7 @@ async function openFile(file: OpenedFile, waitingIn = app.session): Promise<void
     return;
   }
   const opened = await restoredSessionFromFile(file);
-  if (app.session !== waitingIn || !takesFile(app.session, file.path) || importing()) {
+  if (app.session !== waitingIn || !takesFile(app.session, file.path)) {
     opened.destroy();
     opened.doc.ydoc.destroy();
     if (app.session.path !== file.path) await desktop.invoke(nextDocumentChannel(), file.path);
@@ -131,8 +151,10 @@ export async function openPath(path: string): Promise<void> {
   if (app.session.path === path) return;
   app.flushPending();
   const waitingIn = app.session;
-  const file = await desktop.invoke<OpenedFile>(CHANNELS.readFile, path);
-  if (app.session.path !== path) await openFile(file, waitingIn);
+  await openOnce(path, async () => {
+    const file = await desktop.invoke<OpenedFile>(CHANNELS.readFile, path);
+    if (app.session.path !== path) await openFile(file, waitingIn);
+  });
 }
 
 const kindsOf = (losses: readonly Loss[]) => losses.filter((loss) => !loss.minor).map((loss) => loss.kind);
@@ -179,11 +201,31 @@ class WriteFailed extends Error {}
 const isConflict = (error: unknown) => String(error).includes("FILE_CHANGED:");
 const writeScript = (path: string, data: Uint8Array | string, expectedHash?: string): Promise<string> =>
   desktop.invoke<string>(CHANNELS.writeFile, path, data, expectedHash).catch((error) => { throw new WriteFailed(errorMessage(error)); });
+/** Waits for work on this Mac's own files, but not for good: a drive can stop answering. */
+const patiently = <T,>(work: Promise<T>): Promise<T> =>
+  Promise.race([work, new Promise<never>((_, reject) => { setTimeout(() => reject(new Error("The drive isn't responding.")), 5000); })]);
 const saveQueues = new WeakMap<DocumentSession, Promise<unknown>>();
+const keptComplete = new WeakSet<DocumentSession>();
+/** Part of a co-writer's change is missing, and it can still come or the file is still whole. A script opened with a gap from long ago saves like any other. */
+const isIncomplete = (session: DocumentSession) => session.doc.isWaiting && (session.fileGap !== session.doc.gap || collab.state.mode !== "idle" || collab.state.folder.active);
+/** Part of a co-writer's change can still be missing. The script as it was before that goes to Draft History, before one with a gap takes the place of its file or recovery copy. Those are written whether or not it works. */
+async function keepComplete(session: DocumentSession): Promise<void> {
+  if (!session.doc.isWaiting) return void keptComplete.delete(session);
+  if (!isDesktop || keptComplete.has(session)) return;
+  keptComplete.add(session);
+  try {
+    const id = historyId(session, true), data = encodeLastComplete(session.doc, session.name, session.historyId);
+    if (id && data) await patiently(recordVersion(id, "Before a missing co-writer change", data));
+  } catch {
+    app.toast("Draft History couldn't save the last version before some co-writer changes went missing. You can still save your script.", "error");
+  }
+}
 async function saveTo(target: App, session: DocumentSession, path: string, format: SourceFormat,
   options: { approved: Set<string>; tableReadKept: boolean; chosen: boolean } | "autosave"): Promise<boolean> {
   const write = async () => {
-    if (options === "autosave" && (target.session !== session || session.path !== path || session.format !== "screenplay" || session.readOnly)) return false;
+    if (options === "autosave" && (target.session !== session || session.path !== path || session.format !== "screenplay" || session.readOnly || isIncomplete(session))) return false;
+    assertStillOpen(session, "save", target);
+    await keepComplete(session);
     assertStillOpen(session, "save", target);
     const losses = format === "screenplay" || options === "autosave" ? [] : exchangeLosses(session.doc, format, { tableReadKept: options.tableReadKept });
     const omitted = kindsOf(losses);
@@ -195,7 +237,7 @@ async function saveTo(target: App, session: DocumentSession, path: string, forma
     if (format === "screenplay") historyId(session, true);
     prepareProductionBaselineSave(session, format);
     const savedHeadings = productionHeadingIdentities(session);
-    let version = session.version;
+    let version = session.version, gap = session.doc.gap;
     let copy: string | undefined;
     let hash: string;
     try {
@@ -245,6 +287,7 @@ async function saveTo(target: App, session: DocumentSession, path: string, forma
         app.toast("Merged changes from another copy of this script. Your version before the merge is in Draft History.", "info");
       }
       version = session.version;
+      gap = session.doc.gap;
       const data = await encodeForSave(session.doc, session.name, session.historyId);
       assertStillOpen(session, "save", target);
       hash = await writeScript(path, data, disk.fileHash);
@@ -254,6 +297,7 @@ async function saveTo(target: App, session: DocumentSession, path: string, forma
     const previousCopy = session.exchangeSave?.copy;
     session.exchangeSave = losses.length ? { path, format, approved: omitted, copy } : undefined;
     session.fileHash = hash;
+    session.fileGap = gap;
     session.markSaved(path, format, baseName(path.split("/").pop() ?? path), version);
     const savedScript = backlotScript(session);
     if (isDesktop && (previousScript.path !== path || previousScript.fileHash !== savedScript.fileHash)) {
@@ -272,11 +316,11 @@ async function saveTo(target: App, session: DocumentSession, path: string, forma
   saveQueues.set(session, next);
   try { return await next; } finally { if (saveQueues.get(session) === next) saveQueues.delete(session); }
 }
-/** Optional in-place saving is native-only and never opens a dialog or overwrites an external edit. */
-export async function autosaveNative(target: App = app): Promise<boolean> {
+/** Optional in-place saving is native-only and never opens a dialog or overwrites an external edit. "paused" when it waits for the rest of a co-writer's change. */
+export async function autosaveNative(target: App = app): Promise<boolean | "paused"> {
   target.flushPending(); const session = target.session;
   if (!isDesktop || !session.path || session.format !== "screenplay" || session.readOnly || !session.dirty || !session.fileHash) return false;
-  return saveTo(target, session, session.path, "screenplay", "autosave");
+  return await saveTo(target, session, session.path, "screenplay", "autosave") || isIncomplete(session) && "paused";
 }
 
 export async function save(target: App = app): Promise<boolean> {
@@ -372,7 +416,7 @@ export async function saveAs(target: App = app, format: SourceFormat = "screenpl
   }, "save", target);
   if (!path) return false;
   let late: ExchangeAnswer;
-  try { late = await writeNamingLosses(target, session, path, format, approved, { chosen: true }); }
+  try { late = await saveOnce(path, () => writeNamingLosses(target, session, path, format, approved, { chosen: true })); }
   catch (error) { return saveElsewhere(target, session, format, error); }
   if (late === "fdx" || late === "screenplay") return saveAs(target, late, approved);
   if (late === "cancel") return false;
@@ -432,33 +476,67 @@ async function exportSex(): Promise<void> {
   await keep?.(path);
 }
 
+/** What closing does to co-writers on a session this Mac hosts. A team relay goes on without it. */
+function disconnects(): string {
+  const { mode, inviteRoute, participants } = collab.state;
+  const others = participants.filter((person) => !person.self).length;
+  return mode === "host" && inviteRoute !== "relay" && others ? disconnectNote(others) : "";
+}
+
 /** Close requests this window has started, and whether one is being handled now. */
 let closesStarted = 0, closing = false;
 export function isClosing(): boolean { return closing; }
 const isRewriteWindow = () => app.features.some(f => f.id === "rewrite-window");
 /** Scripts whose last close was kept open by an edit made after the writer answered; the next close asks even if that edit was saved. */
 const askOnNextClose = new WeakSet<DocumentSession>();
+/** The script and version this window agreed to close for a quit that is still asking other windows. */
+interface Agreement { quit: number; session: DocumentSession; version: number }
+let agreedToQuit: Agreement | null = null;
+/** Stops watching for what comes in after this window's last answer in the last step of a quit. */
+let answeredQuit = () => {};
+/** Something was typed or clicked in this window since confirmForms last looked. A form changes nothing in the script until it is saved. */
+let touched = false;
+const touch = () => { touched = true; };
+
+/** Ask about words that are only in an open form or note so far. False when the writer goes back to them. */
+async function confirmForms(): Promise<boolean> {
+  touched = false;
+  if (app.closeGuard && !await app.closeGuard()) return false;
+  // A pending draft makes the document dirty, so closing asks instead of dropping it.
+  const written = app.flushPending(), title = titleWithoutWords(app.session);
+  if (written && !title || await messageBox({
+    type: "warning", message: "Some of what you typed isn't in the script yet.",
+    detail: "The open note shows why. If you continue, that text will be lost.",
+    buttons: ["Go Back", "Continue"], defaultId: 0, cancelId: 0,
+  }) === 1) return true;
+  if (title) showUnsaved(title);
+  return false;
+}
+
 /**
  * Ask to save unsaved changes. Resolves true when it is fine to discard the document. `answered` runs as soon as
- * the writer has answered (or there was nothing to ask), before any save starts.
+ * the writer has answered (or there was nothing to ask), before any save starts. What the writer `agreed` to and has
+ * not changed since is not asked again.
  */
-export async function confirmDiscard(action = "closing", answered?: () => void): Promise<boolean> {
-  if (app.closeGuard && !await app.closeGuard()) { answered?.(); return false; }
-  // A pending draft makes the document dirty, so closing asks instead of dropping it.
-  if (!app.flushPending() && await messageBox({
-    type: "warning", message: "Some of what you typed isn't in the script yet.",
-    detail: "The Notes panel shows why. If you continue, that text is lost.",
-    buttons: ["Go Back", "Continue"], defaultId: 0, cancelId: 0,
-  }) !== 1) { answered?.(); return false; }
+export async function confirmDiscard(action = "closing", answered?: () => void, agreed?: Agreement): Promise<boolean> {
+  const again = agreed?.session === app.session ? agreed : undefined;
+  if (again && !touched) app.flushPending();
+  else if (!await confirmForms()) { answered?.(); return false; }
   const session = app.session;
-  if (!session.dirty && !askOnNextClose.has(session)) { answered?.(); return true; }
+  if (again?.session === session && again.version === session.version) { answered?.(); return true; }
+  const leaving = disconnects();
+  if (!session.dirty && !askOnNextClose.has(session)) {
+    const stop = !leaving || await messageBox({ type: "warning", message: "Stop sharing with your co-writers?", detail: leaving, buttons: ["Keep Sharing", "Stop Sharing"], defaultId: 0, cancelId: 0 }) === 1;
+    answered?.();
+    return stop;
+  }
   const choice = await messageBox({
     type: "warning",
     message: `Save changes to "${session.name}" before ${action}?`,
     // Asked again after a late edit kept the last close open (E25): that edit may already be saved.
-    detail: isRewriteWindow()
+    detail: (isRewriteWindow()
       ? "Save keeps this scene in a separate file. Choose Cancel, then Review rewrite… to update the original script."
-      : session.dirty ? collab.state.folder.active ? "Folder sync has already shared your changes. Even if you don't save, they'll come back when you reopen the script." : "Your changes are lost if you don't save them." : "The script changed while the window was closing. That change is already saved.",
+      : session.dirty ? collab.state.folder.active ? "Folder sync has already shared your changes. Even if you don't save, they'll come back when you reopen the script." : "Your changes are lost if you don't save them." : "The script changed while the window was closing. That change is already saved.") + (leaving && ` ${leaving}`),
     buttons: ["Save", "Don't Save", "Cancel"],
     defaultId: 0,
     cancelId: 2,
@@ -477,52 +555,19 @@ export async function confirmDiscard(action = "closing", answered?: () => void):
   return true;
 }
 
-// Recovery is separate from saving the original document. Keep failures visible until a successful retry.
-interface SavedRecovery {
-  state: "saved";
-  at: number;
-  version: number;
-  title: string;
-  historyId: string | null;
-  bytes: number;
-  hash: string;
-}
-type RecoveryHealth = { state: "waiting" } | SavedRecovery | { state: "error"; reason: string };
-const waitingRecovery: RecoveryHealth = { state: "waiting" };
-const recoveryResults = new Map<string, RecoveryHealth>();
-const recoveryListeners = new Set<() => void>();
-function updateRecovery(id: string, value: RecoveryHealth): void {
-  recoveryResults.set(id, value);
-  for (const listener of recoveryListeners) listener();
-}
+/** Only what needs the writer: a failed recovery copy, or a full draft that is kept nowhere else. The title bar has the unsaved dot and Save. */
 function RecoveryStatus() {
   const session = useSession();
-  const { dirty, path, format, readOnly } = useSessionState();
-  const health = useSyncExternalStore(
-    (onChange) => { recoveryListeners.add(onChange); return () => recoveryListeners.delete(onChange); },
-    () => recoveryResults.get(session.id) ?? waitingRecovery,
-  );
-  // A new edit can leave the script dirty while making the last recovery copy out of date.
-  const saved = useSyncExternalStore(
-    (onChange) => session.onChange(onChange),
-    () => health.state === "saved" && health.version === session.version ? health.at : null,
-  );
+  const { dirty, readOnly } = useSessionState();
+  const health = useRecoveryHealth(session.id);
   if (!isDesktop) return null;
   if (!dirty) return session.exchangeSave?.copy && !readOnly
     ? <button className="recovery-health recovery-save" title="File > Recover Unsaved Scripts holds the full draft on this Mac."
-        onClick={() => void app.runCommand("file.saveAs")}>Full draft on this Mac · Save a Cold Open copy…</button>
+        onMouseDown={keepFocus} onClick={(event) => void runFromButton(event.currentTarget, "file.saveAs")}>Full draft on this Mac · Save a Cold Open copy…</button>
     : null;
-  if (health.state === "error") {
-    return <button className="recovery-health recovery-health-error" title={health.reason} aria-label={`Recovery backup failed: ${health.reason}. Retry now`}
-      onClick={() => void runBackup(app.session)}>Recovery failed · Retry</button>;
-  }
-  const status = saved ? "Local backup only" : "Backup pending";
-  const hint = saved ? `Recovery copy made ${new Date(saved).toLocaleString()}.` : "Cold Open makes a recovery copy every 30 seconds.";
-  if (readOnly) return <span className="recovery-health" title={hint}>{status}</span>;
-  const copy = path && format !== "screenplay";
-  const action = copy ? "Save a Cold Open copy…" : path ? "Save changes" : "Choose a file…";
-  return <button className="recovery-health recovery-save" title={`${hint} ${copy ? "Save As keeps your original file." : "Save the script to keep your edits in a file."}`}
-    onClick={() => void app.runCommand(copy ? "file.saveAs" : "file.save")}>{status} · {action}</button>;
+  if (health.state !== "error") return null;
+  return <button className="recovery-health recovery-health-error" title={health.reason} aria-label={`Recovery backup failed: ${health.reason}. Retry now`}
+    onMouseDown={keepFocus} onClick={() => void runBackup(app.session)}>Recovery failed · Retry</button>;
 }
 // Keep the last successful save until both writes finish. A failed or cancelled write leaves that copy intact.
 async function exchangeCopyPath(): Promise<string> {
@@ -540,14 +585,15 @@ async function backupPath(session: DocumentSession): Promise<string | null> {
   return `${dir}/${session.id}.${NATIVE_EXTENSION}`;
 }
 async function writeBackup(session: DocumentSession): Promise<SavedRecovery> {
-  const last = recoveryResults.get(session.id);
+  const last = recoveryHealth(session.id);
   // A dirty script can sit untouched for hours. Reuse a backup only while the exact file is still there.
-  if (last?.state === "saved" && last.version === session.version) {
+  if (last.state === "saved" && last.version === session.version) {
     const intact = await desktop.invoke<boolean>("files:check-autosave", session.id, last.bytes, last.hash).catch(() => false);
     if (intact && last.version === session.version && last.title === session.name && last.historyId === session.historyId) return last;
   }
   const path = await backupPath(session);
   if (!path) throw new Error("The recovery folder is unavailable.");
+  await keepComplete(session);
   const { version, name: title, historyId } = session;
   const data = await encodeForSave(session.doc, title, historyId);
   const hash = await desktop.invoke<string>(CHANNELS.writeFile, path, data);
@@ -569,7 +615,18 @@ async function runBackup(session: DocumentSession): Promise<void> {
   // clearBackup took this write over; the copy is being removed, so its outcome no longer matters.
   if (backupWrites.get(session.id) !== write) return;
   backupWrites.delete(session.id);
-  updateRecovery(session.id, result);
+  setRecoveryHealth(session.id, result);
+}
+/** Whether the recovery copy has the script as it is now, or at least as it was at another version. */
+function isBackedUp(session: DocumentSession, version = session.version): boolean {
+  const last = recoveryHealth(session.id);
+  return last.state === "saved" && last.version >= version;
+}
+/** Write a recovery copy of the script as it is now. One already being written or removed is older, so that ends first. False when it can't be written. */
+async function backUpNow(session: DocumentSession): Promise<boolean> {
+  for (let busy; (busy = backupWrites.get(session.id) ?? backupCleanups.get(session.id));) await busy.catch(() => undefined);
+  await runBackup(session);
+  return recoveryHealth(session.id).state === "saved";
 }
 // One cleanup per session at a time. Save starts one without waiting; the close that follows must wait for that
 // same cleanup, and the backup write it waits on, before the window goes.
@@ -586,7 +643,7 @@ async function removeBackup(session: DocumentSession): Promise<void> {
   backupWrites.delete(session.id);
   await write?.catch(() => undefined);
   // A stale backup must not be reported on the next edit.
-  if (recoveryResults.delete(session.id)) for (const listener of recoveryListeners) listener();
+  forgetRecoveryHealth(session.id);
   const path = await backupPath(session);
   if (path) await desktop.invoke("files:remove-autosave", path).catch(() => undefined);
   if (session.recoveredFrom) {
@@ -663,6 +720,16 @@ function RecoverModal({ close, props }: ModalProps<{ files: string[] }>) {
     })();
     return () => { active = false; };
   }, [props.files]);
+  // Each Recover button waits for its preview, so the dialog opens on Keep for later. Move to the first draft unless the
+  // writer has gone somewhere else.
+  const list = useRef<HTMLDivElement>(null), keep = useRef<HTMLButtonElement>(null);
+  const ready = left.some((path) => details[path]);
+  useEffect(() => {
+    const active = document.activeElement;
+    if (ready && !busy && (!active || active === document.body || active === keep.current || active.matches(".modal"))) {
+      list.current?.querySelector<HTMLElement>("button:enabled")?.focus();
+    }
+  }, [ready, busy, left]);
   const recover = async (path: string) => {
     if (busy) return;
     setBusy(true); setError("");
@@ -676,12 +743,15 @@ function RecoverModal({ close, props }: ModalProps<{ files: string[] }>) {
   };
   const discard = async () => {
     if (busy || !left.length) return;
+    const one = left.length === 1;
     const choice = await messageBox({
-      type: "warning", message: `Discard ${left.length} recovery ${left.length === 1 ? "copy" : "copies"}?`,
+      type: "warning", message: `Discard ${left.length} recovery ${one ? "copy" : "copies"}?`,
       detail: left.some(isExchangeCopy)
-        ? "This will permanently delete full drafts saved on this Mac. They may be the only copies of notes and pictures left out of Final Draft or Fountain files."
-        : "These recovery copies will be permanently deleted. Keep Copies leaves them for later.",
-      buttons: ["Keep Copies", "Discard Copies"], defaultId: 0, cancelId: 0,
+        ? one ? "This permanently deletes the full draft saved on this Mac. It may be the only copy of notes and pictures that Final Draft and Fountain files don't save."
+          : "This will permanently delete full drafts saved on this Mac. They may be the only copies of notes and pictures left out of Final Draft or Fountain files."
+        : one ? "This recovery copy will be permanently deleted. Keep Copy leaves it for later."
+          : "These recovery copies will be permanently deleted. Keep Copies leaves them for later.",
+      buttons: one ? ["Keep Copy", "Discard Copy"] : ["Keep Copies", "Discard Copies"], defaultId: 0, cancelId: 0,
     });
     if (choice !== 1) return;
     setBusy(true); setError("");
@@ -692,23 +762,32 @@ function RecoverModal({ close, props }: ModalProps<{ files: string[] }>) {
     finally { setBusy(false); }
   };
   return <div>
-    <p>Choose a draft to recover or keep these copies for later.</p>
     {error && <p role="alert">{error}</p>}
-    <div className="file-choice-list">{left.map((path) => {
+    <div className="recovery-list" ref={list}>{left.map((path) => {
       const info = details[path];
-      return <button type="button" key={path} className="list-row file-choice" disabled={busy || !info} onClick={() => void recover(path)}>
-        <strong>{info?.name ?? "Loading draft…"}</strong>
-        {isExchangeCopy(path) && <small>Full draft from a Final Draft or Fountain save</small>}
-        {info?.savedAt ? <small>Recovery copy: {new Date(info.savedAt).toLocaleString()}</small> : null}
-        {info?.preview ? <span>{info.preview}</span> : null}
-        {info?.error ? <small>{info.error}</small> : null}
-      </button>;
+      return <div key={path} className="recovery-copy">
+        <div>
+          <strong>{info?.name ?? "Loading draft…"}</strong>
+          {isExchangeCopy(path) && <small>Full draft from a Final Draft or Fountain save</small>}
+          {info?.savedAt ? <small>Recovery copy: {new Date(info.savedAt).toLocaleString()}</small> : null}
+          {info?.preview ? <span>{info.preview}</span> : null}
+          {info?.error ? <small>{info.error}</small> : null}
+        </div>
+        <button type="button" className="button primary" disabled={busy || !info} aria-label={info && `Recover ${info.name}`}
+          onClick={() => void recover(path)}>Recover</button>
+      </div>;
     })}</div>
     <div className="modal-actions">
-      <button type="button" className="button" disabled={busy} onClick={close}>Keep for later</button>
-      <button type="button" className="button" disabled={busy || !left.length} onClick={() => void discard()}>Discard copies…</button>
+      <button ref={keep} type="button" className="button" disabled={busy} onClick={close}>Keep for later</button>
+      <button type="button" className="button" disabled={busy || !left.length} onClick={() => void discard()}>{left.length === 1 ? "Discard copy…" : "Discard copies…"}</button>
     </div>
   </div>;
+}
+
+/** The page a new script starts with. An untouched template has more on it, or its own layout. */
+function isBlank(session: DocumentSession): boolean {
+  const { paragraphs, titlePage, fdx, template } = session.script();
+  return paragraphs.length === 1 && paragraphs[0]!.type === "sceneHeading" && !plainText(paragraphs[0]!.runs) && !titlePage.length && !fdx && !template;
 }
 
 const feature: Feature = {
@@ -716,13 +795,22 @@ const feature: Feature = {
   commands: [
     { id: "file.new", label: "New", menu: "File", group: "new", accelerator: "CmdOrCtrl+N", inDialogs: true, run: async (a) => {
       a.flushPending();
-      if (a.session.pristine) return;
+      const { session } = a;
+      if (session.pristine && (session.opening || isBlank(session))) return;
+      // A script shared with a co-writer, or joined from one, can be pristine too. It keeps its window. So does a script
+      // under an open dialog, whose words may not be in it yet.
+      if (!a.ui.modal && !a.ui.paletteOpen && session.pristine && session.name === "Untitled" && collab.state.mode === "idle") {
+        a.setSession(DocumentSession.untitled());
+        a.setView("script");
+        requestAnimationFrame(() => { if (!a.ui.modal) a.editor?.focus(); });
+        return;
+      }
       if (isDesktop) await desktop.invoke(CHANNELS.newWindow);
       else if (await confirmDiscard("starting a new script")) a.setSession(DocumentSession.untitled());
     } },
     { id: "file.open", label: "Open…", menu: "File", group: "open", accelerator: "CmdOrCtrl+O", run: async () => {
       const [file] = await desktop.invoke<OpenedFile[]>(CHANNELS.openDialog, { title: "Open", filters: OPEN_FILTERS });
-      if (file) await openFile(file).catch((error) => { throw new Error(openFailed(file.name, error)); });
+      if (file) await openOnce(file.path, () => openFile(file)).catch((error) => { throw new Error(openFailed(file.name, error)); });
     } },
     { id: "file.importEditor", label: "Import Screenplay…", menu: "File", group: "open", run: async () => {
       const [file] = await desktop.invoke<OpenedFile[]>(CHANNELS.openDialog, { title: "Import Screenplay", filters: [EDITOR_FILTER] });
@@ -811,7 +899,38 @@ const feature: Feature = {
     desktop.on(CHANNELS.showError, (message) => {
       if (typeof message === "string" && message) a.toast(message, "error");
     });
-    desktop.on(CHANNELS.closeRequested, async () => {
+    for (const event of ["input", "pointerdown", "click"]) window.addEventListener(event, touch, true);
+    desktop.on(CHANNELS.quitReleased, () => { answeredQuit(); a.hold(false); });
+    desktop.on(CHANNELS.closeRequested, async (...args) => {
+      const [quit, step] = args as [number, QuitStep];
+      const agreed = quit && agreedToQuit?.quit === quit ? agreedToQuit : undefined;
+      if (step === "hold") {
+        // Leaving a field can put its words in the script, so this comes before the comparison.
+        a.hold(true);
+        a.flushPending();
+        const same = !touched && agreed?.session === a.session && agreed.version === a.session.version;
+        if (!same) a.hold(false);
+        await desktop.invoke(CHANNELS.quitHeld, step, same);
+        return;
+      }
+      if (step === "finish" || step === "close" && quit) {
+        // Every window has agreed and is held, but a co-writer's change, a dictation or an AI result can still come in.
+        const { session } = a, since = agreed?.session === session ? agreed.version : undefined;
+        const same = !session.dirty || since === session.version;
+        // Co-writers can type faster than a copy is written. Theirs is in their own scripts too, so in the end a copy from
+        // after the window agreed will do if it has all that came in here.
+        const settled = same || isBackedUp(session, step === "finish" ? Math.max((since ?? 0) + 1, session.ownVersion) : undefined) && "kept";
+        // More can come in while the copy is written, so then this is asked again. With no copy, the main process asks the
+        // writer, unless an autosave has just saved it all.
+        if (!settled && !await backUpNow(session) && session.dirty) return;
+        // Another window may take longer to answer. What comes in here until then counts too.
+        answeredQuit();
+        if (settled) answeredQuit = session.onChange(() => {
+          if (step === "close" || session.ownVersion === session.version) void desktop.invoke(CHANNELS.quitHeld, step, "more");
+        });
+        await desktop.invoke(CHANNELS.quitHeld, step, settled);
+        return;
+      }
       if (rewriting && a.session.readOnly) {
         await desktop.invoke("shell:close-cancelled");
         return;
@@ -832,23 +951,33 @@ const feature: Feature = {
       try {
         let allowed = false;
         try {
-          allowed = await confirmDiscard("closing", () => watch(a.session));
+          allowed = await confirmDiscard("closing", () => watch(a.session), agreed);
         } catch (error) {
           a.toast(`Couldn't save: ${errorMessage(error)}`, "error");
         }
         if (!allowed) { await desktop.invoke("shell:close-cancelled"); return; }
         // Reload disk version, chosen during Save, replaces the session on purpose; its replacement is what closes.
         const approved = a.session;
+        // Another window can still call the quit off, so this one keeps its recovery copy and its unsaved changes.
+        if (step === "ask") {
+          agreedToQuit = { quit, session: approved, version: approved.version };
+          await desktop.invoke(CHANNELS.closeAllowed);
+          return;
+        }
         if (watched !== approved) { edited = false; watch(approved); }
         // Any change from here on (a production setting such as Revision Mode, too) would go with the window.
         const settled = approved.version;
-        await clearBackup(approved).catch(() => undefined);
+        await patiently(clearBackup(approved)).catch(() => undefined);
+        // Words typed in a form since then would go too.
+        const goBack = touched && !await confirmForms();
+        a.hold(true);
         a.flushPending();
         // An Open that landed during the cleanup put another script in this window.
         const changed = edited || approved.version !== settled;
-        if (changed || a.session !== approved) {
+        if (goBack || changed || a.session !== approved) {
           // The writer saw the window stay open; ask on the next close even if autosave saves the change first.
           if (changed) askOnNextClose.add(approved);
+          a.hold(false);
           await desktop.invoke("shell:close-cancelled");
           return;
         }
@@ -906,9 +1035,11 @@ const feature: Feature = {
         if (!files.length) return;
         if (!a.ui.modal) return a.openModal("file.recover", { files });
         // A PDF can open straight into its preview. Offer recovery once the writer finishes there.
+        recoveryOffer.waiting = true;
         const off = a.subscribe(() => {
           if (a.ui.modal) return;
           off();
+          recoveryOffer.waiting = false;
           a.openModal("file.recover", { files });
         });
       });

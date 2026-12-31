@@ -97,13 +97,13 @@ test("only records a format has no place for are counted as left out", () => {
   const { doc, add, pin } = script();
   pin("page", ["a", 0], ["a", 5]);
   add("alternative", "It moved again.", ["d", 0, 0]);
-  assert.equal(leftOut(doc, noteItems(doc), "fdx"), 0);
+  assert.equal(leftOut(doc, noteItems(doc), "fdx").size, 0);
   add("alternative", "Gulls wheel.", ["a", 0, 29]);
   add("note", "general");
   const items = noteItems(doc);
-  assert.equal(leftOut(doc, items, "fdx"), 2);
-  assert.equal(leftOut(doc, items, "fountain"), 4);
-  assert.equal(leftOut(doc, items, "screenplay"), 0);
+  assert.equal(leftOut(doc, items, "fdx").size, 2);
+  assert.equal(leftOut(doc, items, "fountain").size, 4);
+  assert.equal(leftOut(doc, items, "screenplay").size, 0);
 });
 
 test("listing notes changes nothing: the script notes a Final Draft file came with are written back as they were", () => {

@@ -1,5 +1,5 @@
 // Retakes the pictures docs/guide uses, from the built app: npm run build && node scripts/guide-pictures.mjs [name…]
-// Uses the guide's sample script and a throwaway profile. The lists of open Backlot projects and local AI are
+// images/panel-tableRead.png comes from guide-videos.mjs, which has a voice. Uses the guide's sample script and a throwaway profile. The lists of open Backlot projects and local AI are
 // stubbed, so nothing from this Mac appears in a picture.
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,7 +28,6 @@ const pictures = [
   ["settings-ai", settings("ai")],
   ["ai-setup", (page) => page.evaluate(() => window.__app.openModal("ai.setup"))],
   ["panel-dictation", panel("dictation")],
-  ["panel-tableRead", panel("tableRead")],
   ["panel-breakdown", panel("breakdown")],
   ["panel-backlot.productionChanges", panel("backlot.productionChanges")],
   ["panel-collab", panel("collab")],

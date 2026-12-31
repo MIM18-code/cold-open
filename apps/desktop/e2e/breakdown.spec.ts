@@ -93,7 +93,23 @@ test("review scene suggestions, tag checked elements together, undo, and export 
     // A small model sometimes picks the wrong category; the writer moves the row instead of dropping it.
     await panel.getByLabel("Category for Service revolver", { exact: true }).selectOption("Miscellaneous");
     await expect(panel.locator("section", { has: page.getByRole("heading", { name: "Miscellaneous" }) })).toContainText("revolver");
-    await panel.getByRole("button", { name: "Tag selected (2)", exact: true }).click();
+    // Looking at another scene keeps all of it, and a request made here finishes for this scene.
+    const caret = (id: string) => page.evaluate((paragraphId) => (window as any).__app.editor.setSelection({ paragraphId, offset: 0 }), id);
+    const answer = mock.reply as string;
+    let waiting: http.ServerResponse | undefined;
+    mock.reply = (res) => { waiting = res; };
+    await panel.getByRole("button", { name: "Suggest for this scene", exact: true }).click();
+    await expect.poll(() => mock.chats.length).toBe(2);
+    await caret("a2");
+    await expect(panel.locator(".breakdown-scene")).toContainText("EXT. ROAD - NIGHT");
+    await expect(panel.locator(".breakdown-row")).toHaveCount(0);
+    await expect(panel.locator(".breakdown-progress")).toContainText("Scene 1 of 2");
+    waiting!.end(JSON.stringify({ message: { content: answer }, done: true }) + "\n");
+    await expect(panel.locator(".breakdown-progress")).toHaveCount(0);
+    await caret("a1");
+    await expect(panel.getByLabel("Tag Car", { exact: true })).not.toBeChecked();
+    await expect(panel.getByLabel("Category for Service revolver", { exact: true })).toHaveValue("Miscellaneous");
+    await panel.getByRole("button", { name: "Tag 2 suggestions", exact: true }).click();
     await expect(panel).toContainText("Tagged 2.");
     await expect(panel).not.toContainText("Skipped");
     const script: Script = await page.evaluate(() => (window as any).__app.session.script());

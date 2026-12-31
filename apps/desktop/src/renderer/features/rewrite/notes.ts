@@ -133,12 +133,12 @@ export function noteAt(doc: ScreenplayDoc, items: readonly NoteItem[], caret: Te
   return best;
 }
 
-/** How many listed items the open file's format has no place for. Saving to it asks first (file/preflight.ts). */
-export function leftOut(doc: ScreenplayDoc, items: readonly NoteItem[], format: "screenplay" | "fdx" | "fountain"): number {
-  if (format === "screenplay") return 0;
-  if (format === "fountain") return items.length;
+/** The listed items the open file's format has no place for. Saving to it asks first (file/preflight.ts). */
+export function leftOut(doc: ScreenplayDoc, items: readonly NoteItem[], format: "screenplay" | "fdx" | "fountain"): Set<NoteItem> {
+  if (format === "screenplay") return new Set();
+  if (format === "fountain") return new Set(items);
   const kept = new Set([...dialogueAlts(doc).values()].flat().map((r) => r.id));
-  return items.filter((item) => item.record && !kept.has(item.record.id)).length;
+  return new Set(items.filter((item) => item.record && !kept.has(item.record.id)));
 }
 
 /** Whether two lists show the same thing, so a pause in typing elsewhere re-renders nothing. */

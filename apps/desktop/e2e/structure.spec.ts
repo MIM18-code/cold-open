@@ -321,12 +321,16 @@ test("the outline edits section titles and synopses, adds sections, collapses an
     await page.getByRole("button", { name: "Expand all" }).click();
     await expect(sceneRows).toHaveText([OPEN, OFFICE, YARD, DINER, ROAD]);
 
-    // Add a section at the end, then a subsection inside Act II.
+    // Writing in the last scene: a new section goes at the end. Then a subsection inside Act II.
+    await page.evaluate(() => { const app = (window as any).__app; app.setView("script"); });
+    await page.locator('.navigator-row[data-scene-id="s5"]').click();
+    await page.evaluate(() => (window as any).__app.setView("outline"));
     await page.getByRole("button", { name: "Add section" }).click();
     const added = page.locator(".outline-section input").last();
     await expect(added).toBeFocused();
     await added.fill("ACT THREE");
     await added.press("Enter");
+    await expect(page.locator(".outline-section").last()).toBeFocused();
     await expect.poll(async () => (await rows(page)).at(-1)).toBe("section:ACT THREE");
     await page.locator(`.outline-section[data-section-id="act2"]`).hover();
     await page.locator(`.outline-section[data-section-id="act2"]`).getByLabel("Add subsection").click();
@@ -524,6 +528,111 @@ test("scene navigation keeps the focused row in view across group boundaries", a
   });
 });
 
+const longScript = (): Spec[] => Array.from({ length: 40 }, (_, n) => [
+  { id: `s${n}`, type: "sceneHeading", text: `INT. OFFICE ${n} - DAY` },
+  ...Array.from({ length: 12 }, (_, line) => ({ id: `s${n}-${line}`, type: "action", text: `Line ${line} of scene ${n}.` })),
+]).flat();
+
+test("moving a scene from the list keeps the page on it, and the keyboard on its row", async () => {
+  await withApp(async (page) => {
+    await loadScript(page, longScript());
+    const row = page.locator('.navigator-row[data-scene-id="s20"]'), heading = page.locator(".editor-p", { hasText: "INT. OFFICE 20 - DAY" });
+    await row.click();
+    for (const key of ["ArrowDown", "ArrowDown", "ArrowUp"]) {
+      await page.keyboard.press(`Alt+${key}`);
+      await expect(heading).toBeInViewport();
+      await expect(row).toBeFocused();
+    }
+    await expect(page.locator(".navigator-row").nth(21)).toHaveAttribute("data-scene-id", "s20");
+    await page.getByRole("button", { name: "Scene actions" }).click();
+    await page.getByRole("menuitem", { name: "Move Scene Later" }).click();
+    await expect(page.locator(".navigator-row").nth(22)).toHaveAttribute("data-scene-id", "s20");
+    await expect(heading).toBeInViewport();
+  });
+});
+
+test("typing after choosing a scene in the list goes to the end of its heading, never to another scene", async () => {
+  await withApp(async (page) => {
+    await loadScript(page, longScript());
+    const row = (n: number) => page.locator(`.navigator-row[data-scene-id="s${n}"]`), text = (id: string) => page.evaluate((p) => (window as any).__app.session.doc.paragraph(p).runs.map((r: any) => r.text).join(""), id);
+    await row(20).click();
+    await page.keyboard.type(" two");
+    await expect(page.locator(".editor-pm")).toBeFocused();
+    expect(await text("s20")).toBe("INT. OFFICE 20 - DAY TWO");
+    // The arrows only walk the list. The caret is still in scene 20, which is not the one highlighted.
+    await row(2).focus();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.type("x");
+    await expect(row(3)).toBeFocused();
+    expect([await text("s20"), await text("s3")]).toEqual(["INT. OFFICE 20 - DAY TWO", "INT. OFFICE 3 - DAY"]);
+    // Return goes to the row's scene, and adds nothing to it.
+    await row(5).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator(".editor-pm")).toBeFocused();
+    await page.keyboard.type("s");
+    expect(await text("s5")).toBe("INT. OFFICE 5 - DAYS");
+    expect((await rows(page)).length).toBe(longScript().length);
+    // Return again starts the scene's first line.
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("Rain.");
+    expect(await page.evaluate(() => {
+      const list = (window as any).__app.session.doc.paragraphs(), at = list.findIndex((p: any) => p.id === "s5");
+      return [list[at + 1].type, list[at + 1].runs[0].text];
+    })).toEqual(["action", "Rain."]);
+  });
+});
+
+test("right-clicking a scene in the list acts on that scene, not the one at the caret", async () => {
+  await withApp(async (page) => {
+    await loadScript(page, longScript());
+    const row = (n: number) => page.locator(`.navigator-row[data-scene-id="s${n}"]`), menu = page.getByRole("menu", { name: "Scene actions" });
+    await row(3).click();
+    await row(8).click({ button: "right" });
+    await expect(menu.getByRole("group", { name: "Scene 9" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await expect(row(8)).toBeFocused();
+
+    await row(8).click({ button: "right" });
+    await menu.getByRole("menuitem", { name: "Omit Scene" }).click();
+    await expect.poll(async () => (await headings(page)).indexOf("OMITTED")).toBe(8);
+    await row(3).click();
+    await row(8).click({ button: "right" });
+    await menu.getByRole("menuitem", { name: "Restore Omitted Scene" }).click();
+    await expect.poll(() => headings(page)).toEqual(longScript().filter((p) => p.type === "sceneHeading").map((p) => p.text));
+
+    await row(3).click();
+    await row(8).click({ button: "right" });
+    await menu.getByRole("menuitem", { name: "Move Scene Earlier" }).click();
+    await expect(page.locator(".navigator-row").nth(7)).toHaveAttribute("data-scene-id", "s8");
+    await expect(row(8)).toBeFocused();
+
+    // From a planning view, the page opens on the scene first.
+    await page.evaluate(() => (window as any).__app.setView("beats"));
+    await row(12).click({ button: "right" });
+    await menu.getByRole("menuitem", { name: "Omit Scene" }).click();
+    await expect.poll(async () => (await headings(page)).indexOf("OMITTED")).toBe(12);
+  });
+});
+
+test("a new outline section goes before the scene being written", async () => {
+  await withApp(async (page) => {
+    await loadScript(page, longScript());
+    await page.locator('.navigator-row[data-scene-id="s30"]').click();
+    await page.evaluate(() => (window as any).__app.setView("outline"));
+    for (const title of ["ACT TWO", "ACT THREE"]) {
+      await page.getByRole("button", { name: "Add section" }).click();
+      const field = page.locator(".outline-section input:focus");
+      await expect(field).toBeInViewport();
+      await page.keyboard.type(title);
+      await page.keyboard.press("Enter");
+    }
+    const all = await rows(page);
+    expect(all.indexOf("section:ACT TWO")).toBe(all.indexOf("sceneHeading:INT. OFFICE 30 - DAY") - 1);
+    expect(all.at(-1)).toBe("section:ACT THREE");
+  });
+});
+
 test("the views stay responsive on a 3,000-paragraph script", { tag: "@alone" }, async () => {
   await withApp(async (page) => {
     const errors: string[] = [];
@@ -652,7 +761,9 @@ test("opening another document with a draft pending does not blank the window", 
     await page.waitForTimeout(900);
     expect(errors).toEqual([]);
     await expect(page.locator(".shell")).toHaveCount(1);
-    await expect(page.locator(".cards-card")).toHaveCount(1);
+    // The new script has only its empty first heading, so there are no cards yet.
+    await expect(page.locator(".cards .empty-note")).toBeVisible();
+    await expect(page.locator(".cards-card")).toHaveCount(0);
     expect((await rows(page)).filter((r) => r.startsWith("synopsis:"))).toEqual([]);
   });
 });
@@ -1012,5 +1123,36 @@ test("scene move review selects stranded text for manual cutting and dismisses o
       await page.evaluate(() => (window as any).__app.session.undo.redo());
       await expect(notice).toHaveCount(0);
     } finally { peer.ydoc.destroy(); }
+  });
+});
+
+test("the empty heading of a new script is no scene to number, omit, move, report or break down", async () => {
+  await withApp(async page => {
+    const enabled = () => page.evaluate(() => {
+      const app = (window as any).__app;
+      return ["structure.goToScene", "structure.numberScenes", "revisions.omitScene", "scenes.operations"].filter((id) => app.commands.find((c: any) => c.id === id).enabled(app));
+    });
+    expect(await enabled()).toEqual([]);
+    await runCommand(page, "reports.open");
+    await expect(page.locator(".reports-toolbar").first()).toContainText("0 scenes");
+    await page.keyboard.press("Escape");
+    await runCommand(page, "reports.sides");
+    await expect(page.locator(".reports-sides-list")).toHaveText("This script has no scenes.");
+    await page.keyboard.press("Escape");
+    await runCommand(page, "delivery.sides");
+    await expect(page.locator(".delivery-scene-list")).toHaveText("No scenes yet.");
+    await page.keyboard.press("Escape");
+    await runCommand(page, "breakdown.suggest");
+    await expect(page.locator(".breakdown-scene")).toHaveText("Place the cursor in a scene.");
+    await page.evaluate(() => (window as any).__app.editor.focus());
+    await page.keyboard.type("int. barn - night");
+    await expect(page.locator(".breakdown-scene")).toHaveText("Scene 1: INT. BARN - NIGHT");
+    expect(await enabled()).toHaveLength(4);
+    await runCommand(page, "structure.goToScene");
+    await page.keyboard.type("harbor");
+    // One line, not squeezed into the column for the scene number.
+    const none = page.locator(".navigator-goto-none");
+    await expect(none).toHaveText("No matching scene");
+    expect((await none.boundingBox())!.height).toBeLessThan(40);
   });
 });

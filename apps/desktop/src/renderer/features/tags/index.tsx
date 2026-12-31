@@ -43,7 +43,7 @@ function TagDialog({ close }: ModalProps) {
     <div className="roadmap-dialog">
       <label className="field">
         <span>Category</span>
-        <select aria-label="Breakdown category" value={category} onChange={(e) => setCategory(e.target.value)}>
+        <select value={category} onChange={(e) => setCategory(e.target.value)}>
           {categories.map((c) => (
             <option key={c}>{c}</option>
           ))}
@@ -52,7 +52,7 @@ function TagDialog({ close }: ModalProps) {
       <label className="field">
         <span>Element name</span>
         <input
-          aria-label="Breakdown element name"
+          aria-label="Element name"
           list="breakdown-existing"
           value={label}
           maxLength={200}

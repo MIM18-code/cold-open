@@ -2,6 +2,7 @@
 // that the writer never chose, and a launch must not re-open access to anything that is not a screenplay file.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
@@ -17,7 +18,7 @@ const temp = mkdtempSync(join(tmpdir(), "screenplay-recent-"));
 after(() => rmSync(temp, { recursive: true, force: true }));
 
 /** One run of the app: a fresh allow list over the same settings file, as after a restart. */
-function launch(settingsFile: string) {
+function launch(settingsFile: string, disk?: Parameters<typeof registerRecentFiles>[2]) {
   const handlers = new Map<string, Handler>();
   const allowed = new Map<string, string | null>();
   const documents: string[] = [];
@@ -30,9 +31,9 @@ function launch(settingsFile: string) {
     isAllowedPathLater: async (path: string) => typeof path === "string" && !!path && allowed.has(resolve(path)),
     allowedLocation: (path: string) => allowed.get(resolve(path)) ?? null,
   } as unknown as ServiceContext;
-  registerRecentFiles(ctx, (path) => void documents.push(path));
+  registerRecentFiles(ctx, (path) => void documents.push(path), disk);
   const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!({} as never, ...args);
-  return { ctx, settings, documents, addRecent: (path: unknown) => call(CHANNELS.addRecent, path) as Promise<void>, recent: () => call(CHANNELS.recentFiles) as string[] };
+  return { ctx, settings, documents, addRecent: (path: unknown) => call(CHANNELS.addRecent, path) as Promise<void>, recent: () => call(CHANNELS.recentFiles) as Promise<string[]> };
 }
 
 function file(name: string, text = "INT. ROOM - DAY\n"): string {
@@ -51,7 +52,7 @@ test("a page cannot add a file it was never given to the recent list, so a resta
   assert.deepEqual(first.documents, []);
   const second = launch(settingsFile);
   assert.equal(second.ctx.isAllowedPath(secret), false);
-  assert.deepEqual(second.recent(), []);
+  assert.deepEqual(await second.recent(), []);
 });
 
 test("a chosen script stays reachable after a restart, and only while it is still a screenplay file", async () => {
@@ -64,21 +65,21 @@ test("a chosen script stays reachable after a restart, and only while it is stil
   await first.addRecent(fountain);
   await first.addRecent(script);
   assert.deepEqual(first.documents, [fountain, script]);
-  assert.deepEqual(first.recent(), [script, fountain]);
+  assert.deepEqual(await first.recent(), [script, fountain]);
 
   const second = launch(settingsFile);
   assert.equal(second.ctx.isAllowedPath(script), true);
-  assert.deepEqual(second.recent(), [script, fountain]);
+  assert.deepEqual(await second.recent(), [script, fountain]);
 
   // The script is deleted and a folder takes its name: no longer a file, so not granted or offered.
   rmSync(script);
   mkdirSync(script);
   const third = launch(settingsFile);
   assert.equal(third.ctx.isAllowedPath(script), false);
-  assert.deepEqual(third.recent(), [fountain]);
+  assert.deepEqual(await third.recent(), [fountain]);
 });
 
-test("entries already in the settings file that are not screenplay files are not granted at launch", () => {
+test("entries already in the settings file that are not screenplay files are not granted at launch", async () => {
   const settingsFile = join(mkdtempSync(join(temp, "run-")), "settings.json");
   const key = file("id_ed25519", "-----BEGIN OPENSSH PRIVATE KEY-----");
   const config = file("config.json", "{}");
@@ -89,7 +90,7 @@ test("entries already in the settings file that are not screenplay files are not
   assert.equal(run.ctx.isAllowedPath(config), false);
   assert.equal(run.ctx.isAllowedPath(join(temp, "missing.fdx")), false);
   assert.equal(run.ctx.isAllowedPath(script), true);
-  assert.deepEqual(run.recent(), [script]);
+  assert.deepEqual(await run.recent(), [script]);
 });
 
 test("a granted file of another type is opened but not kept as a recent file", async () => {
@@ -98,7 +99,7 @@ test("a granted file of another type is opened but not kept as a recent file", a
   const run = launch(settingsFile);
   run.ctx.allowPath(pdf);
   await run.addRecent(pdf);
-  assert.deepEqual(run.recent(), []);
+  assert.deepEqual(await run.recent(), []);
   assert.deepEqual(run.documents, []);
 });
 
@@ -130,15 +131,15 @@ test("a recent file whose folder was swapped for a link while the app was closed
   swap();
   const after = launch(settingsFile);
   assert.equal(after.ctx.isAllowedPath(script), false);
-  assert.deepEqual(after.recent(), []);
+  assert.deepEqual(await after.recent(), []);
 });
 
-test("a recent file remembered by an older version gets its location recorded at the next launch", () => {
+test("a recent file remembered by an older version gets its location recorded at the next launch", async () => {
   const { script, swap, settingsFile } = sharedScript();
   writeFileSync(settingsFile, JSON.stringify({ [RECENT_KEY]: [script] }));
   const upgraded = launch(settingsFile);
   assert.equal(upgraded.ctx.isAllowedPath(script), true);
-  assert.deepEqual(upgraded.recent(), [script]);
+  assert.deepEqual(await upgraded.recent(), [script]);
 
   swap();
   assert.equal(launch(settingsFile).ctx.isAllowedPath(script), false);
@@ -156,4 +157,55 @@ test("a window is restored only while its script still sits where it was", () =>
   swap();
   assert.equal(reopenable(row!.path, row!.location), false);
   assert.equal(reopenable(join(temp, "missing.fdx"), undefined), false);
+});
+
+test("a script deleted while the app runs is not offered, and is again once it is back", async () => {
+  const run = launch(join(mkdtempSync(join(temp, "run-")), "settings.json"));
+  const kept = file("Kept.fdx"), gone = file("Gone.fdx");
+  for (const path of [kept, gone]) {
+    run.ctx.allowPath(path);
+    await run.addRecent(path);
+  }
+  assert.deepEqual(await run.recent(), [gone, kept]);
+  rmSync(gone);
+  assert.deepEqual(await run.recent(), [kept]);
+  assert.deepEqual(run.settings.get(RECENT_KEY), [gone, kept], "the list itself keeps it");
+  file("Gone.fdx");
+  assert.deepEqual(await run.recent(), [gone, kept]);
+});
+
+test("scripts on a disconnected or silent drive stay in the list, without touching or waiting on it", async () => {
+  const drives = mkdtempSync(join(temp, "volumes-"));
+  const asked: string[] = [];
+  let answer = () => {};
+  const silent = new Promise<void>((resolve) => { answer = resolve; });
+  const run = launch(join(mkdtempSync(join(temp, "run-")), "settings.json"), {
+    drives,
+    stat: (async (path: string) => {
+      asked.push(path);
+      if (path.startsWith(join(drives, "Server"))) await silent;
+      return stat(path);
+    }) as unknown as typeof stat,
+  });
+  const paths = ["Travel", "Server", "Desk"].map((drive) => {
+    mkdirSync(join(drives, drive));
+    const path = join(drives, drive, "Pilot.fdx");
+    writeFileSync(path, "<FinalDraft/>");
+    return path;
+  });
+  const [travel, server, desk] = paths as [string, string, string];
+  for (const path of paths) {
+    run.ctx.allowPath(path);
+    await run.addRecent(path);
+  }
+  rmSync(join(drives, "Travel"), { recursive: true });
+  rmSync(desk);
+
+  const started = Date.now();
+  assert.deepEqual(await run.recent(), [server, travel], "only the file deleted from a connected drive goes");
+  assert.deepEqual(await run.recent(), [server, travel]);
+  assert.ok(Date.now() - started < 3000);
+  assert.equal(asked.includes(travel), false, "a disconnected drive is not asked");
+  assert.equal(asked.filter((path) => path === server).length, 1, "a silent drive has one question waiting at a time");
+  answer();
 });

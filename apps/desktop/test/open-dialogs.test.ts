@@ -28,6 +28,7 @@ const stubs: Record<string, string> = {
     export const useCallback = (run, deps) => screen().memo(() => run, deps);
     export const useEffect = (run, deps) => screen().memo(() => screen().effects.push(run), deps);
     export const useLayoutEffect = useEffect;
+    export const useImperativeHandle = (ref, make) => { if (ref) ref.current = make(); };
     export const useSyncExternalStore = (_subscribe, snapshot) => snapshot();
     export const startTransition = (run) => run();
     export const memo = (component) => component;
@@ -175,7 +176,8 @@ class Screen {
   }
   find(match: (element: Element) => unknown) { return search(this.tree, match); }
   type(name: string, value: string | boolean) {
-    this.find(({ props }) => props.name === name || props["aria-label"] === name)!.props.onChange({ target: { value, checked: value } });
+    const label = this.find(({ type, props }) => type === "label" && Array.isArray(props.children) && props.children[0]?.props?.children === name);
+    (label ? label.props.children[1] : this.find(({ props }) => props.name === name || props["aria-label"] === name)!).props.onChange({ target: { value, checked: value } });
     this.draw();
   }
   press(label: string) {
@@ -421,7 +423,7 @@ test("Edit Scene splits at the cursor, also when a co-writer has typed before it
   const { api, session, theirs, select, open } = start();
   select("a1", 11, 11);
   const dialog = open(api.scenes);
-  dialog.type("Scene operation", "split");
+  dialog.type("Action", "split");
   theirs((doc) => { doc.insertText("a2", 0, "Hard "); doc.insertText("a1", 0, "Slowly, "); });
   dialog.press("Split scene");
   assert.equal(dialog.alert, undefined);

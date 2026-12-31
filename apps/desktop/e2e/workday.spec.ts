@@ -3,7 +3,7 @@
 // cards, reports, compare, rename, dictation, and FDX and .screenplay files that reopen the same.
 import { expect, test, type ElectronApplication, type Page } from "@playwright/test";
 import { parseFdx, plainText } from "@screenplay/engine";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -123,7 +123,6 @@ test("a writer's day: type, check, restructure, compare, rename, dictate, export
     await expect(page.locator(".editor-smarttype li").first()).toHaveText("MAYA");
     await page.keyboard.press("Enter");
     await expect(page.locator(".editor-smarttype")).toHaveCount(0);
-    await enter(page);
     await page.keyboard.type("Still nothing.");
     await page.keyboard.press("Tab");
     await page.keyboard.type("beat");
@@ -211,10 +210,10 @@ test("a writer's day: type, check, restructure, compare, rename, dictate, export
     await expect.poll(() => rows(page)).toEqual(accepted);
     expect(await steps()).toEqual({ undo: stepsBefore.undo + 1, redo: 0 });
 
-    // The navigator: a click puts the caret at the start of that scene's heading.
+    // The navigator: a click puts the caret at the end of that scene's heading.
     const yard = await idOf(page, "EXT. YARD - NIGHT");
     await page.locator(".navigator-row", { hasText: "YARD" }).click();
-    await expect.poll(() => caret(page)).toEqual({ paragraphId: yard, offset: 0 });
+    await expect.poll(() => caret(page)).toEqual({ paragraphId: yard, offset: "EXT. YARD - NIGHT".length });
     await expect(page.locator(".navigator-row.on")).toContainText("YARD");
 
     // Index cards: drag the yard card before the kitchen card; the script view shows the new order.
@@ -238,7 +237,7 @@ test("a writer's day: type, check, restructure, compare, rename, dictate, export
     await reports.locator("table.reports-table tbody tr", { hasText: "INT. GARAGE - NIGHT" }).click();
     await expect(reports).toBeHidden();
     const garage = await idOf(page, "INT. GARAGE - NIGHT");
-    await expect.poll(() => caret(page)).toEqual({ paragraphId: garage, offset: 0 });
+    await expect.poll(() => caret(page)).toEqual({ paragraphId: garage, offset: "INT. GARAGE - NIGHT".length });
 
     // Compare with an earlier draft: the changes are highlighted in the editor until cleared.
     const earlier = join(folder, "earlier.fountain");
@@ -305,7 +304,10 @@ test("a writer's day: type, check, restructure, compare, rename, dictate, export
     await answerDialogs(electronApp, { save: native });
     await runCommand(page, "file.saveAs");
     await expect.poll(() => page.evaluate(() => (window as any).__app.session.dirty)).toBe(false);
-    const reopened = await openInNewWindow(electronApp, page, native);
+    // The file itself is open here, so opening it again would only bring this window forward.
+    const copy = join(folder, "day copy.screenplay");
+    copyFileSync(native, copy);
+    const reopened = await openInNewWindow(electronApp, page, copy);
     expect(await rows(reopened)).toEqual(script);
     expect(await ids(reopened)).toEqual(await ids(page));
     await closeWindow(reopened);

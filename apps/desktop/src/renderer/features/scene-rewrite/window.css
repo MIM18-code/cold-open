@@ -2,6 +2,12 @@
 .rewrite-titlebar strong { white-space: nowrap; }
 .rewrite-titlebar .titlebar-name { color: var(--ink-2); font-weight: 400; }
 .rewrite-titlebar .titlebar-right { gap: 8px; }
+/* Over the empty top margin of the page, so that the script doesn't jump when the first letter takes it away. */
+.shell-workspace:has(> .rewrite-start) { position: relative; }
+.rewrite-start {
+  position: absolute; grid-row: 3; top: 10px; left: 12px; right: 12px; z-index: 1; width: fit-content; margin: 0 auto; padding: 6px 12px;
+  background: var(--bg-raised); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); font-size: var(--text-s);
+}
 .rewrite-review { overflow-wrap: anywhere; }
 .rewrite-review p { margin: 0 0 12px; }
 .rewrite-heading { font: bold var(--text-l)/1.4 var(--script-font); text-transform: uppercase; }

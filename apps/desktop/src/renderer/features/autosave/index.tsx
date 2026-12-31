@@ -14,6 +14,7 @@ const empty: State = { busy: false, error: "", at: 0 }, states = new WeakMap<Doc
 function update(s: DocumentSession, value: State) { states.set(s, value); for (const fn of listeners)
     fn(); }
 const conflict = "This file changed outside Cold Open, so autosave paused. Choose Review file conflict… to save a copy or reload the file.";
+const incomplete = "Autosave is paused because some co-writer changes haven’t arrived. To save the script without them, choose Save.";
 function autosaveError(e: unknown): string {
     const message = errorMessage(e);
     return message.includes("FILE_CHANGED:") ? conflict : message;
@@ -21,12 +22,12 @@ function autosaveError(e: unknown): string {
 async function run() { const s = app.session, previous = states.get(s) ?? empty; if (previous.busy)
     return; update(s, { ...previous, busy: true }); try {
     const saved = await autosaveNative();
-    update(s, { busy: false, error: "", at: saved ? Date.now() : previous.at });
+    update(s, { busy: false, error: saved === "paused" ? incomplete : "", at: saved === true ? Date.now() : previous.at });
 }
 catch (e) {
     update(s, { ...previous, busy: false, error: autosaveError(e) });
 } }
-function Status() { const s = useSession(), state = useSyncExternalStore(fn => { listeners.add(fn); return () => { listeners.delete(fn); }; }, () => states.get(s) ?? empty); return state.error ? <button className="button" title={state.error} onClick={() => app.openModal("workspace.settings", { section: "autosave" })}>{state.error === conflict ? "Autosave paused · review" : "Autosave failed · review"}</button> : null; }
+function Status() { const s = useSession(), state = useSyncExternalStore(fn => { listeners.add(fn); return () => { listeners.delete(fn); }; }, () => states.get(s) ?? empty); return state.error ? <button className="button" title={state.error} onClick={() => app.openModal("workspace.settings", { section: "autosave" })}>{state.error === conflict || state.error === incomplete ? "Autosave paused · review" : "Autosave failed · review"}</button> : null; }
 function Settings() {
   const [enabled, setEnabled] = useSetting("file.nativeAutosave", false);
   const s = useSession();

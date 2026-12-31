@@ -320,7 +320,7 @@ export function DialogueDesk({ initial, escape }: { initial?: string; escape?: E
   };
 
   return <section className="dialogue-desk" onKeyDown={findKey}>
-    <div className="dialogue-bar">
+    {names.length ? <div className="dialogue-bar">
       <select aria-label="Character" title={character} value={character} onChange={(event) => {
         const name = event.target.value;
         setCharacter(name);
@@ -349,7 +349,7 @@ export function DialogueDesk({ initial, escape }: { initial?: string; escape?: E
         if (showWords && needle?.words) setNeedle(null);
         setShowWords(!showWords);
       }}>Word list</button>
-    </div>
+    </div> : null}
     <div className="dialogue-main">
       <div ref={list} className="dialogue-transcript" onKeyDown={keys}>
         {scenes.map((scene) => <section key={scene.id} aria-label={scene.heading}>
@@ -362,7 +362,7 @@ export function DialogueDesk({ initial, escape }: { initial?: string; escape?: E
         </section>)}
         {rows.length ? null : <p className="dialogue-empty">{character ? `${character} has no lines yet.` : "Write some dialogue to see it here."}</p>}
       </div>
-      {showWords ? <WordList words={words} phrases={phrases} chosen={needle}
+      {showWords && names.length ? <WordList words={words} phrases={phrases} chosen={needle}
         onChoose={(term) => (needle?.words && needle.text === term.text ? setNeedle(null) : search({ text: term.text, words: term.words }))} /> : null}
     </div>
     {drafts.size ? <div className="dialogue-foot">

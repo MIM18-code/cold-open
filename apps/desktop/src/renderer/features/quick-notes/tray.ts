@@ -3,8 +3,9 @@
 // script's identity>), never in the document. A session's baseline is read once when the script opens and held in
 // memory; the stored time keeps moving while the script is open, so a crash loses at most a minute.
 import { useSyncExternalStore } from "react";
+import type * as Y from "yjs";
 import { app } from "../../core/app.ts";
-import type { DocumentSession } from "../../core/session.ts";
+import { LOCAL_ORIGIN, type DocumentSession } from "../../core/session.ts";
 import { historyId } from "../history/index.tsx";
 import { putRecord, records, type ProjectRecord } from "../rewrite/records.ts";
 import { captureAnchor } from "./quick-note.ts";
@@ -19,9 +20,11 @@ export interface TrayState {
   /** How many of them have not been on screen in the tray yet. */
   unseen: number;
   open: boolean;
+  /** Bumped each time the writer opens the tray, which takes the keyboard to it. */
+  focusTick: number;
 }
 
-const EMPTY: TrayState = { items: [], unseen: 0, open: false };
+const EMPTY: TrayState = { items: [], unseen: 0, open: false, focusTick: 0 };
 let state: TrayState = EMPTY;
 const listeners = new Set<() => void>();
 /** Notes this window created through the quick note box. */
@@ -36,6 +39,10 @@ interface Bound {
   dismissed: Set<string>;
   shown: Set<string>;
   autoOpened: boolean;
+  /** Notes from the iPhone were waiting when the script opened. */
+  waiting: boolean;
+  /** The writer has changed the script since it opened. */
+  working: boolean;
   lastWritten: string;
   off: () => void;
 }
@@ -69,10 +76,19 @@ function refresh(b: Bound): void {
   const unseen = items.filter((item) => !b.shown.has(item.id)).length;
   const same = items.length === state.items.length && items.every((item, i) => item.id === state.items[i]!.id && item.revision === state.items[i]!.revision);
   if (!same || unseen !== state.unseen) set({ items, unseen });
-  if (items.length && !b.autoOpened && b.baseline !== null) {
-    b.autoOpened = true;
-    openTray();
-  }
+  // It opens by itself only for notes from before the script opened, and never over someone's work. Later ones are
+  // counted in the status bar.
+  if (b.autoOpened || b.working || !(b.waiting && unseen || items.some((item) => !b.shown.has(item.id) && Date.parse(item.created) < b.opened))) return;
+  b.autoOpened = true;
+  showTray();
+}
+
+/** Notes from the iPhone joined the script. False when nothing here shows them, as in a script that isn't saved yet. */
+export function phoneNotesAdded(waiting: boolean): boolean {
+  if (!bound) return false;
+  bound.waiting ||= waiting;
+  refresh(bound);
+  return bound.baseline !== null;
 }
 
 /** Write this script's last-seen time and dismissals. Skips a write that would say what is already stored. */
@@ -109,15 +125,20 @@ async function attach(session: DocumentSession): Promise<void> {
 /** The writer opened a script: take its baseline, then follow its notes. */
 export function bindSession(session: DocumentSession): void {
   unbind();
-  const b: Bound = { session, key: null, baseline: null, opened: Date.now(), dismissed: new Set(), shown: new Set(), autoOpened: false, lastWritten: "", off: () => {} };
+  const b: Bound = { session, key: null, baseline: null, opened: Date.now(), dismissed: new Set(), shown: new Set(), autoOpened: false, waiting: false, working: false, lastWritten: "", off: () => {} };
   bound = b;
   const onMeta = () => refresh(b);
   session.doc.meta.observe(onMeta);
+  const onUpdate = (_update: Uint8Array, origin: unknown, _doc: Y.Doc, transaction: Y.Transaction) => {
+    if (origin === LOCAL_ORIGIN && (transaction.changed as Map<unknown, unknown>).has(session.doc.body)) b.working = true;
+  };
+  session.doc.ydoc.on("update", onUpdate);
   // A script saved for the first time gets its identity here: try again when its name or path changes.
   const offState = session.onState(() => void attach(session));
   const timer = setInterval(() => persist(b), HEARTBEAT_MS);
   b.off = () => {
     session.doc.meta.unobserve(onMeta);
+    session.doc.ydoc.off("update", onUpdate);
     offState();
     clearInterval(timer);
   };
@@ -139,7 +160,13 @@ export function saveSeen(): void {
   if (bound) persist(bound);
 }
 
+/** The writer asked for the tray. */
 export function openTray(): void {
+  showTray();
+  set({ focusTick: state.focusTick + 1 });
+}
+
+function showTray(): void {
   set({ open: true });
   if (!bound) return;
   for (const item of state.items) bound.shown.add(item.id);

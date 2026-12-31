@@ -18,7 +18,7 @@ export interface FormatterFacts {
   ollamaKnown: boolean;
 }
 
-export const SETUP_MESSAGE = "Choose a formatting provider in Tools > Set Up AI…";
+export const SETUP_MESSAGE = "Set up AI to format this text.";
 
 const trim = (endpoint: string) => endpoint.replace(/\/+$/, "");
 

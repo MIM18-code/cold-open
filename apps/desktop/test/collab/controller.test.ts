@@ -4,12 +4,14 @@ import { advance, begin, chance } from "./world.ts";
 
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
+import { ScreenplayDoc } from "@screenplay/engine";
 import { createRelay } from "@screenplay/relay";
 import { deriveReadKey, deriveRoom, formatInvite, randomId } from "@screenplay/relay/protocol";
 import { openEditor } from "./page.ts";
 import { SCRIPT } from "./plan.ts";
 import { relay, Room } from "./room.ts";
 import { Wire } from "./wire.ts";
+import * as Y from "yjs";
 
 after(() => relay.close());
 
@@ -258,4 +260,33 @@ test("a writer who comes back to a relay that has lost the session is told", () 
   await pass(60_000, ben.wire);
   assert.equal(ben.collab.state.status, "connected");
   assert.match(ben.app.activity[0]?.message ?? "", /^The relay lost this session/);
+}));
+
+/** Two edits in a row by someone else, from the script as it is now. */
+function twoEdits(doc: ScreenplayDoc): [Uint8Array, Uint8Array] {
+  const copy = ScreenplayDoc.fromUpdate(Y.encodeStateAsUpdate(doc.ydoc)), updates: Uint8Array[] = [];
+  copy.ydoc.clientID = 77;
+  copy.ydoc.on("update", (update: Uint8Array) => updates.push(update));
+  copy.insertText("a1", 0, "Dry. ");
+  copy.insertText("a1", 5, "Hot. ");
+  return updates as [Uint8Array, Uint8Array];
+}
+
+test("a writer whose script lacks something is told while connected, until it comes", () => together(async (ana, ben, wires) => {
+  const [first, second] = twoEdits(ana.doc);
+  ana.doc.applyUpdate(second, "folder");
+  await pass(5_000, ...wires);
+  assert.equal(ben.app.session.doc.isWaiting, true);
+  assert.equal(ben.collab.state.incomplete, false, "it can still be on its way");
+  await pass(6_000, ...wires);
+  assert.deepEqual([ben.collab.state.status, ben.collab.state.incomplete], ["connected", true]);
+  assert.match(ben.app.activity[0]?.message ?? "", /haven’t arrived, so this script is incomplete/);
+  ben.view.type("x");
+  await pass(1_000, ...wires);
+  assert.equal(ben.app.activity.length, 1, "told once");
+  ana.doc.applyUpdate(first, "folder");
+  await pass(200, ...wires);
+  assert.equal(ben.collab.state.incomplete, false);
+  assert.match(ben.app.session.doc.body.toString(), /Dry\. Hot\. /);
+  assert.equal(ben.app.session.doc.body.toString(), ana.text);
 }));

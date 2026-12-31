@@ -1,10 +1,13 @@
 import { scenesOf, TAG_CATEGORIES } from "@screenplay/engine";
-import { useSyncExternalStore } from "react";
+import { useCallback, useRef, useSyncExternalStore } from "react";
 import { judgesWholeScript, WHOLE_SCRIPT_NEEDS } from "../../../shared/channels/ai.ts";
 import { app, type Feature } from "../../core/app.ts";
-import { useScript, useSessionState } from "../../core/hooks.ts";
-import { providerName } from "../assistant/provider.ts";
-import { openAiSetup } from "../assistant/setup.ts";
+import { useEditor, useScript, useSessionState } from "../../core/hooks.ts";
+import { useHeldFocus } from "../../shell/held-focus.ts";
+import { preferredProvider, providerName } from "../assistant/provider.ts";
+import { openAiSetup, withAi } from "../assistant/setup.ts";
+import { hasSelection } from "../format-draft/target.ts";
+import { writtenScript } from "../navigator/structure-model.ts";
 import { categoryClass } from "./highlights.ts";
 import { BreakdownStore, showTags } from "./store.ts";
 import "./breakdown.css";
@@ -13,16 +16,26 @@ const store = new BreakdownStore();
 
 function BreakdownPanel() {
   useSyncExternalStore(store.subscribe, store.getVersion);
-  const script = useScript(), { readOnly } = useSessionState(), scenes = scenesOf(script.paragraphs), scene = scenes[store.sceneIndex];
+  const script = useScript(), { readOnly } = useSessionState(), scenes = scenesOf(writtenScript(script).paragraphs), scene = scenes[store.sceneIndex];
   const checked = store.rows.filter(row => row.checked).length;
-  return <div className="breakdown-panel">
+  const editor = useEditor();
+  const onSelection = useCallback((onChange: () => void) => editor?.onSelectionChange(onChange) ?? (() => undefined), [editor]);
+  const selected = useSyncExternalStore(onSelection, () => hasSelection(editor?.getSelection()));
+  const needsSetup = store.providerKnown && !store.providerReady && !store.busy;
+  const suggest = (all: boolean) => void withAi(() => void store.suggest(all), preferredProvider);
+  const panel = useRef<HTMLDivElement>(null);
+  useHeldFocus(panel);
+  return <div className="breakdown-panel" ref={panel}>
     <div className="breakdown-controls">
       <p className="breakdown-scene">{scene ? `Scene ${scene.number || store.sceneIndex + 1}: ${scene.heading || "Untitled scene"}` : "Place the cursor in a scene."}</p>
-      <p className="breakdown-note">{store.resultProvider || store.providerReady ? `Suggestions from ${providerName(store.resultProvider ?? store.provider)}.` : "AI suggestions use the provider in Settings > AI."}</p>
+      {store.resultProvider || store.providerReady ? <p className="breakdown-note">Suggestions from {providerName(store.resultProvider ?? store.provider)}.</p> : null}
+      {needsSetup && !(store.error && store.setupRequired) && <button className="button" onClick={openAiSetup}>Set up AI…</button>}
       {store.resultProvider && store.resultProvider !== store.provider && store.providerReady && <p className="breakdown-note">Next request uses {providerName(store.provider)}.</p>}
-      <button className="button" disabled={!scene || store.busy} onClick={() => void store.suggest(false)}>Suggest for this scene</button>
-      <button className="button" disabled={!scenes.length || store.busy || !judgesWholeScript(store.provider)} onClick={() => void store.suggest(true)}>Suggest for every scene</button>
-      {!judgesWholeScript(store.provider) && <span className="assistant-needs">{WHOLE_SCRIPT_NEEDS}</span>}
+      {!needsSetup && <>
+        <button className="button" disabled={!scene || store.busy} onClick={() => suggest(false)}>Suggest for this scene</button>
+        <button className="button" disabled={!scenes.length || store.busy || !judgesWholeScript(store.provider)} onClick={() => suggest(true)}>Suggest for every scene</button>
+        {!judgesWholeScript(store.provider) && <span className="assistant-needs">{WHOLE_SCRIPT_NEEDS}</span>}
+      </>}
       {store.busy && <div className="breakdown-progress" role="status"><span>{store.progress || "Preparing suggestions…"}</span><button className="button" onClick={store.cancel}>Cancel</button></div>}
       {store.all && <p className="breakdown-note">Reviewing suggestions from all scenes.</p>}
       {store.error && <p role="alert" className="breakdown-error">{store.error} {store.setupRequired && <button className="button" onClick={openAiSetup}>Set up AI…</button>}</p>}
@@ -45,7 +58,8 @@ function BreakdownPanel() {
     </div>
     <div className="breakdown-actions">
       {readOnly && <p className="breakdown-note">This script is read-only. Tagging is disabled.</p>}
-      <button className="button primary" disabled={readOnly || store.busy || !checked} onClick={store.tag}>Tag selected{checked ? ` (${checked})` : ""}</button>
+      {selected && <button className="button" disabled={readOnly} onMouseDown={event => event.preventDefault()} onClick={() => void app.runCommand("tags.selection")}>Tag Selected Text…</button>}
+      {store.rows.length > 0 && <button className="button primary" disabled={readOnly || store.busyHere || !checked} onClick={store.tag}>{checked ? `Tag ${checked} suggestion${checked === 1 ? "" : "s"}` : "Tag suggestions"}</button>}
       <button className="button" disabled={store.sceneIndex < 0 || !scenes[store.sceneIndex + 1]} onClick={store.next}>Next scene</button>
     </div>
   </div>;

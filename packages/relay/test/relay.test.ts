@@ -67,6 +67,27 @@ test("two writers converge", async () => {
   assert.equal(a.status, "connected");
 });
 
+test("an edit that comes before the one it builds on is passed on whole, not just what it deletes", async () => {
+  const { relay, url } = await startRelay();
+  const { room, key } = relay.createRoom();
+  const writer = connect(url, room, key), reader = connect(url, room, key);
+  await Promise.all([writer.whenSynced(), reader.whenSynced()]);
+  // The writer has them from a sync folder, in the wrong order.
+  const other = new Y.Doc(), body = other.getText("body"), updates: Uint8Array[] = [];
+  other.on("update", (update: Uint8Array) => updates.push(update));
+  body.insert(0, "Rain.");
+  body.insert(5, " Wind.");
+  other.transact(() => { body.delete(0, 5); body.insert(0, "Snow."); });
+  Y.applyUpdate(writer.doc, updates[0]!);
+  await waitFor(() => text(reader) === "Rain.", "the first edit");
+  Y.applyUpdate(writer.doc, updates[2]!);
+  await waitFor(() => text(reader) === "", "the deletion");
+  assert.ok(reader.doc.store.pendingStructs, "the reader knows that more is on its way");
+  Y.applyUpdate(writer.doc, updates[1]!);
+  await waitFor(() => text(reader) === "Snow. Wind.", "the rest");
+  assert.equal(reader.doc.store.pendingStructs, null);
+});
+
 test("a late joiner gets the whole document, including edits made before anyone else connected", async () => {
   const { relay, url } = await startRelay();
   const { room, key } = relay.createRoom();

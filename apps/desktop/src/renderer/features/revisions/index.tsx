@@ -2,7 +2,7 @@
 // marks, locked pages and locked scene numbers. The rules live in the engine (revisions.ts, pagination.ts and the
 // scene numbering in structure.ts); tracking.ts marks changes as they are made, marks.ts draws them.
 import {
-  OMITTED, clearRevisionMarks, currentRevisionSet, isOmitted, lockPages, newRevisionSet, omitScene, omittedParagraphs, pageLocks,
+  OMITTED, clearRevisionMarks, currentRevisionSet, hasSceneNumbers, isOmitted, lockPages, newRevisionSet, omitScene, omittedParagraphs, pageLocks,
   revisionColor, revisionDate, revisionLabel, revisionSource, revisionState, sceneNumbersLocked, setSceneNumbersLocked, unlockPages, unomitScene,
   updateRevisionState, type Paragraph, type RevisionSet, type RevisionState, type Scene, type ScreenplayDoc,
 } from "@screenplay/engine";
@@ -11,8 +11,10 @@ import type * as Y from "yjs";
 
 import { app, type App, type Feature, type ModalProps } from "../../core/app.ts";
 import { useSession, useSessionState } from "../../core/hooks.ts";
+import { messageBox } from "../../core/platform.ts";
 import { LOCAL_ORIGIN, type DocumentSession } from "../../core/session.ts";
 import { whenStill } from "../../core/when-still.ts";
+import { starterHeading } from "../navigator/structure-model.ts";
 import { paginateForPrint, readPrintSettings } from "../print/options.ts";
 import { latestPaginatedScript, onPagination } from "../print/latest.ts";
 import { revisionDecorations, revisionLineDecorations, revisionStyles } from "./marks.ts";
@@ -138,7 +140,11 @@ function settle<T>(target: App, apply: () => T): T {
   return result;
 }
 
+// A new message takes the place of the last one about the same thing, so none says what is no longer true.
+const MODE_NOTICE = "revisions.mode", MARKS_NOTICE = "revisions.marks", PAGES_NOTICE = "revisions.pages", NUMBERS_NOTICE = "revisions.numbers", SCENE_NOTICE = "revisions.scene";
+
 function change(target: App, update: (state: RevisionState) => Partial<RevisionState>): RevisionState {
+  target.clearToast(MODE_NOTICE);
   return settle(target, () => updateRevisionState(target.session.doc, update));
 }
 
@@ -155,7 +161,7 @@ function toggleTracking(target: App): void {
   }
   const set = state.sets.at(-1) ?? newRevisionSet(state);
   change(target, (current) => ({ sets: current.sets.includes(set) ? current.sets : [...current.sets, set], currentSetId: set.id, tracking: true }));
-  target.toast(`Revision Mode is on: ${revisionLabel(set)}`, "info");
+  target.toast(`Revision Mode is on: ${revisionLabel(set)}`, "info", MODE_NOTICE);
 }
 
 function addSet(target: App, set: RevisionSet): void {
@@ -166,12 +172,12 @@ function lockScriptPages(target: App): void {
   const session = target.session;
   const pagination = paginateForPrint(session.script(), readPrintSettings(target.settings), pageLocks(session.doc));
   const locks = settle(target, () => lockPages(session.doc, pagination));
-  target.toast(`Locked ${locks.length} ${locks.length === 1 ? "page" : "pages"}. Changes now flow onto A-pages.`, "success");
+  target.toast(`Locked ${locks.length} ${locks.length === 1 ? "page" : "pages"}. Changes now flow onto A-pages.`, "success", PAGES_NOTICE);
 }
 
 function sceneAtCaret(target: App): Scene | undefined {
   const id = target.editor?.currentParagraphId();
-  if (!id) return undefined;
+  if (!id || starterHeading({ paragraphs: target.session.doc.paragraphs() })) return undefined;
   return target.session.doc.scenes().find((scene) => scene.paragraphIds.includes(id));
 }
 
@@ -206,7 +212,7 @@ function omitSceneAtCaret(target: App): void {
   const heading = target.session.doc.scenes().find(({ sceneId }) => sceneId === scene.sceneId);
   if (heading) target.editor?.setSelection({ paragraphId: heading.headingId, offset: OMITTED.length });
   const name = scene.number ? `Scene ${scene.number}` : "The scene";
-  target.toast(`${name} is omitted. Its text stays with the OMITTED heading. Restore Omitted Scene brings it back.`, "info");
+  target.toast(`${name} is omitted. Its text stays with the OMITTED heading. Restore Omitted Scene brings it back.`, "info", SCENE_NOTICE);
 }
 
 // ----- The Revisions dialog --------------------------------------------------------------------------------
@@ -250,7 +256,7 @@ function NewSetForm({ state, readOnly, onCreate, onCancel }: { state: RevisionSt
         <span>Mark</span>
         <input name="mark" value={mark} maxLength={2} onChange={(event) => setMark(event.target.value)} />
       </label>
-      <div className="modal-actions" style={{ gridColumn: "1 / -1", marginTop: 0 }}>
+      <div className="modal-actions">
         <button type="button" className="button" onClick={onCancel}>Cancel</button>
         <button type="submit" className="button primary" disabled={readOnly}>Create revision set</button>
       </div>
@@ -262,10 +268,11 @@ function RevisionsModal({ close, props }: ModalProps<{ mode?: "new" | "clear" } 
   const state = useRevisionState();
   // A dialog left open while the writer joins as a read-only guest must stop writing, as the commands do.
   const { readOnly } = useSessionState();
+  const clearing = props?.mode === "clear";
   const [adding, setAdding] = useState(!readOnly && (props?.mode === "new" || !state.sets.length));
   const clear = (setId: string | null) => {
     const count = app.session.edit(() => clearRevisionMarks(app.session.doc, setId));
-    app.toast(count ? "Cleared the revision marks. Undo brings them back." : "There were no revision marks to clear.", count ? "success" : "info");
+    app.toast(count ? "Cleared the revision marks. Undo brings them back." : "There were no revision marks to clear.", count ? "success" : "info", MARKS_NOTICE);
   };
   return (
     <div className="revisions-form">
@@ -288,7 +295,7 @@ function RevisionsModal({ close, props }: ModalProps<{ mode?: "new" | "clear" } 
               <span className="revisions-swatch" style={{ background: set.color }} />
               <span className="revisions-row-name">{revisionLabel(set)}</span>
               <span className="revisions-row-meta">{set.mark}</span>
-              <button type="button" className="button" disabled={readOnly} onClick={() => clear(set.id)}>Clear marks</button>
+              {state.sets.length > 1 ? <button type="button" className="button" disabled={readOnly} onClick={() => clear(set.id)}>Clear marks</button> : null}
             </li>
           ))}
         </ul>
@@ -296,8 +303,11 @@ function RevisionsModal({ close, props }: ModalProps<{ mode?: "new" | "clear" } 
       {adding
         ? <NewSetForm state={state} readOnly={readOnly} onCreate={(set) => (addSet(app, set), setAdding(false))}
             onCancel={state.sets.length ? () => setAdding(false) : close} />
-        : <button type="button" className="button" disabled={readOnly} onClick={() => setAdding(true)}>New revision set…</button>}
-      {adding ? null : <div className="modal-actions">
+        : clearing ? null : <button type="button" className="button" disabled={readOnly} onClick={() => setAdding(true)}>New revision set…</button>}
+      {adding ? null : clearing ? <div className="modal-actions">
+        <button type="button" className="button" onClick={close}>Close</button>
+        <button type="button" className="button primary" autoFocus disabled={readOnly} onClick={() => { clear(null); close(); }}>Clear all marks</button>
+      </div> : <div className="modal-actions">
         {state.sets.length ? <button type="button" className="button" disabled={readOnly} onClick={() => clear(null)}>Clear all marks</button> : null}
         <button type="button" className="button primary" autoFocus onClick={close}>Done</button>
       </div>}
@@ -457,9 +467,13 @@ const feature: Feature = {
     {
       id: "revisions.unlockPages", label: "Unlock Pages", menu: "Production", group: "locking",
       enabled: (a) => writable(a) && !!pageLocks(a.session.doc)?.length,
-      run: (a) => {
-        settle(a, () => unlockPages(a.session.doc));
-        a.toast("Unlocked the pages. Pages number sequentially again.", "info");
+      // Undo leaves the locks alone (see SETTINGS_ORIGIN), and locking again can't bring back the old page numbers.
+      run: async (a) => {
+        const session = a.session;
+        const answer = await messageBox({ type: "warning", message: "Unlock pages?", detail: "Pages will be renumbered in order. This can't be undone.", buttons: ["Cancel", "Unlock"], defaultId: 0, cancelId: 0 });
+        if (answer !== 1 || a.session !== session || session.readOnly) return;
+        settle(a, () => unlockPages(session.doc));
+        a.toast("Unlocked the pages. Pages number sequentially again.", "info", PAGES_NOTICE);
       },
     },
     {
@@ -468,7 +482,8 @@ const feature: Feature = {
       run: (a) => {
         const locked = !sceneNumbersLocked(a.session.doc);
         settle(a, () => setSceneNumbersLocked(a.session.doc, locked));
-        a.toast(locked ? "Scene numbers are locked. New scenes get A-numbers." : "Scene numbers are unlocked. Number Scenes renumbers them.", "info");
+        a.toast(locked ? hasSceneNumbers(a.session.doc.paragraphs()) ? "Scene numbers are locked. New scenes get A-numbers."
+          : "Scene numbers are locked, but no scenes are numbered yet. Choose Script > Number Scenes to number them." : "Scene numbers are unlocked. Number Scenes renumbers them.", "info", NUMBERS_NOTICE);
       },
     },
     {
@@ -494,7 +509,7 @@ const feature: Feature = {
           a.editor.setSelection({ paragraphId: line.id, offset: 0 });
           a.editor.setElementType("sceneHeading", doc.paragraph(heading).sceneNumber);
         } else if (!a.session.edit(() => unomitScene(a.session.doc, heading))) return;
-        a.toast("Restored the omitted scene.", "success");
+        a.toast("Restored the omitted scene.", "success", SCENE_NOTICE);
       },
     },
   ],

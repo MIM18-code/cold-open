@@ -237,6 +237,49 @@ test("beats are added, edited, linked and removed on the board and in the list, 
   });
 });
 
+test("Tab from a beat's title or a structure point's name goes on to the next field, so typing on removes nothing", async () => {
+  await withApp(async (page) => {
+    await loadScript(page, short);
+    await setView(page, "beats");
+    await page.getByRole("button", { name: "New beat", exact: true }).click();
+    await page.keyboard.type("Stowaway");
+    await page.keyboard.press("Tab");
+    await page.keyboard.type("Someone is hiding in the engine room");
+    // Escape right after typing keeps the text, and one Undo takes back only that.
+    await page.keyboard.press("Escape");
+    expect(await beats(page)).toEqual([expect.objectContaining({ title: "Stowaway", text: "Someone is hiding in the engine room" })]);
+    await runCommand(page, "editor.undo");
+    await expect.poll(() => beats(page)).toEqual([expect.objectContaining({ title: "Stowaway", text: "" })]);
+
+    await setView(page, "storyMap");
+    await page.getByRole("button", { name: "Add point" }).click();
+    await page.keyboard.type("Turn");
+    await page.keyboard.press("Tab");
+    await page.keyboard.type("25%");
+    await page.keyboard.press("Enter");
+    await expect(page.locator(".story-map-point")).toHaveCount(1);
+    await expect(page.locator(".story-map-share")).toHaveText("25%");
+  });
+});
+
+test("the first act added to a new script takes in its empty first scene, and later acts follow it", async () => {
+  await withApp(async (page) => {
+    const script = () => page.evaluate(() => (window as any).__app.session.script().paragraphs.map((p: any) => `${p.type}:${p.runs.map((r: any) => r.text).join("")}`));
+    await setView(page, "outline");
+    for (const act of ["Act One", "Act Two"]) {
+      await page.getByRole("button", { name: "Add section" }).click();
+      await expect(page.getByLabel("Section title").last()).toBeFocused();
+      await page.keyboard.type(act);
+      await page.keyboard.press("Enter");
+    }
+    expect(await script()).toEqual(["section:Act One", "sceneHeading:", "section:Act Two"]);
+    await setView(page, "script");
+    await page.locator(".editor-pm").click();
+    await page.keyboard.type("INT. PIER - DAY");
+    await expect.poll(script).toEqual(["section:Act One", "sceneHeading:INT. PIER - DAY", "section:Act Two"]);
+  });
+});
+
 test("an outline row reads as one line: heading, synopsis or opening words, who is in it, and its length", async () => {
   await withApp(async (page) => {
     await loadScript(page, short);
@@ -250,7 +293,10 @@ test("an outline row reads as one line: heading, synopsis or opening words, who 
     expect((await row("s1").boundingBox())!.height).toBeLessThanOrEqual(30);
 
     // The color control waits for the pointer or the keyboard, and stays once a color is set.
+    // The view opens with the keyboard on the first scene.
     const color = row("s1").getByRole("button", { name: /^Color of scene/ });
+    await expect(row("s1").locator(".outline-heading")).toBeFocused();
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
     await page.mouse.move(2, 2);
     await expect(color).toHaveCSS("opacity", "0");
     await row("s1").hover();

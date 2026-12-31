@@ -7,11 +7,14 @@ import { useApp, useDocVersion, useEditor, useSession, useSessionState } from ".
 import { messageBox } from "../../core/platform.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import { whenStill } from "../../core/when-still.ts";
+import { collab } from "../collab/index.tsx";
+import { useHeldRow } from "../../shell/held-focus.ts";
+import { keepFocus } from "../../shell/script-focus.ts";
 import { revealScene } from "../navigator/structure-data.ts";
 import { relativeTime } from "../quick-notes/since.ts";
 import {
   cancelDraft, draftChanged, draftNote, draftOf, draftReady, draftRecord, edited, editItem, notesChanged, notesRevision,
-  NOTE_COLOR, pinToSelection, reattach, removeItem, repliesTo, saveDraft, setGeneral, storedKey, subscribeNotes, type NoteDraft,
+  NOTE_COLOR, pinToSelection, reattach, removeItem, repliesTo, saveDraft, selectedRange, setGeneral, storedKey, subscribeNotes, type NoteDraft,
 } from "./drafts.ts";
 import { countItems, filterItems, leftOut, NOTE_FILTERS, noteAt, noteItems, passage, recordItem, sameItems, shortColor, type NoteFilter, type NoteItem } from "./notes.ts";
 import { createRecord, putRecord, records, swapAlternative, swapSource, type ProjectRecord } from "./records.ts";
@@ -27,11 +30,29 @@ export function showNotes(filter?: NoteFilter): void {
   app.togglePanel("rewrite", true);
 }
 
+/** Show the panel for a new bookmark or alternate line, never under a filter for something else. */
+export function showNewEntry(kind: "bookmark" | "alternative"): void {
+  showNotes(filters.get(app.session) === kind ? kind : "all");
+}
+
 /** Start a note in the panel, on the selection or the caret's paragraph. */
 export function newNote(): void {
   app.flushPending();
   draftNote(app.session);
   showNotes();
+}
+
+/**
+ * Back to the script after writing a note, with the caret at the end of the passage. Left selected, the passage would
+ * be replaced by the next letter typed.
+ */
+function resumeWriting(session: DocumentSession): void {
+  const editor = app.editor, selection = editor?.getSelection();
+  if (!editor) return;
+  if (selection && (selection.anchor.paragraphId !== selection.head.paragraphId || selection.anchor.offset !== selection.head.offset)) {
+    editor.setSelection(selectedRange(session)?.to ?? selection.head);
+  }
+  editor.focus();
 }
 
 /** Finds the passage again: the list trails typing by a moment, and the words may have moved since. */
@@ -51,8 +72,9 @@ async function swap(session: DocumentSession, record: ProjectRecord): Promise<vo
 }
 
 async function confirmRemove(session: DocumentSession, item: NoteItem): Promise<void> {
-  const name = (item.record && KIND_NAMES[item.record.kind]?.toLowerCase()) ?? (item.record?.kind === "beat" ? "beat" : "note");
-  const words = (item.title || item.text || item.quote).slice(0, 200);
+  const reply = !!item.record?.parentId;
+  const name = reply ? "reply" : (item.record && KIND_NAMES[item.record.kind]?.toLowerCase()) ?? (item.record?.kind === "beat" ? "beat" : "note");
+  const words = (!reply && item.title || item.text || item.quote).slice(0, 200);
   // A co-writer can reply while the question is up, and the list can trail the script. Only what was asked about goes.
   for (let asked: string | null = null; ;) {
     const replies = item.record ? repliesTo(session.doc, item.record) : [], now = replies.map((r) => `${r.id} ${r.revision}`).sort().join();
@@ -76,9 +98,11 @@ const stamp = (at: number) => new Date(at).toLocaleString(undefined, { dateStyle
  * One entry. In a list of ideas (Brainstorm) the words come first and the byline after them, `byline` says whether
  * naming the author tells the writer anything, and a click picks the entry instead of leaving for its passage.
  */
-export const NoteRow = memo(function NoteRow({ item, active = false, readOnly, now = Date.now(), idea, action, link, onActivate, onEdit, onReply }: {
-  item: NoteItem; active?: boolean; readOnly: boolean; now?: number;
+export const NoteRow = memo(function NoteRow({ item, active = false, leftOut = false, readOnly, now = Date.now(), idea, action, link, replyForm, onActivate, onEdit, onReply }: {
+  item: NoteItem; active?: boolean; /** The open Final Draft file has no place for it. */ leftOut?: boolean; readOnly: boolean; now?: number;
   idea?: { author: boolean }; action?: ReactNode; link?: ReactNode;
+  /** A reply being edited, and the form shown in its place. */
+  replyForm?: { id: string; form: ReactNode } | null;
   onActivate?: (item: NoteItem) => void; onEdit: (item: NoteItem) => void; onReply: (item: NoteItem) => void;
 }) {
   const session = useSession(), editor = useEditor(), [error, setError] = useState("");
@@ -92,7 +116,7 @@ export const NoteRow = memo(function NoteRow({ item, active = false, readOnly, n
   const click = (event: MouseEvent<HTMLElement>) => {
     // Selecting words in a note to copy them isn't a request to jump.
     const words = window.getSelection();
-    if ((event.target as HTMLElement).closest("button") || (words && !words.isCollapsed && event.currentTarget.contains(words.anchorNode))) return;
+    if ((event.target as HTMLElement).closest("button, form") || (words && !words.isCollapsed && event.currentTarget.contains(words.anchorNode))) return;
     pick();
   };
   const key = (event: KeyboardEvent<HTMLElement>) => {
@@ -114,9 +138,10 @@ export const NoteRow = memo(function NoteRow({ item, active = false, readOnly, n
     {author}
     {Number.isFinite(when) && <time dateTime={item.created} title={stamp(when)}>{relativeTime(when, now)}</time>}
     {item.resolved && <span>Resolved</span>}
+    {leftOut && <span>Not in Final Draft</span>}
     {link}
   </div>;
-  const actions = <div className="note-actions">
+  const actions = <div className="note-actions" onMouseDown={keepFocus}>
     {action}
     {item.at && <button onClick={go}>Go to</button>}
     {kind === "cut" && <button disabled={readOnly || !editor} title="Insert a copy at the cursor" onClick={() => run(() => {
@@ -141,31 +166,49 @@ export const NoteRow = memo(function NoteRow({ item, active = false, readOnly, n
     {idea && item.quote && <p className="note-quote">{item.quote}</p>}
     {idea ? <div className="note-foot">{meta}{actions}</div> : actions}
     {error && <p className="note-error" role="alert">{error}</p>}
-    {item.replies.map((reply) => <div className="note-reply" key={reply.id}>
+    {item.replies.map((stored) => legibleReply(record!, stored)).map((reply) => replyForm?.id === reply.id ? <div key={reply.id}>{replyForm.form}</div> : <div className="note-reply" key={reply.id}>
       <div className="note-meta">{(!idea || idea.author) && <span className={idea ? "" : "note-author"}>{reply.author || "Writer"}</span>}<time dateTime={reply.created} title={stamp(Date.parse(reply.created))}>{relativeTime(Date.parse(reply.created), now)}</time></div>
       <p className="note-text">{reply.text}</p>
+      <div className="note-actions" onMouseDown={keepFocus}>
+        <button disabled={readOnly} aria-label="Edit reply" onClick={() => onEdit(recordItem(session.doc, reply))}>Edit</button>
+        <button disabled={readOnly} aria-label="Delete reply" onClick={() => run(() => confirmRemove(session, recordItem(session.doc, reply)))}>Delete</button>
+      </div>
     </div>)}
   </article>;
 });
 
-export const replyTo = (record: ProjectRecord): ProjectRecord => createRecord("note", `Reply: ${record.title || "Note"}`, "",
-  { parentId: record.id, ...(record.anchor ? { anchor: record.anchor } : {}), author: app.setting("collab.name", "Writer") });
+const replyTitle = (record: ProjectRecord) => `Reply: ${record.title || "Note"}`;
+/** Brainstorm once took a reply's words in its title, which no list shows. */
+function legibleReply(record: ProjectRecord, reply: ProjectRecord): ProjectRecord {
+  const title = replyTitle(record);
+  if (reply.text || !reply.title || reply.title === title) return reply;
+  return { ...reply, title, text: reply.title.startsWith(title) ? reply.title.slice(title.length).trim() : reply.title.replace(/^Reply: /, "") };
+}
+export const replyTo = (record: ProjectRecord): ProjectRecord => createRecord("note", replyTitle(record), "",
+  { parentId: record.id, ...(record.anchor ? { anchor: record.anchor } : {}), author: collab.name });
 
 const WORDS: Record<ProjectRecord["kind"], string> = { note: "Note text", bookmark: "Comment", cut: "Comment", alternative: "Alternate wording", beat: "Text" };
+
+/** The note a draft replies to, for a new reply and for one being edited. */
+const replyParent = (draft: NoteDraft): string | undefined => (draft.base ?? (draft.stored && "record" in draft.stored ? draft.stored.record : null))?.parentId;
 
 function NoteEditor({ draft, onSaved, onClosed }: { draft: NoteDraft; onSaved: (key: string) => void; onClosed: () => void }) {
   const session = useSession(), editor = useEditor(), { readOnly } = useSessionState();
   const [, redraw] = useState(0);
-  const form = useRef<HTMLFormElement>(null);
+  const form = useRef<HTMLFormElement>(null), opened = useRef(false);
   // The words go straight into the draft, which outlives this form.
   const change = (patch: Partial<NoteDraft>) => { Object.assign(draft, patch); redraw((n) => n + 1); };
   useEffect(() => {
     const field = form.current?.querySelector<HTMLInputElement | HTMLTextAreaElement>(draft.kind === "bookmark" ? "input" : "textarea");
     field?.focus();
-    if (draft.kind === "bookmark") field?.select();
+    // Go on from the last word. Later focus requests leave the caret where the writer put it.
+    if (field && !opened.current) field.setSelectionRange(field.value.length, field.value.length);
+    opened.current = true;
+    // A long line shows its beginning, not the end the selection runs to.
+    if (draft.kind === "bookmark" && field) { field.select(); field.scrollLeft = 0; }
     form.current?.scrollIntoView({ block: "nearest" });
   }, [draft.id, draft.focusTick]);
-  const pinned = draft.kind === "note" && !draft.general, reply = !!draft.base?.parentId, newNote = draft.fresh && draft.kind === "note" && !draft.base;
+  const pinned = draft.kind === "note" && !draft.general, reply = !!replyParent(draft), newNote = draft.fresh && draft.kind === "note" && !draft.base;
   const at = draft.pin && resolveTextAnchor(session.doc, draft.pin);
   const save = () => {
     if (readOnly || !draftReady(draft)) return;
@@ -184,8 +227,9 @@ function NoteEditor({ draft, onSaved, onClosed }: { draft: NoteDraft; onSaved: (
     onKeyDown={(e) => {
       if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); e.stopPropagation(); save(); }
       // Escape never throws words away: with changes it only goes back to the script, and the form stays.
-      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (draftChanged(draft)) app.editor?.focus(); else cancel(); }
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (draftChanged(draft)) resumeWriting(session); else cancel(); }
     }}>
+    {draft.fresh && KIND_NAMES[draft.kind] && <h3>{KIND_NAMES[draft.kind]}</h3>}
     {!pinned && !reply && !newNote && <input aria-label="Title" placeholder="Title" maxLength={160} value={draft.title} onChange={(e) => change({ title: e.target.value })} />}
     {canPin && (at || pinned) && <p className={at ? "note-quote" : "note-lost"}>{at ? passage(session.doc, at.from, at.to) || "An empty line" : "The passage was deleted."}</p>}
     <textarea aria-label={reply ? "Reply text" : WORDS[draft.kind]} placeholder={reply ? "Reply" : draft.kind === "note" ? "Note" : WORDS[draft.kind]} rows={draft.kind === "bookmark" ? 2 : 4} maxLength={20000}
@@ -261,15 +305,16 @@ export function NotesPanel() {
     if (active && !list.current?.contains(document.activeElement)) list.current?.querySelector(`[data-note="${CSS.escape(active)}"]`)?.scrollIntoView({ block: "nearest" });
   }, [active]);
 
-  // Mark the current note's passage on the page.
+  // Mark the current note's passage on the page, or the whole paragraph for a note made at the cursor.
   const place = current?.at && JSON.stringify(current.at);
   useEffect(() => {
     if (!editor || !place) return;
     const { from, to } = JSON.parse(place) as NonNullable<NoteItem["at"]>, { doc } = session;
     if (!doc.has(from.paragraphId) || !doc.has(to.paragraphId)) return;
+    const caret = from.paragraphId === to.paragraphId && from.offset === to.offset;
     editor.setDecorations(HIGHLIGHT, doc.paragraphs().slice(doc.indexOf(from.paragraphId), doc.indexOf(to.paragraphId) + 1).map((p) => ({
       paragraphId: p.id, className: "note-passage",
-      from: p.id === from.paragraphId ? from.offset : 0, to: p.id === to.paragraphId ? to.offset : plainText(p.runs).length,
+      from: p.id === from.paragraphId && !caret ? from.offset : 0, to: p.id === to.paragraphId && !caret ? to.offset : plainText(p.runs).length,
     })));
     // Switching views tears the editor down first; there is nothing left to clear then.
     return () => { if (app.editor === editor) editor.setDecorations(HIGHLIGHT, []); };
@@ -280,25 +325,29 @@ export function NotesPanel() {
   const activate = useCallback((item: NoteItem) => choose(item.key), []);
   const edit = useCallback((item: NoteItem) => { app.flushPending(); editItem(session, item); }, [session]);
   const reply = useCallback((item: NoteItem) => { app.flushPending(); draftRecord(session, replyTo(item.record!)); }, [session]);
+  // Resolving or deleting an entry takes away the button that had the keyboard: go on to the entry now in its place.
+  const held = useHeldRow(list, ".note-item", (row) => row ?? list.current?.closest(".notes-panel")?.querySelector<HTMLElement>(".notes-top button:enabled"), [items]);
   const counts = countItems(items, showResolved), shown = filterItems(items, { filter, query, showResolved });
-  const draftKey = draft && storedKey(draft), parentId = draft?.fresh ? draft.base?.parentId : undefined;
+  const draftKey = draft && storedKey(draft), parentId = draft && replyParent(draft);
   const resolved = items.filter((item) => item.resolved).length;
   // The form for an entry the filter hides, or a new one, sits above the list.
-  const inList = !!draft && (parentId ? shown.some((item) => item.record?.id === parentId) : !draft.fresh && shown.some((item) => item.key === draftKey));
+  const inList = !!draft && (parentId && shown.some((item) => item.record?.id === parentId) || !draft.fresh && shown.some((item) => item.key === draftKey));
   const open = showResolved ? items : items.filter((item) => !item.resolved), missing = leftOut(session.doc, open, format);
+  /** From the form back to the script for a new entry, or else to the entry in the list. A reply is part of its note. */
+  const leave = (key: string) => {
+    if (draft?.fresh && !parentId && app.editor) return resumeWriting(session);
+    const row = (key: string) => list.current?.querySelector<HTMLElement>(`[data-note="${CSS.escape(key)}"]`);
+    requestAnimationFrame(() => ((parentId && row(`r:${parentId}`)) || row(key))?.focus());
+  };
   const saved = (key: string) => {
     const items = noteItems(session.doc), item = items.find((i) => i.key === key);
     // Focusing the script below reports its caret at once; it has to find the new entry, not an older one on the same line.
     latest.current.items = items;
     if (item && !filterItems([item], { filter, query, showResolved }).length) { setQuery(""); setFilter("all"); }
     if (item) choose(key);
-    if (draft?.fresh && app.editor) app.editor.focus();
-    else requestAnimationFrame(() => list.current?.querySelector<HTMLElement>(`[data-note="${CSS.escape(key)}"]`)?.focus());
+    leave(key);
   };
-  const closed = () => {
-    if (draft?.fresh && !parentId && app.editor) app.editor.focus();
-    else requestAnimationFrame(() => list.current?.querySelector<HTMLElement>(`[data-note="${CSS.escape(parentId ? `r:${parentId}` : draftKey ?? "")}"]`)?.focus());
-  };
+  const closed = () => leave(draftKey ?? "");
   const form = draft && <NoteEditor key={draft.id} draft={draft} onSaved={saved} onClosed={closed} />;
   return <section className="notes-panel" aria-label="Notes">
     <div className="notes-top">
@@ -313,15 +362,17 @@ export function NotesPanel() {
       {(resolved > 0 || showResolved) && <button className="notes-resolved" aria-pressed={showResolved} onClick={() => setShowResolved(!showResolved)}>Show resolved</button>}
     </div>
     {draft && !inList && form}
-    <div className="notes-list" data-notes ref={list}>
+    <div className="notes-list" data-notes ref={list} {...held}>
       {shown.map((item) => draft && !draft.fresh && item.key === draftKey ? form
         : draft?.fresh && item.key === draftKey ? null
         : <div className="notes-entry" key={item.key}>
-          <NoteRow item={item} active={item.key === active} readOnly={readOnly} now={now} onActivate={activate} onEdit={edit} onReply={reply} />
-          {parentId && item.record?.id === parentId && form}
+          <NoteRow item={item} active={item.key === active} leftOut={missing.size < open.length && missing.has(item)} readOnly={readOnly} now={now}
+            replyForm={draft && !draft.fresh && parentId && item.record?.id === parentId ? { id: (draft.stored as { record: ProjectRecord }).record.id, form } : null}
+            onActivate={activate} onEdit={edit} onReply={reply} />
+          {draft?.fresh && parentId && item.record?.id === parentId && form}
         </div>)}
       {!shown.length && !draft && <p className="notes-empty">{emptyText(filter, query, readOnly, items.length)}</p>}
     </div>
-    {missing > 0 && <p className="notes-format">{format === "fdx" ? "Final Draft" : "Fountain"} files leave out {missing === open.length ? "these" : `${missing} of these`}. Save as a Cold Open file to keep them.</p>}
+    {missing.size > 0 && <p className="notes-format">{format === "fdx" ? "Final Draft" : "Fountain"} files leave out {missing.size === open.length ? "these" : `${missing.size} of these`}. Save as a Cold Open file to keep them.</p>}
   </section>;
 }

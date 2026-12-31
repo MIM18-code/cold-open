@@ -340,26 +340,44 @@ function recaptureEdited(doc: ScreenplayDoc, edited: string | undefined, renamed
     dropOthers(doc, notes);
     mirror(doc, script, notes);
 }
+/** The keys of notes that an Undo took out: of "fdx", or only of the entries because "fdx" has changed since. */
+export interface UndoneNotes { from: "fdx" | "entries"; keys: Set<string | null> }
+/** Undo can't take back what a co-writer has changed since: of a note that its step made, either "fdx" or the entry. */
+export function undoneNotes(doc: ScreenplayDoc, after: Y.Transaction): UndoneNotes[] {
+    const changed = after.changed as Map<unknown, Set<string | null>>, step = after.origin instanceof Y.UndoManager ? after.origin.currStackItem : null;
+    if (!step)
+        return [];
+    const undone: UndoneNotes[] = [];
+    if (changed.get(doc.meta)?.has("fdx")) {
+        const keysOf = (fdx: Script["fdx"]) => findNotes({ titlePage: [], paragraphs: [], fdx }).map(({ key }) => key), now = new Set(keysOf(storedFdx(doc)));
+        const before = new Y.YMapEvent(doc.meta, after, new Set(["fdx"])).keys.get("fdx")?.oldValue as Script["fdx"];
+        undone.push({ from: "fdx", keys: new Set(keysOf(before).filter((key) => !now.has(key))) });
+    }
+    const keys = changed.get(anchorMap(doc));
+    let isWritten = false;
+    Y.iterateDeletedStructs(after, step.insertions, (item) => { isWritten ||= item instanceof Y.Item && item.parent === doc.meta && item.parentSub === "fdx"; });
+    if (keys && isWritten)
+        undone.push({ from: "entries", keys });
+    return undone;
+}
 /**
  * All notes are in the one value "fdx", so of two writers' changes at once it keeps one. The entries keep both: put
  * back a note that has only its entry, and take out one whose entry says that it was removed. Written, not worked out
  * by each reader, because beta 43 reads the notes from "fdx" and drops the entries of those it doesn't find there.
  * Of identical notes only the first (":0"): the entries don't tell which of them a co-writer meant.
  */
-export function repairScriptNotes(doc: ScreenplayDoc, after?: Y.Transaction): void {
+export function repairScriptNotes(doc: ScreenplayDoc, undone: readonly UndoneNotes[] = []): void {
     const map = anchorMap(doc), script: Script = { titlePage: [], paragraphs: [], fdx: structuredClone(storedFdx(doc)) };
     const notes = findNotes(script), keys = new Set(notes.map((found) => found.key));
+    const wasUndone = (key: string, from: UndoneNotes["from"]) => undone.some((step) => step.from === from && step.keys.has(key));
     const lost = Object.entries(ownAnchors(doc)).flatMap(([key, { originalNode: node }]) =>
-        node && !keys.has(key) && key === `document:${hash(signature(node))}:0` ? [{ key, node }] : []);
-    // Undo can't take back what a co-writer has changed since: of a note that its step made, either "fdx" or the entry.
-    const changed = after?.changed as Map<unknown, Set<string | null>> | undefined, step = after?.origin instanceof Y.UndoManager ? after.origin.currStackItem : null;
-    let undone: Set<string | null> | undefined;
-    if (step && changed?.get(doc.meta)?.has("fdx"))
-        for (const { key } of lost.splice(0))
-            map.set(key, null);
-    else if (step)
-        Y.iterateDeletedStructs(after!, step.insertions, (item) => { if (item instanceof Y.Item && item.parent === doc.meta && item.parentSub === "fdx") undone = changed?.get(map); });
-    const removed = notes.filter(({ key }) => key.endsWith(":0") && (map.get(key) === null || (undone?.has(key) && !map.has(key))));
+        node && !keys.has(key) && key === `document:${hash(signature(node))}:0` ? [{ key, node }] : []).filter(({ key }) => {
+        if (!wasUndone(key, "fdx"))
+            return true;
+        map.set(key, null);
+        return false;
+    });
+    const removed = notes.filter(({ key }) => key.endsWith(":0") && (map.get(key) === null || (wasUndone(key, "entries") && !map.has(key))));
     if (!lost.length && !removed.length)
         return;
     for (const { parent, index } of removed.reverse())

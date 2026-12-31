@@ -313,6 +313,28 @@ test("a type change survives a move and its Undo received in one update (1150044
   }
 }));
 
+test("a line cut and restored while its new type is on its way keeps a type when the co-writer moves its scene and cuts it (82010531)", () => {
+  // Without the cut, the moved copy still has the new type.
+  for (const isCut of [true, false]) meet(2, (room, ana, ben) => {
+    const session = new Session(room);
+    for (const { wire } of [ana, ben]) wire.cut();
+    session.edit(ben, s => s.edit(() => s.doc.insertText("a1", 0, "Dry ")));
+    session.edit(ben, s => s.edit(() => s.doc.setType("a3", "dialogue")));
+    // A sync folder brings the second edit first: the old type is gone and the new one waits.
+    ana.doc.applyUpdate(room.written.at(-1)!.update, "folder");
+    assert.ok(ana.doc.isWaiting);
+    session.edit(ana, s => s.edit(() => s.doc.deleteParagraph("a3")));
+    session.edit(ana, s => s.undo.undo(), true);
+    assert.equal(ana.doc.paragraph("a3").type, "action");
+    session.edit(ben, s => s.edit(() => void moveScene(s.doc, "h3", "h2")));
+    if (isCut) session.edit(ben, s => s.edit(() => s.doc.deleteRange({ paragraphId: "h3", offset: 4 }, { paragraphId: "a3", offset: plainText(s.doc.paragraph("a3").runs).length })));
+    room.settle();
+    assert.deepEqual(ana.doc.paragraphs().filter(p => plainText(p.runs).startsWith("Dust settles.")).map(p => p.type), [isCut ? "action" : "dialogue"]);
+    session.checkFormatting();
+    checkAgreement(room, false);
+  });
+});
+
 test("undoing a paste into a section leaves the co-writer's split outside its depth markers (12110793)", () => {
   for (const splitArrivesFirst of [false, true]) meet(2, (room, ana, ben) => {
     const title = plainText(ana.doc.paragraph("one").runs);

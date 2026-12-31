@@ -1,15 +1,16 @@
 // File > Title Page…: edit the title page fields. They are stored in the document meta (Fountain keys) and, for
 // a script opened from FDX, written into Final Draft's TitlePage XML as well, so FDX export carries the edit.
 import { resolveLayout, storedFdx, type Pagination, type ScreenplayDoc, type Script, type TitleField, type XmlNode } from "@screenplay/engine";
-import { useMemo, useState } from "react";
+import { useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import type * as Y from "yjs";
 
 import { app, type Feature, type ModalProps } from "../../core/app.ts";
 import { useScript, useSessionState } from "../../core/hooks.ts";
+import { messageBox } from "../../core/platform.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import { printOptions, readPrintSettings } from "../print/options.ts";
 import { drawPages, pageSvg } from "../print/pages.ts";
-import { FIELDS, fdxTitlePage, mergeFields, titleFields, titlePageLines, valuesOf, withPage, withTitlePage, type TitleValues } from "./titlepage.ts";
+import { FIELDS, fdxTitlePage, mergeFields, titleFields, titlePageLines, titleSheets, valuesOf, withPage, withTitlePage, type TitleLine, type TitleValues } from "./titlepage.ts";
 import "./title-page.css";
 
 /** The TitlePage element that belongs to each value of "titlePage" that this window has had. Undo and Redo bring back the value itself. */
@@ -47,13 +48,18 @@ export function followTitleUndo(session: DocumentSession): () => void {
 
 /** The page as it would print with these fields. Null fields draw the page as it is now, in Final Draft's own layout when it has one. */
 function TitlePreview({ script, fields }: { script: Script; fields: TitleField[] | null }) {
-  const { page, svg } = useMemo(() => {
+  const { page, sheets } = useMemo(() => {
     const layout = resolveLayout(printOptions(script, readPrintSettings(app.settings)));
     const shown = !fields ? script : { titlePage: fields, ...(script.fdx ? { fdx: withTitlePage(script.fdx, fields) } : {}) };
-    const [drawing] = drawPages(script, { layout, pages: [] } as unknown as Pagination, { sceneNumbers: "both", header: "", titlePage: titlePageLines(shown, layout.page) ?? [] });
-    return { page: layout.page, svg: pageSvg(drawing!, layout.page) };
+    const sheets = titleSheets(titlePageLines(shown, layout.page) ?? [], layout.page);
+    const draw = (titlePage: TitleLine[]) => pageSvg(drawPages(script, { layout, pages: [] } as unknown as Pagination, { sceneNumbers: "both", header: "", titlePage })[0]!, layout.page);
+    return { page: layout.page, sheets: sheets.map(draw) };
   }, [script, fields]);
-  return <div className="title-page-preview" role="img" aria-label="Title page preview" style={{ aspectRatio: `${page.width} / ${page.height}` }} dangerouslySetInnerHTML={{ __html: svg }} />;
+  return <div className="title-page-sheets">
+    {sheets.length > 1 && <p className="title-page-note" role="status">The title page takes {sheets.length} pages.</p>}
+    {sheets.map((svg, i) => <div key={i} className="title-page-preview" role="img" aria-label={i ? `Title page preview, page ${i + 1}` : "Title page preview"}
+      style={{ aspectRatio: `${page.width} / ${page.height}` }} dangerouslySetInnerHTML={{ __html: svg }} />)}
+  </div>;
 }
 
 /** The form's values: what the writer typed, and in the other fields what the script has now. */
@@ -61,16 +67,16 @@ function form(script: Script, typed: TitleValues) {
   const fields = titleFields(script), stored = valuesOf(fields);
   // A new title page starts with the usual credit line.
   const now = Object.values(stored).some(Boolean) ? stored : { ...stored, Credit: "Written by" };
-  return { fields, values: { ...now, ...typed }, changed: Object.keys(typed).some((key) => typed[key] !== now[key]) };
+  return { fields, now, values: { ...now, ...typed }, changed: Object.keys(typed).some((key) => typed[key] !== now[key]) };
 }
 
-function TitlePageModal({ close }: ModalProps) {
+function TitlePageModal({ close, dismissRef }: ModalProps) {
   const [session] = useState(() => app.session);
   // Only the fields the writer typed in, so that Save leaves what a co-writer has put in the others.
   const [typed, setTyped] = useState<TitleValues>({});
   const { readOnly } = useSessionState();
   const script = useScript();
-  const { fields, values, changed } = useMemo(() => form(script, typed), [script, typed]);
+  const { fields, now, values, changed } = useMemo(() => form(script, typed), [script, typed]);
   const drawn = useMemo(() => changed || !fields.length ? mergeFields(fields, values) : null, [changed, fields, values]);
   // One that is as in the script again has nothing to save.
   const set = (key: string, value: string) => setTyped(({ [key]: _, ...others }) => value === form(session.script(), {}).values[key] ? others : { ...others, [key]: value });
@@ -80,6 +86,24 @@ function TitlePageModal({ close }: ModalProps) {
     if (changed && !readOnly && session === app.session) saveTitlePage(session, mergeFields(fields, values));
     close();
   };
+  const asking = useRef(false);
+  /** False when the writer goes back to the form. */
+  const mayClose = async () => {
+    if (asking.current) return false;
+    if (!changed || readOnly || session !== app.session) return true;
+    asking.current = true;
+    try {
+      const answer = await messageBox({ type: "warning", message: "Save changes to the title page?", buttons: ["Save", "Don't Save", "Cancel"], defaultId: 0, cancelId: 2 });
+      if (answer === 0) save();
+      return answer !== 2;
+    } finally { asking.current = false; }
+  };
+  useImperativeHandle(dismissRef, () => async () => { if (await mayClose()) close(); });
+  // Closing the window or quitting would lose the form too.
+  useEffect(() => {
+    app.closeGuard = mayClose;
+    return () => { if (app.closeGuard === mayClose) app.closeGuard = null; };
+  });
   return (
     <form className="title-page-form" onSubmit={(event) => (event.preventDefault(), save())}>
       <div className="title-page-columns">
@@ -87,8 +111,9 @@ function TitlePageModal({ close }: ModalProps) {
         {FIELDS.map((field) => (
           <label key={field.key} className="field">
             <span>{field.label}</span>
-            {field.multiline
-              ? <textarea name={field.key} rows={field.key === "Contact" ? 4 : 2} value={values[field.key] ?? ""} placeholder={field.placeholder}
+            {/* A one-line field would join the lines of a title that has two. */}
+            {field.multiline || now[field.key]?.includes("\n")
+              ? <textarea name={field.key} autoFocus={field.key === "Title"} rows={Math.max(field.key === "Contact" ? 4 : 2, Math.min(4, (now[field.key] ?? "").split("\n").length))} value={values[field.key] ?? ""} placeholder={field.placeholder}
                   onChange={(event) => set(field.key, event.target.value)} />
               : <input name={field.key} value={values[field.key] ?? ""} placeholder={field.placeholder}
                   autoFocus={field.key === "Title"} onChange={(event) => set(field.key, event.target.value)} />}

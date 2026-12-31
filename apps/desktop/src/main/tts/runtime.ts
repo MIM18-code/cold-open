@@ -203,7 +203,7 @@ export class ReaderRuntime {
     await this.refreshCatalogue(models);
     const engines = ([
       ["phonon", "Phonon 31m", "Quick Read"], ["kokoro", "Kokoro 82M", "Quick Read"],
-      ["system", "Apple Premium voices", "Built in"], ["ming", "Ming 3.0 · 0.5B", "Local presets"],
+      ["system", "Apple Premium voices", "Apple"], ["ming", "Ming 3.0 · 0.5B", "Local presets"],
       ["qwen", "Qwen3-TTS Base", "Performance"]
     ] as const).map(([id, label, tier]) => {
       const pack = models.find((m) => m.id === this.packId(id));
@@ -211,15 +211,15 @@ export class ReaderRuntime {
       return { id, label, tier, available, ready: this.ready.has(id),
         note: id === "system" ? (this.voices.system?.length ? "Apple's Premium and Enhanced voices installed on this Mac."
           : "No Premium or Enhanced voices are installed. Add them in System Settings > Accessibility > Spoken Content > System Voice > Manage Voices.") : !available
-          ? "Requires Apple silicon, macOS 15+, and the bundled voice helper."
-          : pack?.unresolved ?? `${Math.round((pack?.sizeBytes ?? 0) / 1e6)} MB download · needs ${pack?.memoryGB ?? 0} GB memory and macOS ${pack?.minimumMacOS ?? 15}+ · ${pack?.license ?? ""} license`,
+          ? pack?.unresolved ?? (this.worker ? "This voice needs Apple silicon and macOS 15 or later." : "The voice engine is missing. Reinstall Cold Open, or use Apple Premium voices.")
+          : "",
         voices: voiceCatalogue({ [id]: this.voices[id] ?? [] }) };
     });
     return { cacheBytes: await this.cacheInfo(), memoryGB: this.memoryBytes / 1024 ** 3, engines, models, activeEngine: this.activeEngine };
   }
   checkRequirements(id: string, allowLowMemory = false): void {
     const pack = this.models.pack(id);
-    if (!this.worker) throw new Error("The voice helper is missing. Reinstall Cold Open, or use Apple Premium voices.");
+    if (!this.worker) throw new Error("The voice engine is missing. Reinstall Cold Open, or use Apple Premium voices.");
     // Tests inject a worker and a synthetic platform, never a downloaded model.
     if (this.platform !== "test" && (this.platform !== "darwin" || process.arch !== "arm64" || Number(release().split(".")[0]) < 24)) {
       throw new Error(`This voice pack requires Apple silicon and macOS ${pack.minimumMacOS}+.`);
@@ -229,7 +229,7 @@ export class ReaderRuntime {
   }
   private async load(engine: ReadEngine, signal: AbortSignal): Promise<void> {
     if (engine === "system") { this.releaseModel(); return; }
-    if (!this.worker) throw new Error("The voice helper is missing. Reinstall Cold Open, or use Apple Premium voices.");
+    if (!this.worker) throw new Error("The voice engine is missing. Reinstall Cold Open, or use Apple Premium voices.");
     if (this.activeEngine === engine && this.activePack === this.packId(engine) && this.worker.isRunning()) return;
     this.beforeLoad?.();
     this.releaseModel();
@@ -254,7 +254,7 @@ export class ReaderRuntime {
   }
   async prepare(engine: unknown, consent: unknown, progress?: (p: InstallProgress) => void, acknowledgedPack?: string, installedOnly = false): Promise<ReaderStatus> {
     if (!isReadEngine(engine) || consent !== true) throw new Error("Confirm the model download before continuing.");
-    if (engine === "system") { this.releaseModel(); return this.status(); }
+    if (engine === "system") { this.releaseModel(); this.systemScannedAt = 0; return this.status(); }
     await this.enqueue(`prepare-${engine}`, async (signal) => {
       await this.refreshCatalogue(await this.models.states());
       const pack = this.models.pack(this.packId(engine));

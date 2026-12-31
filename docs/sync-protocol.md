@@ -100,6 +100,15 @@ The relay takes messages in order and sends a client's own presence back to it. 
 
 Apply remote updates with a transaction origin that your undo manager does not track (the desktop app uses the client object), so a writer's undo never removes someone else's typing.
 
+#### When part of an update is missing
+
+An update can arrive before one it builds on, usually just after a reconnection or through a sync folder. Yjs then deletes what the update deletes at once and holds the rest in `doc.store.pendingStructs` (or `pendingDs`). `ScreenplayDoc.isWaiting` says so.
+
+- **Repair nothing meanwhile.** A line whose type someone changed has no type until the rest arrives, a moved scene can be gone or there twice, and Final Draft data can look deleted. Anything written because of how the script looks then can win over the real change. `ScreenplayDoc` puts its own repairs off and makes them once everything is there. Edits by the writer are fine.
+- **Pass the held part on once.** Yjs reports only what it applied, and nothing at all if it held everything. Sent alone, the deletions look like a complete change. `passOn` in `packages/relay/src/waiting.ts` sends the held part when it arrives, in one update with those deletions, and leaves it out of later updates to a side that has it. It counts toward the relay's script limit.
+- **Ask for what is missing.** Either side may send sync step 1 again at any time, and the other answers with step 2 as in the handshake. `RelayClient` asks the relay after a fifth of `missingTimeout` (10 seconds unless set), and then once a minute (six times `missingTimeout`) for as long as something is missing. A relay whose own copy is waiting asks every connected writer at those same times, because any of them can have the edit, and passes on what it gets.
+- **Say so if it doesn't come.** After `missingTimeout`, `RelayClient.incomplete` is true and `onIncomplete` is called, until the rest arrives. The desktop app then shows "Script incomplete" and not "Connected". Folder sync waits a minute, because a cloud service brings the files one at a time.
+
 ### Presence (awareness state)
 
 Each client publishes one JSON object:
@@ -200,7 +209,8 @@ The desktop app applies the same rule outside folder sync. A script the writer o
 4. Publish awareness with `user.name` (for example "Backlot") and `user.readOnly: true`, and `cursor: null`. Backlot also sets `user.app: "backlot"` and may publish the `production` field (Presence, above).
 5. On close code 4404 the host stopped sharing; keep the last state.
 6. On close code 4425 (a self-hosted relay restarted, or the room sat empty and expired) keep the last state and reconnect with backoff; the room comes back when a writer connects. `RelayClient` does this, with status "reconnecting" and `reason` "the room is not open yet". Never try to open a room with the read-only key: the relay refuses it by design.
-7. Room names in invites are derived from the read-write key. Take the room from the invite as it is; a reader cannot and need not derive it.
+7. While `ScreenplayDoc.isWaiting`, a scene can look deleted when it isn't. Don't remove its work or publish `production` until it is false.
+8. Room names in invites are derived from the read-write key. Take the room from the invite as it is; a reader cannot and need not derive it.
 
 ## Paired phone remote
 

@@ -60,7 +60,7 @@ test("a scene number conflict shows its scene from another view", async () => {
   try {
     await leaveWriteAtTheTop(page);
     await runCommand(page, "revisions.numberConflicts");
-    await page.locator(".roadmap-dialog").getByRole("button", { name: "INT. ROOM 50 - DAY", exact: true }).click();
+    await page.locator(".roadmap-dialog").getByRole("button", { name: "Show scene INT. ROOM 50 - DAY", exact: true }).click();
     await expectShown(page, "INT. ROOM 50 - DAY");
   } finally { await close(electronApp, page); }
 });

@@ -92,6 +92,8 @@ test("Import PDF previews the title and layout, then saves and reopens a new edi
     const preview = page.getByRole("region", { name: "Screenplay preview" });
     await expect(preview).toContainText("Ana Bell");
     await expect(preview).not.toContainText("1.");
+    // Return imports the script; it does not cancel.
+    await expect(page.getByRole("button", { name: "Open editable copy" })).toBeFocused();
     await page.getByLabel(/Remove page numbers/).uncheck();
     await expect(preview).toContainText("1.");
     await page.getByLabel(/Remove page numbers/).check();
@@ -214,6 +216,7 @@ test("a damaged import leaves the draft alone, and importing beside unsaved text
     await runCommand(page, "file.importEditor");
     const copy = await next;
     await expect(copy.locator(".pdf-import")).toContainText("1 revision set");
+    await expect(copy.getByRole("button", { name: "Open editable copy" })).toBeFocused();
     await copy.getByRole("button", { name: "Open editable copy" }).click();
     await expect(copy.locator(".editor-pm")).toContainText("Clouds gather.");
     await expect(page.locator(".editor-pm")).toContainText("INT. DEPOT - NIGHT");

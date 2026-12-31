@@ -89,8 +89,8 @@ function parseMoves(key: string, list: unknown[]): RecordedMove[] {
 }
 
 // A record can come before the text it is about.
-function available(doc: ScreenplayDoc, moves: RecordedMove[]): RecordedMove[] {
-  const exists = ([client, clock, length]: MoveSpan) => clock + length <= Y.getState(doc.ydoc.store, client);
+function available(doc: ScreenplayDoc, moves: RecordedMove[], state?: ReadonlyMap<number, number>): RecordedMove[] {
+  const exists = ([client, clock, length]: MoveSpan) => clock + length <= (state ? state.get(client) ?? 0 : Y.getState(doc.ydoc.store, client));
   return moves.filter(({ chars, copy = [] }) => chars.every(exists) && copy.every(exists));
 }
 
@@ -139,8 +139,14 @@ export function copiesOf(doc: ScreenplayDoc, char: MoveSpan): MoveSpan[] {
     .flatMap(([from, to]) => from[0] === char[0] && from[1] <= char[1] && char[1] < from[1] + from[2] ? [partOf(to, from, char)] : []));
 }
 
-/** The moves that came with a transaction. */
+/** The moves that came with a transaction, or came before and have all of their text now. */
 export function newMoves(doc: ScreenplayDoc, transaction: Y.Transaction): RecordedMove[] {
+  const came = movesIn(doc, transaction);
+  if (!doc.deletedMeanwhile) return came;
+  const all = recordedMoves(doc, true), before = new Set(available(doc, all, transaction.beforeState)), isMove = (a: RecordedMove) => (b: RecordedMove) => a.mover === b.mover && a.at === b.at;
+  return came.concat(all.filter((move, i) => !before.has(move) && !came.some(isMove(move)) && all.findIndex(isMove(move)) === i));
+}
+function movesIn(doc: ScreenplayDoc, transaction: Y.Transaction): RecordedMove[] {
   const changed = transaction.changed as Map<unknown, Set<string | null>>, keys = changed.get(doc.meta);
   const past = changed.get(moveHistory(doc));
   // What came back is told there, and a long offline session can deliver a move for the first time in the archive.

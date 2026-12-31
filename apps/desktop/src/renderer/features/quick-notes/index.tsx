@@ -22,7 +22,8 @@ function QuickNoteBox() {
   const { readOnly } = useSessionState();
   const area = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
-    if (box.open && !inline) area.current?.focus();
+    // Spoken words can arrive while a dialog is over the box. The dialog keeps the keyboard and gives it back.
+    if (box.open && !inline && !app.ui.modal && !app.ui.paletteOpen) area.current?.focus();
   }, [box.open, box.focusTick, inline]);
   if (!box.open || inline) return null;
   const recording = box.mic === "recording", busy = box.mic === "working" || box.mic === "starting";
@@ -107,14 +108,22 @@ function SinceTray() {
     window.addEventListener("resize", place);
     return () => window.removeEventListener("resize", place);
   }, [tray.open, rightPanel, focus]);
+  // Escape closes the tray from inside it. A tray that opens by itself leaves the writer where they are typing.
+  const root = useRef<HTMLElement>(null), closer = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (tray.focusTick) closer.current?.focus(); }, [tray.focusTick]);
   if (!tray.open) return null;
+  const close = () => {
+    const inside = root.current?.contains(document.activeElement);
+    closeTray();
+    if (inside) app.editor?.focus();
+  };
   const count = tray.items.length;
-  return <aside className="since-tray" aria-label="Notes Since Last Time" style={{ right: inset }}
-    onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); closeTray(); } }}>
+  return <aside ref={root} className="since-tray" aria-label="Notes Since Last Time" style={{ right: inset }}
+    onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } }}>
     <div className="since-head">
       <h2>Notes Since Last Time</h2>
       {count ? <span className="since-count">{count}</span> : null}
-      <button className="icon-button" aria-label="Close Notes Since Last Time" title="Close" onClick={closeTray}>×</button>
+      <button ref={closer} className="icon-button" aria-label="Close Notes Since Last Time" title="Close" onClick={close}>×</button>
     </div>
     <button className="button since-new" disabled={readOnly} title={readOnly ? "This script is read-only." : "Start a note you can type or dictate"}
       onClick={() => void app.runCommand("rewrite.new.note")}>Quick note</button>

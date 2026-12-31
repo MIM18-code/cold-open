@@ -40,6 +40,16 @@ function setHighlights(on: boolean, comparison?: Comparison): void {
   app.emit();
 }
 
+/** Bring the nearest highlight into view when none is on screen. The caret stays where it is. */
+function showHighlight(): void {
+  const area = document.querySelector(".editor-scroll"), box = area?.getBoundingClientRect();
+  if (!area || !box) return;
+  const away = (mark: Element) => { const own = mark.getBoundingClientRect(); return Math.max(box.top - own.bottom, own.top - box.bottom, 0); };
+  const marks = [...area.querySelectorAll(".compare-added, .compare-moved, .compare-changed")];
+  const nearest = marks.reduce<Element | undefined>((best, mark) => best && away(best) <= away(mark) ? best : mark, undefined);
+  if (nearest && away(nearest)) nearest.scrollIntoView({ block: "center" });
+}
+
 function Summary({ comparison }: { comparison: Comparison }) {
   const { scenes, paragraphs, wordsAdded, wordsDeleted } = comparison.counts;
   return (
@@ -103,7 +113,7 @@ export function CompareModal() {
               <button className={tracked ? "on" : ""} aria-pressed={tracked} onClick={() => setTracked(true)}>Tracked edits</button>
             </div>
             {!result.later && !tracked && <button className="button" disabled={!app.editor} title={app.editor ? "" : "Open the Write view first"}
-              onClick={() => (setHighlights(true, against(result, session.script()).comparison), app.closeModal())}>Highlight in script</button>}
+              onClick={() => (setHighlights(true, against(result, session.script()).comparison), app.closeModal(), showHighlight())}>Highlight in script</button>}
           </>
         ) : null}
       </div>

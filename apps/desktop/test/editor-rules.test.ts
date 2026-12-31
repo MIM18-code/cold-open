@@ -8,7 +8,7 @@ import { ScreenplayDoc, parseFountain, plainText, type Paragraph } from "@screen
 import { clipboardText, readClipboard, readClipboardWithMeta, selectedParagraphs, clipboardJson } from "../src/renderer/features/editor/clipboard.ts";
 import {
   DEFAULT_NEXT, EMPTY_ENTER, characterNames, enterContext, dualDialogueChanges, findMatches, nextElement, parentheticalInput, sceneLocations,
-  repairMessage, suggestions, tabAction, typedText, unwrapParenthetical, writingTip,
+  repairMessage, startsScene, suggestions, tabAction, typedText, unwrapParenthetical, writingTip,
 } from "../src/renderer/features/editor/rules.ts";
 import { bodyIndexOf, buildDoc, paragraphPositions, sameDisplay, schema, tokensBetween } from "../src/renderer/features/editor/schema.ts";
 
@@ -269,4 +269,10 @@ test("paste reads Final Draft RTF, HTML and compact plain text and marks structu
   // Single-line dictation prose stays unstructured so Auto-format can handle it.
   const dictation = readClipboardWithMeta(undefined, "Sarah says, Hello there.");
   assert.ok(dictation && !dictation.structured && "runs" in dictation.pasted);
+});
+
+test("a typed INT., EXT. or I/E starts a scene on an action line, and nothing else does", () => {
+  for (const text of ["int. ", "Ext. ", "INT./EXT. ", "ext./int. ", "i/e ", "I/E. "]) assert.ok(startsScene("action", text), text);
+  for (const text of ["est. ", "int ", "int.", "int. a ", " int. ", "exit. ", "interior "]) assert.ok(!startsScene("action", text), text);
+  assert.ok(!startsScene("dialogue", "int. "));
 });

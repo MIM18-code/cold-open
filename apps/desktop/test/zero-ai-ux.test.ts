@@ -7,6 +7,7 @@ import { runInNewContext } from "node:vm";
 import { build } from "esbuild";
 import * as engine from "@screenplay/engine";
 import * as yjs from "yjs";
+import { createRequire } from "node:module";
 import * as diff from "lib0/diff";
 import { DocumentSession } from "../src/renderer/core/session.ts";
 import { AI_CHANNELS } from "../src/shared/channels/ai.ts";
@@ -163,6 +164,7 @@ function load(script: engine.Script = DEFAULT_SCRIPT) {
       togglePanel(id: string, open?: boolean) {
         panels.push({ id, open });
       },
+      clearToast() {},
       toast(message: string, kind?: string) {
         toasts.push({ message, kind });
       },
@@ -212,6 +214,8 @@ function load(script: engine.Script = DEFAULT_SCRIPT) {
       if (name === "@screenplay/engine") return engine;
       if (name === "yjs") return yjs;
       if (name === "lib0/diff") return diff;
+      if (name === "react-dom") return { flushSync: (fn: () => void) => fn() };
+      if (name.startsWith("prosemirror-")) return createRequire(import.meta.url)(name);
       throw new Error(`Unexpected dependency: ${name}`);
     },
   });
@@ -315,6 +319,7 @@ test("Dictate never pops Settings over the panel on formatting failure, offers i
 test("Model Manager shows calm status message on initial Ollama failure, reserving role=alert for explicit actions", async () => {
   const { api, fixture, render } = load();
   fixture.invoke = async () => { throw new Error("fetch failed"); };
+  fixture.settings["dictation.formatWith"] = "local";
   const ModelManager = api.modelManager.settings![0]!.component;
   render(ModelManager);
   await flush();
@@ -336,6 +341,7 @@ test("Model Manager marks the version in use, and a paused download is not an er
   const pins = ["old:1", "new:2"].map((name) => ({ name, digest: `sha256:${name}`, size: 1 }));
   let stop = (_error: Error) => {};
   fixture.settings["dictation.model"] = "old:1";
+  fixture.settings["dictation.formatWith"] = "local";
   fixture.invoke = async (channel, name) => {
     if (channel === "models:status") return { installed: [], pins, progress: null, downloading: false, source: "qwen3.5:4b" };
     if (channel === "models:select-pin") fixture.settings["dictation.model"] = name;
@@ -368,7 +374,7 @@ test("Table Read Assign distinct voices uses quiet AI call without popping setup
     if (channel === "table-read:status") {
       return {
         engines: [{
-          id: "system", tier: "Built in", label: "Apple Premium voices", ready: true, available: true, note: "Ready",
+          id: "system", tier: "Apple", label: "Apple Premium voices", ready: true, available: true, note: "Ready",
           voices: [
             { id: "v1", label: "Alex", language: "en-US" },
             { id: "v2", label: "Samantha", language: "en-US" },
@@ -427,6 +433,9 @@ test("Settings says when local formatting is not set up, and the raw server fiel
   };
   render(api.FormatWithSetting);
   await flush();
+  // The provider above has its own setup button, so formatting with it does not ask a second time.
+  assert.equal(all(render(api.FormatWithSetting), (e) => e.type === "button").length, 0);
+  fixture.settings["dictation.formatWith"] = "local";
   const tree = render(api.FormatWithSetting);
   assert.doesNotMatch(text(tree), /Formatting uses qwen3\.5:4b on this Mac/);
   assert.match(text(tree), /Local formatting is not set up yet\./);
@@ -483,7 +492,7 @@ test("Settings > AI moves proofreading checkboxes to Proofreading settings, and 
   }
 });
 
-test("Breakdown panel uses neutral copy when no AI provider is ready", async () => {
+test("Breakdown panel names no provider when none is ready", async () => {
   const { api, fixture, render } = load();
   fixture.invoke = async (channel) => {
     if (channel === AI_CHANNELS.status) return { active: { provider: "ollama" }, providers: [{ provider: "ollama", ready: false }] };
@@ -492,5 +501,5 @@ test("Breakdown panel uses neutral copy when no AI provider is ready", async () 
   const BreakdownPanel = api.breakdown.panels![0]!.component;
   const panelTree = render(BreakdownPanel);
   assert.doesNotMatch(text(panelTree), /Suggestions from the local model/);
-  assert.match(text(panelTree), /AI suggestions use the provider in Settings > AI\./);
+  assert.doesNotMatch(text(panelTree), /Suggestions from/);
 });

@@ -150,6 +150,19 @@ function movedOrder(count: number, ranges: readonly [number, number][], anchor: 
   return order;
 }
 
+/**
+ * While part of the script is missing, a repeated ID or a type that is being replaced is read as another one than the
+ * text has (doc.ts). A line keeps what it is read as.
+ */
+function asRead(slice: readonly DeltaOp[], paragraphs: readonly Paragraph[]): DeltaOp[] {
+  let next = 0;
+  return slice.flatMap((op) => typeof op.insert !== "string" || op.attributes?.soft === true ? [op] : op.insert.split(/(\n)/).filter(Boolean).map((insert): DeltaOp => {
+    if (insert !== "\n") return { ...op, insert };
+    const { id, type, sceneId } = paragraphs[next++]!;
+    return { insert, attributes: { ...op.attributes, id, ...(op.attributes?.type || type !== "general" ? { type } : {}), ...(sceneId ? { sceneId } : {}) } };
+  }));
+}
+
 /** Move disjoint paragraph ranges (sorted, half-open) so they sit together before the paragraph at `anchor`. */
 function moveRanges(doc: ScreenplayDoc, paragraphs: readonly Paragraph[], ranges: [number, number][], anchor: number): boolean {
   if (ranges.some(([start, end]) => anchor > start && anchor < end)) return false;
@@ -163,7 +176,10 @@ function moveRanges(doc: ScreenplayDoc, paragraphs: readonly Paragraph[], ranges
     const total = doc.body.length;
     const at = (index: number) => (index < paragraphs.length ? markers[index]! : total);
     const delta = doc.body.toDelta() as DeltaOp[];
-    const slices = ranges.map(([start, end]) => sliceDelta(delta, at(start), at(end)));
+    const slices = ranges.map(([start, end]) => {
+      const slice = sliceDelta(delta, at(start), at(end));
+      return doc.isWaiting ? asRead(slice, paragraphs.slice(start, end)) : slice;
+    });
     recordMove(doc, () => {
       let target = at(anchor);
       for (let i = ranges.length - 1; i >= 0; i--) {
@@ -761,11 +777,12 @@ export function lockedSceneLetters(current: readonly (string | undefined)[]): (s
 
 /**
  * Number every scene 1 to N in script order, replacing numbers already there. A multi-camera document numbers
- * A, B, C instead, and keeps that alphabet while its numbers are locked. Returns how many headings changed.
+ * A, B, C instead, and keeps that alphabet while its numbers are locked. A lock protects the numbers there are, so a
+ * locked script with none is numbered like any other. Returns how many headings changed.
  */
 export function numberScenes(doc: ScreenplayDoc): number {
   const letters = templateSceneNumbering(doc.meta.get("template")) === "letters";
-  if (sceneNumbersLocked(doc)) return setSceneNumbers(doc, letters ? lockedSceneLetters : lockedSceneNumbers);
+  if (sceneNumbersLocked(doc) && hasSceneNumbers(doc.paragraphs())) return setSceneNumbers(doc, letters ? lockedSceneLetters : lockedSceneNumbers);
   return setSceneNumbers(doc, (current) => current.map((_, k) => (letters ? sceneLetters(k) : String(k + 1))));
 }
 

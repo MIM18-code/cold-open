@@ -125,6 +125,11 @@ export const TRANSITIONS = ["CUT TO:", "DISSOLVE TO:", "SMASH CUT TO:", "MATCH C
 export const EXTENSIONS = ["(V.O.)", "(O.S.)", "(O.C.)", "(CONT'D)"];
 export const SCENE_HEADING_PREFIX = /^(INT\.\/EXT\.|EXT\.\/INT\.|I\/E\.?|INT\.|EXT\.|EST\.)\s+/i;
 
+/** Whether the space just typed makes this whole action line the start of a scene heading. "Est." can begin a sentence. */
+export function startsScene(type: ElementType, text: string): boolean {
+  return type === "action" && /^(INT\.\/EXT\.|EXT\.\/INT\.|I\/E\.?|INT\.|EXT\.)\s$/i.test(text);
+}
+
 /** A SmartType popup: replace text[from, to) with the chosen item. */
 export interface Suggestions {
   from: number;

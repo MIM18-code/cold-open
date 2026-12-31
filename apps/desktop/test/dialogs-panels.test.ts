@@ -56,13 +56,14 @@ const mockModules: Record<string, string> = {
     export const isDesktop = true;
     export const messageBox = async () => 0;
   `,
+  "index.tsx": `export const collab = { name: "Writer" };`,
   "live.ts": "export const currentPagination = () => undefined; export const useCurrentPagination = () => undefined; export const usePagination = () => null;",
 };
 
 /** Stand in for React and the app's own modules; `keep` names modules that load for real. */
 function mocks(keep: string[] = []): Plugin {
   return { name: "component-mocks", setup(plugin) {
-    plugin.onResolve({ filter: /^react(?:\/jsx-runtime)?$|(?:\/core|^\.)\/(hooks|app|platform)\.ts$|\/print\/live\.ts$/ }, (args) => {
+    plugin.onResolve({ filter: /^react(?:\/jsx-runtime)?$|(?:\/core|^\.)\/(hooks|app|platform)\.ts$|\/print\/live\.ts$|\/collab\/index\.tsx$/ }, (args) => {
       // The save sheet sits beside the app and platform it uses, so it names them without the folder.
       if (args.path.startsWith("./") && !args.importer.endsWith("/save-sheet.ts") && !args.path.endsWith("/print/live.ts")) return undefined;
       const name = args.path.startsWith("react") ? args.path : args.path.split("/").at(-1)!;
@@ -268,8 +269,9 @@ test("Show Revision Marks is off for a read-only guest, as the other revision co
 test("a Revisions dialog left open stops writing when the writer becomes a read-only guest", () => {
   const { api, session, render } = load();
   session.doc.ydoc.transact(() => engine.updateRevisionState(session.doc, (state) => {
-    const set = engine.newRevisionSet(state);
-    return { sets: [set], currentSetId: set.id };
+    const set = engine.newRevisionSet(state), first = { ...state, sets: [set], currentSetId: set.id };
+    // Each set has its own Clear marks once there is more than one.
+    return { sets: [set, engine.newRevisionSet(first)], currentSetId: set.id };
   }));
   const Revisions = modal(api.revisions, "revisions.manage");
   // The new-set form is a component of its own; render it in place so its Create button can be checked.
@@ -285,7 +287,7 @@ test("a Revisions dialog left open stops writing when the writer becomes a read-
     // The two Clear buttons never wrote for a guest, but they threw with nothing shown; they are off as well.
     ...all(tree, (e) => e.type === "button" && typeof e.props.children === "string" && e.props.children.startsWith("Clear")),
   ];
-  assert.equal(writers(open()).length, 9);
+  assert.equal(writers(open()).length, 13);
   assert.equal(writers(open()).filter((e) => e.props.disabled).length, 0);
   session.setReadOnly(true);
   assert.equal(writers(open()).filter((e) => !e.props.disabled).length, 0);

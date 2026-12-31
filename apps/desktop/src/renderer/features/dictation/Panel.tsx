@@ -10,6 +10,8 @@ import { useScript, useSessionState, useSetting } from "../../core/hooks.ts";
 import { desktop, messageBox } from "../../core/platform.ts";
 import { formatAccelerator } from "../../shell/Shell.tsx";
 import { openAiSetup } from "../assistant/setup.ts";
+import { checkNotes } from "../format-draft/check-notes.ts";
+import { formatterGate } from "../format-draft/index.tsx";
 import {
   acceptSuggestion, cancelSpeechModelDownload, discardTake, downloadSpeechModel, formatText, ignoreSuggestion, insertPlainTranscript, insertTake,
   keepCommandsAsText, pushStart, pushStop, refreshSpeechModel, retryAudio, setEditing, setScope, toggleRecording, caretParagraph, unresolved,
@@ -18,6 +20,12 @@ import { findMatches } from "./edits.ts";
 import { formatDownloadSize, store, useDictation, type Suggestion } from "./store.ts";
 
 export const SHORTCUT = "CmdOrCtrl+Shift+D";
+
+/** Format, or set up AI first. The text stays in its box until formatting starts. */
+async function formatWhenReady(text: string): Promise<void> {
+  const format = () => void formatText(text);
+  if (await formatterGate.ensure(format)) format();
+}
 
 function clock(seconds: number): string {
   return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
@@ -135,7 +143,7 @@ function Transcript({ take, editing, editText, inserted, readOnly, showInlineIns
           <textarea className="dictation-textarea" aria-label="Transcript" value={editText} rows={5}
             onChange={(event) => store.set({ editText: event.target.value })} />
           <div className="dictation-row">
-            <button className="button primary" disabled={!editText.trim()} onClick={() => void formatText(editText)}>Re-format</button>
+            <button className="button primary" disabled={!editText.trim()} onClick={() => void formatWhenReady(editText)}>Re-format</button>
             {!inserted ? <button className="button" disabled={!hasText || readOnly} title={readOnly ? "This script is read-only." : undefined} onClick={insertPlainTranscript}>Insert plain transcript</button> : null}
             <button className="button" onClick={() => setEditing(false)}>Cancel</button>
           </div>
@@ -161,8 +169,8 @@ function Timings({ take }: { take: TakeResult }) {
     take.source === "audio" && take.audioSeconds ? `${take.audioSeconds.toFixed(1)} s of audio` : "",
     take.source === "audio" ? `transcribed in ${seconds(transcribeMs)}` : "",
     formatMs ? `formatted in ${seconds(formatMs)}` : "",
-    // Which model formatted it; a failed take names the provider in its error instead.
-    take.formattedBy && !take.error && take.elements.length ? formattedByText(take.formattedBy) : "",
+    // Which model formatted it.
+    take.formattedBy && take.elements.length ? formattedByText(take.formattedBy) : "",
   ].filter(Boolean);
   return parts.length ? <div className="dictation-hint">{parts.join(", ")}</div> : null;
 }
@@ -219,7 +227,10 @@ function Review() {
   const flags = new Map<number, string[]>();
   for (const d of take.diagnostics) if (d.elementIndex !== null) flags.set(d.elementIndex, [...(flags.get(d.elementIndex) ?? []), d.message]);
   take.elements.forEach((element, i) => element.uncertainty && flags.set(i, [...(flags.get(i) ?? []), element.uncertainty]));
-  const notes = [...take.diagnostics.map((d) => ({ severity: d.severity, message: d.message })), ...take.warnings.map((message) => ({ severity: "warning" as const, message }))];
+  const notes = checkNotes([
+    ...take.diagnostics.map((d) => ({ severity: d.severity, message: d.message, ...(d.elementIndex === null ? {} : { line: take.elements[d.elementIndex] }) })),
+    ...take.warnings.map((message) => ({ severity: "warning" as const, message })),
+  ]);
   const count = take.elements.length;
   const hasTranscript = Boolean(take.transcript.trim());
   const errorHasInsert = Boolean(take.error && !editing && !inserted && hasTranscript);
@@ -227,10 +238,11 @@ function Review() {
   return (
     <div className="dictation-review">
       <Transcript take={take} editing={editing} editText={editText} inserted={inserted} readOnly={readOnly} showInlineInsert={!errorHasInsert} />
-      <Timings take={take} />
+      {take.error ? null : <Timings take={take} />}
       {take.error ? <div className="dictation-error" role="alert">{take.error} Your transcript is kept. Insert it as plain text, edit it, or format it again.
         <div className="dictation-row">
           {errorHasInsert ? <button className="button primary" disabled={readOnly} title={readOnly ? "This script is read-only." : undefined} onClick={insertPlainTranscript}>Insert plain transcript</button> : null}
+          {errorHasInsert ? <button className="button" onClick={() => void formatWhenReady(take.transcript)}>Format again</button> : null}
           {!isPlanLimit ? <button className="button" onClick={openAiSetup}>Set up AI…</button> : null}
           {isPlanLimit ? <button className="button" onClick={() => void desktop.invoke(CHANNELS.openExternal, CHATGPT_USAGE_URL)}>Manage usage</button> : null}
         </div>
@@ -285,7 +297,7 @@ function TextBox() {
       <textarea className="dictation-textarea" aria-label="Transcript to format" rows={4} value={draft}
         onChange={(event) => store.set({ draft: event.target.value })} />
       <div className="dictation-row">
-        <button className="button" disabled={!draft.trim() || pending || phase === "working" || phase === "recording"} onClick={() => void formatText(draft)}>
+        <button className="button" disabled={!draft.trim() || pending || phase === "working" || phase === "recording"} onClick={() => void formatWhenReady(draft)}>
           Format
         </button>
       </div>

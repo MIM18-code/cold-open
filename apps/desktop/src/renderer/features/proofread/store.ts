@@ -1,7 +1,7 @@
 // Proofreading state for the open document: findings from the engine, the spell checker and the AI check, the
 // writer's ignored findings and learned words (kept in the document so co-writers share them), and the marks
 // drawn in the script. The checks run a moment after the document stops changing, whether or not the panel is open.
-import { type Finding, type FindingKind, type Paragraph, FINDING_KINDS, plainText, scriptVocabulary } from "@screenplay/engine";
+import { type Finding, type FindingKind, type Paragraph, documentTemplate, FINDING_KINDS, plainText, scriptVocabulary } from "@screenplay/engine";
 
 import { AI_SETTINGS, type AiStatus, judgesWholeScript, type ProviderId } from "../../../shared/channels/ai.ts";
 import { AI_CHANNELS } from "../../../shared/channels/ai.ts";
@@ -108,6 +108,8 @@ export class ProofreadStore {
   }>();
   /** Bumped by each recompute and each change, so a recompute split over two tasks can tell it is stale. */
   private pass = 0;
+  /** The line being typed. What is missing from a heading is not worth saying until the caret leaves it. */
+  private writing: string | null = null;
   private decorated: App["editor"] = null;
   private clicks = new Map<string, () => void>();
   /** The document the marks were last drawn for; null while a swapped document still needs them. */
@@ -140,11 +142,13 @@ export class ProofreadStore {
   /** Begin watching the document. Returns a function that stops. */
   start(): () => void {
     let session = this.app.session;
-    let offChange = session.onChange(() => this.schedule());
+    const changed = () => { this.noteWriting(); this.schedule(); };
+    let offChange = session.onChange(changed);
     const offSession = this.app.onSession((next) => {
       offChange();
       session = next;
-      offChange = next.onChange(() => this.schedule());
+      offChange = next.onChange(changed);
+      this.writing = null;
       this.cancelAi();
       this.aiFindings = [];
       this.aiQuotes.clear();
@@ -160,7 +164,15 @@ export class ProofreadStore {
       this.decoratedSession = null;
     });
     // The editor and the settings can change without the document changing.
-    let lastKinds = this.kindsKey();
+    let lastKinds = this.kindsKey(), editor: App["editor"] = null, offSelection: (() => void) | undefined;
+    const followCaret = () => {
+      if (this.app.editor === editor) return;
+      editor = this.app.editor;
+      offSelection?.();
+      offSelection = editor?.onSelectionChange(() => this.leaveLine());
+      this.leaveLine();
+    };
+    followCaret();
     const offApp = this.app.subscribe(() => {
       if (this.formatReview && this.app.ui.rightPanel !== "proofread") this.showAll();
       const kinds = this.kindsKey();
@@ -168,6 +180,7 @@ export class ProofreadStore {
         lastKinds = kinds;
         this.schedule(0);
       }
+      followCaret();
       if (this.app.editor !== this.decorated || this.app.session !== this.decoratedSession) this.decorate();
     });
     this.schedule(0);
@@ -175,10 +188,29 @@ export class ProofreadStore {
       offChange();
       offSession();
       offApp();
+      offSelection?.();
       clearTimeout(this.timer);
       this.cancelAi();
       this.disposeWorker();
     };
+  }
+
+  private noteWriting(): void {
+    const { editor, session } = this.app, id = editor?.hasFocus?.() ? editor.currentParagraphId() : null;
+    if (id && session.doc.has(id) && this.changed(id)) this.writing = id;
+  }
+
+  /** Whether a paragraph has changed, or gone, since the last check. */
+  private changed(id: string): boolean {
+    const { doc } = this.app.session;
+    return !doc.has(id) || doc.paragraphs()[doc.indexOf(id)] !== this.paragraphs.get(id);
+  }
+
+  private leaveLine(): void {
+    const { editor } = this.app;
+    if (this.writing === null || editor?.hasFocus?.() && editor.currentParagraphId() === this.writing) return;
+    this.writing = null;
+    this.refresh();
   }
 
   private disposeWorker(): void {
@@ -341,7 +373,12 @@ export class ProofreadStore {
   private refresh(): void {
     const ignored = this.ignoredIds();
     const ai = this.formatReview ? [] : this.aiFindings.filter((finding) => !coveredBySpelling(finding, this.base, this.paragraphs));
-    const all = [...this.base, ...ai];
+    // A stage play's scenes have no INT., EXT. or time of day. Check Script Format makes its own exceptions (formatFindings).
+    const stage = documentTemplate(this.app.session.doc) === "stage";
+    // A heading finished since the last check waits for the next one: what was missing from it may be there now.
+    const base = this.formatReview ? this.base : this.base.filter(({ rule, paragraphId }) =>
+      !rule.startsWith("structure.heading-") || !stage && paragraphId !== this.writing && !this.changed(paragraphId));
+    const all = [...base, ...ai];
     const order = new Map([...this.paragraphs.keys()].map((id, index) => [id, index]));
     const shown = all.filter((finding) => !ignored.has(finding.id));
     shown.sort((a, b) => ((order.get(a.paragraphId) ?? 0) - (order.get(b.paragraphId) ?? 0)) || a.from - b.from);
@@ -450,7 +487,12 @@ export class ProofreadStore {
 
   /** Step to the next finding after the caret, wrapping around. */
   next(step: 1 | -1 = 1): void {
-    if (!this.findings.length) return;
+    // The last check may have been before the latest words.
+    if (!this.findings.length) this.runNow();
+    if (!this.findings.length) {
+      this.app.toast("No proofreading suggestions.", "info");
+      return;
+    }
     const index = this.findings.findIndex((finding) => finding.id === this.selectedId);
     const target = this.findings[(index + step + this.findings.length) % this.findings.length]!;
     this.app.togglePanel("proofread", true);

@@ -47,6 +47,16 @@
 // scene ID and section when it has a depth, so a scene heading or an act or sequence title keeps its place in the
 // structure. Any other paragraph stays General.
 //
+// No repair writes while Yjs holds back part of an update because something it builds on has not arrived, as in the
+// first moment after reconnecting. What the update deletes is gone by then and what replaces it is still missing: a
+// line whose type someone changed has none, and can read the scene ID of a heading above whose line break is yet to
+// come, and the Final Draft fields are empty between two versions. What a repair wrote then would stay, over the real
+// thing. That goes for the script notes (script-notes.ts) and the ends of marks (body-text.ts) too. What arrives
+// meanwhile is noted down, and the repairs run once everything is there (owe and settle). Until then a repeated or
+// missing ID is only read as the one that the repair would give it now, so a writer can go on and their edit reaches
+// the line they mean. That edit still mends a script with no line break (see below): the break belongs to what they
+// typed.
+//
 // Text with no line break. When one writer deletes every paragraph while another types in one, the merged text has
 // characters and no line break. It is read as one General paragraph whose text is all lead (see readEntries), with an
 // ID made from the Yjs ID of the text's first character, so every peer, a read-only follower and a copy opened from
@@ -82,7 +92,7 @@
 import * as Y from "yjs";
 import { applyTextUpdate } from "./bulk-text.ts";
 import { changedSpan, diffWords } from "./compare.ts";
-import { deleteSetOf, linkMoves, MOVE_KNOWLEDGE_PREFIX, moveHistory, newMoves, recordLead, recordedMoves, type DeleteSet, type Unwanted } from "./move-knowledge.ts";
+import { deleteSetOf, linkMoves, MOVE_KNOWLEDGE_PREFIX, moveHistory, newMoves, recordLead, recordedMoves, type DeleteSet, type RecordedMove, type Unwanted } from "./move-knowledge.ts";
 
 import { clockOf, deletions, deltaOf, endMarks, followTyping, indexedText, markedInsertion, mendBreak, nearText, onlyMapWritesSince, ownMarkers, replaceBackwards, sceneIdForAnotherLine, undoLine } from "./body-text.ts";
 import { DELETION_NODE } from "./fdx.ts";
@@ -92,7 +102,7 @@ import {
   MARKS, type ElementType, type FdxParagraphExtras, type Paragraph, type Run, type Scene, type Script, type XmlNode, isElementType, normalizeRuns, plainText, scenesOf,
 } from "./model.ts";
 import { fdxExtras } from "./revisions.ts";
-import { captureScriptNotes, prepareScriptNoteAnchors, projectScriptNotes, repairScriptNotes, SCRIPT_NOTE_ANCHOR_MAP } from "./script-notes.ts";
+import { captureScriptNotes, prepareScriptNoteAnchors, projectScriptNotes, repairScriptNotes, SCRIPT_NOTE_ANCHOR_MAP, undoneNotes, type UndoneNotes } from "./script-notes.ts";
 import { asTitlePage, paragraphField, paragraphFields } from "./shapes.ts";
 import { isTemplateId } from "./template-rules.ts";
 import { isXmlName } from "./xml.ts";
@@ -333,6 +343,15 @@ export function addsBodyItem(doc: ScreenplayDoc, transaction: Y.Transaction, mat
   return false;
 }
 
+/** Changes that came one after the other, as one. */
+function together(parts: readonly Arrived[]): Arrived {
+  const [first, last] = [parts[0]!, parts.at(-1)!];
+  return first === last ? first : {
+    beforeState: first.beforeState, afterState: last.afterState, deleteSet: Y.mergeDeleteSets(parts.map(({ deleteSet }) => deleteSet)),
+    moves: () => parts.flatMap(({ moves }) => moves()),
+  };
+}
+
 /** What a transaction added to the text and deleted from it. */
 function changedItems(transaction: Y.Transaction, body: Y.Text): { added: Y.Item[]; deleted: Y.Item[] } {
   const added: Y.Item[] = [], deleted: Y.Item[] = [], isInText = (item: unknown): item is Y.Item => item instanceof Y.Item && item.parent === body;
@@ -383,6 +402,12 @@ function insertedWith({ store }: Y.Doc, { client, clock }: Y.ID, key: "id" | "sc
   return undefined;
 }
 
+/** What the repairs need to know of a co-writer's changes: one transaction's, or all that came while something was missing. */
+interface Arrived { beforeState: Map<number, number>; afterState: Map<number, number>; deleteSet: DeleteSet; moves(): RecordedMove[] }
+
+/** The repairs that something asked for. */
+interface Owed { anchors?: boolean; notes?: boolean; ids?: boolean; undone: UndoneNotes[]; arrived: Arrived[] }
+
 export interface DocOptions {
   /** Give repeated and missing paragraph IDs new IDs after transactions that can cause them (see the top of this file and setRepairs). Default true. */
   repair?: boolean;
@@ -405,6 +430,11 @@ export class ScreenplayDoc {
   /** Transactions still running, or waiting for an earlier one's observers: their body changes have marked nothing stale yet. */
   private readonly open = new Set<Y.Transaction>();
   private repairs: boolean;
+  private owed: Owed | undefined;
+  /** What co-writers deleted while part of an update was missing, kept from Yjs's garbage collection until it is there. */
+  deletedMeanwhile: DeleteSet | undefined;
+  /** The IDs that lines with a repeated one are read with meanwhile, by their line break. */
+  private readonly readAs = new Map<string, Pick<Paragraph, "id" | "sceneId">>();
   /** The transaction in which deleteParagraph deleted the only paragraph and left its lead (see insertParagraph). */
   private leadLeft: Y.Transaction | null = null;
   private readonly repairListeners = new Set<(report: RepairReport) => void>();
@@ -434,6 +464,10 @@ export class ScreenplayDoc {
     ydoc.on("beforeTransaction", (transaction: Y.Transaction) => { this.open.add(transaction); });
     ydoc.on("beforeObserverCalls", (transaction: Y.Transaction) => {
       this.open.delete(transaction);
+      if (this.isWaiting || this.deletedMeanwhile) {
+        ydoc.gc = false;
+        this.deletedMeanwhile = Y.mergeDeleteSets([this.deletedMeanwhile ?? Y.createDeleteSet(), ...transaction.local ? [] : [transaction.deleteSet]]);
+      }
       const changed = transaction.changed as Map<unknown, unknown>;
       // Anything written after the last patch may have changed the text too.
       if (this.cache && changed.has(this.body) && !this.patchCurrent(transaction, clockOf(this.ydoc)) &&
@@ -443,16 +477,50 @@ export class ScreenplayDoc {
     ydoc.on("afterTransaction", (transaction: Y.Transaction) => {
       const changed = transaction.changed as Map<unknown, Set<string | null>>;
       if (!this.repairs || transaction.origin === REPAIR_ORIGIN) return;
-      if (changed.has(this.scriptNoteAnchors) || changed.get(this.meta)?.has("fdx")) this.repairNotes(transaction);
-      if (!changed.has(this.body)) return;
-      if (!touchesIds(transaction, this.body)) return;
-      if (!transaction.local) ydoc.transact((repair) => {
-        endMarks(this.body, transaction, repair);
-        this.keepLineFields(transaction);
-        this.takeBackIds(transaction);
-      }, REPAIR_ORIGIN);
-      this.repairDuplicates();
+      if (changed.has(this.scriptNoteAnchors) || changed.get(this.meta)?.has("fdx")) this.owe({ notes: true }).undone.push(...undoneNotes(this, transaction));
+      if (changed.has(this.body) && touchesIds(transaction, this.body)) {
+        const owed = this.owe({ ids: true });
+        if (!transaction.local) this.noteArrival(owed, transaction);
+      }
+      this.settle();
     });
+    ydoc.on("afterTransactionCleanup", () => {
+      if (!this.deletedMeanwhile || this.isWaiting) return;
+      ydoc.gc = true;
+      Y.tryGc(this.deletedMeanwhile, ydoc.store, ydoc.gcFilter);
+      this.deletedMeanwhile = undefined;
+      this.readAs.clear();
+    });
+  }
+
+  /** Ask for repairs, which settle() makes: at once, or when the rest of an update is there. */
+  private owe(due: Omit<Owed, "undone" | "arrived">): Owed { return this.owed = { undone: [], arrived: [], ...this.owed, ...due }; }
+
+  private noteArrival({ arrived }: Owed, transaction: Y.Transaction): void {
+    const { beforeState, afterState, deleteSet } = transaction, last = arrived.at(-1), { clientID } = this.ydoc;
+    // Which moves are new can't be told later.
+    const moves = this.isWaiting ? newMoves(this, transaction) : undefined;
+    const next: Arrived = { beforeState, afterState, deleteSet, moves: () => moves ?? newMoves(this, transaction) };
+    // What came before and what came after an edit of this writer stays apart: only the later one can be in a mark of theirs on purpose.
+    if (last && last.afterState.get(clientID) === afterState.get(clientID)) arrived[arrived.length - 1] = together([last, next]);
+    else arrived.push(next);
+  }
+
+  private settle(): void {
+    const { owed } = this;
+    if (!owed || !this.repairs || this.isWaiting) return;
+    this.owed = undefined;
+    if (this.cache?.repeats) this.cache.clock = -1;
+    if (owed.anchors) this.ydoc.transact(() => prepareScriptNoteAnchors(this), REPAIR_ORIGIN);
+    if (owed.notes) this.ydoc.transact(() => repairScriptNotes(this, owed.undone), REPAIR_ORIGIN);
+    if (!owed.ids) return;
+    if (owed.arrived.length) this.ydoc.transact((repair) => {
+      for (const arrived of owed.arrived) endMarks(this.body, arrived, repair);
+      const all = together(owed.arrived);
+      this.keepLineFields(all);
+      this.takeBackIds(all);
+    }, REPAIR_ORIGIN);
+    this.repairDuplicates();
   }
 
   /**
@@ -464,12 +532,46 @@ export class ScreenplayDoc {
     const was = this.repairs;
     this.repairs = on;
     if (on && !was) {
-      this.repairNotes();
-      this.repairDuplicates();
+      this.owe({ notes: true, ids: true });
+      this.settle();
     }
   }
 
-  private repairNotes(after?: Y.Transaction): void { this.ydoc.transact(() => repairScriptNotes(this, after), REPAIR_ORIGIN); }
+  /** Yjs holds back part of an update until what it builds on arrives. Nothing may be written then because of how the script looks. */
+  get isWaiting(): boolean {
+    const { store } = this.ydoc;
+    return !!(store.pendingStructs || store.pendingDs);
+  }
+
+  /** Which edits are missing, to tell one gap from another. Null while none are. */
+  get gap(): string | null {
+    const { pendingStructs, pendingDs } = this.ydoc.store;
+    if (!this.isWaiting) return null;
+    return `${[...pendingStructs?.missing ?? []].sort(([a], [b]) => a - b).join(" ")}/${pendingDs ?? ""}`;
+  }
+
+  /**
+   * One of the values that are replaced as a whole. When the old one is gone and the new one is still on its way, the
+   * old one counts: what a writer changes meanwhile would otherwise be all that is left of it.
+   */
+  stored(key: "fdx" | "titlePage"): unknown {
+    return (this.isWaiting ? this.deletedValue(key) : undefined) ?? this.meta.get(key);
+  }
+
+  /** The value that co-writers deleted last while part of an update was missing, before any that is there or in `own`. */
+  deletedValue(key: "fdx" | "titlePage", own?: DeleteSet, item = this.meta._map.get(key) ?? null): unknown {
+    const { deletedMeanwhile } = this;
+    if (deletedMeanwhile) for (; item?.deleted; item = item.left) {
+      const { id: { client, clock }, content } = item;
+      // Yjs joins one writer's old values into one item.
+      const value = content instanceof Y.ContentAny ? content.arr.findLast((_, at) => {
+        const id = Y.createID(client, clock + at);
+        return Y.isDeleted(deletedMeanwhile, id) && !(own && Y.isDeleted(own, id));
+      }) : undefined;
+      if (value !== undefined) return value;
+    }
+    return undefined;
+  }
 
   static fromScript(script: Script, ydoc?: Y.Doc): ScreenplayDoc {
     const doc = new ScreenplayDoc(ydoc);
@@ -483,8 +585,7 @@ export class ScreenplayDoc {
     const doc = new ScreenplayDoc();
     // The original file ends here. ID repairs and new note anchors belong to the next save.
     if (forEditing) doc.ydoc.once("beforeObserverCalls", transaction => {
-      const { store } = doc.ydoc;
-      if (store.pendingStructs || store.pendingDs) return;
+      if (doc.isWaiting) return;
       const opened = indexedText(doc.body);
       if (opened) doc.entries(opened);
       forEditing(Y.encodeStateVector(transaction.afterState));
@@ -497,7 +598,8 @@ export class ScreenplayDoc {
     else doc.applyUpdate(update);
     // An update has the moves, but doesn't lead from the characters they took to their copies.
     doc.ydoc.transact(transaction => linkMoves(doc, transaction, recordedMoves(doc, true)));
-    prepareScriptNoteAnchors(doc);
+    if (doc.isWaiting) doc.owe({ anchors: true });
+    else prepareScriptNoteAnchors(doc);
     return doc;
   }
 
@@ -571,7 +673,7 @@ export class ScreenplayDoc {
     const cached = this.fresh();
     if (cached) return cached.entries;
     const previous = this.cache?.entries;
-    const { entries, embeds } = this.readEntries(opened?.runs);
+    const { entries, embeds, isRenamed } = this.readEntries(opened?.runs);
     if (previous) {
       // Most paragraphs are as far from the start or the end of the script as they were. Only a longer move needs the map.
       let old: Map<string, Paragraph> | undefined;
@@ -586,7 +688,7 @@ export class ScreenplayDoc {
     }
     const ids = new Map<string, number>();
     const scenes = new Set<string>();
-    let repeats = false;
+    let repeats = isRenamed;
     entries.forEach((entry, index) => {
       const { id, type, sceneId } = entry.paragraph;
       if (!id || ids.has(id)) repeats = true;
@@ -611,7 +713,7 @@ export class ScreenplayDoc {
    * break at all reads as one paragraph that is all lead, as if its line break were at the end of the text (see the
    * top of this file).
    */
-  private readEntries(runs: { insert?: unknown; attributes?: Attributes }[] = this.body.toDelta()): { entries: Entry[]; embeds: boolean } {
+  private readEntries(runs: { insert?: unknown; attributes?: Attributes }[] = this.body.toDelta()): { entries: Entry[]; embeds: boolean; isRenamed: boolean } {
     const entries: Entry[] = [];
     const orphan: Run[] = [];
     const orphanEmbeds: number[] = [];
@@ -666,7 +768,56 @@ export class ScreenplayDoc {
         ...(orphanEmbeds.length ? { embeds: orphanEmbeds } : {}),
       });
     }
-    return { entries, embeds };
+    if (this.isWaiting) this.typeMeanwhile(entries);
+    return { entries, embeds, isRenamed: this.repairs && this.isWaiting && this.renameMeanwhile(entries) };
+  }
+
+  /** A line whose new type is still on its way reads as the type it had, and keeps that if it is moved now. */
+  private typeMeanwhile(entries: readonly Entry[]): void {
+    const { deletedMeanwhile } = this, untyped = deletedMeanwhile ? entries.filter((entry) => entry.untyped) : [];
+    const breaks = this.lineBreaks(untyped.map((entry) => entry.start));
+    for (const entry of untyped) {
+      const at = breaks.get(entry.start);
+      for (let item = at ? Y.getItem(this.ydoc.store, at).left : null; item; item = item.left) {
+        const { content } = item;
+        if (!(content instanceof Y.ContentFormat) || content.key !== "type" || item.deleted && !Y.isDeleted(deletedMeanwhile!, item.id)) continue;
+        const type: unknown = content.value;
+        if (item.deleted && isElementType(type)) entry.paragraph = { ...entry.paragraph, type };
+        break;
+      }
+    }
+  }
+
+  /**
+   * Read repeated and missing IDs as the repair would leave them, while it has to wait. Which of two lines keeps an ID
+   * goes by their order, so a line keeps the name it was read with when a writer moves the other one.
+   */
+  private renameMeanwhile(entries: readonly Entry[]): boolean {
+    const { readAs } = this, written = entries.map((entry) => entry.paragraph), count = new Map<string, number>();
+    let isRenamed = false;
+    if (readAs.size) {
+      for (const { id } of written) count.set(id, (count.get(id) ?? 0) + 1);
+      const repeated = entries.filter(({ paragraph: { id } }) => !id || count.get(id)! > 1);
+      for (const [start, { client, clock }] of this.lineBreaks(repeated.map((entry) => entry.start))) {
+        const name = readAs.get(`${client} ${clock}`), entry = name && repeated.find((entry) => entry.start === start);
+        if (!entry) continue;
+        entry.paragraph = { ...entry.paragraph, ...name };
+        isRenamed = true;
+      }
+    }
+    for (let pass = 0; pass < entries.length + 2; pass++) {
+      const names = new Map(this.idChanges(entries, { copies: [], headings: [], missing: 0 }).flatMap(({ start, attributes: { id, sceneId } }) =>
+        id !== undefined || sceneId !== undefined ? [[start, { ...(id !== undefined ? { id } : {}), ...(sceneId !== undefined ? { sceneId } : {}) } as Partial<Paragraph>]] : []));
+      if (!names.size) break;
+      isRenamed = true;
+      for (const entry of entries) if (names.has(entry.start)) entry.paragraph = { ...entry.paragraph, ...names.get(entry.start) };
+    }
+    const named = new Map(entries.flatMap(({ start, paragraph }, at) => paragraph.id !== written[at]!.id ? [[start, paragraph]] : []));
+    for (const [start, { client, clock }] of this.lineBreaks([...named.keys()])) {
+      const { id, sceneId } = named.get(start)!;
+      readAs.set(`${client} ${clock}`, { id, ...(sceneId !== undefined ? { sceneId } : {}) });
+    }
+    return isRenamed;
   }
 
   /** The ID of text with no line break, made from its first character: the same on every peer (see the top of this file). */
@@ -952,7 +1103,7 @@ export class ScreenplayDoc {
     const fdx = fdxExtras(this);
     const template = this.meta.get("template");
     return projectScriptNotes(this, projectTags(this, {
-      titlePage: asTitlePage(this.meta.get("titlePage")),
+      titlePage: asTitlePage(this.stored("titlePage")),
       paragraphs: this.entries().map((entry) => cloneParagraph(entry.paragraph)),
       ...(fdx ? { fdx: structuredClone(fdx) as Script["fdx"] } : {}),
       ...(isTemplateId(template) ? { template } : {}),
@@ -1694,9 +1845,14 @@ export class ScreenplayDoc {
   /**
    * Give every later copy of a paragraph ID, every line break without an ID and every heading repeating a scene ID a
    * new ID made from its line break's Yjs character ID (see the top of this file). Nothing is deleted. Runs by itself
-   * after transactions that can repeat or drop an ID; returns how many paragraphs changed.
+   * after transactions that can repeat or drop an ID; returns how many paragraphs changed. While part of an update is
+   * missing it changes none, and runs once that is there.
    */
   repairDuplicates(): number {
+    if (this.isWaiting) {
+      this.owe({ ids: true });
+      return 0;
+    }
     const report: RepairReport = { copies: [], headings: [], missing: 0 };
     let changed = 0;
     this.entries();
@@ -1852,9 +2008,8 @@ export class ScreenplayDoc {
   }
 
   /** A split or Undo can put a line between another heading and its markers, or lose its type. */
-  private keepLineFields(transaction: Y.Transaction): void {
-    const { beforeState, deleteSet } = transaction;
-    const check = this.entries().filter(({ untyped, paragraph: p }) => untyped || p.type !== "sceneHeading" && p.sceneId !== undefined);
+  private keepLineFields({ beforeState, deleteSet, moves }: Arrived): void {
+    const entries = this.entries(), check = entries.filter(({ untyped, paragraph: p }) => untyped || p.type !== "sceneHeading" && p.sceneId !== undefined);
     const breaks = this.lineBreaks(check.map(entry => entry.start));
     // Read all of them before writing: ending a marker on one line resumes it on the next.
     const crossed = check.filter(({ start, paragraph }) => {
@@ -1863,21 +2018,23 @@ export class ScreenplayDoc {
     });
     for (const { start } of crossed) this.body.format(start, 1, { sceneId: null });
     const old = (id: Y.ID) => id.clock < (beforeState.get(id.client) ?? 0);
-    let omitted: DeleteSet | undefined;
-    for (const { start, untyped } of check) {
+    let omitted: DeleteSet | undefined, moved: DeleteSet | undefined;
+    for (const { start, untyped, paragraph: { id } } of check) {
       const at = breaks.get(start);
       if (!at) continue;
       // Only the writer of a surviving break restores its previous type, and only if none remains.
-      if (!untyped || at.client !== this.ydoc.clientID || !old(at)) continue;
+      if (!untyped || at.client !== this.ydoc.clientID) continue;
       const line = Y.getItem(this.ydoc.store, at);
       for (let item = line.left; item; item = item.left) {
         if (!(item.content instanceof Y.ContentFormat) || item.content.key !== "type" || !old(item.id)) continue;
         if (item.deleted && !Y.isDeleted(deleteSet, item.id)) continue;
         // A deletion can arrive before the replacement in a deliberate type change. Restore
-        // a deleted marker only when the other writer omitted this Undo's original line.
+        // a deleted marker only when the other writer omitted this Undo's original line, or
+        // moved it and cut the copy. A copy that is still there has the type (see idChanges).
         if (item.deleted) {
-          omitted ??= deleteSetOf(newMoves(this, transaction).flatMap(move => move.copy ? [] : move.chars));
-          if (!line.rightOrigin || !Y.isDeleted(omitted, line.rightOrigin)) break;
+          const hasCopy = entries.some(entry => entry.start !== start && entry.paragraph.id === id);
+          const taken = hasCopy ? omitted ??= deleteSetOf(moves().flatMap(move => move.copy ? [] : move.chars)) : moved ??= deleteSetOf(moves().flatMap(move => move.chars));
+          if (!line.rightOrigin || !Y.isDeleted(taken, line.rightOrigin)) break;
         }
         const type: unknown = item.content.value;
         if (isElementType(type)) this.body.format(start, 1, { type });
@@ -1887,7 +2044,7 @@ export class ScreenplayDoc {
   }
 
   /** Two Macs that hadn't met can each have renamed the copy that the other one kept. The line that had the ID here takes it back if no line has it now. */
-  private takeBackIds({ beforeState, afterState }: Y.Transaction): void {
+  private takeBackIds({ beforeState, afterState }: Arrived): void {
     const { store } = this.ydoc, renamed = new Map<string, Y.ID>();
     for (const [client, to] of afterState) {
       const from = beforeState.get(client) ?? 0, structs = to > from ? store.clients.get(client)! : [];

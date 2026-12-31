@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { ScreenplayDoc, moveScenes, moveSection, paginate, parseFountain, plainText } from "@screenplay/engine";
 
-import { dropAnchor, dropWouldMove, flattenOutline, structureOf, type Edge, type ItemRef } from "../src/renderer/features/navigator/structure-model.ts";
+import { dropAnchor, dropWouldMove, flattenOutline, newSectionAnchor, structureOf, writtenScript, type Edge, type ItemRef } from "../src/renderer/features/navigator/structure-model.ts";
 
 const SCRIPT = `INT. COLD OPEN - NIGHT
 
@@ -54,6 +54,19 @@ test("structureOf gathers summaries, the outline and each paragraph's scene", ()
   for (const id of office.paragraphIds.slice(0, 4)) assert.equal(structure.sceneOfParagraph(id), office.sceneId);
   // The ACT TWO title belongs to no scene, so moving a scene never drags it along.
   assert.equal(structure.sceneOfParagraph(section(doc, "ACT TWO").id), undefined);
+});
+
+test("the empty heading a new script starts with is no scene until it has text, a number or company", () => {
+  const blank = { titlePage: [], paragraphs: [{ id: "a", type: "sceneHeading" as const, runs: [] }] };
+  assert.deepEqual(writtenScript(blank).paragraphs, []);
+  assert.equal(structureOf(blank).summaries.length, 0);
+  for (const paragraphs of [
+    [{ ...blank.paragraphs[0]!, runs: [{ text: "I" }] }], [{ ...blank.paragraphs[0]!, sceneNumber: "1" }],
+    [...blank.paragraphs, { id: "b", type: "action" as const, runs: [] }],
+  ]) {
+    const script = { ...blank, paragraphs };
+    assert.equal(writtenScript(script), script);
+  }
 });
 
 test("the structure is computed once per script object", () => {
@@ -138,4 +151,24 @@ test("dropWouldMove is true only when a drop changes script order", () => {
   assert.equal(dropWouldMove(script, actOne, scene(office!.sceneId), "before"), false);
   assert.equal(dropWouldMove(script, actOne, actTwo, "before"), false);
   assert.equal(dropWouldMove(script, actOne, actTwo, "after"), true);
+});
+
+test("a new section goes before the scene being written, and acts added one after another stay in order", () => {
+  const at = (fountain: string, caret: string | null): string | null => {
+    const script = parseFountain(fountain), find = (text: string) => script.paragraphs.find((p) => plainText(p.runs) === text)!.id;
+    const id = newSectionAnchor(script, caret && find(caret)), i = script.paragraphs.findIndex((p) => (p.sceneId ?? p.id) === id);
+    return id && plainText(script.paragraphs[i]!.runs);
+  };
+  const plain = "FADE IN:\n\nINT. ONE - DAY\n\nWind.\n\nINT. TWO - DAY\n\nRain.\n\nINT. THREE - DAY\n\nSnow.\n";
+  assert.equal(at(plain, "Rain."), "INT. TWO - DAY");
+  assert.equal(at(plain, "INT. THREE - DAY"), "INT. THREE - DAY");
+  // What leads into the first scene goes with it.
+  assert.equal(at(plain, "Wind."), "FADE IN:");
+  assert.equal(at(plain, "FADE IN:"), "FADE IN:");
+  assert.equal(at(plain, null), null);
+  // The scene already opens a section, so this is the next one.
+  assert.equal(at(plain.replace("INT. TWO", "# Act Two\n\nINT. TWO"), "Rain."), null);
+  // Writing on at the end of an outline.
+  assert.equal(at(plain.replace("INT. TWO", "# Act Two\n\nINT. TWO"), "Snow."), null);
+  assert.equal(at(plain.replace("INT. TWO", "# Act Two\n\nINT. TWO"), "Wind."), "FADE IN:");
 });

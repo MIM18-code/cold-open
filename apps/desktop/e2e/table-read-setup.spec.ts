@@ -63,14 +63,14 @@ test("pack confirmation, progress, cancel, resume, verification retry and remova
     await pack.getByRole("button", { name: "Confirm download" }).click();
     await expect(pack.getByRole("progressbar")).toHaveAttribute("value", "524288");
     await pack.getByRole("button", { name: "Cancel download" }).click();
-    await expect(pack.getByRole("status")).toContainText("cancelled");
+    await expect(pack.getByRole("status")).toContainText("paused");
     await run.electronApp.evaluate(() => { (globalThis as any).voiceSetupFixture.mode = "fail"; });
     await pack.getByRole("button", { name: "Resume install…", exact: true }).click();
     await pack.getByRole("button", { name: "Confirm download" }).click();
     await expect(pack.getByRole("alert")).toContainText("checksum mismatch");
     await expect(pack).toContainText("Incomplete");
     await run.electronApp.evaluate(() => { (globalThis as any).voiceSetupFixture.mode = "success"; });
-    await pack.getByRole("button", { name: "Retry…", exact: true }).click();
+    await pack.getByRole("button", { name: "Resume install…", exact: true }).click();
     await pack.getByRole("button", { name: "Confirm download" }).click();
     await expect(pack).toContainText("Installed");
     await confirmNextPrompt(run.electronApp);
@@ -211,13 +211,61 @@ test("VoiceDesign sends the exact pack in its memory acknowledgement", async () 
   } finally { await close(run.electronApp, run.page); }
 });
 
+test("Table Read downloads its voice in the panel, survives closing it, resumes after a cancel and then plays", async () => {
+  const run = await launch();
+  try {
+    await stubPacks(run.electronApp);
+    await run.page.evaluate(() => (window as any).__app.setSetting("tableRead.engine", "phonon"));
+    await runCommand(run.page, "tableRead.open");
+    const button = (name: string) => run.page.getByRole("button", { name, exact: true });
+    await button("Download voice").click();
+    const progress = run.page.getByRole("progressbar", { name: "Voice download", exact: true });
+    await expect(progress).toHaveAttribute("value", "524288");
+    const cancelled = () => run.electronApp.evaluate(() => (globalThis as any).voiceSetupFixture.cancelled);
+    const before = await cancelled();
+    await run.page.evaluate(() => (window as any).__app.togglePanel("tableRead", false));
+    await expect(progress).toHaveCount(0);
+    await runCommand(run.page, "tableRead.open");
+    await expect(progress).toBeVisible();
+    expect(await cancelled()).toBe(before);
+    await button("Cancel").click();
+    await expect(button("Resume voice download")).toBeVisible();
+    await run.electronApp.evaluate(() => { (globalThis as any).voiceSetupFixture.mode = "success"; });
+    await button("Resume voice download").click();
+    await expect(button("Play")).toBeEnabled();
+    expect(await run.electronApp.evaluate(() => (globalThis as any).voiceSetupFixture.calls)).toBe(2);
+  } finally { await close(run.electronApp, run.page); }
+});
+
+test("closing Settings leaves a voice download running, on show in the status bar and in Table Read", async () => {
+  const run = await launch();
+  try {
+    await stubPacks(run.electronApp);
+    await run.page.evaluate(() => (window as any).__app.setSetting("tableRead.engine", "phonon"));
+    await runCommand(run.page, "localFeatures.open");
+    const pack = run.page.getByRole("region", { name: "Phonon fixture", exact: true });
+    await pack.getByRole("button", { name: "Install…", exact: true }).click();
+    await pack.getByRole("button", { name: "Confirm download" }).click();
+    await expect(pack.getByRole("progressbar")).toHaveAttribute("value", "524288");
+    await run.page.keyboard.press("Escape");
+    await expect(pack).toHaveCount(0);
+    await runCommand(run.page, "tableRead.open");
+    await expect(run.page.getByRole("progressbar", { name: "Voice download", exact: true })).toHaveAttribute("value", "524288");
+    expect(await run.electronApp.evaluate(() => (globalThis as any).voiceSetupFixture.cancelled)).toBe(0);
+    await run.page.getByRole("button", { name: "Downloading voice… 50%" }).click();
+    await expect(pack.getByRole("progressbar")).toBeVisible();
+    await pack.getByRole("button", { name: "Cancel download" }).click();
+    await expect(pack.getByRole("button", { name: "Resume install…", exact: true })).toBeVisible();
+  } finally { await close(run.electronApp, run.page); }
+});
+
 test("pack broadcasts refresh Local features and playback in another window", async () => {
   const run = await launch();
   try {
     await stubPacks(run.electronApp);
     await run.page.evaluate(() => (window as any).__app.setSetting("tableRead.engine", "phonon"));
     await runCommand(run.page, "tableRead.open");
-    await expect(run.page.getByRole("button", { name: "Set up voice packs…", exact: true })).toBeVisible();
+    await expect(run.page.getByRole("button", { name: "Download voice", exact: true })).toBeVisible();
     const opening = run.electronApp.waitForEvent("window");
     await run.page.evaluate(() => (window as any).desktop.invoke("shell:new-window"));
     const other = await opening; await other.waitForSelector(".shell");
@@ -235,8 +283,8 @@ test("pack broadcasts refresh Local features and playback in another window", as
       for (const w of BrowserWindow.getAllWindows()) w.webContents.send("table-read:models-changed");
     });
     await expect(pack.getByRole("button", { name: "Install…", exact: true })).toBeVisible();
-    await expect(run.page.getByRole("button", { name: "Play", exact: true })).toBeDisabled();
-    await expect(run.page.getByRole("button", { name: "Set up voice packs…", exact: true })).toBeVisible();
+    await expect(run.page.getByRole("button", { name: "Play", exact: true })).toHaveCount(0);
+    await expect(run.page.getByRole("button", { name: "Download voice", exact: true })).toBeVisible();
     await other.evaluate(() => { (window as any).__app.session.dirty = false; });
   } finally { await close(run.electronApp, run.page); }
 });

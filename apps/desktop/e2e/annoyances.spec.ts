@@ -114,6 +114,31 @@ test("index cards and outline rows move with Option+arrow keys", async () => {
   } finally { await close(run.electronApp, run.page); }
 });
 
+test("Cards and Outline take the keyboard as they open, on the scene being written, and the arrow keys go on from there", async () => {
+  const run = await launch();
+  try {
+    await loadScenes(run.page);
+    await run.page.evaluate(() => {
+      const { editor, session } = (window as any).__app;
+      editor.setSelection({ paragraphId: session.doc.paragraphs()[3].id, offset: 0 });
+      editor.focus();
+    });
+    const focused = () => run.page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.textContent);
+    for (const [view, next] of [["cards", "ArrowRight"], ["outline", "ArrowDown"]] as const) {
+      const byShortcut = () => run.page.evaluate((id) => (window as any).__app.setView(id), view);
+      const byClick = () => run.page.locator(".view-tab", { hasText: new RegExp(view, "i") }).click();
+      for (const open of [byShortcut, byClick]) {
+        await open();
+        await expect.poll(focused).toBe("INT. SECOND - NIGHT");
+        await run.page.keyboard.press(next);
+        await expect.poll(focused).toBe("EXT. THIRD - DAY");
+        await run.page.evaluate(() => (window as any).__app.setView("script"));
+        await expect(run.page.locator(".editor-pm")).toBeFocused();
+      }
+    }
+  } finally { await close(run.electronApp, run.page); }
+});
+
 test("the Revisions dialog opens on Done and New Revision Set on its name, which Return submits", async () => {
   const run = await launch();
   try {
@@ -138,6 +163,11 @@ test("the Plan menu of a narrow window opens on the view in use", async () => {
     await expect(run.page.getByRole("menuitemradio", { name: /Outline/ })).toBeFocused();
     await run.page.keyboard.press("Tab");
     await expect(run.page.getByRole("menu", { name: "Planning views" })).toHaveCount(0);
+    // The view chosen takes the keyboard, not the button.
+    await loadScenes(run.page);
+    await run.page.getByRole("button", { name: "Outline" }).click();
+    await run.page.getByRole("menuitemradio", { name: /Cards/ }).click();
+    await expect(run.page.locator(".cards-card").first()).toBeFocused();
   } finally { await close(run.electronApp, run.page); }
 });
 
@@ -148,12 +178,12 @@ test("unsaved SmartType list edits survive closing Settings", async () => {
       await openSettings(run.page, "smarttype");
     };
     await open();
-    await run.page.getByRole("textbox", { name: "SmartType names" }).fill("MARA\nDEV");
+    await run.page.getByRole("textbox", { name: "Character names" }).fill("MARA\nDEV");
     await expect(run.page.getByRole("status").filter({ hasText: "Unsaved changes" })).toBeVisible();
     await run.page.keyboard.press("Escape");
     await expect(run.page.getByRole("dialog", { name: "Settings" })).toHaveCount(0);
     await open();
-    await expect(run.page.getByRole("textbox", { name: "SmartType names" })).toHaveValue("MARA\nDEV");
+    await expect(run.page.getByRole("textbox", { name: "Character names" })).toHaveValue("MARA\nDEV");
     await run.page.getByRole("button", { name: "Save lists" }).click();
     await expect(run.page.getByRole("status").filter({ hasText: "Unsaved changes" })).toHaveCount(0);
   } finally { await close(run.electronApp, run.page); }

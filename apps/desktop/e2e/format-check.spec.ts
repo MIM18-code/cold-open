@@ -49,7 +49,7 @@ test("Review in Script opens the first format issue and respects accepted fixes 
     expect(existsSync(pdf)).toBe(false);
     const [question] = await questions(electronApp);
     expect(question?.message).toContain("2 formatting issues");
-    expect(question?.detail).toContain("no dialogue");
+    expect(question?.detail).toContain("“MARA”: This character cue has no dialogue");
     expect(await page.evaluate(() => window.__app.session.undo.canUndo())).toBe(false);
     await page.getByRole("button", { name: "Accept: EXT." }).click();
     await expect(page.locator('.editor-p[data-id="h2"]')).toContainText("EXT. PIER");
@@ -80,6 +80,11 @@ test("Cancel leaves the preview open, Print Anyway prints and Save skips format 
     await answer(electronApp, 0, native);
     await print.click();
     await expect(page.locator(".toast").last()).toContainText("Rendered 2 pages");
+    // Asked once: the same lines print again without the question.
+    await expect(page.locator(".toast")).toHaveCount(0, { timeout: 15000 });
+    await print.click();
+    await expect(page.locator(".toast").last()).toContainText("Rendered 2 pages");
+    expect(await questions(electronApp)).toHaveLength(1);
     await page.keyboard.press("Escape");
     await openSettings(page, "printing");
     await page.getByLabel("Check script format before printing or exporting").uncheck();
@@ -103,7 +108,7 @@ test("sides and revised pages check only the included text, with the rest of eac
     await draft(page);
     await answer(electronApp, 2, fdx);
     await runCommand(page, "reports.sides");
-    await page.getByLabel("Scene 1", { exact: true }).check();
+    await page.getByRole("checkbox", { name: /^Scene 1,/ }).check();
     await page.getByRole("button", { name: "Export…", exact: true }).click();
     await expect.poll(() => existsSync(fdx)).toBe(true);
     expect(readFileSync(fdx, "utf8")).not.toContain("PIER");

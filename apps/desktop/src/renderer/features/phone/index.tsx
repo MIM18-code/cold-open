@@ -5,14 +5,15 @@ import { errorMessage } from "../../core/errors.ts";
 import { desktop } from "../../core/platform.ts";
 import { whenStill } from "../../core/when-still.ts";
 import { historyId } from "../history/index.tsx";
+import { phoneNotesAdded } from "../quick-notes/tray.ts";
 import { filePhoneNotes } from "./receipts.ts";
 import { phoneDocumentKey, phoneIdentity, watchPhoneDocumentKey } from "./identity.ts";
 import { getReader } from "../table-read/index.tsx";
 import "../table-read/shared.css";
 import type { PhoneInbox, RemoteCommand } from "../../../shared/channels/phone.ts";
 import {
-    adoptLegacy, attachPublisher, claimKey, confirmStopSharing, disconnectPublisher, getOneOffLink, moveInbox, pathKey, rememberProductionBaseline,
-    setOneOffLink, snapshot, stopSharing, type Status,
+    adoptLegacy, attachPublisher, claimKey, confirmStopSharing, disconnectPublisher, getOneOffLink, moveInbox, onPhones, pathKey, rememberProductionBaseline,
+    setOneOffLink, setToReview, snapshot, stopSharing, toReview, waitingIn, type Status,
 } from "./runtime.ts";
 
 interface ResumeResult { publishers: Invite[]; needsSnapshot?: boolean; shared?: boolean; oneOff?: boolean }
@@ -23,7 +24,12 @@ function PhonePanelLoader() {
     return <React.Suspense fallback={null}><Panel /></React.Suspense>;
 }
 
+const openPhone = () => { app.clearToast(REVIEW_NOTICE); app.setFocusMode(false); app.togglePanel("phone", true); };
+const REVIEW_NOTICE = "phone.review";
+
 function SharingStatus() {
+    const waiting = React.useSyncExternalStore(onPhones, toReview);
+    React.useEffect(() => { if (!waiting) app.clearToast(REVIEW_NOTICE); }, [waiting]);
     const [active, setActive] = React.useState(false);
     React.useEffect(() => {
         const refresh = () => {
@@ -33,7 +39,8 @@ function SharingStatus() {
         refresh();
         return desktop.on("phone:sharing-changed", refresh);
     }, []);
-    return active ? <button className="reader-status-button" onClick={() => { app.setFocusMode(false); app.togglePanel("phone", true); }}>● Phone sharing active</button> : null;
+    return active || waiting ? <button className="reader-status-button" onClick={openPhone}>
+        {[active ? "● Phone sharing active" : "", waiting ? `${waiting} from iPhone to review` : ""].filter(Boolean).join(" · ")}</button> : null;
 }
 
 const feature: Feature = {
@@ -41,7 +48,7 @@ const feature: Feature = {
     status: [{ id: "phone.sharing", order: 91, component: SharingStatus }],
     panels: [{ id: "phone", title: "Phone", side: "right", order: 80, component: PhonePanelLoader }],
     commands: [
-        { id: "phone.open", label: "Phone Companion", menu: "Tools", group: "listen", run: () => { app.setFocusMode(false); app.togglePanel("phone", true); } },
+        { id: "phone.open", label: "Phone Companion", menu: "Tools", group: "listen", run: openPhone },
         { id: "phone.stop", label: "Stop Phone Link", menu: "Tools", group: "listen", enabled: () => getOneOffLink(), run: async () => { if (await confirmStopSharing()) await stopSharing(); } },
     ],
     activate(a) {
@@ -50,17 +57,30 @@ const feature: Feature = {
             let disposed = false, lastIdentity = "", resuming = false, queued = false, queuedForce = false, key = "", filing = false, again = false;
             // From the last phone:resume. An edit skipped before it answers is sent once it says something is shared.
             let shared = false, skipped = false;
+            // What already waits when the script opens is only counted. Items that arrive later are announced.
+            let counted = false;
             const live = () => !disposed && a.session === session;
+            const count = (inbox: PhoneInbox[]) => {
+                const waiting = waitingIn(inbox, session.readOnly), more = waiting > toReview();
+                setToReview(waiting);
+                if (counted && more && (a.ui.rightPanel !== "phone" || a.ui.focusMode)) a.toast(
+                    `${waiting} ${waiting === 1 ? "item" : "items"} from your iPhone to review.`, "info", REVIEW_NOTICE, { label: "Review", waits: true, run: openPhone });
+                counted = true;
+            };
             const fileNotes = async (): Promise<void> => {
-                if (!key || !live() || session.readOnly) return;
+                if (!key || !live()) return;
                 if (filing) { again = true; return; }
                 filing = true;
                 try {
                     const documentKey = key;
                     const inbox = await desktop.invoke<PhoneInbox[]>("phone:inbox", documentKey);
+                    if (!live()) return;
+                    const waiting = !counted;
+                    count(inbox);
+                    if (session.readOnly) return;
                     const added = await filePhoneNotes(session, inbox, live,
                         (id, deviceId) => desktop.invoke("phone:acknowledge", documentKey, id, "accepted", deviceId));
-                    if (added && live()) a.toast(added === 1 ? "Added a note from your iPhone to Notes." : `Added ${added} notes from your iPhone to Notes.`, "success");
+                    if (added && live() && !phoneNotesAdded(waiting)) a.toast(added === 1 ? "Added a note from your iPhone to Notes." : `Added ${added} notes from your iPhone to Notes.`, "success");
                 } catch (e) { if (live()) a.toast(errorMessage(e), "error"); }
                 finally { filing = false; if (again) { again = false; void fileNotes(); } }
             };
@@ -121,7 +141,7 @@ const feature: Feature = {
         let offIdentity = watch();
         const offSession = a.onSession(() => {
             offIdentity(); disconnectPublisher();
-            setOneOffLink(false); a.refreshMenu();
+            setOneOffLink(false); setToReview(0); a.refreshMenu();
             const session = a.session;
             void desktop.invoke("phone:detach").then(() => {
                 if (a.session === session) offIdentity = watch();

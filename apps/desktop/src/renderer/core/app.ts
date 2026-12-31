@@ -41,6 +41,8 @@ export interface PanelDef {
   requiresScript?: boolean;
   /** While true, the panel fills its sidebar and brings its own heading: no tabs or title above it. */
   standsAlone?(session: DocumentSession): boolean;
+  /** Takes the keyboard when the writer picks the panel from the sidebar's menu. Without it, focus stays on the menu's button. */
+  focus?(): void;
 }
 
 /** A main area view: the script page, index cards, outline. */
@@ -105,13 +107,29 @@ export interface Feature {
 }
 
 export interface ActivityEntry { id: number; message: string; at: number; count: number; }
+/** The one button a message can have beside its close button. Pressing it takes the message away. */
+export interface ToastAction {
+  label: string;
+  run(): unknown;
+  /** It is about the script, so while a dialog is open it waits behind it. */
+  waits?: boolean;
+  /** It stays until it is answered. Implies `waits`. */
+  stays?: boolean;
+  /** For when closing the message decides something too. */
+  close?: { label: string; run(): unknown };
+}
 export interface Toast {
   id: number;
   message: string;
   kind: "info" | "error" | "success";
   /** When it went up. */
   at: number;
+  key?: string;
+  action?: ToastAction;
 }
+
+/** Long enough to finish a sentence and reach the button. */
+const ACTION_MS = 12_000;
 
 export interface UiState {
   view: string;
@@ -120,6 +138,9 @@ export interface UiState {
   modal: { id: string; key: number; props: unknown } | null;
   paletteOpen: boolean;
   focusMode?: boolean;
+  /** The window is too narrow for the page beside the left sidebar, which steps aside (Shell.tsx) unless it was opened there by hand. */
+  leftNarrow?: boolean;
+  leftByHand?: boolean;
   toasts: Toast[];
 }
 
@@ -137,11 +158,26 @@ export class App {
   private readonly sessionListeners = new Set<(session: DocumentSession, previous: DocumentSession) => void>();
   private readonly flushers = new Set<() => void>();
   private toastId = 0;
+  private dialogAt = 0;
   private toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
   activity: ActivityEntry[] = [];
   clearActivity(): void { this.activity = []; this.emit(); }
   private releaseNavigation: (() => void) | undefined;
   private menuTimer: ReturnType<typeof setTimeout> | undefined;
+
+  private focusBeforeHold: Element | null = null;
+
+  /** Stop taking typing and clicks, or take them again. What was being typed in a field goes where leaving the field puts it. */
+  hold(on: boolean): void {
+    const root = document.documentElement;
+    if (root.inert === on) return;
+    if (on) {
+      this.focusBeforeHold = document.activeElement;
+      (this.focusBeforeHold as HTMLElement | null)?.blur();
+    }
+    root.inert = on;
+    if (!on) (this.focusBeforeHold as HTMLElement | null)?.focus({ preventScroll: true });
+  }
 
   constructor() {
     this.session = DocumentSession.untitled();
@@ -205,6 +241,8 @@ export class App {
     if (session === this.session) return;
     this.flushPending();
     const previous = this.session;
+    // Their buttons act on the script that is leaving.
+    for (const toast of this.ui.toasts) if (toast.action) this.dismissToast(toast.id);
     this.session = session;
     // The editor first. Taking a new document drops everything drawn on the page, so a listener that draws page breaks,
     // marks or highlights has to find the new one there; drawn on the old one, they would be lost.
@@ -243,17 +281,17 @@ export class App {
     return ((!this.ui.modal && !this.ui.paletteOpen) || (typeof inDialogs === "function" ? inDialogs(this) : !!inDialogs)) && (!command.enabled || command.enabled(this));
   }
 
-  /** Call before hiding a sidebar: if the keyboard focus is in it, the script gets the focus. */
-  private leaveSidebar(selector: string): void {
+  /** Call before hiding a sidebar: if the keyboard focus is in it, the script gets the focus. Unless it is no longer `isHidden` by then. */
+  private leaveSidebar(selector: string, isHidden: () => boolean): void {
     if (!globalThis.document?.activeElement?.closest(selector)) return;
     requestAnimationFrame(() => {
       const now = document.activeElement;
-      if (!now || now === document.body || now.closest(selector)) this.editor?.focus();
+      if (!now || now === document.body || now.closest(selector) && isHidden()) this.editor?.focus();
     });
   }
 
   setFocusMode(enabled: boolean): void {
-    if (enabled) this.leaveSidebar(".sidepanel");
+    if (enabled) this.leaveSidebar(".sidepanel", () => !!this.ui.focusMode);
     this.ui = { ...this.ui, focusMode: enabled };
     this.emit();
     this.refreshMenu();
@@ -281,16 +319,27 @@ export class App {
     const key = panel.side === "left" ? "leftPanel" : "rightPanel";
     const visible = this.ui[key] === panel.id;
     const opening = show ?? !visible;
-    if (!opening) this.leaveSidebar(`.sidepanel-${panel.side}`);
+    if (!opening) this.leaveSidebar(`.sidepanel-${panel.side}`, () => !this.ui[key]);
     this.ui = { ...this.ui, [key]: opening ? panel.id : null,
+      ...(panel.side === "left" ? { leftByHand: opening && !!(this.ui.leftNarrow || this.ui.leftByHand) } : {}),
       ...(opening && panel.requiresScript ? { view: "script", focusMode: false } : {}) };
+    this.emit();
+    this.refreshMenu();
+  }
+
+  setLeftNarrow(narrow: boolean): void {
+    if (narrow === !!this.ui.leftNarrow) return;
+    // Only Write is ever too narrow, so a visit to another view leaves the writer's choice alone.
+    this.ui = { ...this.ui, leftNarrow: narrow, leftByHand: !!this.ui.leftByHand && (narrow || this.ui.view !== "script") };
     this.emit();
     this.refreshMenu();
   }
 
   openModal(id: string, props?: unknown): void {
     // A message from before would sit over the dialog's buttons. Errors stay in Recent Errors; one raised just now is about this.
-    for (const toast of this.ui.toasts) if (Date.now() - toast.at > 1000) this.dismissToast(toast.id);
+    // One with a button waits behind the dialog instead.
+    for (const toast of this.ui.toasts) if (Date.now() - toast.at > 1000 && !toast.action) this.dismissToast(toast.id);
+    this.dialogAt = Date.now();
     // A new instance needs a new React key. Its props may contain a whole script or a large binary file.
     this.ui = { ...this.ui, modal: { id, props, key: this.revision } };
     this.emit();
@@ -300,7 +349,9 @@ export class App {
   closeModal(): void {
     // No editor.focus() here: the workspace is still inert until the next render, and the dialog's own focus
     // handling (Shell.tsx) returns focus to the control that opened it, which keyboard users expect.
+    const waited = this.ui.toasts.filter((toast) => this.toastWaits(toast));
     this.ui = { ...this.ui, modal: null };
+    for (const toast of waited) this.scheduleToast(toast.id, ACTION_MS);
     this.emit();
     this.refreshMenu();
   }
@@ -311,23 +362,42 @@ export class App {
     this.refreshMenu();
   }
 
-  toast(message: string, kind: Toast["kind"] = "info"): void {
-    const toast = { id: ++this.toastId, message, kind, at: Date.now() };
+  /**
+   * A message with a `key` takes the place of the last one with that key, as when a setting goes on and off again.
+   * `action` adds a button. The same message again keeps its place and takes the newest action.
+   */
+  toast(message: string, kind: Toast["kind"] = "info", key?: string, action?: ToastAction): void {
+    const shown = this.ui.toasts.find((t) => t.message === message && t.kind === kind);
+    const toast: Toast = { id: shown?.id ?? ++this.toastId, message, kind, at: Date.now(), ...(key ? { key } : {}), ...(action ? { action } : {}) };
     if (kind === "error") {
       const previous = this.activity.find(e => e.message === message);
       this.activity = [{ id: previous?.id ?? toast.id, message, at: Date.now(), count: (previous?.count ?? 0) + 1 }, ...this.activity.filter(e => e !== previous)].slice(0, 50);
     }
-    this.ui = { ...this.ui, toasts: [...this.ui.toasts, toast] };
+    for (const old of this.ui.toasts) if (key && old.key === key && old !== shown) this.dismissToast(old.id);
+    this.ui = { ...this.ui, toasts: shown ? this.ui.toasts.map((t) => t === shown ? toast : t) : [...this.ui.toasts, toast] };
     this.emit();
+    // Under the pointer it has no timer, and stays.
+    if (shown && !shown.action?.stays && !this.toastTimers.has(shown.id)) return;
     // Long messages stay up longer: roughly reading speed on top of the base time.
-    this.scheduleToast(toast.id, (kind === "error" ? 8000 : 4000) + Math.min(12_000, message.length * 50));
+    this.scheduleToast(toast.id, Math.max(action ? ACTION_MS : 0, (kind === "error" ? 8000 : 4000) + Math.min(12_000, message.length * 50)));
   }
 
-  /** Keep a message up while the pointer rests on it; let it go a few seconds after the pointer leaves. */
+  /** Keep a message up while the pointer or the keyboard is on it; let it go a few seconds after they leave. */
   holdToast(id: number, held: boolean): void {
     clearTimeout(this.toastTimers.get(id));
-    if (held) this.toastTimers.delete(id);
-    else if (this.ui.toasts.some((t) => t.id === id)) this.scheduleToast(id, 3000);
+    this.toastTimers.delete(id);
+    const toast = this.ui.toasts.find((t) => t.id === id);
+    if (!held && toast) this.scheduleToast(id, Math.max(3000, toast.action ? toast.at + ACTION_MS - Date.now() : 0));
+  }
+
+  /** Whether a message with a button is waiting behind the open dialog: it was there first, or is about the script. */
+  toastWaits({ action, at }: Toast): boolean {
+    return !!this.ui.modal && !!action && (!!action.stays || !!action.waits || this.dialogAt - at > 1000);
+  }
+
+  /** Take back the message with this key: what it announced has been dealt with another way. */
+  clearToast(key: string): void {
+    for (const toast of this.ui.toasts) if (toast.key === key) this.dismissToast(toast.id);
   }
 
   dismissToast(id: number): void {
@@ -339,7 +409,13 @@ export class App {
 
   private scheduleToast(id: number, ms: number): void {
     clearTimeout(this.toastTimers.get(id));
-    this.toastTimers.set(id, setTimeout(() => this.dismissToast(id), ms));
+    this.toastTimers.delete(id);
+    const toast = this.ui.toasts.find((t) => t.id === id);
+    // closeModal starts the time of one that waited.
+    if (!toast || toast.action?.stays || this.toastWaits(toast)) return;
+    this.toastTimers.set(id, setTimeout(() => {
+      if (!this.ui.toasts.some((t) => t.id === id && this.toastWaits(t))) this.dismissToast(id);
+    }, ms));
   }
 
   setting<T>(key: string, fallback: T): T {
@@ -399,8 +475,14 @@ export class App {
     desktop.on(CHANNELS.runCommand, (id) => {
       // The menu can be a moment behind a dialog that has just opened.
       const command = this.commands.find((c) => c.id === id);
-      if (command && this.menuEnabled(command)) void this.runCommand(command.id);
+      if (command && !document.documentElement.inert && this.menuEnabled(command)) void this.runCommand(command.id);
     });
+    // First of the key listeners, so a held window (see hold) runs no shortcut and Escape closes nothing.
+    window.addEventListener("keydown", (event) => {
+      if (!document.documentElement.inert) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }, true);
     window.addEventListener("keydown", (event) => this.handleKey(event));
     window.addEventListener("focusin", () => this.refreshMenu());
     window.addEventListener("focusout", () => this.refreshMenu());

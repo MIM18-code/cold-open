@@ -20,6 +20,8 @@ const lastOf = ({ id, length }: Y.Item): MoveSpan => [id.client, id.clock + leng
 const STAYS = "stays";
 /** With each step: how many moves there had been. One that no move came after is as it was left. */
 const MOVES = "moves";
+/** With a step made while part of an update was missing: the values it replaced that a co-writer had deleted by then. */
+const KEPT = "kept";
 
 function staysAfter(doc: ScreenplayDoc, moved: Step["insertions"]): Carried["stays"] {
   const lines = new Set<unknown>(), known = Y.decodeStateVector(Y.encodeStateVector(doc.ydoc));
@@ -75,6 +77,7 @@ export class ScriptUndoManager extends Y.UndoManager {
     for (const name of ["stack-item-added", "stack-item-updated"] as const) this.on(name, ({ stackItem, changedParentTypes }) => {
       const events = (changedParentTypes as Map<unknown, unknown[]>).get(script.meta) as Y.YMapEvent<unknown>[] | undefined;
       if (events?.some(({ keysChanged }) => keysChanged.has(MOVE_KNOWLEDGE_PREFIX + this.doc.clientID))) stackItem.meta.set(STAYS, staysAfter(script, stackItem.insertions));
+      if (events?.length) this.keepValues(stackItem, events[0]!);
       const body = (changedParentTypes as Map<unknown, Y.YTextEvent[]>).get(script.body)?.[0];
       if (body) keepMarks(stackItem, body.transaction);
     });
@@ -91,6 +94,7 @@ export class ScriptUndoManager extends Y.UndoManager {
     if (!transaction.local) this.shared = true;
     // Ordinary Undo also makes new characters. Only the window doing it has Yjs's links to them.
     if (transaction.origin === this && this.currStackItem) {
+      this.returnValues(transaction, this.currStackItem);
       this.publishRestored(transaction, this.currStackItem.deletions);
       turnMarks(transaction, this.turned);
     }
@@ -127,6 +131,30 @@ export class ScriptUndoManager extends Y.UndoManager {
       }
     }
   };
+
+  /**
+   * A co-writer's replacement can delete a value before it is there itself (see ScreenplayDoc.stored). A step made then
+   * deletes nothing that Undo could bring back, and would leave the script without its page layout or title page.
+   */
+  private keepValues(step: Step, { keysChanged }: Y.YMapEvent<unknown>): void {
+    if (!this.script.deletedMeanwhile) return;
+    for (const key of ["fdx", "titlePage"] as const) {
+      const item = this.script.meta._map.get(key), kept = (step.meta.get(KEPT) ?? {}) as Record<string, unknown>;
+      if (!keysChanged.has(key) || !item || item.deleted || key in kept) continue;
+      const value = this.script.deletedValue(key, step.insertions, item.left);
+      if (value !== undefined) step.meta.set(KEPT, { ...kept, [key]: structuredClone(value) });
+    }
+  }
+
+  private returnValues({ deleteSet, afterState }: Y.Transaction, step: Step): void {
+    const { meta } = this.script, { clientID, store } = this.doc;
+    for (const [key, value] of Object.entries((step.meta.get(KEPT) ?? {}) as Record<string, unknown>)) {
+      const item = meta._map.get(key);
+      if (item?.deleted && Y.isDeleted(deleteSet, item.id)) meta.set(key, structuredClone(value));
+    }
+    // Part of the step that takes this Undo back. Yjs had counted up to here.
+    if (step.meta.has(KEPT)) afterState.set(clientID, Y.getState(store, clientID));
+  }
 
   followMarks(): void {
     const marks = this.pendingMarks.splice(0);
@@ -183,12 +211,17 @@ export class ScriptUndoManager extends Y.UndoManager {
   override undo(): Step | null { return this.step("undoing", this.undoStack, () => super.undo()); }
   override redo(): Step | null { return this.step("redoing", this.redoStack, () => super.redo()); }
 
+  /** Undo or redo the last step alone. When nothing is left of it, no earlier step goes in its place. */
+  onlyLast(action: "undo" | "redo"): Step | null {
+    return action === "undo" ? this.step("undoing", this.undoStack, () => super.undo(), true) : this.step("redoing", this.redoStack, () => super.redo(), true);
+  }
+
   /** Yjs says that a step is done when change() is not, so step() does it. */
   override emit(...event: Parameters<Y.UndoManager["emit"]>): void {
     if (event[0] !== "stack-item-popped" || !this.doc._transaction) super.emit(...event);
   }
 
-  private step(state: "undoing" | "redoing", stack: Step[], pop: () => Step | null) {
+  private step(state: "undoing" | "redoing", stack: Step[], pop: () => Step | null, isOnlyLast = false) {
     let done: Step | null = null;
     // Yjs keeps this after an error, and would then take the next step for done.
     this.currStackItem = null;
@@ -202,6 +235,7 @@ export class ScriptUndoManager extends Y.UndoManager {
         this.passLost(step);
         done = this.isTouched(step) || hasMoved(step) ? this.change(state, step, pop) : pop();
       } finally { this.putBack(); }
+      if (isOnlyLast) break;
     }
     return done;
   }

@@ -3,13 +3,16 @@ import { assertUniqueSceneNumbers, changedSceneLines, currentRevisionSet, produc
 import { backlotScript } from "./link.ts";
 import { acceptProductionBaseline, backlotPagination, sessionBaseline } from "./baseline.ts";
 import { resolveSceneNumbersForDelivery } from "../revisions/settle.ts";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { app, type ModalProps } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
+import { CHANNELS } from "../../../shared/api.ts";
 import { desktop } from "../../core/platform.ts";
-import type { BacklotPlan, ImportOptions, PlanRow } from "../../../shared/channels/backlot.ts";
+import { counted, type BacklotPlan, type ImportOptions, type PlanRow } from "../../../shared/channels/backlot.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import "./production.css";
+
+const BACKLOT_PAGE = "https://mindinmotionsoftware.com/guides/backlot/index.html";
 
 interface ConnectedProject {
     title: string;
@@ -58,7 +61,9 @@ export function Bridge({ close }: ModalProps) {
         sceneDecisions: [],
     });
     const [dirty, setDirty] = useState(false);
-    const [busy, setBusy] = useState(false);
+    // Busy from the start: a button that could be pressed for one frame would take the keyboard, and keep it.
+    const [busy, setBusy] = useState(true);
+    const [looked, setLooked] = useState(false);
     const [error, setError] = useState("");
     const [done, setDone] = useState<{ message: string; link: boolean; days: Map<string, string> } | null>(null);
     const [kept, setKept] = useState<string[]>([]);
@@ -82,7 +87,6 @@ export function Bridge({ close }: ModalProps) {
 
     useEffect(() => {
         let active = true;
-        setBusy(true);
         void desktop.invoke<CurrentProjectReply>("backlot:current", backlotScript(session))
             .then(async reply => {
                 if (!active) return;
@@ -93,9 +97,30 @@ export function Bridge({ close }: ModalProps) {
                 }
             })
             .catch(e => { if (active) setError(errorMessage(e)); })
-            .finally(() => { if (active) setBusy(false); });
+            .finally(() => { if (active) { setBusy(false); setLooked(true); } });
         return () => { active = false; };
     }, []);
+
+    // The dialog opens while it looks for projects, when no button can take the focus. The main one gets it as soon as
+    // it can be pressed, unless the writer has gone somewhere in the dialog by then.
+    const root = useRef<HTMLDivElement>(null), moved = useRef(false);
+    useEffect(() => {
+        const dialog = root.current?.closest(".modal");
+        if (!dialog) return;
+        const note = (event: Event) => {
+            if (event.type === "pointerdown" || (event as KeyboardEvent).key === "Tab" || root.current?.contains(event.target as Node)) moved.current = true;
+        };
+        // The shell answers Tab on the window and can stop it there.
+        window.addEventListener("keydown", note, true);
+        dialog.addEventListener("pointerdown", note, true);
+        return () => {
+            window.removeEventListener("keydown", note, true);
+            dialog.removeEventListener("pointerdown", note, true);
+        };
+    }, []);
+    useEffect(() => {
+        if (looked && !moved.current) root.current?.querySelector<HTMLElement>(".button.primary:not(:disabled)")?.focus();
+    }, [looked]);
 
     const run = (fn: () => Promise<void>) => {
         if (busy) return;
@@ -216,6 +241,8 @@ export function Bridge({ close }: ModalProps) {
         }
     };
 
+    // Nothing on this Mac points to a project: the writer may not have Backlot at all.
+    const unlinked = looked && !done && !connection && !remembered && !runningProjects.length;
     const canPreview = !busy && !!connection && !!options.revisionLabel.trim();
     const unresolvedCount = plan?.unresolved.length ?? 0;
     const scheduled = new Set(plan?.productionReview?.flatMap(row => [row.sceneId, ...row.backlotSceneIds ?? []]));
@@ -235,11 +262,12 @@ export function Bridge({ close }: ModalProps) {
         app.togglePanel("collab", true);
     };
 
-    return <div className="backlot-handoff">
+    return <div className="backlot-handoff" ref={root}>
         {!plan && !done && <div className="backlot-intro">
-            <div><strong>Send a draft update to Backlot</strong>
+            {unlinked ? <p>Backlot is a separate app for scheduling and production. <button type="button" className="link-button" onClick={() => void desktop.invoke(CHANNELS.openExternal, BACKLOT_PAGE)}>About Backlot</button></p>
+            : <div><strong>Send a draft update to Backlot</strong>
                 <p>Review the scenes and shooting days this draft affects. Later edits stay in Cold Open until you send another update.</p>
-            </div>
+            </div>}
             <details>
                 <summary>Follow edits live</summary>
                 <p>Copy the script invite for Backlot from Co-writing and paste it in Backlot under Breakdown &gt; Script &gt; Watch for changes. Production can review the script and cast without seeing your storyboard or Brainstorm notes.</p>
@@ -253,16 +281,16 @@ export function Bridge({ close }: ModalProps) {
             {!done && !connection && runningProjects.map(project => (
                 <button key={project.id} className="button primary" disabled={busy} onClick={() => run(() => connectRunning(project.id))}>Connect to “{project.title}”</button>
             ))}
-            {!done && <button className="button" disabled={busy} onClick={() => run(chooseProject)}>{connection ? "Change project…" : runningProjects.length ? "Choose another folder…" : "Choose Backlot project…"}</button>}
-            {!done && !connection && !remembered && !runningProjects.length && <button className="button" disabled={busy} onClick={() => run(refreshRunning)}>Check again</button>}
-            {remembered && !connection && <button className="button" disabled={busy} onClick={() => run(reconnect)}>Reconnect</button>}
+            {!done && <button className={unlinked ? "button primary" : "button"} disabled={busy} onClick={() => run(chooseProject)}>{connection ? "Change project…" : runningProjects.length ? "Choose another folder…" : "Choose Backlot project…"}</button>}
+            {unlinked && <button className="button" disabled={busy} onClick={() => run(refreshRunning)}>Check again</button>}
+            {remembered && !connection && <button className={runningProjects.length ? "button" : "button primary"} disabled={busy} onClick={() => run(reconnect)}>Reconnect</button>}
         </div>
-        {!done && !connection && !remembered && !runningProjects.length && <p role="status">Open your project in Backlot first, then click Check again, or choose its folder.</p>}
+        {unlinked && <p role="status">Open your project in Backlot first, then click Check again, or choose its folder.</p>}
         {remembered && !connection && <p role="status" title={remembered.remembered}><strong>{remembered.title ?? "Last Backlot project"}</strong><br />{remembered.error}</p>}
         {connection && !done && <div className="backlot-options">
         <label className="field">
             <span>Cast updates</span>
-            <select aria-label="Cast updates" value={options.castMode} disabled={busy} onChange={e => change({ ...options, castMode: e.target.value as ImportOptions["castMode"] })}>
+            <select value={options.castMode} disabled={busy} onChange={e => change({ ...options, castMode: e.target.value as ImportOptions["castMode"] })}>
                 <option value="add">Add names and keep existing cast</option>
                 <option value="none">Leave cast unchanged</option>
                 <option value="sync">Add and remove cast to match the draft</option>
@@ -270,7 +298,7 @@ export function Bridge({ close }: ModalProps) {
         </label>
         <label className="field">
             <span>Revision label</span>
-            <input aria-label="Backlot revision label" maxLength={120} disabled={busy} value={options.revisionLabel} onChange={e => change({ ...options, revisionLabel: e.target.value })} />
+            <input maxLength={120} disabled={busy} value={options.revisionLabel} onChange={e => change({ ...options, revisionLabel: e.target.value })} />
         </label>
         </div>}
         {!plan && !done && connection && <p>Preview uses a temporary file on this Mac. Approving the update saves a full FDX copy in the Backlot project folder. Anyone with access to that folder can read it.</p>}
@@ -280,7 +308,7 @@ export function Bridge({ close }: ModalProps) {
                 <span>You edited the script since this preview.</span>
                 <button className="button" disabled={busy} onClick={() => run(() => preview(true))}>Update preview</button>
             </div>}
-            <p>{(plan.plan.added as PlanRow[] | undefined)?.length ?? 0} new scenes · {missing.length} missing · {plan.addedElements} new breakdown elements. Backlot keeps manual breakdown work.</p>
+            <p>{counted((plan.plan.added as PlanRow[] | undefined)?.length ?? 0, "new scene")} · {missing.length} missing · {counted(plan.addedElements, "new breakdown element")}. Backlot keeps manual breakdown work.</p>
             {plan.productionReview ? (() => {
                 const review = productionReviewGroup(plan.productionReview);
                 return review.rows.length
@@ -344,10 +372,10 @@ export function Bridge({ close }: ModalProps) {
             </div>}
         </div>}
         {error && <p role="alert">{error}</p>}
-        <p className="backlot-footnote">No shooting days are reordered. No call sheets are sent. Backlot may update automatic synopses.</p>
+        {(connection || done) && <p className="backlot-footnote">No shooting days are reordered. No call sheets are sent. Backlot may update automatic synopses.</p>}
         <div className="modal-actions">
             <button className="button" disabled={busy} onClick={close}>Close</button>
-            {!done && (!plan || needsRePreview) && <button className="button primary" disabled={!canPreview || !!undecided.size} onClick={() => run(() => preview(false))}>
+            {connection && !done && (!plan || needsRePreview) && <button className="button primary" disabled={!canPreview || !!undecided.size} onClick={() => run(() => preview(false))}>
                 {busy ? "Working…" : captured ? "Update preview" : "Preview changes"}
             </button>}
             {plan && <button className={needsRePreview ? "button" : "button primary"} disabled={busy || needsRePreview || !!undecided.size} onClick={() => run(apply)}>Update Backlot…</button>}

@@ -61,7 +61,7 @@
 }
 .cards-ai-menu .cards-ai { position: static; }
 button.cards-ai:hover, .cards-ai-more[aria-expanded="true"] { color: var(--ink); border-color: var(--ink-3); }
-.cards-card:hover .cards-ai, .cards-card:focus-within .cards-ai, .cards-ai-busy, .cards-ai-more[aria-expanded="true"] { opacity: 1; }
+.cards-card:hover .cards-ai, .cards-card:is(:focus-visible, :has(:focus-visible)) .cards-ai, .cards-ai-busy, .cards-ai-more[aria-expanded="true"] { opacity: 1; }
 .cards-ai-more { padding: 0 7px; letter-spacing: 0.05em; }
 .cards-ai-cancel { border: 0; padding: 0; background: transparent; color: var(--accent); font-size: inherit; }
 .cards-ai-cancel:hover { text-decoration: underline; }

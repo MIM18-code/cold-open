@@ -26,6 +26,7 @@
   grid-template-columns: 14px minmax(0, calc(var(--heading) + 2.2em + 8px)) minmax(0, 1fr) auto;
   min-height: 30px; border-bottom: 1px solid var(--line-strong); background: var(--bg-raised);
 }
+.outline-section:focus-visible { outline-offset: -2px; }
 .outline-title { margin: 0 0 0 -4px; font-weight: 700; font-size: var(--text-m); color: var(--ink); }
 .outline-printed { grid-column: 2 / 4; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .outline-section-3 .outline-title { color: var(--ink-2); font-weight: 600; }

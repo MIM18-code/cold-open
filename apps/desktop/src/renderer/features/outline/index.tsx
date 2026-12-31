@@ -11,9 +11,10 @@ import { cardTexts } from "../cards/preview.ts";
 import { reorderClass, useReorderItem, useReorderMonitor } from "../navigator/reorder.ts";
 import { ColorButton, EditableText, PlanHeader, PlanningNotice, ReadOnlyNotice, SynopsisField } from "../navigator/shared.tsx";
 import {
-  editSceneColor, editSectionTitle, editSynopsis, flattenOutline, moveByDrop, moveSceneByKey, revealScene, useCaretPlace, useCaretScene, useKept, useStructure,
-  type FlatItem,
+  caretParagraph, editSceneColor, editSectionTitle, editSynopsis, flattenOutline, moveByDrop, moveSceneByKey, revealScene, useArrivalFocus, useCaretPlace, useCaretScene, useKept, useStructure,
+  walkScenes, type FlatItem,
 } from "../navigator/structure-data.ts";
+import { newSectionAnchor } from "../navigator/structure-model.ts";
 import { planningOutline, selectScenes } from "./plan.ts";
 import { Planner } from "./planner.tsx";
 import "./outline.css";
@@ -63,7 +64,7 @@ function SectionRow({ section, level, open, count, focusId, locked, printed, onT
   const { ref, edge, dragging } = useReorderItem<HTMLDivElement>("outline", { kind: "section", id: section.id }, { drag: !locked });
   return (
     <div ref={ref} className={`outline-section outline-section-${Math.min(section.depth, 3)} ${reorderClass({ edge, dragging })}`} data-section-id={section.id}
-      style={indent(level)}>
+      tabIndex={-1} style={indent(level)}>
       <button className="icon-button outline-chevron" aria-label={open ? "Collapse section" : "Expand section"} aria-expanded={open} onClick={onToggle}>
         <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" style={{ transform: open ? "rotate(90deg)" : undefined }}>
           <path d="M3 1l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
@@ -116,6 +117,7 @@ function Outline() {
   const caret = useCaretScene(structure);
   const scroller = useRef<HTMLDivElement>(null);
   useCaretPlace("outline", scroller, caret, 3);
+  useArrivalFocus(scroller);
   const { readOnly } = useSessionState();
   const [collapsed, setCollapsed] = useKept<ReadonlySet<string>>("outline.collapsed", NONE);
   const [planning, setPlanning] = useKept("outline.planning", false);
@@ -197,10 +199,17 @@ function Outline() {
     const script = app.session.script();
     const id = tryEdit(() => addSection(doc, parent
       ? { depth: parent.depth + 1, beforeId: sectionEndAnchor(script, parent.id) }
-      : { depth: 1, beforeId: null }));
+      : { depth: 1, beforeId: newSectionAnchor(script, caretParagraph(app.session)) }));
     if (id === undefined) return;
     setFocusId(id);
     if (parent && collapsed.has(parent.id)) toggle(parent.id);
+  };
+  const remove = (id: string) => {
+    const { doc, undo } = app.session;
+    undo.stopCapturing();
+    if (!tryEdit(() => { removeSection(doc, id); return true; })) return;
+    undo.stopCapturing();
+    app.toast("Section removed. Undo brings it back.");
   };
   const sections = items.filter((item) => item.kind === "section").map((item) => item.kind === "section" ? item.section.id : "");
 
@@ -221,14 +230,14 @@ function Outline() {
       {planning && <Planner structure={structure} selected={selected} visible={selectable}
         clear={() => { setSelected(NONE); lastPick.current = undefined; }}
         onMoved={first => { moved.current = { sessionId: app.session.id, first }; }} />}
-      <div ref={scroller} className="outline-scroll" role="group" aria-label="Outline" onKeyDown={(event) => moveSceneByKey(event, readOnly || planning)}>
+      <div ref={scroller} className="outline-scroll" role="group" aria-label="Outline" tabIndex={-1} onKeyDown={(event) => { walkScenes(event); moveSceneByKey(event, readOnly || planning); }}>
         {visible.map((item) => {
           if (item.kind === "section") {
             const section = item.section;
             return (
               <SectionRow key={section.id} section={section} level={item.level} open={!collapsed.has(section.id)} count={sceneCount(section, structure.scenes)}
                 focusId={focusId} locked={readOnly || planning} printed={printed.has(section.id)} onToggle={() => toggle(section.id)} onAddChild={() => add(section)}
-                onRemove={() => tryEdit(() => removeSection(app.session.doc, section.id))} />
+                onRemove={() => remove(section.id)} />
             );
           }
           const scene = structure.scenes.get(item.sceneId);

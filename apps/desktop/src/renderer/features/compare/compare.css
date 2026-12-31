@@ -1,7 +1,6 @@
 /* Highlights drawn in the script editor (the editor adds these classes to the decorated text). */
-.compare-added { background: color-mix(in srgb, var(--ok) 22%, transparent); }
-.compare-changed { background: var(--bg-sunken); }
-.compare-moved { background: var(--bg-sunken); }
+.compare-added, .compare-changed { background: color-mix(in srgb, var(--ok) 22%, transparent); }
+.compare-moved { background: color-mix(in srgb, var(--accent) 18%, transparent); }
 
 /* Until there is a comparison to show, the dialog is only as wide as its one choice. */
 .modal:has(.compare-start) { max-width: 560px; }

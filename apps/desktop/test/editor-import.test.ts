@@ -33,7 +33,9 @@ test("Highland imports only the current Fountain draft, including notes, and lea
     assert.deepEqual([session.path, session.format, session.fileHash, session.dirty, session.undo.canUndo()], [null, "screenplay", null, true, false]);
     assert.deepEqual(source.data, before);
     assert.throws(() => readSession(source), /Import Screenplay/);
-    assert.throws(() => readSession({ ...source, name: "wrong.txt" }), /Import Screenplay/);
+    assert.throws(() => readSession({ ...source, name: "wrong.txt" }), /isn't a script/);
+    // Import Screenplay can't open a Word file either, so the message never sends the writer there.
+    assert.throws(() => readSession({ ...source, name: "Letter.docx" }), /Word.*PDF or plain text/);
   } finally { session.destroy(); session.doc.ydoc.destroy(); }
 });
 
@@ -47,6 +49,17 @@ test("Highland instructions stay off the printed page and linked files are never
   const ps = choice!.script.paragraphs;
   assert.equal(ps.filter(p => p.type !== "note").map(p => plainText(p.runs)).join(""), "EXT. HARBOR - DAY");
   assert.match(plainText(ps.at(-1)!.runs), /INCLUDE: ..\/notes/);
+});
+
+test("a Highland title page under a header line stays the title page", async () => {
+  const body = "\n\nEXT. HARBOR - DAY\n\nA boat drifts.";
+  for (const top of ["{{HEADER: Harbor}}\n", "{{HEADER: Harbor}}\r\n{{FOOTER: %p}}\r\n\r\n"]) {
+    const [choice] = await inspectEditorFile(file("harbor.highland", await archive({ "text.fountain": `${top}Title: The Harbor\nAuthor: Ari${body}` })));
+    assert.deepEqual(choice!.script.titlePage.map(f => [f.key, ...f.values]), [["Title", "The Harbor"], ["Author", "Ari"]]);
+    const ps = choice!.script.paragraphs;
+    assert.deepEqual(ps.filter(p => p.type !== "note").map(p => plainText(p.runs)).filter(Boolean), ["EXT. HARBOR - DAY", "A boat drifts."]);
+    assert.match(plainText(ps[0]!.runs), /HEADER: Harbor/);
+  }
 });
 
 const osf = `<document type="Open Screenplay Format document" version="50">
@@ -134,5 +147,6 @@ test("corruption, ambiguous archives, unsafe names, oversized text, documents of
     file("draft.osf", '<!DOCTYPE document SYSTEM "bad"><document><paragraphs/></document>'),
   ];
   for (const input of cases) await assert.rejects(inspectEditorFile(input), Error, input.name);
+  for (const name of ["junk.highland", "junk.fadein", "junk.celtx"]) await assert.rejects(inspectEditorFile(file(name, "not a project at all")), /damaged/i, name);
   await assert.rejects(inspectEditorFile(file("c.osf", osf), AbortSignal.abort()), { name: "AbortError" });
 });

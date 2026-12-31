@@ -13,11 +13,12 @@ import { PDFDocument, PDFRawStream, decodePDFRawStream } from "pdf-lib";
 
 import { DocumentSession } from "../src/renderer/core/session.ts";
 import { structureOf } from "../src/renderer/features/navigator/structure-model.ts";
+import { printDrawings } from "../src/renderer/features/print/export-core.ts";
 import { paginateForPrint, paginationKey, printOptions, readPrintSettings, seedSharedPagination, sharedPagination } from "../src/renderer/features/print/options.ts";
 import { drawPages, pageAt, pageBreaks, pageSvg, printDocument, printMarks } from "../src/renderer/features/print/pages.ts";
 import { buildPdf, describeUnprintable, pageList, pdfCharacters, unprintable } from "../src/renderer/features/print/pdf.ts";
 import {
-  fdxTitlePage, fieldsFromTitlePage, fieldsOf, mergeFields, titleFields, titlePageLines, titlePageNode, valuesOf, withTitlePage,
+  fdxTitlePage, fieldsFromTitlePage, fieldsOf, mergeFields, titleFields, titlePageLines, titlePageNode, titleSheets, valuesOf, withTitlePage,
 } from "../src/renderer/features/title-page/titlepage.ts";
 
 const sentences = (count: number) => Array.from({ length: count }, (_, i) => `Sentence ${String(i).padStart(2, "0")} is here.`).join(" ");
@@ -287,6 +288,83 @@ test("the generated title page follows the standard layout", () => {
   assert.ok(date.x > 6, "draft date at the bottom right");
   assert.equal(titlePageNode(fields).children.length, 1);
   assert.equal(titlePageLines({ titlePage: [] }), null);
+});
+
+test("no line of a title page is left out, however long its fields are", () => {
+  const words = (name: string, count: number) => Array.from({ length: count }, (_, i) => `${name}${i}`).join(" ");
+  const printed = (lines: ReturnType<typeof titlePageLines>) => lines!.map((line) => line.runs.map((run) => run.text).join("").trim()).join(" ");
+  const everyLine = (values: Record<string, string>) => {
+    const fields = fieldsOf(values);
+    // From the fields, and again from the Final Draft file they are saved in.
+    const saved = parseFdx(writeFdx({ titlePage: fields, paragraphs: [{ id: "a", type: "action", runs: [{ text: "x" }] }] }));
+    for (const script of [{ titlePage: fields }, { titlePage: [], ...(saved.fdx ? { fdx: saved.fdx } : {}) }]) {
+      const lines = titlePageLines(script)!, text = printed(lines).toUpperCase();
+      for (const line of Object.values(values).flatMap((value) => value.split("\n"))) assert.ok(text.includes(line.toUpperCase()), line.slice(0, 40));
+      assert.equal(new Set(lines.map((line) => line.y)).size, lines.length, "no two lines share a row");
+      assert.deepEqual(titleSheets(lines).flat().length, lines.length);
+      assert.ok(titleSheets(lines).flat().every((line) => line.y >= 0 && line.y < 54));
+    }
+    return titlePageLines({ titlePage: fields })!;
+  };
+  const rest = { Credit: "Written by", Author: "A. Writer", "Draft date": "November 2, 2026", Contact: "Agent\n555 0100" };
+  for (const Title of ["Short", words("Long", 12), "One\nTwo", "One\nTwo\nThree\nFour", words("Longer", 30)]) {
+    const lines = everyLine({ Title, ...rest });
+    assert.equal(lines[0]!.y, 17, "the title stays where it was");
+    assert.equal(lines.at(-1)!.y, 53, "and the date is on the last line");
+  }
+  assert.equal(everyLine({ Title: "Short", ...rest, Credit: words("credit", 40), Source: words("source", 60) }).at(-1)!.y, 53);
+  assert.equal(everyLine({ Title: words("Long", 12), ...rest, Contact: Array.from({ length: 40 }, (_, i) => `Contact line ${i}`).join("\n") }).at(-1)!.y, 53);
+  // More text than one page holds goes on to a second one.
+  const contact = Array.from({ length: 70 }, (_, i) => `Contact line ${i}`).join("\n");
+  assert.equal(titleSheets(everyLine({ Title: "Short", ...rest, Contact: contact })).length, 2);
+});
+
+test("a Final Draft title page saved too long for its page gives up blank lines, not text", () => {
+  const paragraph = (text: string, alignment: string) => `<Paragraph Alignment="${alignment}" SpaceBefore="0"><Text>${text}</Text></Paragraph>`;
+  const blank = (count: number) => Array.from({ length: count }, () => paragraph("", "Left")).join("");
+  const page = (space: string) => `<FinalDraft DocumentType="Script" Template="No" Version="6"><Content><Paragraph Type="Action"><Text>x</Text></Paragraph></Content><TitlePage><Content>`
+    + blank(17) + paragraph("A LONG TITLE ".repeat(9).trim(), "Center") + blank(33) + paragraph("Agent", "Left") + paragraph("555 0100", "Left")
+    + `<Paragraph Alignment="Right" SpaceBefore="${space}"><Text>November 2, 2026</Text></Paragraph></Content></TitlePage></FinalDraft>`;
+  for (const space of ["0", "1e12"]) {
+    const lines = titlePageLines(parseFdx(page(space)))!;
+    assert.equal(lines.at(-1)!.runs[0]!.text, "November 2, 2026");
+    assert.ok(lines.at(-1)!.y <= 53);
+    assert.equal(lines.length, 5);
+  }
+});
+
+test("a page break on a Final Draft title page starts a sheet, survives saving, and each sheet gives up only its own blank lines", async () => {
+  const paragraph = (text: string, alignment = "Center", starts = "No") => `<Paragraph Alignment="${alignment}" SpaceBefore="0" StartsNewPage="${starts}"><Text>${text}</Text></Paragraph>`;
+  const blank = (count: number) => paragraph("", "Left").repeat(count);
+  const file = (content: string) => `<FinalDraft DocumentType="Script" Template="No" Version="6"><Content><Paragraph Type="Action"><Text>x</Text></Paragraph></Content><TitlePage><Content>${content}</Content></TitlePage></FinalDraft>`;
+  const sheetsOf = (script: Pick<Script, "titlePage" | "fdx">) => titleSheets(titlePageLines(script)!).map((lines) => lines.map((line) => [line.y, line.runs[0]!.text]));
+  assert.deepEqual(sheetsOf(parseFdx(file(paragraph("THE PIER") + paragraph("CAST", "Center", "Yes")))), [[[0, "THE PIER"]], [[0, "CAST"]]]);
+
+  // The first sheet is a line too long. The second has room to spare, and keeps all of its blank lines.
+  const script = parseFdx(file(blank(17) + paragraph("THE PIER") + blank(35) + paragraph("Agent", "Left") + paragraph("555 0100", "Left") + paragraph("", "Center", "Yes") + blank(4) + paragraph("CAST") + blank(1) + paragraph("ADA")));
+  const sheets = [[[17, "THE PIER"], [52, "Agent"], [53, "555 0100"]], [[5, "CAST"], [7, "ADA"]]];
+  assert.deepEqual(sheetsOf(script), sheets);
+  // Saved as FDX, and in the app's own document.
+  assert.match(writeFdx(script), /<TitlePage>[^]*StartsNewPage="Yes"/);
+  assert.deepEqual(sheetsOf(parseFdx(writeFdx(script))), sheets);
+  assert.deepEqual(sheetsOf(ScreenplayDoc.fromUpdate(ScreenplayDoc.fromScript(script).encodeState()).toScript()), sheets);
+
+  // A sheet that is full to its last line has no empty one after it, and text that runs over comes before the next break.
+  const rows = (count: number) => Array.from({ length: count }, (_, i) => paragraph(`Line ${i}`, "Left")).join("");
+  assert.deepEqual(sheetsOf(parseFdx(file(rows(54) + paragraph("CAST", "Center", "Yes")))).map((lines) => lines.length), [54, 1]);
+  assert.deepEqual(sheetsOf(parseFdx(file(rows(60) + paragraph("CAST", "Center", "Yes")))).map((lines) => lines.length), [54, 6, 1]);
+  // On the first line there is nothing to break from. After blank lines Final Draft leaves that page empty.
+  assert.deepEqual(sheetsOf(parseFdx(file(paragraph("THE PIER", "Center", "Yes")))), [[[0, "THE PIER"]]]);
+  assert.deepEqual(sheetsOf(parseFdx(file(blank(3) + paragraph("THE PIER", "Center", "Yes")))), [[], [[0, "THE PIER"]]]);
+
+  // Print, preview and PDF draw the same sheets.
+  const pagination = paginateForPrint(script, readPrintSettings({}));
+  const drawings = printDrawings(script, ScreenplayDoc.fromScript(script), pagination, readPrintSettings({}));
+  assert.deepEqual(drawings.map((drawing) => drawing.key), ["title", "title 2", "1"]);
+  assert.deepEqual(drawings[1]!.items.map((item) => item.text), ["CAST", "ADA"]);
+  assert.equal((await PDFDocument.load(await buildPdf(drawings, pagination.layout.page, { title: "The Pier" }))).getPageCount(), 3);
+  // What starts a page is no longer part of the title.
+  assert.equal(valuesOf(titleFields(script)).Title, "THE PIER");
 });
 
 test("reads the fields of a Final Draft style title page", () => {

@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fakeRead } from "./fakes.ts";
 import { close, launch, runCommand } from "./helpers.ts";
 
 test("a captured read exports a real WAV with chapter timings through trusted IPC",async()=>{
@@ -33,8 +34,9 @@ test("WAV export refuses ungranted filesystem paths and the reader exposes rehea
   const run=await launch();try{
     const error=await run.page.evaluate(async()=>{try{await (window as any).desktop.invoke("table-read:export",{id:"bad-export",path:"/tmp/not-granted.wav",engine:"system",title:"test",gapMs:0,cues:[{id:"a",text:"test",voice:"Samantha",scene:"Room",speaker:"Mara"}]});return null;}catch(e){return String(e);}});
     expect(error).toContain("Invalid audio export");
+    await fakeRead(run);
     await runCommand(run.page,"tableRead.open");
-    await expect(run.page.getByRole("combobox",{name:"Silent rehearsal role"})).toBeVisible();
+    await expect(run.page.getByRole("combobox",{name:"Rehearse a role"})).toBeVisible();
     await run.page.getByText("Pronunciations",{exact:true}).click();
     await expect(run.page.getByRole("textbox",{name:"Project pronunciations"})).toBeVisible();
     await run.page.screenshot({path:test.info().outputPath("reader-rehearsal.png")});

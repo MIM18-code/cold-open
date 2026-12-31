@@ -63,6 +63,17 @@ test("an apostrophe alone tells Mac Roman from Windows text, and Windows capital
   assert.deepEqual(open(bytes("ÉCOLE… “CAFÉ”\n", WINDOWS)), ["ÉCOLE… “CAFÉ”"]);
 });
 
+test("an older Final Draft file and binary data are refused, whatever their name", () => {
+  const open = (name: string, data: Uint8Array) => () => readSession({ path: `/tmp/${name}`, name, data });
+  const every = Uint8Array.from({ length: 4096 }, (_, i) => i * 7 & 255);
+  assert.throws(open("Old.fdr", new TextEncoder().encode(SCRIPT)), /older Final Draft file/);
+  for (const data of [every, every.subarray(1), Uint8Array.from([0xd0, 0xcf, 0x11, 0xe0, ...every]), new Uint8Array(4096)]) {
+    assert.throws(open("Notes.txt", data), /isn't a script/);
+  }
+  // One stray control character is no reason to keep a writer out.
+  assert.deepEqual(texts(open("a.txt", new TextEncoder().encode("Rain.\x01\n"))().session.script()), ["Rain.\x01"]);
+});
+
 test("a UTF-8 file cut off inside a character keeps the rest", () => {
   const data = new TextEncoder().encode("José and Zoë, café");
   const { session, warnings } = readSession({ path: "/tmp/cut.txt", name: "cut.txt", data: data.subarray(0, -1) });

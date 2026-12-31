@@ -13,7 +13,7 @@ export interface Status {
         tailscale?: boolean;
         hostname?: string;
     }[];
-    remembered: { id: string; name: string; scriptId: string; created: number; lastSeen: number; pairAgain?: boolean; tailscale?: boolean }[];
+    remembered: { id: string; name: string; scriptId: string; created: number; lastSeen: number; pairAgain?: boolean; tailscale?: boolean; room?: string }[];
     port: number;
     folderChosen: boolean;
     folderError: string;
@@ -25,6 +25,8 @@ export interface Status {
     awake: boolean;
     url: string;
     pairing?: string;
+    /** The live link the pairing code is for. */
+    room?: string;
     revision: string;
     inbox: PhoneInbox[];
     /** The Safari page's link, "" when the pairing has none, and whether that link is encrypted. */
@@ -92,6 +94,19 @@ export function disconnectPublisher() {
     for (const stop of [...publishers.values()]) stop();
 }
 
+// How many iPhones are on each live link now, by its room.
+const connected = new Map<string, number>();
+let reviewCount = 0;
+const phoneListeners = new Set<() => void>();
+const phonesChanged = () => { for (const listener of phoneListeners) listener(); };
+export function onPhones(listener: () => void): () => void { phoneListeners.add(listener); return () => { phoneListeners.delete(listener); }; }
+export const phonesOn = (room: string | undefined): number => room ? connected.get(room) ?? 0 : 0;
+/** An editable script files its own notes; a read-only one keeps them for review. */
+export const waitingIn = (inbox: readonly PhoneInbox[], readOnly: boolean): number => inbox.filter(item => item.kind !== "note" || readOnly).length;
+/** Items in the Review inbox of the script in this window. */
+export const toReview = (): number => reviewCount;
+export function setToReview(count: number): void { if (count !== reviewCount) { reviewCount = count; phonesChanged(); } }
+
 // The one-off link's room, so Stop sharing leaves remembered iPhones' publishers running.
 let oneOffRoom = "";
 /** Whether this window has a one-off link, from the last phone:resume. Stop One-Off Phone Link is offered only then. */
@@ -129,7 +144,7 @@ export function attachPublisher(invite: Invite) {
         title: session.name,
         cursor: app.editor?.getSelection() ?? null,
         writers: collab.state.participants.filter(p => !p.self && !p.readOnly).map(p => p.name),
-    }));
+    }), count => { connected.set(invite.room, count); phonesChanged(); });
     const offPeople = collab.subscribe(publisher.refresh);
     const offDoc = session.onChange(() => publisher.refresh());
     let editor = app.editor;
@@ -144,6 +159,7 @@ export function attachPublisher(invite: Invite) {
     });
     const stop = () => {
         publishers.delete(invite.room);
+        if (connected.delete(invite.room)) phonesChanged();
         offApp(); offDoc(); offPeople(); offCursor?.(); publisher.stop();
     };
     publishers.set(invite.room, stop);

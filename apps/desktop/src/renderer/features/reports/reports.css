@@ -1,3 +1,8 @@
+/* One height for every report, so the tabs stay where they are; the table takes what is left and scrolls. */
+.modal:has(.reports-tabs) { height: calc(100vh - 64px); }
+.modal-body:has(.reports-tabs) { flex: 1; min-height: 0; }
+.reports-body { display: flex; flex-direction: column; height: 100%; }
+.reports-body > * { flex: none; }
 .reports-tabs {
   display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: calc(-1 * var(--modal-pad-y)) calc(-1 * var(--modal-pad-x)) 14px;
   padding: 4px calc(var(--modal-pad-x) - 10px) 0;
@@ -9,7 +14,8 @@
 .reports-tabs button:hover { color: var(--ink); }
 .reports-tabs button.on { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
 .reports-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; color: var(--ink-2); font-size: var(--text-s); font-variant-numeric: tabular-nums; }
-.reports-scroll { max-height: calc(100vh - 270px); overflow: auto; border-radius: var(--radius); background: var(--paper); box-shadow: var(--shadow-1); }
+.reports-body > .reports-scroll { flex: 0 1 auto; min-height: 160px; }
+.reports-scroll { overflow: auto; border-radius: var(--radius); background: var(--paper); box-shadow: var(--shadow-1); }
 .reports-scroll table.data th { background: var(--paper); box-shadow: inset 0 -1px 0 var(--line); border-bottom: 0; }
 .reports-table tbody tr:nth-child(even) { background: color-mix(in srgb, var(--bg-sunken) 55%, transparent); }
 .reports-scroll table.data { border-collapse: separate; border-spacing: 0; }
@@ -29,6 +35,15 @@ table.data.reports-table th { padding: 0; }
 .reports-tabs { flex-wrap: wrap; }
 .reports-export,.reports-filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .reports-filters { margin: 10px 0; font-size: var(--text-s); }.reports-filters input[type=search] { flex: 1; min-width: 160px; }
+.reports-options { font-size: var(--text-s); }
+.reports-options > summary { color: var(--ink-2); }
+.reports-options > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 12px; }
+.reports-options label { display: inline-flex; align-items: center; gap: 6px; }
+.reports-options input[type=checkbox] { margin: 0; }
+.reports-options > .reports-columns { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 6px 24px; }
+.reports-columns > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.reports-columns input[type=number] { width: 72px; }
+.reports-columns label + label { color: var(--ink-2); }
 .reports-explainer { font-size: var(--text-xs); line-height: 1.5; color: var(--ink-2); margin: 4px 0 12px; }
 .reports-table td { max-width: 420px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .reports-table tr:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }

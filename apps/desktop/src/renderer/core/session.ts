@@ -63,9 +63,15 @@ export class DocumentSession {
   opening: string | null = null;
   /** Bumped on every document change; cheap to compare in React. */
   version = 0;
+  /** The version after the last change made in this window, not by a co-writer. */
+  ownVersion = 0;
   /** The crash-recovery copy this document was restored from; removed once the document is saved or discarded. */
   recoveredFrom: string | null = null;
+  /** Made from a template just now: the editor starts where the writing does, not on the template's first act title. */
+  fromTemplate = false;
   moveConflicts: StructuralMoveConflict[] = [];
+  /** The part of a co-writer's change that the file lacked when it was opened or last saved (ScreenplayDoc.gap). */
+  fileGap: string | null;
   /** Called when a co-writer's move has arrived and what this writer typed at that moment is in its new place. */
   readonly moveFollowers = new Set<(typing: readonly MoveKnowledge[], unwanted: readonly Unwanted[], withdrawn: WithdrawnMove[]) => void>();
   /** Whether co-writers' moves have arrived and are not followed yet. */
@@ -90,6 +96,7 @@ export class DocumentSession {
     this.path = options.path ?? null;
     this.format = options.format ?? "screenplay";
     this.name = options.name ?? "Untitled";
+    this.fileGap = doc.gap;
     this.historyId = options.historyId !== undefined ? options.historyId : validHistoryId(doc.meta.get(HISTORY_ID_KEY));
     // Only edits made through edit() are undoable; updates from sync or files arrive with other origins.
     this.undo = new ScriptUndoManager(doc, { trackedOrigins: new Set([LOCAL_ORIGIN]), captureTimeout: 600 });
@@ -101,8 +108,9 @@ export class DocumentSession {
     };
     doc.ydoc.on("beforeObserverCalls", this.observeMoves);
     doc.ydoc.on("afterAllTransactions", this.followMoves);
-    doc.ydoc.on("update", (_update, origin) => {
+    doc.ydoc.on("update", (_update, origin, _doc, { local }) => {
       this.version++;
+      if (local) this.ownVersion = this.version;
       if (!this.dirty) {
         this.dirty = true;
         this.emitState();
@@ -128,6 +136,8 @@ export class DocumentSession {
 
   /** What this writer typed and its tracked changes go along with what co-writers just moved. */
   private followMoves = (): void => {
+    // Part of the script is missing, perhaps the place this text goes to. The rest of it brings another transaction.
+    if (this.doc.isWaiting) return;
     const isDue = this.movesArrived && !this.readOnly;
     this.movesArrived = false;
     if (!isDue) return;
@@ -165,6 +175,7 @@ export class DocumentSession {
     const session = new DocumentSession(doc);
     session.undo.clear();
     session.dirty = false;
+    session.fromTemplate = template !== "feature";
     return session;
   }
 
@@ -275,7 +286,8 @@ export class DocumentSession {
     if (this.sceneNumbersTimer !== undefined || this.readOnly) return;
     this.sceneNumbersTimer = setTimeout(() => {
       this.sceneNumbersTimer = undefined;
-      if (this.readOnly || !sceneNumbersLocked(this.doc)) return;
+      // While part of the script is missing, so can a number be. The rest of it asks for this again.
+      if (this.readOnly || this.doc.isWaiting || !sceneNumbersLocked(this.doc)) return;
       this.doc.ydoc.transact(() => resolveSceneNumberConflicts(this.doc), SCENE_NUMBERS_ORIGIN);
     }, 0);
   }

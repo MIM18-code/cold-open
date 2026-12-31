@@ -166,7 +166,7 @@ const saveAndReopen = (session: DocumentSession): DocumentSession => {
   assert.equal(applySidecar(next, sidecar, matchSidecar(sidecar, next.script(), "fdx")).applied, true);
   return next;
 };
-/** Who speaks in Listen, with their voice and how many cues they have. */
+/** Who speaks in Table Read, with their voice and how many cues they have. */
 const heard = (session: DocumentSession) => Object.fromEntries(castForScript(session.script(), readStoredCast(session.doc)).state.cast.map((c) => [c.name, `${c.voices.system ?? "no voice"} x${c.cueIds.length}`]));
 const voiced = (id: string, name: string, voice: string, ...cueIds: string[]) => ({ id, name, aliases: [], cueIds: [id, ...cueIds], locked: true, voices: { system: voice } });
 

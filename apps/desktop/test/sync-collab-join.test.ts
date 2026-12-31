@@ -41,6 +41,7 @@ function fakeApp(session: DocumentSession) {
   const app = {
     session,
     editor: null,
+    ui: { rightPanel: null, focusMode: false, modal: null },
     toasts: [] as string[],
     setSession(next: DocumentSession) {
       const previous = app.session;

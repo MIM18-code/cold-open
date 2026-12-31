@@ -5,6 +5,7 @@ import * as Y from "yjs";
 import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import type { DocumentSession } from "../../core/session.ts";
+import { collab } from "../collab/index.tsx";
 import { rememberOwn } from "../quick-notes/tray.ts";
 import type { NoteItem } from "./notes.ts";
 import { anchorAt, createRecord, deleteRecord, putRecord, records, type ProjectRecord } from "./records.ts";
@@ -105,7 +106,7 @@ export function draftNote(session: DocumentSession): boolean {
     return true;
   }
   const range = selectedRange(session);
-  return open(session, { kind: "note", general: !range, fresh: true, base: null, stored: null, title: "", text: "", author: app.setting("collab.name", ""), color: NOTE_COLOR, pin: range && pinRange(session.doc, range) });
+  return open(session, { kind: "note", general: !range, fresh: true, base: null, stored: null, title: "", text: "", author: collab.name, color: NOTE_COLOR, pin: range && pinRange(session.doc, range) });
 }
 
 /** Write a prepared record in the panel: a bookmark, an alternative or a reply. */
@@ -249,6 +250,21 @@ export function reattach(session: DocumentSession, item: NoteItem): void {
     const record = item.record!;
     edited(session, () => putRecord(doc, { ...record, anchor: recordAnchor(doc, record.kind, range) }, record.revision));
   }
+  notesChanged();
+}
+
+/** The new or changed title of an entry that has no words yet. It can't be written, so closing has to ask about it. */
+export function titleWithoutWords(session: DocumentSession): NoteDraft | undefined {
+  const draft = drafts.get(session);
+  return draft && !session.readOnly && !draftReady(draft) && draft.title.trim() && draft.title !== draft.original.title ? draft : undefined;
+}
+
+/** Show the form of an entry that can't be saved yet, with the reason. */
+export function showUnsaved(draft: NoteDraft): void {
+  draft.error = "Enter text to save, or choose Cancel.";
+  draft.focusTick++;
+  app.setFocusMode(false);
+  app.togglePanel("rewrite", true);
   notesChanged();
 }
 

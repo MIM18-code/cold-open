@@ -8,6 +8,7 @@
     ".": "./src/index.ts",
     "./client": "./src/client.ts",
     "./protocol": "./src/protocol.ts",
+    "./waiting": "./src/waiting.ts",
     "./sealed": "./src/sealed.ts",
     "./sealed-node": "./src/sealed-node.ts"
   },

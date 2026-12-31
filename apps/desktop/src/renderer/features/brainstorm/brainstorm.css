@@ -1,6 +1,7 @@
 /* Brainstorm page: one writing column, the note being typed on top and earlier notes under it. */
 .brainstorm { height: 100%; overflow: auto; background: var(--bg); }
 .brainstorm-column { width: min(680px, calc(100% - 32px)); margin: 0 auto; padding: 28px 0 48px; }
+.brainstorm .structure-loss { margin-bottom: 12px; }
 .brainstorm-compose { display: grid; gap: 8px; }
 .brainstorm-compose textarea {
   width: 100%; resize: vertical; min-height: 132px; max-height: 60vh; padding: 10px 12px; border-radius: var(--radius);
@@ -11,7 +12,10 @@
 .brainstorm-hint { flex: 1; text-align: right; color: var(--ink-3); font-size: var(--text-xs); }
 .brainstorm-message { margin: 0; min-height: 1.2em; color: var(--ink-2); font-size: var(--text-s); }
 .brainstorm-message:empty { display: none; }
-.brainstorm-heading { margin: 22px 0 6px; padding: 0 12px; font-size: var(--text-s); font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.brainstorm-top { display: flex; align-items: center; justify-content: space-between; min-height: 26px; margin: 18px 0 4px; padding: 0 12px; }
+.brainstorm-top .button { min-height: var(--control-height-small); padding: 2px 8px; font-size: var(--text-s); }
+.brainstorm-top .button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent-line); }
+.brainstorm-heading { margin: 0; font-size: var(--text-s); font-weight: 600; display: flex; align-items: center; gap: 6px; }
 .brainstorm-heading span { color: var(--ink-3); font-weight: 400; font-variant-numeric: tabular-nums; }
 .brainstorm-list { border-top: 1px solid var(--line); }
 .brainstorm-list > .note-item { padding: 9px 12px 9px 9px; border-bottom: 1px solid var(--line); }

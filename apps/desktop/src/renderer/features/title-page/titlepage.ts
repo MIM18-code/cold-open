@@ -6,7 +6,7 @@
 // fields. Saving the title page therefore also rebuilds that XML, so edits survive FDX export too. Printing
 // lays out the TitlePage XML line by line, which reproduces a Final Draft title page exactly and gives the
 // generated one the industry-standard layout.
-import { PAGE, fdxTitlePageNode, wrap, type FdxDocumentExtras, type PageLayout, type Run, type Script, type TitleField, type XmlNode } from "@screenplay/engine";
+import { PAGE, fdxTitlePageNode, linesPerPage, wrap, type FdxDocumentExtras, type PageLayout, type Run, type Script, type TitleField, type XmlNode } from "@screenplay/engine";
 
 export interface FieldDef {
   key: string;
@@ -99,6 +99,8 @@ export interface TitleParagraph {
   right: number;
   /** Blank lines above. */
   spaceBefore: number;
+  /** Final Draft's page break: this line is the first of a sheet. */
+  startsPage?: true;
 }
 
 /** The paragraphs of a TitlePage element, one per printed line before wrapping. */
@@ -124,6 +126,7 @@ export function titleParagraphs(node: XmlNode): TitleParagraph[] {
     return {
       runs, align: align === "center" || align === "right" ? align : "left",
       left: number("LeftIndent", 1), right: number("RightIndent", 7.5), spaceBefore: number("SpaceBefore", 0) / 12,
+      ...(attr(paragraph, "StartsNewPage") === "Yes" ? { startsPage: true as const } : {}),
     };
   });
 }
@@ -139,10 +142,11 @@ export function fieldsFromTitlePage(node: XmlNode): TitleField[] {
   return fieldsFromTitleLines(titleParagraphs(node));
 }
 
-export function fieldsFromTitleLines(paragraphs: Pick<TitleParagraph, "align" | "runs" | "spaceBefore">[]): TitleField[] {
+export function fieldsFromTitleLines(paragraphs: Pick<TitleParagraph, "align" | "runs" | "spaceBefore" | "startsPage">[]): TitleField[] {
   let row = 0;
   const lines = paragraphs.map((paragraph) => {
-    row += paragraph.spaceBefore;
+    // A page break parts the lines as a wide gap does.
+    row += paragraph.spaceBefore + (paragraph.startsPage ? 3 : 0);
     const line = { text: plain(paragraph).replace(/\t+/g, "   ").trim(), align: paragraph.align, row };
     row += 1;
     return line;
@@ -182,8 +186,7 @@ export function fieldsFromTitleLines(paragraphs: Pick<TitleParagraph, "align" | 
  * draft date at the foot on the right.
  */
 export function titlePageNode(fields: readonly TitleField[], page: PageLayout = PAGE): XmlNode {
-  const rows = Math.floor((page.height - page.top - page.bottom) * page.linesPerInch + 1e-6);
-  return fdxTitlePageNode(fields, rows) ?? { name: "TitlePage", attrs: [], children: [{ name: "Content", attrs: [], children: [] }] };
+  return fdxTitlePageNode(fields, page) ?? { name: "TitlePage", attrs: [], children: [{ name: "Content", attrs: [], children: [] }] };
 }
 
 /**
@@ -215,7 +218,7 @@ export function titleFields(script: Pick<Script, "titlePage" | "fdx">): TitleFie
 
 export interface TitleLine {
   runs: Run[];
-  /** Left edge in inches, and line number from the top margin. */
+  /** Left edge in inches, and line number from the top margin of the first sheet. A line past its foot is on a later one: see titleSheets. */
   x: number;
   y: number;
 }
@@ -230,32 +233,82 @@ function expandTabs(text: string, charsPerInch: number): string {
 
 /**
  * The title page as printed lines, or null when the script has none. Uses Final Draft's TitlePage XML when the
- * script has it, otherwise the standard layout of the fields. Lines that run past the foot are dropped.
+ * script has it, otherwise the standard layout of the fields. A page that runs past the foot gives up blank lines,
+ * and text too long even for that carries on past it, so no line is ever left out. A page break in the title page
+ * starts the next sheet, and each part between breaks is fitted by itself.
  */
 export function titlePageLines(script: Pick<Script, "titlePage" | "fdx">, page: PageLayout = PAGE): TitleLine[] | null {
   const raw = fdxTitlePage(script);
   const node = raw && titleParagraphs(raw).some((paragraph) => plain(paragraph).trim()) ? raw
     : script.titlePage.some((field) => field.values.some((value) => value.trim())) ? titlePageNode(script.titlePage, page) : undefined;
   if (!node) return null;
-  const rows = Math.floor((page.height - page.top - page.bottom) * page.linesPerInch + 1e-6);
-  const cpi = page.charsPerInch;
-  const lines: TitleLine[] = [];
-  let y = 0;
-  for (const paragraph of titleParagraphs(node)) {
-    y += paragraph.spaceBefore;
+  const paragraphs = titleParagraphs(node), rows = Math.max(1, linesPerPage(page)), lines: TitleLine[] = [];
+  for (let from = 0, sheet = 0; from < paragraphs.length;) {
+    let to = from + 1;
+    while (to < paragraphs.length && !paragraphs[to]!.startsPage) to++;
+    const part = fitLines(paragraphs.slice(from, to), page.charsPerInch, rows).map((line) => ({ ...line, y: sheet * rows + line.y }));
+    lines.push(...part);
+    sheet = part.length ? Math.floor(part.at(-1)!.y / rows) + 1 : sheet + 1;
+    from = to;
+  }
+  return lines.length ? lines : null;
+}
+
+/** The printed lines of paragraphs that start at the top of a sheet of `rows` lines. */
+function fitLines(paragraphs: readonly TitleParagraph[], cpi: number, rows: number): TitleLine[] {
+  // Each paragraph's lines, and the blank lines above it.
+  const blocks: { gap: number; lines: TitleLine[] }[] = [];
+  let gap = 0;
+  for (const paragraph of paragraphs) {
+    gap += Math.max(0, paragraph.spaceBefore);
     const runs = paragraph.runs.map((run) => ({ ...run, text: expandTabs(run.text, cpi) }));
     const text = runs.map((run) => run.text).join("");
     const width = Math.max(1, Math.floor((paragraph.right - paragraph.left) * cpi + 1e-6));
-    for (const [from, to] of wrap(text, width)) {
-      if (y >= rows) return lines;
+    const wrapped = wrap(text, width);
+    if (!text.trim()) {
+      gap += wrapped.length;
+      continue;
+    }
+    blocks.push({ gap, lines: wrapped.map(([from, to], y) => {
       const chars = to - from;
       const x = paragraph.align === "center" ? (paragraph.left + paragraph.right - chars / cpi) / 2
         : paragraph.align === "right" ? paragraph.right - chars / cpi : paragraph.left;
-      if (chars) lines.push({ runs: slice(runs, from, to), x, y });
-      y++;
-    }
+      return { runs: slice(runs, from, to), x, y };
+    }) });
+    gap = 0;
   }
-  return lines.length ? lines : null;
+  const gaps = fitGaps(blocks.map((block) => block.gap), rows - blocks.reduce((sum, block) => sum + block.lines.length, 0));
+  let top = 0;
+  return blocks.flatMap((block, i) => {
+    top += gaps[i]!;
+    const placed = block.lines.map((line) => ({ ...line, y: top + line.y }));
+    top += block.lines.length;
+    return placed;
+  });
+}
+
+/** The blank lines between the text of a title page that leaves `room` for them, taken from the widest gaps first. */
+function fitGaps(gaps: readonly number[], room: number): number[] {
+  if (gaps.reduce((sum, gap) => sum + gap, 0) <= room) return [...gaps];
+  // The text alone fills the page and goes on to another: one blank line still keeps its parts apart.
+  if (room < 0) return gaps.map((gap) => Math.min(1, Math.floor(gap)));
+  const capped = (cap: number) => gaps.map((gap) => Math.min(cap, Math.floor(gap)));
+  const total = (cap: number) => capped(cap).reduce((sum, gap) => sum + gap, 0);
+  let cap = 0;
+  while (cap < room && total(cap + 1) <= room) cap++;
+  let spare = room - total(cap);
+  return capped(cap).map((gap, i) => (gap < Math.floor(gaps[i]!) && spare-- > 0 ? gap + 1 : gap));
+}
+
+/** The lines of each sheet the title page prints on, numbered from that sheet's top margin. Nearly always one. */
+export function titleSheets(lines: readonly TitleLine[], page: PageLayout = PAGE): TitleLine[][] {
+  const rows = Math.max(1, linesPerPage(page)), sheets: TitleLine[][] = [[]];
+  for (const line of lines) {
+    const sheet = Math.floor(line.y / rows);
+    while (sheets.length <= sheet) sheets.push([]);
+    sheets[sheet]!.push({ ...line, y: line.y - sheet * rows });
+  }
+  return sheets;
 }
 
 function slice(runs: readonly Run[], from: number, to: number): Run[] {

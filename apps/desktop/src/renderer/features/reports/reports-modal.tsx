@@ -4,17 +4,19 @@ import {
 } from "@screenplay/engine";
 import { useEffect, useMemo, useState } from "react";
 
-import { PRINT_CHANNELS } from "../../../shared/channels/print.ts";
+import { PRINT_CHANNELS, type PrintResult } from "../../../shared/channels/print.ts";
 import { revealScene } from "../navigator/structure-data.ts";
+import { writtenScript } from "../navigator/structure-model.ts";
 import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useScript, useSession, useSetting } from "../../core/hooks.ts";
 import { desktop } from "../../core/platform.ts";
 import { useOtherNames } from "../characters/use-names.ts";
 import { useCurrentPagination } from "../print/live.ts";
+import { reportPrint } from "../print/result.ts";
 import { type Column, DataTable } from "./DataTable.tsx";
 import { sortRows, type SortState } from "./sort.ts";
-import { reportViews, saveText, type ReportViewState, type Tab } from "./state.ts";
+import { leftReport, reportViews, saveText, type ReportViewState, type Tab } from "./state.ts";
 import "./reports.css";
 
 const TABS: { id: Tab; title: string }[] = [
@@ -88,8 +90,8 @@ function statisticsRows(stats: ScriptStatistics): { metrics: [string, string | n
   return { metrics, elements };
 }
 
-async function exportCsv(name: string, header: string[], rows: (string | number)[][]): Promise<void> {
-  const path = await saveText("Export CSV", `${app.session.name} ${name}.csv`, [{ name: "CSV", extensions: ["csv"] }], toCsv(header, rows));
+async function exportText(...file: Parameters<typeof saveText>): Promise<void> {
+  const path = await saveText(...file);
   if (path) app.toast(`Exported ${path.split("/").pop()}`, "success");
 }
 
@@ -139,14 +141,16 @@ export function ReportsModal() {
   const [presets,setPresets] = useSetting<{name:string;state:ReportViewState}[]>("reports.presets",[]);
   const viewState = {tab,query,sort,character,monologues,element,hidden,widths,layout,selected};
   useEffect(()=>{reportViews.set(session,viewState);},[session,tab,query,sort,character,monologues,element,hidden,widths,layout,selected]);
+  useEffect(()=>{leftReport.delete(session);},[session]);
   const pagination = useCurrentPagination(script);
   const names = useOtherNames(script);
+  const written = useMemo(() => writtenScript(script), [script]);
   const data = useMemo(() => {
-    const scenes = sceneReport(script, pagination, names);
+    const scenes = sceneReport(written, pagination, names);
     return { characters: characterReport(script, pagination, names), scenes,
-      locations: locationReport(script, pagination, scenes), stats: scriptStatistics(script, pagination, scenes, names),
+      locations: locationReport(script, pagination, scenes), stats: scriptStatistics(written, pagination, scenes, names),
       dialogue: dialogueReport(script, pagination, names), notes: notesReport(script, pagination), sceneCast: sceneSpeakerReport(script, pagination, names), tags: tagReport(script, pagination) };
-  }, [script, pagination, names]);
+  }, [script, written, pagination, names]);
   const stats = statisticsRows(data.stats);
   // All exports use the filtered set, not only the rendered page of rows.
   const project = <T,>(columns: Column<T>[], rows: T[], id: (r: T, i: number) => string, target: (r: T) => string) => ({
@@ -158,7 +162,7 @@ export function ReportsModal() {
     : tab === "locations" ? project(locationColumns, data.locations, (r) => `${r.setting}|${r.location}`, (r) => r.firstHeadingId)
     : tab === "dialogue" ? project(dialogueColumns, data.dialogue.filter((r) => (!character || r.character === character) && (!monologues || r.monologue)), (r) => r.paragraphId, (r) => r.paragraphId)
     : tab === "notes" ? project(noteColumns, data.notes, (r, i) => `${r.paragraphId}:${i}`, (r) => r.paragraphId)
-    : tab === "elements" ? project(elementColumns, elementReport(script, pagination, new Set([element])), (r) => r.paragraphId, (r) => r.paragraphId)
+    : tab === "elements" ? project(elementColumns, elementReport(written, pagination, new Set([element])), (r) => r.paragraphId, (r) => r.paragraphId)
     : tab === "sceneCast" ? project(sceneCastColumns, data.sceneCast, (r) => `${r.sceneId}:${r.character}`, (r) => r.paragraphId)
     : tab === "tagsScene" ? project(tagColumns, data.tags, (r, i) => `${r.paragraphId}:${i}`, (r) => r.paragraphId)
     : tab === "tagsTag" ? project(tagSummaryColumns, tagsByTag(data.tags), (r) => r.number, (r) => r.paragraphId)
@@ -174,10 +178,10 @@ export function ReportsModal() {
   const visibleIndexes = table.columns.map((_,i)=>i).filter(i=>!(hidden[tab]??[]).includes(String(i)));
   const columns = visibleIndexes.map(i=>table.columns[i]!);
   const values = (row:(typeof filtered)[number]) => visibleIndexes.map(i=>row.cells[i]??"");
-  const csv = () => exportCsv(tab, columns, sorted.map(values));
+  const csv = () => exportText("Export CSV", `${app.session.name} ${tab}.csv`, [{ name: "CSV", extensions: ["csv"] }], toCsv(columns, sorted.map(values)));
   const html = () => reportHtml(title, columns, sorted.map(values), {...layout,date:new Date().toLocaleDateString(),widths:visibleIndexes.map(i=>widths[`${tab}:${i}`]??150)});
-  const print = () => {const size=layout.paper==="a4"?[8.2677,11.6929]:[8.5,11];return desktop.invoke(PRINT_CHANNELS.print,{title,width:size[layout.landscape?1:0],height:size[layout.landscape?0:1],html:html()});};
-  const text = () => saveText("Export Text Report", `${app.session.name} ${tab}.txt`, [{ name:"Text",extensions:["txt"] }], `${title}\n\n`+sorted.map(r=>values(r).map((v,i)=>`${columns[i]}: ${v}`).join("\n")).join("\n\n"));
+  const print = async () => {const size=layout.paper==="a4"?[8.2677,11.6929]:[8.5,11];reportPrint(await desktop.invoke<PrintResult>(PRINT_CHANNELS.print,{title,width:size[layout.landscape?1:0],height:size[layout.landscape?0:1],html:html()}));};
+  const text = () => exportText("Export Text Report", `${app.session.name} ${tab}.txt`, [{ name:"Text",extensions:["txt"] }], `${title}\n\n`+sorted.map(r=>values(r).map((v,i)=>`${columns[i]}: ${v}`).join("\n")).join("\n\n"));
   const tableColumns: Column<(typeof filtered)[number]>[] = table.columns.map((label, i) => ({ key: String(i), title: label,
     value: (r) => r.cells[i] ?? "", sort: (r) => r.order[i] ?? "", numeric: table.numeric[i] ?? false, width:widths[`${tab}:${i}`] }));
   // Display and every export use identical ordering, including eighths rather than their formatted labels.
@@ -190,15 +194,23 @@ export function ReportsModal() {
     }}>{TABS.map((t) => <button key={t.id} role="tab" aria-selected={t.id === tab} tabIndex={t.id === tab ? 0 : -1} className={t.id === tab ? "on" : ""} onClick={() => { setTab(t.id); setQuery(""); setSort(null); }}>{t.title}</button>)}</div>
     <div className="reports-toolbar"><span>{plural(data.stats.pages, "page")}, {plural(data.stats.scenes, "scene")}, {plural(data.stats.words, "word")}</span>
       <div className="reports-export"><button className="button" onClick={() => handle(csv)}>Export CSV…</button><button className="button" onClick={() => handle(text)}>Export text…</button><button className="button" onClick={() => handle(print)}>Print / PDF…</button></div></div>
-    <details><summary>Columns, print layout and report presets</summary><div className="roadmap-grid">
-      <label>Paper <select aria-label="Report paper" value={layout.paper??"letter"} onChange={e=>setLayout({...layout,paper:e.target.value as "letter"|"a4"})}><option value="letter">Letter</option><option value="a4">A4</option></select></label>
-      <label><input type="checkbox" checked={!!layout.landscape} onChange={e=>setLayout({...layout,landscape:e.target.checked})}/>Landscape</label>
-      <label>Layout <select aria-label="Report print layout" value={layout.layout??"table"} onChange={e=>setLayout({...layout,layout:e.target.value as "table"|"speeches"})}><option value="table">Table with repeated headings</option><option value="speeches">Speech / reading layout</option></select></label>
-      <label>Revision <input aria-label="Report revision label" maxLength={160} value={layout.revision??""} onChange={e=>setLayout({...layout,revision:e.target.value})}/></label>
-      {table.columns.map((label,i)=><label key={`${tab}:${i}`}><input type="checkbox" aria-label={`Show ${label} column`} checked={visibleIndexes.includes(i)} disabled={visibleIndexes.length===1&&visibleIndexes.includes(i)} onChange={e=>setHidden({...hidden,[tab]:e.target.checked?(hidden[tab]??[]).filter(x=>x!==String(i)):[...(hidden[tab]??[]),String(i)]})}/>{label}<input aria-label={`Column width ${label}`} type="number" min={60} max={600} step={10} value={widths[`${tab}:${i}`]??150} onChange={e=>{const n=Number(e.target.value);if(n>=60&&n<=600)setWidths({...widths,[`${tab}:${i}`]:n});}}/></label>)}
-      </div><label>Preset name <input aria-label="Report preset name" maxLength={80} value={presetName} onChange={e=>setPresetName(e.target.value)}/></label><button className="button" disabled={!presetName.trim()} onClick={()=>void setPresets([...presets.filter(p=>p.name!==presetName.trim()).slice(-19),{name:presetName.trim(),state:viewState}])}>Save report preset</button>
-      <select aria-label="Load report preset" value="" onChange={e=>{const p=presets.find(p=>p.name===e.target.value)?.state;if(!p||!TABS.some(t=>t.id===p.tab))return;setTab(p.tab);setQuery(p.query);setSort(p.sort);setCharacter(p.character);setMonologues(p.monologues);setElement(p.element);setHidden(p.hidden??{});setWidths(p.widths??{});setLayout(p.layout??{});}}><option value="">Load preset…</option>{presets.map(p=><option key={p.name}>{p.name}</option>)}</select>
-      <button className="button" onClick={()=>setPreview(!preview)}>{preview?"Hide print preview":"Preview report pages"}</button>
+    <details className="reports-options"><summary>Columns, print layout and report presets</summary>
+      <div>
+        <label>Paper <select aria-label="Report paper" value={layout.paper??"letter"} onChange={e=>setLayout({...layout,paper:e.target.value as "letter"|"a4"})}><option value="letter">Letter</option><option value="a4">A4</option></select></label>
+        <label><input type="checkbox" checked={!!layout.landscape} onChange={e=>setLayout({...layout,landscape:e.target.checked})}/>Landscape</label>
+        <label>Layout <select aria-label="Report print layout" value={layout.layout??"table"} onChange={e=>setLayout({...layout,layout:e.target.value as "table"|"speeches"})}><option value="table">Table with repeated headings</option><option value="speeches">Speech / reading layout</option></select></label>
+        <label>Revision <input aria-label="Report revision label" maxLength={160} value={layout.revision??""} onChange={e=>setLayout({...layout,revision:e.target.value})}/></label>
+      </div>
+      <div className="reports-columns">{table.columns.map((label,i)=><div key={`${tab}:${i}`}>
+        <label><input type="checkbox" aria-label={`Show ${label} column`} checked={visibleIndexes.includes(i)} disabled={visibleIndexes.length===1&&visibleIndexes.includes(i)} onChange={e=>setHidden({...hidden,[tab]:e.target.checked?(hidden[tab]??[]).filter(x=>x!==String(i)):[...(hidden[tab]??[]),String(i)]})}/>{label}</label>
+        <label>Width <input aria-label={`Column width ${label}`} type="number" min={60} max={600} step={10} value={widths[`${tab}:${i}`]??150} onChange={e=>{const n=Number(e.target.value);if(n>=60&&n<=600)setWidths({...widths,[`${tab}:${i}`]:n});}}/></label>
+      </div>)}</div>
+      <div>
+        <label>Preset name <input aria-label="Report preset name" maxLength={80} value={presetName} onChange={e=>setPresetName(e.target.value)}/></label>
+        <button className="button" disabled={!presetName.trim()} onClick={()=>void setPresets([...presets.filter(p=>p.name!==presetName.trim()).slice(-19),{name:presetName.trim(),state:viewState}])}>Save report preset</button>
+        <select aria-label="Load report preset" value="" onChange={e=>{const p=presets.find(p=>p.name===e.target.value)?.state;if(!p||!TABS.some(t=>t.id===p.tab))return;setTab(p.tab);setQuery(p.query);setSort(p.sort);setCharacter(p.character);setMonologues(p.monologues);setElement(p.element);setHidden(p.hidden??{});setWidths(p.widths??{});setLayout(p.layout??{});}}><option value="">Load preset…</option>{presets.map(p=><option key={p.name}>{p.name}</option>)}</select>
+        <button className="button" onClick={()=>setPreview(!preview)}>{preview?"Hide print preview":"Preview report pages"}</button>
+      </div>
     </details>
     {preview&&<iframe title="Report print preview" sandbox="" srcDoc={html()} style={{width:"100%",height:"45vh",background:"white"}}/>}
     <div className="reports-filters"><input type="search" aria-label="Filter report" placeholder="Filter this report" value={query} onChange={(e) => setQuery(e.target.value)}/>
@@ -212,7 +224,7 @@ export function ReportsModal() {
     {tab === "characters" && <p className="reports-explainer">Cast statistics and appearances. Use Dialogue for the character's complete speeches, extensions and parentheticals.</p>}
     {error && <p role="alert">{error}</p>}
     <div className="reports-scroll">
-      <DataTable key={tab} columns={tableColumns.filter((_, i) => visibleIndexes.includes(i))} rows={sorted} sort={sort} onSortChange={setSort} rowKey={(r) => r.id} selected={selected} onRowClick={tab === "statistics" ? undefined : (r) => { if (r.target) { setSelected(r.id); reportViews.set(session,{...viewState,selected:r.id}); app.closeModal(); revealScene(r.target); } }}/>
+      <DataTable key={tab} columns={tableColumns.filter((_, i) => visibleIndexes.includes(i))} rows={sorted} sort={sort} onSortChange={setSort} rowKey={(r) => r.id} selected={selected} onRowClick={tab === "statistics" ? undefined : (r) => { if (r.target) { setSelected(r.id); reportViews.set(session,{...viewState,selected:r.id}); leftReport.add(session); app.closeModal(); revealScene(r.target); } }}/>
     </div>
   </div>;
 }

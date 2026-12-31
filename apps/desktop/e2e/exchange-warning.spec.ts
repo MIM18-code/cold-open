@@ -174,12 +174,12 @@ test("Save Anyway keeps one full local draft after close, including notes, pictu
   const recovered = await launch([], userData);
   try {
     await expect(recovered.page.getByRole("dialog", { name: "Recover Unsaved Scripts" })).toHaveCount(0);
-    await answer(recovered.electronApp, "Keep Copies");
+    await answer(recovered.electronApp, "Keep Copy");
     await runCommand(recovered.page, "file.recover");
-    await recovered.page.getByRole("button", { name: "Discard copies…" }).click();
-    await expect.poll(async () => (await asked(recovered.electronApp))[0]?.detail).toContain("only copies of notes and pictures");
+    await recovered.page.getByRole("button", { name: "Discard copy…" }).click();
+    await expect.poll(async () => (await asked(recovered.electronApp))[0]?.detail).toContain("only copy of notes and pictures");
     expect(copies()).toHaveLength(1);
-    await recovered.page.getByRole("button", { name: /Full draft from a Final Draft or Fountain save/ }).click();
+    await recovered.page.getByRole("button", { name: "Recover Pier" }).click();
     await expect(recovered.page.locator(".titlebar-name")).toHaveAttribute("title", "Pier (recovered)");
     await runCommand(recovered.page, "view.brainstorm");
     await expect(recovered.page.locator(".brainstorm")).toContainText("Give the girl the ferry keys.");
@@ -246,12 +246,12 @@ test("discarding a local copy leaves the still-open draft unsaved and asks again
     await runCommand(page, "file.save");
     await expect(page.locator(".recovery-save")).toContainText("Full draft on this Mac");
 
-    await answer(electronApp, "Discard Copies");
+    await answer(electronApp, "Discard Copy");
     await runCommand(page, "file.recover");
-    await page.getByRole("button", { name: "Discard copies…" }).click();
+    await page.getByRole("button", { name: "Discard copy…" }).click();
     await expect(page.getByRole("dialog", { name: "Recover Unsaved Scripts" })).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => (window as any).__app.session.dirty)).toBe(true);
-    await expect(page.locator(".recovery-save")).not.toContainText("Full draft on this Mac");
+    await expect(page.locator(".recovery-save")).toHaveCount(0);
     await expect(page.getByLabel("Description of shot 1")).toHaveValue("Pan across the pier.");
     await answer(electronApp, "Cancel");
     await runCommand(page, "file.save");

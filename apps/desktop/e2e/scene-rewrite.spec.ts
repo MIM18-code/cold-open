@@ -62,7 +62,10 @@ test("the separate blank page uses the script's names and formatting, then repla
     { type: "sceneHeading", sceneNumber: "8A", runs: [{ text: "INT. BUS DEPOT - NIGHT" }] },
     { type: "action", runs: [] },
   ]);
+  const note = rewrite.getByText("The original stays in your script until you replace it.");
+  await expect(note).toBeVisible();
   await rewrite.keyboard.type("The bus pulls away.");
+  await expect(note).toHaveCount(0);
   await rewrite.keyboard.press("Enter");
   await rewrite.keyboard.press("Tab");
   await rewrite.keyboard.type("RU");
@@ -79,8 +82,11 @@ test("the separate blank page uses the script's names and formatting, then repla
     { type: "character", runs: [{ text: "RUTH" }] }, { type: "dialogue", runs: [{ text: "Too late." }] },
     ...before.slice(5),
   ]);
+  const updated = source.locator(".toast", { hasText: "Scene updated." });
+  await expect(updated).toBeVisible();
   await runCommand(source, "editor.undo");
   expect(await rows(source)).toEqual(before);
+  await expect(updated).toHaveCount(0);
 });
 
 test("the review can keep an original speech and the rest of the scene, even after an edit elsewhere", async () => {
@@ -119,10 +125,51 @@ test("a change in the source scene blocks replacement, leaving both versions ava
   const changed = await rows(source);
   await rewrite.getByRole("button", { name: "Replace scene" }).click();
   await expect(rewrite.getByRole("alert")).toContainText("original scene changed");
+  expect(await rows(source)).toEqual(changed);
   await rewrite.getByRole("button", { name: "Keep writing" }).click();
   await expect(rewrite.locator(".editor-pm")).toContainText("Doors slam.");
   await rewrite.getByRole("button", { name: "Close", exact: true }).click();
   await expect.poll(() => rewrite.isClosed()).toBe(true);
+  expect(await rows(source)).toEqual(changed);
+});
+
+test("a changed source scene can be replaced once the rewrite window has shown it, as one Undo", async () => {
+  const rewrite = await popOut();
+  await rewrite.keyboard.type("Doors slam.");
+  await review(rewrite).click();
+  await rewrite.getByRole("radio", { name: "Opening only" }).check();
+  await rewrite.getByRole("combobox", { name: "Keep the original from" }).selectOption("map");
+  const edit = (id: string, text: string) => source.evaluate(([id, text]) => {
+    const s = window.__app.session;
+    s.undo.stopCapturing();
+    s.edit(() => text ? s.doc.insertText(id!, 0, text) : s.doc.deleteParagraph(id!));
+    s.undo.stopCapturing();
+  }, [id, text]);
+  await edit("depot", "OLD ");
+  await edit("bus", "Smoke. ");
+  // The line the original was to go on from is gone too, so the writer has to say where it goes on now.
+  await edit("map", "");
+  let changed = await rows(source);
+  const dialog = rewrite.getByRole("dialog"), now = dialog.getByRole("region", { name: "The original scene now" });
+  await dialog.getByRole("button", { name: "Replace opening" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("original scene changed");
+  await expect(now).toContainText("Smoke. The midnight bus idles.");
+  await expect(now.locator(".differs")).toHaveCount(2);
+  await expect(dialog.getByRole("button", { name: "Replace the updated opening" })).toBeDisabled();
+  await dialog.getByRole("radio", { name: "Whole scene" }).check();
+  // Going back to the page and changing the scene once more: refused again, and shown again.
+  await dialog.getByRole("button", { name: "Keep writing" }).click();
+  await edit("bus", "Rain. ");
+  changed = await rows(source);
+  await review(rewrite).click();
+  await dialog.getByRole("button", { name: "Replace the updated scene" }).click();
+  await expect(now).toContainText("Rain. Smoke. The midnight bus idles.");
+  expect(await rows(source)).toEqual(changed);
+  await dialog.getByRole("button", { name: "Replace the updated scene" }).click();
+  await expect.poll(() => rewrite.isClosed()).toBe(true);
+  // The heading was only changed in the script, so it stays.
+  expect((await rows(source)).map(p => p.runs[0]?.text)).toEqual(["OLD INT. BUS DEPOT - NIGHT", "Doors slam.", "EXT. DOCK - DAY", "A gull circles."]);
+  await runCommand(source, "editor.undo");
   expect(await rows(source)).toEqual(changed);
 });
 

@@ -25,10 +25,13 @@ export function picture(canvas: HTMLCanvasElement): string {
   return smaller.toDataURL("image/jpeg", 0.7);
 }
 
+/** Why a file can't be a shot's picture, or undefined when it can. */
+export function wrongPicture(file: Pick<File, "name" | "type" | "size">): string | undefined {
+  if (/^image\/hei[cf]/.test(file.type) || /\.hei[cf]$/i.test(file.name)) return "This is a HEIC photo. Open it in Preview, choose File > Export and save it as a JPEG, then add the JPEG.";
+  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 20 * 1024 * 1024) return "Choose a JPEG, PNG or WebP picture up to 20 MB.";
+}
+
 export async function thumbnail(file: File): Promise<string> {
-  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 20 * 1024 * 1024) {
-    throw new Error("Choose a JPEG, PNG or WebP picture up to 20 MB.");
-  }
   const canvas = document.createElement("canvas");
   canvas.width = WIDTH;
   canvas.height = HEIGHT;

@@ -123,6 +123,11 @@ test("New note pins to the selection, else to the caret's paragraph, or stays ge
     await expect.poll(() => page.evaluate(() => (window as any).__app.editor.getSelection())).toEqual({ anchor: { paragraphId: "a", offset: 0 }, head: { paragraphId: "a", offset: 0 } });
     await expect(panel(page).locator("[aria-current]")).toHaveText(/Gulls first/);
     await expect(page.locator(".editor-pm .note-passage")).toHaveText("Gulls circle a stalled crane.");
+    // A note made at the cursor marks its whole line too.
+    await select(page, "d", 0);
+    await expect(panel(page).locator("[aria-current]")).toHaveText(/Say it flatly/);
+    await expect(page.locator(".editor-pm .note-passage")).toHaveText("It moved last night.");
+    await select(page, "a", 0);
     // The keyboard does the same.
     await rows(page).first().focus();
     await page.keyboard.press("ArrowDown");
@@ -173,7 +178,7 @@ test("a note is edited in place, resolved, replied to and deleted, and Cancel le
     await expect(edited.getByRole("button", { name: "Resolve" })).toHaveCount(1);
     await confirmNextPrompt(run.electronApp);
     await edited.hover();
-    await edited.getByRole("button", { name: "Delete" }).click();
+    await edited.getByRole("button", { name: "Delete", exact: true }).click();
     await expect.poll(() => records(page)).toEqual([]);
     await page.evaluate(() => (window as any).__app.session.undo.undo());
     await expect.poll(async () => (await records(page)).map((r) => r.text).sort()).toEqual(["Agreed", "Second thought"]);
@@ -209,7 +214,7 @@ test("a reply that arrives while Delete asks is counted before it goes, and neve
     const asked = () => electronApp.evaluate(() => (globalThis as any).asked as string[]);
     const answer = (button: number) => electronApp.evaluate((_electron, response) => (globalThis as any).answer(response), button);
     await row.hover();
-    await row.getByRole("button", { name: "Delete" }).click();
+    await row.getByRole("button", { name: "Delete", exact: true }).click();
     await expect.poll(asked).toEqual(["Move the crane\n\nIts reply goes too."]);
     await reply("The north one.");
     await answer(1);
@@ -221,7 +226,7 @@ test("a reply that arrives while Delete asks is counted before it goes, and neve
     expect(await records(page)).toHaveLength(3);
 
     await row.hover();
-    await row.getByRole("button", { name: "Delete" }).click();
+    await row.getByRole("button", { name: "Delete", exact: true }).click();
     await expect.poll(asked).toHaveLength(3);
     expect((await asked())[2]).toBe("Move the crane\n\nIts 2 replies go too.");
     await answer(1);
@@ -416,5 +421,60 @@ test("a half-written note whose passage is deleted is kept as a general note by 
     expect(await records(page)).toHaveLength(1);
     await button(page, "Cancel").click();
     expect(await records(page)).toHaveLength(0);
+  } finally { await close(run.electronApp, run.page); }
+});
+
+test("typing after a note is saved or cancelled goes on after the passage, and never over it", async () => {
+  const run = await launch();
+  try {
+    const { page } = run;
+    await seed(page);
+    await runCommand(page, "rewrite.open");
+    const line = page.locator('.editor-p[data-id="a"]');
+    await select(page, "a", 0, 29);
+    await write(page, "Too many birds?");
+    await expect(page.locator(".editor-pm")).toBeFocused();
+    await page.keyboard.type(" Then");
+    await expect(line).toContainText("Gulls circle a stalled crane. Then");
+    await select(page, "a", 0, 34);
+    await button(page, "New note").click();
+    await page.keyboard.press("Escape");
+    await expect(panel(page).locator(".note-editor")).toHaveCount(0);
+    await page.keyboard.type(" quiet");
+    await expect(line).toContainText("Gulls circle a stalled crane. Then quiet");
+    // Editing goes on from the end of the note.
+    await rows(page).first().hover();
+    await button(page, "Edit").first().click();
+    await page.keyboard.type(" Yes.");
+    await page.keyboard.press(`${KEY}+Enter`);
+    await expect.poll(() => texts(page)).toEqual(["Too many birds? Yes."]);
+  } finally { await close(run.electronApp, run.page); }
+});
+
+test("a reply is edited and deleted in place", async () => {
+  const run = await launch();
+  try {
+    const { page } = run;
+    await seed(page);
+    await runCommand(page, "rewrite.open");
+    await write(page, "Cut the birds?", true);
+    const reply = rows(page).locator(".note-reply");
+    await rows(page).first().hover();
+    await button(page, "Reply").click();
+    await page.keyboard.type("Agred");
+    await page.keyboard.press(`${KEY}+Enter`);
+    await expect(rows(page).first()).toBeFocused();
+    await reply.hover();
+    await button(page, "Edit reply").click();
+    await expect(rows(page).locator(".note-editor")).toHaveCount(1);
+    await panel(page).getByLabel("Reply text").fill("Agreed");
+    await page.keyboard.press(`${KEY}+Enter`);
+    await expect(reply.locator(".note-text")).toHaveText("Agreed");
+    expect((await records(page)).map((r: any) => [r.text, !!r.parentId])).toEqual([["Cut the birds?", false], ["Agreed", true]]);
+    await reply.hover();
+    await confirmNextPrompt(run.electronApp);
+    await button(page, "Delete reply").click();
+    await expect(reply).toHaveCount(0);
+    expect((await records(page)).map((r: any) => r.text)).toEqual(["Cut the birds?"]);
   } finally { await close(run.electronApp, run.page); }
 });

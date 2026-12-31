@@ -56,7 +56,7 @@ export async function chooseTableReadStorage(session: DocumentSession): Promise<
     message: "Where should the table read live?",
     detail: "Voice assignments, pronunciations and listening notes are not part of a Final Draft or Fountain file. "
       + "Save a Cold Open copy to keep everything in one script file, or keep a table-read file next to this script. "
-      + "You can change this later in Listen.",
+      + "You can change this later in Table Read.",
     buttons: ["Save Cold Open Copy…", "Keep Table-Read File Next to Script", "Not Now"],
     defaultId: 1, cancelId: 2,
   });
@@ -72,7 +72,7 @@ export async function chooseTableReadStorage(session: DocumentSession): Promise<
 /**
  * Scripts whose table-read file wasn't attached in full when they opened (it didn't match, couldn't be read, or the
  * writer didn't accept all of a partial match): an automatic save never writes over that file. Attaching it, or replacing it with
- * Update in Listen, lifts this.
+ * Update in Table Read, lifts this.
  */
 const refusedAtOpen = new WeakMap<DocumentSession, string>();
 /** The table-read file beside this script was attached after review, so saves may keep it current again. */

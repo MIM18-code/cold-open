@@ -18,7 +18,7 @@ export interface PrintRequest {
 export interface PrintResult {
   /** True when the system dialog finished printing; false when the writer cancelled or printing failed. */
   printed: boolean;
-  /** Why printing did not happen, as Chromium reports it ("cancelled", "failed"). */
+  /** Why printing did not happen, "cancelled" when the writer cancelled, otherwise as Electron reports it. */
   reason?: string;
   /** End-to-end runs render to PDF instead of opening the dialog; this is the size of that PDF. */
   testBytes?: number;

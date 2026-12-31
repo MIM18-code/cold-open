@@ -242,13 +242,13 @@ test("sides: choose scenes and export them as Final Draft and as Fountain", asyn
   const dialog = page.getByRole("dialog", { name: "Export Editable Sides" });
   await expect(dialog.locator(".reports-sides-row")).toHaveCount(3);
   await expect(dialog.getByRole("button", { name: "Export…" })).toBeDisabled();
-  await dialog.getByLabel("Scene 1", { exact: true }).check();
-  await dialog.getByLabel("Scene 3", { exact: true }).check();
+  await dialog.getByRole("checkbox", { name: /^Scene 1,/ }).check();
+  await dialog.getByRole("checkbox", { name: /^Scene 3,/ }).check();
   await expect(dialog).toContainText("2 of 3 scenes selected");
 
   await dialog.getByRole("button", { name: "Preview actor PDF…" }).click();
   const preview = page.getByRole("dialog", { name: "Watermarked PDF and Sides" });
-  await expect(preview.getByLabel("Delivery type")).toHaveValue("sides");
+  await expect(preview.getByRole("combobox", { name: "Pages", exact: true })).toHaveValue("sides");
   await expect(preview.getByLabel(/SALVAGE YARD/)).toBeChecked();
   await expect(preview.getByLabel(/INT. SHED/)).not.toBeChecked();
   await expect(preview.getByLabel(/GARAGE/)).toBeChecked();
@@ -270,7 +270,7 @@ test("sides: choose scenes and export them as Final Draft and as Fountain", asyn
 
   await runCommand(page, "reports.sides");
   await dialog.getByRole("button", { name: "Select all" }).click();
-  await dialog.getByLabel("Scene 2", { exact: true }).uncheck();
+  await dialog.getByRole("checkbox", { name: /^Scene 2,/ }).uncheck();
   await dialog.getByLabel("Format").selectOption("fountain");
   const fountain = join(tempDir(), "sides.fountain");
   await stubDialogs(electronApp, { save: fountain });

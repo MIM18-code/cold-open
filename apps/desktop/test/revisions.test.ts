@@ -10,6 +10,7 @@ import {
   ScreenplayDoc, deletionMarks, lockPages, moveScene, newRevisionSet, omitScene, pageLocks, pageRevisions, paginate, parseFdx, plainText, revisedRanges,
   revisionState, setSceneNumbersLocked, unlockPages, unomitScene, updateRevisionState, writeFdx, type Paragraph, type RevisionState,
 } from "@screenplay/engine";
+import * as lib0Diff from "lib0/diff";
 import * as Y from "yjs";
 
 import { DocumentSession, LOCAL_ORIGIN } from "../src/renderer/core/session.ts";
@@ -818,6 +819,7 @@ test("Return or a paste before an interior locked page, as the first edit after 
 
 // These tests render the revision status without mounting the scene comparison dialog.
 const revisionHooks = `
+  export const useEffect = () => {};
   export const useMemo = (fn) => fn();
   export const useState = (init) => [typeof init === "function" ? init() : init, () => {}];
   export const useRef = (current) => ({ current });
@@ -831,6 +833,7 @@ test("revision state and page lock snapshots stay referentially stable across bo
       export const useSyncExternalStore = (subscribe, getSnapshot) => globalThis.fixture.useSyncExternalStore(subscribe, getSnapshot);
     `,
     "react/jsx-runtime": `export const jsx = (type, props) => ({ type, props }); export const jsxs = jsx; export const Fragment = "fragment";`,
+    "platform.ts": "export const messageBox = async () => 0;",
     "app.ts": "export const app = globalThis.fixture.app;",
     "hooks.ts": `
       export const useSession = () => globalThis.fixture.session;
@@ -844,7 +847,7 @@ test("revision state and page lock snapshots stay referentially stable across bo
     bundle: true, write: false, format: "cjs", platform: "node", jsx: "automatic",
     packages: "external", loader: { ".css": "empty" },
     plugins: [{ name: "revisions-meta-mocks", setup(plugin) {
-      plugin.onResolve({ filter: /^react(?:\/jsx-runtime)?$|\/core\/(hooks|app)\.ts$|^\.\/app\.ts$|\/print\/options\.ts$/ }, (args) => ({
+      plugin.onResolve({ filter: /^react(?:\/jsx-runtime)?$|\/core\/(hooks|app|platform)\.ts$|^\.\/app\.ts$|\/print\/options\.ts$/ }, (args) => ({
         path: args.path.startsWith("react") ? args.path : args.path.split("/").at(-1)!, namespace: "mock",
       }));
       plugin.onLoad({ filter: /.*/, namespace: "mock" }, (args) => ({ contents: mocks[args.path]! }));
@@ -884,6 +887,7 @@ test("revision state and page lock snapshots stay referentially stable across bo
     require: (name: string) => {
       if (name === "@screenplay/engine") return countedEngine;
       if (name === "yjs") return Y;
+      if (name === "lib0/diff") return lib0Diff;
       throw new Error(`Unexpected require: ${name}`);
     },
   });
@@ -995,6 +999,7 @@ test("idle revisions activation skips body scans and timers during ordinary typi
       export const useSyncExternalStore = (_subscribe, getSnapshot) => getSnapshot();
     `,
     "react/jsx-runtime": `export const jsx = (type, props) => ({ type, props }); export const jsxs = jsx; export const Fragment = "fragment";`,
+    "platform.ts": "export const messageBox = async () => 0;",
     "app.ts": "export const app = globalThis.fixture.app;",
     "hooks.ts": `
       export const useSession = () => globalThis.fixture.app.session;
@@ -1009,7 +1014,7 @@ test("idle revisions activation skips body scans and timers during ordinary typi
     bundle: true, write: false, format: "cjs", platform: "node", jsx: "automatic",
     packages: "external", loader: { ".css": "empty" },
     plugins: [{ name: "revisions-idle-mocks", setup(plugin) {
-      plugin.onResolve({ filter: /^react(?:\/jsx-runtime)?$|\/core\/(hooks|app|session)\.ts$|^\.\/app\.ts$|\/print\/options\.ts$/ }, (args) => ({
+      plugin.onResolve({ filter: /^react(?:\/jsx-runtime)?$|\/core\/(hooks|app|platform|session)\.ts$|^\.\/app\.ts$|\/print\/options\.ts$/ }, (args) => ({
         path: args.path.startsWith("react") ? args.path : args.path.split("/").at(-1)!, namespace: "mock",
       }));
       plugin.onLoad({ filter: /.*/, namespace: "mock" }, (args) => ({ contents: mocks[args.path]! }));
@@ -1058,6 +1063,7 @@ test("idle revisions activation skips body scans and timers during ordinary typi
     require: (name: string) => {
       if (name === "@screenplay/engine") return engine;
       if (name === "yjs") return Y;
+      if (name === "lib0/diff") return lib0Diff;
       throw new Error(`Unexpected require: ${name}`);
     },
   });

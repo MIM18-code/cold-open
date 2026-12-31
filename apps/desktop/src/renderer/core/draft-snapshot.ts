@@ -16,15 +16,13 @@ function snapshot(doc: ScreenplayDoc, previous?: SavedState) {
   return { base: previous?.state, update };
 }
 
-function complete(doc: ScreenplayDoc) {
-  const { store } = doc.ydoc;
-  return !store.pendingStructs && !store.pendingDs;
-}
+/** The script as it was opened, saved or backed up last with nothing missing. */
+export const lastComplete = (doc: ScreenplayDoc): Uint8Array | undefined => saved.get(doc)?.state;
 
 export function captureForSave(doc: ScreenplayDoc) {
   // A state vector includes only integrated changes. Until missing changes
   // arrive, save in full and keep the last complete starting point.
-  const vector = complete(doc) ? Y.encodeStateVector(doc.ydoc) : undefined;
+  const vector = !doc.isWaiting ? Y.encodeStateVector(doc.ydoc) : undefined;
   const previous = vector && saved.get(doc);
   return {
     snapshot: snapshot(doc, previous),
@@ -37,6 +35,6 @@ export function captureForSave(doc: ScreenplayDoc) {
 
 /** Review needs no local recovery data and cannot write to the saved state. */
 export function reviewSnapshot(doc: ScreenplayDoc) {
-  const { base, update } = snapshot(doc, complete(doc) ? saved.get(doc) : undefined);
+  const { base, update } = snapshot(doc, !doc.isWaiting ? saved.get(doc) : undefined);
   return { base: base?.slice(), update };
 }

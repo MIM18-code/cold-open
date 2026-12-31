@@ -1,6 +1,8 @@
 .pdf-import { overflow-wrap: anywhere; }
 .pdf-import > p { color: var(--ink-2); line-height: 1.45; margin: 8px 0 12px; }
 .pdf-import > label { display: flex; align-items: center; gap: 6px; margin-block: 7px; }
+.pdf-import > label > span { flex: none; }
+.pdf-import > label > select { min-width: 0; }
 .pdf-import [role="alert"] { color: var(--error); }
 .pdf-import-preview {
   margin-top: 14px; padding: 14px; background: var(--paper);

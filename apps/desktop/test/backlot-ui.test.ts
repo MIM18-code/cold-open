@@ -7,6 +7,8 @@ import * as engine from "@screenplay/engine";
 
 interface Element { type: unknown; props: Record<string, any> }
 const all = (root: unknown): Element[] => Array.isArray(root) ? root.flatMap(all) : root && typeof root === "object" && "props" in root ? [root as Element, ...all((root as Element).props.children)] : [];
+/** The control in the label with these words. */
+const field = (root: unknown, name: string): Element => all(root).find((el) => el.type === "label" && text(el.props.children[0]) === name)!.props.children[1];
 const text = (root: unknown): string => Array.isArray(root) ? root.map(text).join("") : typeof root === "string" || typeof root === "number" ? String(root) : root && typeof root === "object" && "props" in root ? text((root as Element).props.children) : "";
 
 let indexJs = "";
@@ -20,12 +22,14 @@ before(async () => {
     export const useState = (value) => globalThis.hooks.useState(value);
     export const useEffect = (fn, deps) => globalThis.hooks.useEffect(fn, deps);
     export const useMemo = (fn) => fn();
+    export const useRef = (current) => ({ current });
     export const useSyncExternalStore = (_subscribe, get) => get();
   `;
   const jsxMock = `export const jsx = (type, props) => ({ type, props }); export const jsxs = jsx; export const Fragment = "fragment";`;
   const commonMocks: Record<string, string> = {
     react: reactMock,
     "react/jsx-runtime": jsxMock,
+    "held-focus.ts": "export const useHeldFocus = () => {};",
     "app.ts": "export const app = globalThis.fixture.app;",
     "hooks.ts": "export const useApp = () => false; export const useSession = () => globalThis.fixture.session; export const useSessionState = () => globalThis.fixture.state; export const useScript = () => globalThis.fixture.script;",
     "platform.ts": "export const desktop = { invoke: (...args) => globalThis.fixture.invoke(...args) };",
@@ -40,7 +44,7 @@ before(async () => {
       entryPoints: [fileURLToPath(new URL(rel, import.meta.url))],
       bundle: true, write: false, format: "cjs", platform: "node", jsx: "automatic", packages: "external", loader: { ".css": "empty" },
       plugins: [{ name: "backlot-ui-mocks", setup(plugin) {
-        plugin.onResolve({ filter: /^react(?:\/jsx-runtime)?$|\/core\/(hooks|app|platform|errors)\.ts$|\/navigator\/structure-data\.ts$|^\.\/baseline\.ts$|\/revisions\/settle\.ts$|\/collab\/index\.tsx$/ }, (args) => ({
+        plugin.onResolve({ filter: /^react(?:\/jsx-runtime)?$|\/core\/(hooks|app|platform|errors)\.ts$|\/navigator\/structure-data\.ts$|^\.\/baseline\.ts$|\/revisions\/settle\.ts$|\/collab\/index\.tsx$|\/held-focus\.ts$/ }, (args) => ({
           path: args.path.startsWith("react") ? args.path : args.path.split("/").at(-1)!, namespace: "mock",
         }));
         plugin.onLoad({ filter: /.*/, namespace: "mock" }, (args) => ({ contents: commonMocks[args.path]! }));
@@ -214,10 +218,10 @@ test("Bridge modal pre-populates connection, preserves revisionLabel/castMode, c
   assert.doesNotMatch(text(view), /\.inklot-drafts|immutable FDX copy|retained, not silently pruned|Cast reconciliation/i);
 
   // Edit castMode and revisionLabel, then pick another project -> user values must stay intact.
-  const castSelect = all(view).find((el) => el.type === "select" && el.props["aria-label"] === "Cast updates")!;
+  const castSelect = field(view, "Cast updates");
   castSelect.props.onChange({ target: { value: "sync" } });
   view = render();
-  const labelInput = all(view).find((el) => el.type === "input" && el.props["aria-label"] === "Backlot revision label")!;
+  const labelInput = field(view, "Revision label");
   assert.equal(labelInput.props.disabled, false);
   labelInput.props.onChange({ target: { value: "Pink Draft" } });
   view = render();
@@ -226,8 +230,8 @@ test("Bridge modal pre-populates connection, preserves revisionLabel/castMode, c
   chooseBtn.props.onClick();
   view = await flush();
   assert.match(text(view), /Second Film/);
-  assert.equal(all(view).find((el) => el.type === "select" && el.props["aria-label"] === "Cast updates")!.props.value, "sync");
-  assert.equal(all(view).find((el) => el.type === "input" && el.props["aria-label"] === "Backlot revision label")!.props.value, "Pink Draft");
+  assert.equal(field(view, "Cast updates").props.value, "sync");
+  assert.equal(field(view, "Revision label").props.value, "Pink Draft");
 
   // Duplicate scene numbers block preview before calling backlot:preview.
   const previewBtn = () => all(view).find((el) => el.type === "button" && /Preview changes|Update preview/.test(text(el.props.children)))!;

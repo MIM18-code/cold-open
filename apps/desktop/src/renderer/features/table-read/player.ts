@@ -2,7 +2,9 @@ import { errorMessage } from "../../core/errors.ts";
 import { readRevision } from "./workflow.ts";
 import type { ReadCue } from "@screenplay/engine";
 export interface AudioHandle { done: Promise<void>; pause(): void; resume(): Promise<void>; stop(): void; rate(value: number): void; }
-export interface PlayerDeps { synthesize(cue: ReadCue): Promise<Uint8Array>; audio(bytes: Uint8Array, rate: number): AudioHandle; gap?(ms: number): AudioHandle; audioGroup?(items: { bytes: Uint8Array; lane: number }[], rate: number, gapMs: number): AudioHandle; cancel(): Promise<unknown>; highlight(cue: ReadCue | null): void; }
+export interface PlayerDeps { synthesize(cue: ReadCue): Promise<Uint8Array>; audio(bytes: Uint8Array, rate: number): AudioHandle; gap?(ms: number): AudioHandle; audioGroup?(items: { bytes: Uint8Array; lane: number }[], rate: number, gapMs: number): AudioHandle; cancel(): Promise<unknown>; highlight(cue: ReadCue | null): void;
+  /** The writer pressed Play, Next, Previous or Resume, or chose a passage. A repeat or an updated plan is not a press. */
+  follow?(): void; }
 export type PlayerState = "idle" | "loading" | "playing" | "paused" | "finished" | "error";
 
 /** A reading owns an immutable cue list. Live edits are reported but never silently replace spoken words. */
@@ -65,12 +67,13 @@ export class ReadPlayer {
     this.generation++; this.current?.stop(); this.current = undefined;
     this.unpause?.(); this.unpause = undefined; this.manualCue?.(); this.manualCue = undefined;
     clearTimeout(this.gapTimer); this.endGap?.(); this.endGap = undefined;
-    this.pendingPlan = undefined; this.updateQueued = false; this.awaitingCue = false;
+    this.pendingPlan = undefined; this.updateQueued = false; this.awaitingCue = false; this.stale = false;
     this.state = "idle"; this.error = ""; this.deps.highlight(null);
     this.cancelled = this.deps.cancel().catch(() => {}); this.emit();
   }
-  play(cues = this.cues, index = 0) {
-    this.stop(); this.cues = structuredClone(cues); this.index = Math.max(0, Math.min(index, cues.length - 1)); this.stale = false;
+  play(cues = this.cues, index = 0) { this.deps.follow?.(); this.start(cues, index); }
+  private start(cues: ReadCue[], index = 0) {
+    this.stop(); this.cues = structuredClone(cues); this.index = Math.max(0, Math.min(index, cues.length - 1));
     if (!cues.length) { this.error = "There is no readable text in this range."; this.state = "error"; this.emit(); return; }
     this.sourceRevision = readRevision(this.cues); this.sessionId = crypto.randomUUID();
     const generation = this.generation;
@@ -79,6 +82,7 @@ export class ReadPlayer {
   pause() { if (!this.active || this.state === "paused") return; this.current?.pause(); this.state = "paused"; this.emit(); }
   resume() {
     if (this.state !== "paused") return;
+    this.deps.follow?.();
     if (this.awaitingCue) { this.awaitingCue = false; this.state = "loading"; this.manualCue?.(); this.manualCue = undefined; this.emit(); return; }
     this.state = this.current ? "playing" : "loading";
     const generation = this.generation;
@@ -92,7 +96,7 @@ export class ReadPlayer {
     this.stale = stale; this.emit();
   }
   replaceDocument() {
-    this.stop(); this.cues = []; this.index = 0; this.stale = false;
+    this.stop(); this.cues = []; this.index = 0;
     this.sourceRevision = ""; this.sessionId = ""; this.emit();
   }
   close() { this.stop(); }
@@ -164,8 +168,8 @@ export class ReadPlayer {
         await this.wait(g); if (g !== this.generation) return;
         if (this.pendingPlan) {
           const plan = this.pendingPlan;
-          if (plan.index >= plan.cues.length) { this.stop(); this.state = "finished"; this.stale = false; this.emit(); }
-          else this.play(plan.cues, plan.index);
+          if (plan.index >= plan.cues.length) { this.stop(); this.state = "finished"; this.emit(); }
+          else this.start(plan.cues, plan.index);
           return;
         }
         if (i + 1 < cues.length && this.gapMs) {
@@ -183,7 +187,7 @@ export class ReadPlayer {
         await this.wait(g); if (g !== this.generation) return;
         this.state = "loading"; this.emit();
       }
-      if (this.repeat) { const stale = this.stale; this.play(cues); this.stale = stale; this.emit(); return; }
+      if (this.repeat) { const stale = this.stale; this.start(cues); this.stale = stale; this.emit(); return; }
       this.state = "finished"; this.deps.highlight(null); this.emit();
     } catch (error) { if (g === this.generation) this.fail(error); }
   }

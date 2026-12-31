@@ -274,6 +274,39 @@ test("deletions that split text cannot push a room far past maxDocBytes between 
   assert.ok(encodedSize(late.doc) <= 1.12 * limit, `${encodedSize(late.doc)} bytes against a limit of ${limit}`);
 });
 
+test("a writer comes back to a room that is almost full, and only new writing is refused", async () => {
+  const limit = 64 * 1024, { relay, url } = await startRelay({ maxDocBytes: limit });
+  const { room, key } = relay.createRoom();
+  const a = connect(url, room, key);
+  await a.whenSynced();
+  const body = a.doc.getText("body");
+  body.insert(0, "INT. BUS");
+  body.delete(0, 5);
+  // Most of it at once, then the rest up to 60 bytes under the limit, which the running estimate still allows.
+  body.insert(0, "x".repeat(60 * 1024));
+  await waitFor(() => relay.stats().connections === 1 && a.status === "connected", "the long text");
+  body.insert(0, "y".repeat(limit - encodedSize(a.doc) - 60));
+  const late = connect(url, room, key);
+  await late.whenSynced();
+  await waitFor(() => encodedSize(late.doc) === encodedSize(a.doc), "the room to have it all");
+  assert.equal(a.status, "connected");
+  assert.ok(encodedSize(late.doc) > limit - limit / 256);
+  late.destroy();
+  // Each connection sends the deletions again.
+  for (let i = 0; i < 5; i++) {
+    const back = new RelayClient({ relay: url, room, key, doc: a.doc });
+    clients.push(back);
+    await back.whenSynced();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(back.status, "connected");
+    back.destroy();
+  }
+  const other = connect(url, room, key);
+  await other.whenSynced();
+  other.doc.getText("body").insert(0, "z".repeat(200));
+  await waitFor(() => other.status === "denied", "new writing to be refused");
+});
+
 test("one large update cannot push a room past maxDocBytes", async () => {
   const limit = 256 * 1024;
   const { relay, url } = await startRelay({ maxDocBytes: limit });
@@ -447,16 +480,18 @@ test("an update Yjs applies in part before failing is counted as what the docume
   assert.throws(() => Y.applyUpdate(probe, kept.subarray(0, kept.length - 1)));
   assert.equal(probe.getText("body").length, 3000, "Yjs kept the text of the update it rejected");
   // Each is under a sixteenth of the limit, so nothing but the failure itself makes the relay measure. Sent over and
-  // over, they must run into the limit instead of filling the room without end.
+  // over, they must stop at the limit instead of filling the room without end.
   const codes: number[] = [];
-  for (let i = 0; i < 40 && codes.at(-1) !== 4413; i++) {
+  for (let i = 0; i < 40; i++) {
     const part = insert(3000);
     const sender = await rawSocket(url, room, key);
     sender.send(syncUpdate(part.subarray(0, part.length - 1)));
     codes.push(await closedWith(sender));
   }
-  assert.equal(codes.at(-1), 4413, `the relay refused once the room was full, after ${codes.length} senders`);
-  assert.ok(codes.length <= 24, `full after about 21 senders of 3 KB into 64 KB, not ${codes.length}`);
+  assert.deepEqual([...new Set(codes)], [4400]);
+  const late = connect(url, room, key);
+  await late.whenSynced();
+  assert.ok(text(late).length >= 20 * 3000 && encodedSize(late.doc) <= limit, `${encodedSize(late.doc)} bytes against a limit of ${limit}`);
 });
 
 test("sockets that never join a room are capped at the HTTP server too", async () => {

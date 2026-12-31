@@ -99,9 +99,13 @@ test("Chat propagates tool-parse errors and exposes the fallback in the footer",
     emit({ id: request.id, type: "error", code: "tool-parse", message: "Invalid tool call" });
     return { id: request.id, provider: "ollama", model: "test" };
   };
+  const notes = new Set<string | undefined>();
+  h.chat.subscribe(() => notes.add(h.chat.messages.at(-1)?.note));
   await h.chat.send("Check continuity");
   assert.equal(h.requests.length, 3);
-  assert.match(h.chat.messages.at(-1)!.note!, /Answered from a shortened script/);
+  assert.equal(notes.has("test"), true);
+  assert.equal(notes.has("test · Script lookup"), false, "nothing says the lookup worked while it is still unknown");
+  assert.equal(h.chat.messages.at(-1)!.note, "test · Script lookup failed. · whole script sent");
   assert.equal(h.chat.messages.at(-1)!.toolAnswer, false);
   assert.match(h.requests[2]!.system, /Nell holds a gun/);
 });
@@ -223,7 +227,7 @@ test("setup replaces missing-provider errors once, quiet requests stay silent, a
   assert.equal(h.chat.messages.filter((m) => m.role === "user" && m.text === "Which room?").length, 1);
 });
 
-test("coded discovery failures and streamed local failures both offer setup without exposing transport errors", async () => {
+test("a missing local model offers setup; one that stops answering says to start it again", async () => {
   for (const streamed of [false, true]) {
     handle = (channel, ...args) => {
       if (channel === AI_CHANNELS.status) return { active: { provider: "ollama" }, providers: [{ provider: "ollama", ready: true }] };
@@ -235,7 +239,9 @@ test("coded discovery failures and streamed local failures both offer setup with
       }
     };
     const run = runAiTurn({ tier: "smart", system: "Read", messages: [] });
-    await assert.rejects(run.done, (e: any) => e.setupRequired && e.message === "Set up AI to use this feature.");
+    await assert.rejects(run.done, streamed
+      ? (e: any) => !e.setupRequired && e.message === "AI on this Mac stopped answering. Check that Ollama is running, then try again."
+      : (e: any) => e.setupRequired && e.message === "Set up AI to use this feature.");
     assert.equal(listeners.size, 0);
   }
 });
@@ -277,4 +283,23 @@ test("after a fallback from a newer model, both tool and streamed chat notes nam
     assert.match(note, /^gpt-6\.2-sol · /, `wholeScript=${wholeScript}: got "${note}"`);
     assert.doesNotMatch(note, /gpt-6\.3-sol/, `wholeScript=${wholeScript}: got "${note}"`);
   }
+});
+
+test("a question cut off by a stopped local model can be sent again, once and in the same place", async (t) => {
+  const h = harness(); t.after(h.dispose);
+  const original = handle;
+  let down = true;
+  handle = (channel, ...args) => {
+    if (channel !== AI_CHANNELS.start || !down) return original(channel, ...args);
+    emit({ id: (args[0] as AiRequest).id, type: "error", code: "unreachable", message: "The connection to Ollama dropped." });
+    return { id: (args[0] as AiRequest).id, provider: "ollama", model: "test" };
+  };
+  await h.chat.send("Where is the gun?");
+  assert.equal(h.chat.messages.at(-1)!.retryable, true);
+  assert.equal(h.chat.messages.at(-1)!.setupRequired, false);
+  down = false;
+  h.chat.retry();
+  for (let i = 0; i < 50 && h.chat.busy; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(h.chat.messages.map((m) => [m.role, m.error]), [["user", undefined], ["assistant", undefined]]);
+  assert.equal(h.chat.messages[0]!.text, "Where is the gun?");
 });

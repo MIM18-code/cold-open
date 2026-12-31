@@ -24,10 +24,11 @@ const client = new RelayClient({ relay: invite.relay, room: invite.room, key: in
 await client.whenSynced();
 ```
 
-Besides `status` and `reason`, a client says two things an app should tell the writer:
+Besides `status` and `reason`, a client says three things an app should tell the writer:
 
 - `client.undelivered`: something written here has not reached the relay, as far as it knows. Ask before leaving, and mention it when the session ends by itself. It can still be read after the client is destroyed.
 - `client.forgotten`: read it when the status becomes `"connected"`. The relay restarted, or the room sat empty and expired, so what others wrote while this client was away may be missing. This client has already given the relay its own copy.
+- `client.incomplete`, with `client.onIncomplete(listener)`: part of someone's change is missing, and asking for it did not bring it within `missingTimeout` (10 seconds unless set). It turns false when the rest arrives.
 
 The wire protocol, invite format, keys and read-only rules are in `docs/sync-protocol.md`.
 
@@ -48,7 +49,7 @@ Anyone who can reach the relay can open a room with a key they made up, so the c
 | --- | --- | --- | --- |
 | `--max-rooms` | `maxRooms` | 20 | Rooms open at once, including empty rooms waiting out `--ttl`. |
 | `--max-connections` | `maxConnections` | 100 | Writers and readers connected at once, across all rooms. |
-| `--max-doc-mb` | `maxDocBytes` (in bytes) | 8 MiB | One room's script, measured as its encoded Yjs state. |
+| `--max-doc-mb` | `maxDocBytes` (in bytes) | 8 MiB | One room's script, measured as its encoded Yjs state, with any part of a change that waits for another one. |
 
 The CLI also caps presence, without flags: each connection may speak for 8 client IDs (`maxAwarenessClients`), with awareness updates of up to 64 KiB (`maxAwarenessBytes`). A real client speaks for one ID, and its state is a name, a color and a cursor. A connection past either cap is closed with 4400 and its presence removed.
 

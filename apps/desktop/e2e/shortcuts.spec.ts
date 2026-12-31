@@ -1,4 +1,4 @@
-// The shortcut list in Settings and in Tools > Keyboard Shortcuts…: recording, conflicts, reset, and that the menu's
+// The shortcut list in Settings and in Help > Keyboard Shortcuts…: recording, conflicts, reset, and that the menu's
 // own keys stay quiet while recording and work again after it.
 import { expect, test, type ElectronApplication, type Page } from "@playwright/test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";

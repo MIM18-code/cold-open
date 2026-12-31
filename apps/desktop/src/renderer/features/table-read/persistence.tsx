@@ -118,7 +118,8 @@ export function RestoreReview({ props, close }: ModalProps<RestoreProps | Bundle
   </div>;
 }
 
-export function ReaderPersistence({ session, writable }: { session: DocumentSession; writable: boolean }) {
+/** `importOnly` is what Table Read offers before a voice is ready. */
+export function ReaderPersistence({ session, writable, importOnly }: { session: DocumentSession; writable: boolean; importOnly?: boolean }) {
   const format = tableReadScriptFormat(session);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -140,6 +141,17 @@ export function ReaderPersistence({ session, writable }: { session: DocumentSess
   const exportBundle = () => run(async () => {
     const path = session.path;
     if (!path || !format) throw new Error("Open an FDX or Fountain script before exporting a table read.");
+    const rendered: BundleAudio[] = [];
+    if (includeWave) {
+      const files = await desktop.invoke<OpenedFile[]>(CHANNELS.openDialog, {
+        title: "Choose a Rendered WAV", filters: [{ name: "WAV audio", extensions: ["wav"] }],
+      });
+      const file = files?.[0];
+      if (!file) return;
+      if (file.data.length > MAX_RENDERED_BYTES) throw new Error("That WAV is larger than the bundle allows.");
+      if (!isWave(file.data)) throw new Error("Choose a WAV file.");
+      rendered.push({ name: file.name, mime: "audio/wav", audio: bytesToBase64(file.data) });
+    }
     const destination = await chooseDestination(session, {
       title: "Export Table Read Bundle", defaultPath: `${session.name}.${BUNDLE_EXTENSION}`,
       filters: [{ name: "Table read bundle", extensions: [BUNDLE_EXTENSION] }],
@@ -152,18 +164,6 @@ export function ReaderPersistence({ session, writable }: { session: DocumentSess
     const references = ids.length
       ? await desktop.invoke<ShareableReference[]>(TABLE_READ.shareableReferences, ids)
       : [];
-    const rendered: BundleAudio[] = [];
-    if (includeWave) {
-      const files = await desktop.invoke<OpenedFile[]>(CHANNELS.openDialog, {
-        title: "Choose a Rendered WAV", filters: [{ name: "WAV audio", extensions: ["wav"] }],
-      });
-      const file = files?.[0];
-      if (file) {
-        if (file.data.length > MAX_RENDERED_BYTES) throw new Error("That WAV is larger than the bundle allows.");
-        if (!isWave(file.data)) throw new Error("Choose a WAV file.");
-        rendered.push({ name: file.name, mime: "audio/wav", audio: bytesToBase64(file.data) });
-      }
-    }
     const bundle = createBundle({ sidecar, references, rendered });
     await desktop.invoke(CHANNELS.writeFile, destination, JSON.stringify(bundle, null, 2));
     app.toast(`Exported ${destination.split("/").pop()}.`, "success");
@@ -185,6 +185,10 @@ export function ReaderPersistence({ session, writable }: { session: DocumentSess
   });
 
   if (!format) return null;
+  if (importOnly) return <div>
+    <button className="link-button" disabled={busy || !writable} onClick={() => void importFromFile()}>Import Table Read bundle…</button>
+    {error && <p role="alert">{error}</p>}
+  </div>;
   return <section className="reader-persistence" aria-label="Table-read storage">
     <p className="reader-note">{mode === "sidecar"
       ? "This table read is saved in a table-read file next to the script."

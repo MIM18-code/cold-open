@@ -11,7 +11,7 @@ import type { ServiceContext } from "../context.ts";
 import { readChosenFile, realOrNull, UnsafeFileError } from "../safe-fs.ts";
 import { connectProject, runningProjects, singleProjectFolder, stageDraft, withPreviewDraft, readBounded, validateOptions, runningService, servesProductionState, productionReviewOf, NEWER_BACKLOT } from "../backlot/client.ts";
 import { MAX_BACKLOT_PROJECT_BYTES } from "../backlot/limits.ts";
-import { reviewForChange, type BacklotPlan, type BacklotScript, type PlanRow, type BacklotProductionState, type ImportOptions, type ProductionStateResult } from "../../shared/channels/backlot.ts";
+import { counted, reviewForChange, type BacklotPlan, type BacklotScript, type PlanRow, type BacklotProductionState, type ImportOptions, type ProductionStateResult } from "../../shared/channels/backlot.ts";
 type Connection = Awaited<ReturnType<typeof connectProject>> & { sessionId: string };
 type ClosedFileOutcome =
     | { kind: "state"; state: BacklotProductionState }
@@ -392,7 +392,7 @@ export function register(ctx: ServiceContext): void {
         if (!p.ready) throw new Error("Review the missing scenes and update the preview before updating Backlot.");
         busy.add(id);
         try {
-            const answer = await dialog.showMessageBox(w, { type: "warning", message: `Update “${c.title}” in Backlot with this draft?`, detail: `${p.result.plan.added?.length ?? 0} new scenes, ${p.result.plan.omit?.length ?? 0} omitted scenes, and ${p.result.addedElements ?? 0} new breakdown elements. ${CAST_MODE_LABELS[p.options.castMode]}. You can undo this in Backlot.\n\nA full FDX copy stays in the project folder. Anyone with folder access can read it. Later edits stay in Cold Open until you send another update. No shooting days are reordered and no call sheets are sent.`, buttons: ["Cancel", "Update Backlot"], defaultId: 0, cancelId: 0 });
+            const answer = await dialog.showMessageBox(w, { type: "warning", message: `Update “${c.title}” in Backlot with this draft?`, detail: `${counted(p.result.plan.added?.length ?? 0, "new scene")}, ${counted(p.result.plan.omit?.length ?? 0, "omitted scene")}, and ${counted(p.result.addedElements ?? 0, "new breakdown element")}. ${CAST_MODE_LABELS[p.options.castMode]}. You can undo this in Backlot.\n\nA full FDX copy stays in the project folder. Anyone with folder access can read it. Later edits stay in Cold Open until you send another update. No shooting days are reordered and no call sheets are sent.`, buttons: ["Cancel", "Update Backlot"], defaultId: 0, cancelId: 0 });
             if (answer.response !== 1)
                 return null;
             if (event.sender.isDestroyed() || connections.get(id) !== c || pending.get(id) !== p)

@@ -218,13 +218,21 @@ export function followUndo(session: DocumentSession): () => void {
       }
     }, FOLLOW_UNDO);
   };
+  let changed = new Set<string>();
   const observeMeta = ({ keysChanged }: Y.YMapEvent<unknown>) => {
-    const ids = new Set([...keysChanged].flatMap((key) => /^workbench\.(?:record|field)\.([^.]+)/.exec(key)?.[1] ?? []));
-    if (ids.size && !session.readOnly) doc.ydoc.transact(() => ids.forEach((id) => keepFields(doc, id)), FOLLOW_UNDO);
+    for (const key of keysChanged) for (const id of /^workbench\.(?:record|field)\.([^.]+)/.exec(key)?.slice(1) ?? []) changed.add(id);
+  };
+  // A field of a record can be missing while part of an update is.
+  const keepChanged = () => {
+    if (!changed.size || doc.isWaiting) return;
+    const ids = changed;
+    changed = new Set();
+    if (!session.readOnly) doc.ydoc.transact(() => ids.forEach((id) => keepFields(doc, id)), FOLLOW_UNDO);
   };
   doc.body.observe(observe);
   doc.meta.observe(observeMeta);
-  return () => { doc.body.unobserve(observe); doc.meta.unobserve(observeMeta); };
+  doc.ydoc.on("afterTransaction", keepChanged);
+  return () => { doc.body.unobserve(observe); doc.meta.unobserve(observeMeta); doc.ydoc.off("afterTransaction", keepChanged); };
 }
 /** The paragraph an alternative swaps into: where its anchor resolves now, not the paragraph its record names. */
 export function swapSource(doc: ScreenplayDoc, record: ProjectRecord): Paragraph {

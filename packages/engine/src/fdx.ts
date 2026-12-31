@@ -17,7 +17,8 @@ import {
   NON_PRINTING, type ElementType, type FdxParagraphExtras, type Paragraph, type Run, type Script, type TitleField,
   type XmlNode, normalizeRuns, plainText,
 } from "./model.ts";
-import { formatEighths, pageOf, sceneEighths, type Pagination } from "./pagination.ts";
+import { PAGE, linesPerPage, type PageLayout } from "./layout.ts";
+import { formatEighths, pageOf, sceneEighths, wrap, type Pagination } from "./pagination.ts";
 import { asParagraph } from "./shapes.ts";
 import { readSilentCast, writeSilentCast } from "./silent-cast.ts";
 import { XmlError, attr, cloneNode, disallowedCharacters, parseXml, serializeXml, textOf } from "./xml.ts";
@@ -534,6 +535,9 @@ function defaultDualWrapper(block: string): XmlNode {
 const TITLE_ALIASES: Record<string, string> = { authors: "author", notes: "copyright", draft: "draft date", date: "draft date" };
 const titleKey = (key: string) => TITLE_ALIASES[key.trim().toLowerCase()] ?? key.trim().toLowerCase();
 
+/** The text column of a generated title page, in inches from the left edge of the paper. */
+const TITLE_LEFT = 1, TITLE_RIGHT = 7.5;
+
 /** A title page line. Field values come from Fountain title pages, so **bold**, *italic* and _underline_ become styles. */
 function titleLine(text: string, alignment: "Left" | "Center" | "Right"): XmlNode {
   const runs = normalizeRuns(readInline(text).filter((run) => !run.note));
@@ -544,8 +548,8 @@ function titleLine(text: string, alignment: "Left" | "Center" | "Right"): XmlNod
   }));
   return {
     name: "Paragraph",
-    attrs: [["Alignment", alignment], ["FirstIndent", "0.00"], ["Leading", "Regular"], ["LeftIndent", "1.00"],
-      ["RightIndent", "7.50"], ["SpaceBefore", "0"], ["Spacing", "1"], ["StartsNewPage", "No"]],
+    attrs: [["Alignment", alignment], ["FirstIndent", "0.00"], ["Leading", "Regular"], ["LeftIndent", TITLE_LEFT.toFixed(2)],
+      ["RightIndent", TITLE_RIGHT.toFixed(2)], ["SpaceBefore", "0"], ["Spacing", "1"], ["StartsNewPage", "No"]],
     children: textNodes,
   };
 }
@@ -557,10 +561,10 @@ const TITLE_ROW = 17;
  * Final Draft TitlePage XML for title page fields, in the standard layout: the title centered a third of the way
  * down with the credit, authors and source under it; copyright and notes, then the contact block, at the foot on
  * the left; the draft date at the foot on the right. Every printed line is a paragraph with Final Draft's own
- * indents and spacing, and blank paragraphs place the lines. `rows` is the number of lines between the margins.
+ * indents and spacing, and blank paragraphs place the lines, counting a long line as the lines it wraps onto.
  * Undefined when no field has text.
  */
-export function fdxTitlePageNode(fields: readonly TitleField[], rows = 54): XmlNode | undefined {
+export function fdxTitlePageNode(fields: readonly TitleField[], page: PageLayout = PAGE): XmlNode | undefined {
   const lines = (key: string) => fields.filter((field) => titleKey(field.key) === key).flatMap((field) => field.values);
   const title = lines("title"), credit = lines("credit"), author = lines("author"), source = lines("source");
   const top: string[] = title.map((text) => text.toUpperCase());
@@ -579,13 +583,14 @@ export function fdxTitlePageNode(fields: readonly TitleField[], rows = 54): XmlN
   bottom.push(...contact.map((text): [string, "Left"] => [text, "Left"]), ...date.map((text): [string, "Right"] => [text, "Right"]));
   if (!top.some((text) => text.trim()) && !bottom.some(([text]) => text.trim())) return undefined;
 
-  const paragraphs: XmlNode[] = [];
-  const startTop = top.length ? Math.max(0, Math.min(TITLE_ROW, rows - bottom.length - top.length - 1)) : 0;
-  for (let i = 0; i < startTop; i++) paragraphs.push(titleLine("", "Left"));
-  for (const text of top) paragraphs.push(titleLine(text, "Center"));
-  const startBottom = Math.max(paragraphs.length + (top.length ? 1 : 0), rows - bottom.length);
-  while (paragraphs.length < startBottom && bottom.length) paragraphs.push(titleLine("", "Left"));
-  for (const [text, align] of bottom) paragraphs.push(titleLine(text, align));
+  const width = Math.floor((TITLE_RIGHT - TITLE_LEFT) * page.charsPerInch + 1e-6);
+  const printedRows = (nodes: XmlNode[]) => nodes.reduce((sum, node) => sum + wrap(textOf(node), width).length, 0);
+  const blanks = (count: number) => Array.from({ length: Math.max(0, count) }, () => titleLine("", "Left"));
+  const upper = top.map((text) => titleLine(text, "Center")), lower = bottom.map(([text, align]) => titleLine(text, align));
+  const rows = linesPerPage(page), upperRows = printedRows(upper), lowerRows = printedRows(lower);
+  const above = upper.length ? Math.max(0, Math.min(TITLE_ROW, rows - lowerRows - upperRows - 1)) : 0;
+  const between = lower.length ? Math.max(upper.length ? 1 : 0, rows - lowerRows - upperRows - above) : 0;
+  const paragraphs = [...blanks(above), ...upper, ...blanks(between), ...lower];
   return { name: "TitlePage", attrs: [], children: [{ name: "Content", attrs: [], children: paragraphs }] };
 }
 

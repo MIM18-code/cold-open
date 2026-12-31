@@ -52,6 +52,36 @@ async function network(page: Page): Promise<(isOn: boolean) => Promise<void>> {
   return (isOn) => page.evaluate((isOn) => { const w = window as any; w.__offline = !isOn; if (!isOn) for (const s of w.__sockets) s.close(); }, isOn);
 }
 
+test("a change that never arrives in full is named, and the script says so until the rest is there", async () => {
+  test.setTimeout(60_000);
+  const host = await launch(), { page } = host, doc = new ScreenplayDoc();
+  let writer: RelayClient | undefined;
+  try {
+    await appendParagraph(page, "action", "The boat leaves.");
+    writer = new RelayClient({ ...parseInvite(await share(page)), doc: doc.ydoc });
+    await writer.whenSynced();
+    const status = page.locator(".collab-status-text");
+    // What a co-writer wrote in two steps comes without the first.
+    const elsewhere = new ScreenplayDoc(), steps: Uint8Array[] = [];
+    elsewhere.applyUpdate(doc.encodeState());
+    elsewhere.ydoc.on("update", (update: Uint8Array) => void steps.push(update));
+    for (const text of ["A gull lands.", "It looks around."]) elsewhere.insertParagraph(elsewhere.paragraphs().length, { type: "action", runs: [{ text }] });
+    doc.applyUpdate(steps.at(-1)!);
+    await expect(status).toHaveText("Script incomplete", { timeout: 20_000 });
+    await expect(page.locator(".collab-panel, .panel").getByText("haven’t arrived, so this script is incomplete").first()).toBeVisible();
+    await appendParagraph(page, "action", "Fog.");
+    for (const step of steps) doc.applyUpdate(step);
+    await expect(status).not.toHaveText("Script incomplete");
+    await expect.poll(() => paragraphs(page)).toContain("It looks around.");
+    for (const text of ["A gull lands.", "Fog."]) expect(await paragraphs(page)).toContain(text);
+    await expect.poll(() => JSON.stringify(doc.toScript().paragraphs)).toBe(await paragraphs(page));
+    await expectHidden(host.electronApp);
+  } finally {
+    writer?.destroy();
+    await quit(host.electronApp);
+  }
+});
+
 test("a Backlot invite follows text without sending a full board, and stops with its host", async () => {
   const host = await launch(), { page } = host;
   const doc = new ScreenplayDoc();
@@ -103,6 +133,36 @@ test("a Backlot invite follows text without sending a full board, and stops with
     doc.ydoc.destroy();
     await quit(host.electronApp);
   }
+});
+
+test("closing the host's window says who will be disconnected, and Keep leaves everyone connected", async () => {
+  const host = await launch(), guest = await launch();
+  const asked = () => host.electronApp.evaluate(() => (globalThis as any).asked as { message: string; detail: string }[]);
+  const closeHost = () => host.electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
+  try {
+    await host.page.evaluate(() => {
+      const session = (window as any).__app.session;
+      session.edit(() => session.doc.insertText(session.doc.toScript().paragraphs[0].id, 0, "INT. WRITERS ROOM - NIGHT"));
+    });
+    await join(guest.page, await share(host.page));
+    await expect(host.page.locator(".collab-statusbar .collab-count")).toHaveText("2");
+    await host.electronApp.evaluate(() => {
+      const g = globalThis as any;
+      g.asked = [];
+      g.e2eMessageBox = (options: any) => { g.asked.push({ message: options.message, detail: options.detail }); return options.cancelId; };
+    });
+    await closeHost();
+    await expect.poll(async () => (await asked())[0]?.detail).toContain("1 person is connected and will be disconnected.");
+    // Nothing to save: the same question Stop Sharing asks.
+    await host.page.evaluate(() => { (window as any).__app.session.dirty = false; });
+    await closeHost();
+    await expect.poll(async () => (await asked())[1]).toEqual({ message: "Stop sharing with your co-writers?", detail: "1 person is connected and will be disconnected." });
+    await host.page.waitForTimeout(300);
+    await expect(guest.page.locator(".collab-status-text")).toHaveText("Connected");
+    await host.electronApp.evaluate(() => { (globalThis as any).e2eMessageBox = () => 1; });
+    await closeHost();
+    await expect(guest.page.locator(".collab-ended")).toContainText("The host stopped sharing.");
+  } finally { await quit(host.electronApp); await quit(guest.electronApp); }
 });
 
 test("two instances share, join, edit in both and converge", async () => {
@@ -160,6 +220,12 @@ test("two instances share, join, edit in both and converge", async () => {
     await confirmNextPrompt(host.electronApp);
     await runCommand(host.page, "collab.stop");
     await expect(guest.page.locator(".collab-panel")).toContainText("Share for Co-writing");
+    // Someone who looked away can still see that nobody is getting their changes, until they put it away.
+    await expect(guest.page.locator(".collab-statusbar")).toHaveText("Co-writing ended");
+    await expect(guest.page.locator(".collab-ended")).toContainText("The host stopped sharing. The script stays open here.");
+    await expect(host.page.locator(".collab-statusbar")).toHaveCount(0);
+    await guest.page.locator(".collab-ended").getByRole("button", { name: "Dismiss" }).click();
+    await expect(guest.page.locator(".collab-ended")).toHaveCount(0);
     await expect(guest.page.locator(".collab-statusbar")).toHaveCount(0);
     expect(await paragraphs(guest.page)).toContain("MAYA");
     expect(errors).toEqual([]);
@@ -474,7 +540,10 @@ test("when the host quits or opens another script, the guest's session ends and 
       const app = (window as any).__app;
       app.setSession(app.session.constructor.untitled());
     });
-    await expect(guest.page.locator(".collab-statusbar")).toHaveCount(0);
+    await expect(guest.page.locator(".collab-statusbar")).toHaveText("Co-writing ended");
+    // The open panel says it; no message repeats it.
+    await expect(guest.page.locator(".collab-ended")).toContainText("The host stopped sharing. The script stays open here.");
+    await expect(guest.page.locator(".toast")).toHaveCount(0);
     await expect(host.page.locator(".collab-statusbar")).toHaveCount(0);
     expect(await paragraphs(guest.page)).toContain("The last line before the host leaves.");
 
@@ -483,8 +552,11 @@ test("when the host quits or opens another script, the guest's session ends and 
     await join(third.page, await share(host.page));
     await expect.poll(() => paragraphs(third.page)).toContain("Second session.");
     await quit(host.electronApp);
-    await expect(third.page.locator(".collab-statusbar")).toHaveCount(0, { timeout: 10_000 });
+    await expect(third.page.locator(".collab-statusbar")).toHaveText("Co-writing ended", { timeout: 10_000 });
     expect(await paragraphs(third.page)).toContain("Second session.");
+    // It belongs to that script: another one in the window starts clean.
+    await third.page.evaluate(() => { const app = (window as any).__app; app.setSession(app.session.constructor.untitled()); });
+    await expect(third.page.locator(".collab-statusbar")).toHaveCount(0);
     await expectHidden(guest.electronApp);
     await expectHidden(third.electronApp);
   } finally {
@@ -559,9 +631,9 @@ test("a 3,000-paragraph script: joining and live edits stay quick", { tag: "@alo
     await expect.poll(caretTop).toBeLessThan(700);
     const top = await caretTop(), [above, below] = await host.page.evaluate(() => { const scenes = (window as any).__app.session.doc.scenes(); return [scenes[10].sceneId, scenes[300].sceneId]; });
     await runCommand(host.page, "scenes.operations");
-    await host.page.getByLabel("Scene operation source").selectOption(above);
-    await host.page.getByLabel("Scene operation", { exact: true }).selectOption("move");
-    await host.page.getByLabel("Move scene before").selectOption(below);
+    await host.page.getByRole("combobox", { name: "Scene", exact: true }).selectOption(above);
+    await host.page.getByRole("combobox", { name: "Action", exact: true }).selectOption("move");
+    await host.page.getByRole("combobox", { name: "Move before" }).selectOption(below);
     await host.page.getByRole("button", { name: "Move scene" }).click();
     await expect.poll(() => guest.page.evaluate(() => (window as any).__app.session.doc.scenes()[299].sceneId)).toBe(above);
     expect(Math.abs(await caretTop() - top)).toBeLessThan(5);
@@ -785,9 +857,9 @@ test("a guest who drops offline and reconnects keeps everyone's work: typing goe
     await online(false);
     await expect(guest.page.locator(".collab-statusbar")).toContainText("Reconnecting");
     await runCommand(host.page, "scenes.operations");
-    await host.page.getByLabel("Scene operation source").selectOption("s2");
-    await host.page.getByLabel("Scene operation", { exact: true }).selectOption("move");
-    await host.page.getByLabel("Move scene before").selectOption("");
+    await host.page.getByRole("combobox", { name: "Scene", exact: true }).selectOption("s2");
+    await host.page.getByRole("combobox", { name: "Action", exact: true }).selectOption("move");
+    await host.page.getByRole("combobox", { name: "Move before" }).selectOption("");
     await host.page.getByRole("button", { name: "Move scene" }).click();
     await host.page.evaluate(() => { const s = (window as any).__app.session; s.edit(() => s.doc.insertText("a1", 0, "HOST EDIT ")); });
     await guest.page.locator(".ProseMirror").first().click();
@@ -857,9 +929,9 @@ test("three writers type at the same moment, in one line and in a scene being mo
 
     // Cleo moves the scene to the end while the others type on in it, one of them into a new line.
     await runCommand(cleo, "scenes.operations");
-    await cleo.getByLabel("Scene operation source").selectOption("s1");
-    await cleo.getByLabel("Scene operation", { exact: true }).selectOption("move");
-    await cleo.getByLabel("Move scene before").selectOption("");
+    await cleo.getByRole("combobox", { name: "Scene", exact: true }).selectOption("s1");
+    await cleo.getByRole("combobox", { name: "Action", exact: true }).selectOption("move");
+    await cleo.getByRole("combobox", { name: "Move before" }).selectOption("");
     await Promise.all([
       ana.keyboard.type(" Wind.", { delay: 60 }).then(() => ana.keyboard.press("Enter")).then(() => ana.keyboard.type("Dust settles.", { delay: 40 })),
       ben.keyboard.type(" and softly", { delay: 80 }),

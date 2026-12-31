@@ -1,12 +1,14 @@
 // The Scenes panel on the left: every scene with its number, heading, synopsis and length. Click to jump to it in
-// the script, drag to reorder, filter by text. Also the Go to Scene command and the Number Scenes commands.
-import { formatEighths, numberScenes, removeSceneNumbers, type OtherNames, type SceneSummary } from "@screenplay/engine";
+// the script, drag to reorder, right-click for its actions, filter by text. Also the Go to Scene command and the Number
+// Scenes commands.
+import { formatEighths, numberScenes, omittedParagraphs, removeSceneNumbers, sceneNumbersLocked, type OtherNames, type SceneSummary } from "@screenplay/engine";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 import { app, type Feature, type ModalProps } from "../../core/app.ts";
 import { useSession, useSessionState, useSessionValue } from "../../core/hooks.ts";
 import { isDesktop } from "../../core/platform.ts";
-import { MenuButton } from "../../shell/MenuButton.tsx";
+import { MenuButton, useMenu, type MenuGroup } from "../../shell/MenuButton.tsx";
 import { formatAccelerator } from "../../shell/Shell.tsx";
 import { rewriteHeading } from "../scene-rewrite/model.ts";
 import { atStart, StartList } from "../workspace-memory/recent.tsx";
@@ -14,7 +16,7 @@ import { reorderClass, useReorderItem, useReorderListEnd, useReorderMonitor } fr
 import {
   flattenOutline, moveByDrop, moveSceneBy, revealScene, useCaretScene, useStructure, type FlatItem, type Structure,
 } from "./structure-data.ts";
-import { headingLines } from "./structure-model.ts";
+import { headingLines, starterHeading } from "./structure-model.ts";
 import "./navigator.css";
 
 function matches(scene: SceneSummary, query: string, names: OtherNames): boolean {
@@ -82,6 +84,45 @@ function sceneGroups(rows: ReactNode[]) {
   return groups;
 }
 
+/** Whether Restore Omitted Scene has anything to bring back: the text it keeps, or its heading retyped as another element. */
+function canRestore({ headingId, sceneId }: SceneSummary): boolean {
+  const { doc } = app.session;
+  return doc.has(headingId) && (omittedParagraphs(doc.paragraph(headingId)).length > 0
+    || (sceneNumbersLocked(doc) && doc.paragraphs().some((p) => p.type !== "sceneHeading" && (p.sceneId ?? p.id) === sceneId)));
+}
+
+/** Run a command that works on the scene at the caret, on this scene. */
+async function runOnScene(scene: SceneSummary, atCaret: boolean, command: string): Promise<void> {
+  if (!atCaret || !app.editor) revealScene(scene.headingId);
+  // Coming from another view, the page has to open first.
+  if (!app.editor) await new Promise<void>((open) => { const off = app.subscribe(() => { if (app.editor) { off(); open(); } }); });
+  await app.runCommand(command);
+}
+
+/** The scene actions at the pointer. */
+function RowMenu({ menu, x, y, groups }: { menu: ReturnType<typeof useMenu>; x: number; y: number; groups: MenuGroup[] }) {
+  const { root } = menu;
+  useLayoutEffect(() => {
+    const popup = root.current!, box = popup.getBoundingClientRect();
+    popup.style.left = `${Math.max(4, Math.min(x, innerWidth - box.width - 4))}px`;
+    popup.style.top = `${Math.max(4, Math.min(y, innerHeight - box.height - 4))}px`;
+    // Takes the keys itself when every item is off, as in a read-only script.
+    popup.focus();
+  }, [root, x, y]);
+  return createPortal(
+    <div ref={root} className="menu navigator-menu" role="menu" tabIndex={-1} aria-label="Scene actions" onKeyDown={menu.onKeyDown} onBlur={menu.onBlur}
+      onContextMenu={(event) => event.preventDefault()}>
+      {groups.filter((group) => group.items.length).map((group, index) => <div key={index} role="group" aria-label={group.label} className="menu-group">
+        {group.label ? <div className="menu-group-label" aria-hidden="true">{group.label}</div> : null}
+        {group.items.map((item) => <button key={item.id} type="button" role="menuitem" tabIndex={-1} data-label={item.label} aria-disabled={item.disabled || undefined}
+          onClick={() => { if (item.disabled) return; menu.close(); item.run(); }}>
+          <span className="menu-text">{item.label}</span>
+          {item.shortcut ? <kbd aria-hidden="true">{item.shortcut}</kbd> : null}
+        </button>)}
+      </div>)}
+    </div>, document.body);
+}
+
 function Navigator() {
   const structure = useStructure();
   const [query, setQuery] = useState("");
@@ -91,10 +132,20 @@ function Navigator() {
   const caret = useCaretScene(structure);
   const { readOnly } = useSessionState();
   const starting = useSessionValue(atStart);
-  const canRewrite = isDesktop && !readOnly && caret && rewriteHeading(app.session.doc, app.editor?.currentParagraphId() ?? null);
   const filtering = query.trim() !== "";
   const listEnd = useReorderListEnd<HTMLDivElement>("navigator", !filtering && !readOnly);
   useReorderMonitor("navigator", moveByDrop);
+  // The row the keyboard was on is the one the actions below are for, until the writer goes to another scene.
+  useEffect(() => setFocusedId(null), [caret]);
+  const context = useMenu();
+  const [menuAt, setMenuAt] = useState<{ sceneId: string; x: number; y: number } | null>(null);
+  const openMenu = (row: HTMLElement, x: number, y: number) => {
+    row.focus();
+    // Closing the menu gives the keyboard back to the row.
+    context.trigger.current = row as HTMLButtonElement;
+    setMenuAt({ sceneId: row.dataset.sceneId!, x, y });
+    if (!context.open) context.toggle();
+  };
 
   const rows = useMemo(() => {
     if (filtering) return structure.summaries.filter((scene) => matches(scene, query, structure.names)).map((scene): FlatItem => ({ kind: "scene", sceneId: scene.sceneId, level: 0 }));
@@ -104,9 +155,26 @@ function Navigator() {
   const tabStop = (focusedId && visible.includes(focusedId) ? focusedId : caret && visible.includes(caret) ? caret : visible[0]) ?? null;
   const move = (sceneId: string | null, direction: -1 | 1) => {
     if (filtering || readOnly || !sceneId) return;
-    if (moveSceneBy(sceneId, direction)) setFocusedId(sceneId);
+    if (!moveSceneBy(sceneId, direction)) return;
+    setFocusedId(sceneId);
+    // Keep the page on the scene the list shows moving. The list keeps the keyboard, for the next press.
+    const heading = app.session.doc.scenes().find((scene) => scene.sceneId === sceneId)?.headingId;
+    if (heading && app.ui.view === "script") app.editor?.revealParagraph(heading);
   };
-  const focusedIndex = structure.summaries.findIndex((s) => s.sceneId === tabStop);
+  const actions = (sceneId: string | null): MenuGroup[] => {
+    const scene = sceneId ? structure.scenes.get(sceneId) : undefined, at = scene?.index ?? -1;
+    const run = (command: string) => () => void (scene && runOnScene(scene, scene.sceneId === caret, command));
+    return [
+      { ...(scene ? { label: `Scene ${scene.number ?? at + 1}` } : {}), items: [
+        { id: "earlier", label: "Move Scene Earlier", shortcut: formatAccelerator("Alt+Up"), disabled: filtering || readOnly || at <= 0, run: () => move(sceneId, -1) },
+        { id: "later", label: "Move Scene Later", shortcut: formatAccelerator("Alt+Down"), disabled: filtering || readOnly || at < 0 || at >= structure.summaries.length - 1, run: () => move(sceneId, 1) },
+      ] },
+      { items: isDesktop ? [{ id: "rewrite", label: "Rewrite Scene in New Window", disabled: readOnly || !scene || !rewriteHeading(app.session.doc, scene.headingId), run: run("scenes.rewrite") }] : [] },
+      { items: [scene?.omitted
+        ? { id: "restore", label: "Restore Omitted Scene", disabled: readOnly || !canRestore(scene), run: run("revisions.restoreScene") }
+        : { id: "omit", label: "Omit Scene", disabled: readOnly || !scene, run: run("revisions.omitScene") }] },
+    ];
+  };
 
   if (starting) return <div className="navigator"><StartList /></div>;
   return (
@@ -121,10 +189,16 @@ function Navigator() {
       </div>
       <div ref={listEnd.ref} className="navigator-list" role="listbox" aria-label="Scenes"
         onFocusCapture={(event) => { const row = (event.target as HTMLElement).closest<HTMLElement>("[data-scene-id]"); if (row?.dataset.sceneId) setFocusedId(row.dataset.sceneId); }}
+        onContextMenu={(event) => {
+          const row = (event.target as HTMLElement).closest<HTMLElement>("[data-scene-id]");
+          if (!row) return;
+          event.preventDefault();
+          openMenu(row, event.clientX, event.clientY);
+        }}
         onKeyDown={(event) => {
           const row = (event.target as HTMLElement).closest<HTMLElement>("[data-scene-id]");
           if (!row) return;
-          const id = row.dataset.sceneId ?? "";
+          const id = row.dataset.sceneId ?? "", at = app.editor?.currentParagraphId();
           if ((event.altKey || event.metaKey) && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
             event.preventDefault();
             move(id, event.key === "ArrowUp" ? -1 : 1);
@@ -132,19 +206,29 @@ function Navigator() {
           }
           if (["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) {
             event.preventDefault();
-            const at = visible.indexOf(id);
+            const from = visible.indexOf(id);
             const next = event.key === "Home" ? 0 : event.key === "End" ? visible.length - 1
-              : Math.max(0, Math.min(visible.length - 1, at + (event.key === "ArrowDown" ? 1 : -1)));
+              : Math.max(0, Math.min(visible.length - 1, from + (event.key === "ArrowDown" ? 1 : -1)));
             const nextId = visible[next];
             if (nextId) {
               setFocusedId(nextId);
               const dest = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("[data-scene-id]")).find((x) => x.dataset.sceneId === nextId);
               dest?.focus();
             }
-          } else if (event.key === "Enter" || event.key === " ") {
+          } else if (event.key === "Enter" || (event.key === " " && at !== structure.scenes.get(id)?.headingId)) {
             event.preventDefault();
             const scene = structure.scenes.get(id);
-            if (scene) revealScene(scene.headingId);
+            if (!scene) return;
+            revealScene(scene.headingId);
+            if (event.key === "Enter") app.editor?.focus();
+          } else if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
+            event.preventDefault();
+            const box = row.getBoundingClientRect();
+            openMenu(row, box.left + 24, box.bottom);
+          } else if (event.key.length === 1 && !event.altKey && !event.metaKey && !event.ctrlKey) {
+            // Writing goes on in the scene that was opened, starting with this letter or space: the key follows the
+            // focus. A scene the arrows have only reached is not open yet, and takes no typing.
+            if (at && structure.sceneOfParagraph(at) === id) app.editor!.focus();
           }
         }}>
         {sceneGroups(rows.map((item) => {
@@ -161,17 +245,12 @@ function Navigator() {
       </div>
       <div className="navigator-foot">
         <span>{summary(structure)}</span>
-        <MenuButton className="icon-button navigator-more" label="Scene actions" menuLabel="Scene actions" title="Move or rewrite this scene" align="right"
-          groups={[
-            { items: [
-              { id: "earlier", label: "Move Scene Earlier", shortcut: formatAccelerator("Alt+Up"), disabled: filtering || readOnly || focusedIndex <= 0, run: () => move(tabStop, -1) },
-              { id: "later", label: "Move Scene Later", shortcut: formatAccelerator("Alt+Down"), disabled: filtering || readOnly || focusedIndex < 0 || focusedIndex >= structure.summaries.length - 1, run: () => move(tabStop, 1) },
-            ] },
-            { items: isDesktop ? [{ id: "rewrite", label: "Rewrite Scene in New Window", disabled: !canRewrite, run: () => void app.runCommand("scenes.rewrite") }] : [] },
-          ]}>
+        <MenuButton className="icon-button navigator-more" label="Scene actions" menuLabel="Scene actions" title="Move, rewrite or omit this scene" align="right"
+          groups={actions(tabStop)}>
           <svg width="14" height="4" viewBox="0 0 14 4" aria-hidden="true" fill="currentColor"><circle cx="2" cy="2" r="1.4" /><circle cx="7" cy="2" r="1.4" /><circle cx="12" cy="2" r="1.4" /></svg>
         </MenuButton>
       </div>
+      {context.open && menuAt ? <RowMenu menu={context} x={menuAt.x} y={menuAt.y} groups={actions(menuAt.sceneId)} /> : null}
     </div>
   );
 }
@@ -227,7 +306,8 @@ function GoToScene({ close }: ModalProps) {
 }
 
 function hasScenes(a: typeof app): boolean {
-  return a.session.doc.paragraphs().some((paragraph) => paragraph.type === "sceneHeading");
+  const paragraphs = a.session.doc.paragraphs();
+  return paragraphs.some((paragraph) => paragraph.type === "sceneHeading") && !starterHeading({ paragraphs });
 }
 
 function canNumber(a: typeof app): boolean {
@@ -235,7 +315,7 @@ function canNumber(a: typeof app): boolean {
 }
 
 function report(count: number, done: string, none: string): void {
-  app.toast(count ? `${done} (${count})` : none, count ? "success" : "info");
+  app.toast(count ? `${done} (${count})` : none, count ? "success" : "info", "revisions.numbers");
 }
 
 const feature: Feature = {

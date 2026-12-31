@@ -288,3 +288,61 @@ test("closing the window asks before it throws a drawing away", async () => {
     await expect(drawing.getByRole("button", { name: "Undo stroke" })).toBeEnabled();
   } finally { await close(electronApp, page); }
 });
+
+test("two clicks on an arrow move the same shot twice, and the keyboard stays with it", async () => {
+  const { electronApp, page } = await launch();
+  try {
+    await page.evaluate(() => {
+      const { session } = (window as any).__app;
+      session.edit(() => {
+        for (const position of [1, 2, 3]) {
+          const key = "workbench.shot.S" + position;
+          session.doc.meta.set(key, true);
+          session.doc.meta.set(key + ".note", "note " + position);
+          session.doc.meta.set(key + ".place", { sceneId: "", position });
+        }
+      });
+    });
+    await runCommand(page, "view.storyboard");
+    const order = () => page.locator("[data-shot]").evaluateAll((shots) => shots.map((shot) => (shot as HTMLElement).dataset.shot).join(" "));
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const box = (await button("Move shot 1 later").boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    for (const expected of ["S2 S1 S3", "S2 S3 S1", "S2 S3 S1"]) {
+      await page.mouse.down();
+      await page.mouse.up();
+      await expect.poll(order).toBe(expected);
+    }
+    await expect(button("Move shot 3 earlier")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(button("Move shot 2 earlier")).toBeFocused();
+    await page.keyboard.press("Enter");
+    expect(await order()).toBe("S1 S2 S3");
+    await expect(button("Move shot 1 later")).toBeFocused();
+
+    await button("Remove shot 1").focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator('[data-shot="S2"]')).toBeFocused();
+  } finally { await close(electronApp, page); }
+});
+
+test("a picture dropped on a shot is added, and a file it can't use is explained", async () => {
+  const { electronApp, page } = await launch();
+  try {
+    await runCommand(page, "view.storyboard");
+    await page.getByRole("button", { name: "New shot" }).click();
+    const drop = (name: string, type: string) => page.evaluate(async ([name, type]) => {
+      const canvas = document.createElement("canvas"), files = new DataTransfer(), frame = document.querySelector(".shot-frame")!;
+      files.items.add(new File([await new Promise<Blob>((done) => canvas.toBlob((blob) => done(blob!)))], name!, { type: type! }));
+      for (const kind of ["dragover", "drop"]) frame.dispatchEvent(new DragEvent(kind, { bubbles: true, cancelable: true, dataTransfer: files }));
+    }, [name, type]);
+    const picture = page.locator(".shot-frame img");
+    await drop("IMG_0001.HEIC", "");
+    await expect(page.getByText("This is a HEIC photo.")).toBeVisible();
+    await drop("notes.txt", "text/plain");
+    await expect(page.getByText("Choose a JPEG, PNG or WebP picture up to 20 MB.")).toBeVisible();
+    await expect(picture).toHaveCount(0);
+    await drop("frame.png", "image/png");
+    await expect(picture).toHaveAttribute("src", /^data:image\/jpeg/);
+  } finally { await close(electronApp, page); }
+});

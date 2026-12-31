@@ -74,7 +74,7 @@ export function register(ctx: ServiceContext): void {
             return await done;
         }
         catch (e) {
-            emit({ state: abort.signal.aborted ? "paused" : "error", status: abort.signal.aborted ? "Paused. Start the download again to keep what already downloaded." : (e instanceof Error ? e.message : String(e)).slice(0, 400) });
+            emit({ state: abort.signal.aborted ? "paused" : "error", status: abort.signal.aborted ? "Paused. Start the download again to keep what's already downloaded." : (e instanceof Error ? e.message : String(e)).slice(0, 400) });
             throw e;
         }
         finally {

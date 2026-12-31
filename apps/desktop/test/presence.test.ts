@@ -90,8 +90,10 @@ before(async () => {
       export const useState = (value) => globalThis.hooks.useState(value);
       export const useEffect = (fn) => globalThis.hooks.effects.push(fn);
       export const useMemo = (fn) => fn();
+      export const useRef = (current) => ({ current });
       export const useSyncExternalStore = (subscribe, get) => get();
     `,
+    "held-focus.ts": "export const useHeldFocus = () => {};",
     "react/jsx-runtime": `export const jsx = (type, props) => ({ type, props }); export const jsxs = jsx; export const Fragment = "fragment";`,
     "app.ts": "export const app = globalThis.fixture.app;",
     "hooks.ts": "export const useApp = () => false; export const useSession = () => globalThis.fixture.session; export const useSessionState = () => globalThis.fixture.state; export const useScript = () => globalThis.fixture.script;",
@@ -104,7 +106,7 @@ before(async () => {
     entryPoints: [fileURLToPath(new URL("../src/renderer/features/backlot/production-panel.tsx", import.meta.url))],
     bundle: true, write: false, format: "cjs", platform: "node", jsx: "automatic", packages: "external", loader: { ".css": "empty" },
     plugins: [{ name: "panel-mocks", setup(plugin) {
-      plugin.onResolve({ filter: /^react(?:\/jsx-runtime)?$|\/core\/(hooks|app|platform)\.ts$|\/print\/live\.ts$|\/navigator\/structure-data\.ts$|^\.\/baseline\.ts$|\/collab\/index\.tsx$/ }, (args) => ({
+      plugin.onResolve({ filter: /^react(?:\/jsx-runtime)?$|\/core\/(hooks|app|platform)\.ts$|\/print\/live\.ts$|\/navigator\/structure-data\.ts$|^\.\/baseline\.ts$|\/collab\/index\.tsx$|\/held-focus\.ts$/ }, (args) => ({
         path: args.path.startsWith("react") ? args.path : args.path.split("/").at(-1)!, namespace: "mock",
       }));
       plugin.onLoad({ filter: /.*/, namespace: "mock" }, (args) => ({ contents: mocks[args.path]! }));

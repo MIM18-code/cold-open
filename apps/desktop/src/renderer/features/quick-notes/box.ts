@@ -5,6 +5,7 @@ import { useSyncExternalStore } from "react";
 import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import type { DocumentSession } from "../../core/session.ts";
+import { collab } from "../collab/index.tsx";
 import { plainSpeechError } from "../dictation/messages.ts";
 import { Transcriber } from "../dictation/transcribe.ts";
 import { store as dictationStore } from "../dictation/store.ts";
@@ -76,8 +77,9 @@ export function openQuickNote(): void {
   app.flushPending();
   const anchor = captureAnchor(session, app.editor?.getSelection(), app.editor?.currentParagraphId());
   const where = describe(session);
-  note = new QuickNote(session, { author: app.setting("collab.name", "Writer"), ...(anchor ? { anchor } : {}), onCreate: rememberOwn });
-  offFlush = app.onFlush(() => flushQuickNote());
+  note = new QuickNote(session, { author: collab.name, ...(anchor ? { anchor } : {}), onCreate: rememberOwn });
+  // The box says why. Closing has to hear of it too, or it would take the words along.
+  offFlush = app.onFlush(() => { if (!flushQuickNote()) throw new Error(state.message); });
   set({ ...CLOSED, open: true, where, focusTick: state.focusTick + 1 });
 }
 

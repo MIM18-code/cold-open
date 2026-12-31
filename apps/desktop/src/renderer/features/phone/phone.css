@@ -1,6 +1,7 @@
 .phone-panel { padding: var(--panel-pad); gap: var(--panel-gap); min-width: 0; }
 .phone-panel h3 { margin: 0; font-size: var(--text-m); font-weight: 600; }
 .phone-note { margin: 0; color: var(--ink-2); font-size: var(--text-s); }
+.phone-check { margin-bottom: 0; color: var(--ink-2); font-size: var(--text-s); font-weight: 500; }
 .phone-hint-warn { margin: 0; color: var(--warn); font-size: var(--text-s); }
 .phone-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .phone-setup { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius); }
@@ -25,6 +26,14 @@
   url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4.5 8.2l2.3 2.3 4.7-4.9' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/16px no-repeat; }
 .setup-steps li.todo .setup-mark { border-color: var(--accent); }
 .setup-steps li.optional .setup-mark { border-style: dashed; }
+.phone-inbox { display: grid; gap: var(--panel-gap); }
+.phone-connected { color: var(--ok); font-weight: 600; }
+.phone-code > summary { cursor: pointer; color: var(--ink-2); }
+/* The hidden summary leaves the list as plain sections. */
+.phone-manage > summary { cursor: pointer; color: var(--ink-2); }
+.phone-manage > div { display: grid; gap: var(--panel-gap); }
+.phone-manage > summary:not([hidden]) + div { margin-top: var(--panel-gap); }
 .phone-advanced > summary { cursor: pointer; color: var(--ink-2); }
 .phone-advanced[open] > summary { margin-bottom: 8px; }
+.phone-panel article > strong + small { margin-left: 8px; }
 .phone-advanced small { display: block; margin-top: 6px; color: var(--ink-2); }

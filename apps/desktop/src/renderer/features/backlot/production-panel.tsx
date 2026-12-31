@@ -1,9 +1,10 @@
 import { backlotChanges, castChanges, changedSceneLines, productionSnapshot, withCastNames, type ProductionChange } from "@screenplay/engine";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { backlotPagination, sessionBaseline, subscribeBaseline } from "./baseline.ts";
 import { app } from "../../core/app.ts";
 import { useApp, useScript, useSession, useSessionState } from "../../core/hooks.ts";
 import { desktop } from "../../core/platform.ts";
+import { useHeldFocus } from "../../shell/held-focus.ts";
 import { revealScene } from "../navigator/structure-data.ts";
 import { reviewForChange, type BacklotProductionState, type ProductionStateResult } from "../../../shared/channels/backlot.ts";
 import { backlotScript } from "./link.ts";
@@ -186,7 +187,9 @@ export function ProductionPanel() {
   const count = changes.scenes.length;
   const sceneCount = `${count} ${count === 1 ? "scene" : "scenes"}`;
   const olderDraft = !count && baseline?.scenes.some(scene => scene.bodyHash === undefined);
-  return <div className="production-changes" aria-label="Production Changes">
+  const panel = useRef<HTMLDivElement>(null);
+  useHeldFocus(panel);
+  return <div className="production-changes" aria-label="Production Changes" ref={panel}>
     {linkedId && <p className="empty-note">Linked to <strong>{link?.projectTitle || "Backlot"}</strong></p>}
     {shown && <p className="empty-note production-source">{shown.label}</p>}
     <div className="production-changes-actions">

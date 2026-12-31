@@ -4,14 +4,16 @@ import { app, type ModalProps } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import type { DocumentSession } from "../../core/session.ts";
 import type { ImportChoice } from "./editor-import.ts";
+import { ImportActions, useCancelImport } from "./import-actions.tsx";
 import { ScriptPreview } from "./script-preview.tsx";
 
 const count = (n: number, label: string) => `${n} ${label}${n === 1 ? "" : "s"}`;
 
-export function EditorImport({ props: { file, session }, close }: ModalProps<{ file: OpenedFile; session: DocumentSession }>) {
+export function EditorImport({ props: { file, session }, close, dismissRef }: ModalProps<{ file: OpenedFile; session: DocumentSession }>) {
   const [result, setResult] = useState<{ choices: ImportChoice[]; create: (choice: ImportChoice) => DocumentSession }>();
   const [error, setError] = useState("");
   const [index, setIndex] = useState(0);
+  const cancel = useCancelImport(session, close, dismissRef);
   useEffect(() => {
     const controller = new AbortController(), { signal } = controller;
     void import("./editor-import.ts").then(async ({ inspectEditorFile, importedSession }) => {
@@ -41,7 +43,7 @@ export function EditorImport({ props: { file, session }, close }: ModalProps<{ f
     <strong>{file.name}</strong>
     {!result && !error && <p role="status">Reading the script…</p>}
     {result && choice && <>
-      {result.choices.length > 1 && <label>Script
+      {result.choices.length > 1 && <label><span>Script</span>
         <select className="input" value={index} onChange={e => setIndex(Number(e.target.value))}>
           {result.choices.map((item, i) => <option value={i} key={i}>{i + 1}. {item.name}</option>)}
         </select>
@@ -53,9 +55,6 @@ export function EditorImport({ props: { file, session }, close }: ModalProps<{ f
       <p>The copy opens as a new script. Your original file stays unchanged.</p>
     </>}
     {error && <p role="alert">{error}</p>}
-    <div className="modal-actions">
-      <button className="button" onClick={close}>Cancel</button>
-      <button className="button primary" disabled={!choice || !!error} onClick={open}>Open editable copy</button>
-    </div>
+    <ImportActions ready={!!choice && !error} cancel={cancel} open={open} />
   </div>;
 }

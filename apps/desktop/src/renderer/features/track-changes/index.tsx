@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { app, type Feature } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useApp, useEditor, useSession, useSessionState, useSetting } from "../../core/hooks.ts";
@@ -7,6 +7,8 @@ import type { DocumentSession } from "../../core/session.ts";
 import { whenStill } from "../../core/when-still.ts";
 import { collab } from "../collab/index.tsx";
 import { NAME_SETTING } from "../collab/controller.ts";
+import { useHeldRow } from "../../shell/held-focus.ts";
+import { keepFocus } from "../../shell/script-focus.ts";
 import { revealScene } from "../navigator/structure-data.ts";
 import { decide, displayChanges, fragmentText, prepareReviewAnchor, setTracking, tracking, watchChanges, type Change } from "./model.ts";
 import { checkInWorker } from "./review-check.ts";
@@ -183,7 +185,12 @@ function ReviewPanel() {
       if (session === app.session) setError(errorMessage(reason));
     } finally { setChecking(false); }
   };
-  return <section className="track-review" aria-label="Track Changes">
+  // The last decision takes its button away, and a long check turns it off for a moment: neither may lose the keyboard.
+  // It never goes to a setting, where the next press of Space would turn tracking off.
+  const panel = useRef<HTMLElement>(null);
+  const held = useHeldRow(panel, ".track-actions button", () => checking ? null
+    : panel.current?.querySelector<HTMLElement>(".track-nav button:last-child:enabled") ?? panel.current?.querySelector<HTMLElement>(".track-entry, .track-empty"), [items, checking, readOnly]);
+  return <section ref={panel} className="track-review" aria-label="Track Changes" {...held}>
     <label className="track-toggle"><input type="checkbox" disabled={readOnly} checked={enabled} onChange={event => {
       app.flushPending();
       setTracking(session, event.target.checked);
@@ -200,7 +207,7 @@ function ReviewPanel() {
         <span aria-live="polite">{index + 1} of {items.length}</span>
         <button className="button" onClick={() => go(next)} disabled={items.length === 1}>Next</button>
       </div>
-      <article className={"track-entry " + writerColors(items).get(current.author)}>
+      <article tabIndex={-1} className={"track-entry " + writerColors(items).get(current.author)}>
         <strong>{current.move?.proposedBy === "ai-apps" ? "Approved by " : ""}{current.author}</strong>
         {current.move?.proposedBy === "ai-apps" && <span>Suggested via AI Apps</span>}
         <small>{new Date(current.time).toLocaleString()}</small>
@@ -214,16 +221,16 @@ function ReviewPanel() {
         {current.range
           ? <button className="track-jump" onClick={() => go(current)}>Go to change</button>
           : <p>This passage changed again. Review the newer edit first or accept this mark to keep the current text.</p>}
-        <div className="track-actions">
+        <div className="track-actions" onMouseDown={keepFocus}>
           <button className="button" disabled={checking || readOnly || !current.range} onClick={() => void review("reject")}>Reject</button>
           <button className="button primary" disabled={checking || readOnly} onClick={() => void review("accept")}>Accept</button>
         </div>
       </article>
-      {items.length > 1 && <div className="track-actions">
+      {items.length > 1 && <div className="track-actions" onMouseDown={keepFocus}>
         <button className="button" disabled={checking || readOnly || items.some(c => !c.range && !c.inside)} onClick={() => void review("reject", true)}>Reject all…</button>
         <button className="button" disabled={checking || readOnly} onClick={() => void review("accept", true)}>Accept all…</button>
       </div>}
-    </> : <p className="track-empty">No changes to review</p>}
+    </> : <p tabIndex={-1} className="track-empty">No changes to review</p>}
     {checking && <p role="status">Checking changes…</p>}
     {error && <p role="alert">{error}</p>}
   </section>;

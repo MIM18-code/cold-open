@@ -32,7 +32,7 @@ export class Session {
   readonly movers = new Set<Peer>();
   readonly restorers = new Set<Peer>();
   /** Every type, scene ID, color and the like that a line was ever given, as "ID key value". */
-  private readonly given = new Set<string>();
+  readonly given = new Set<string>();
   /** A copy can regain its original ID when another move arrives. Follow the edited break, not every copy of its text. */
   private readonly onCopies: { doc: ScreenplayDoc; at: MoveSpan; field: string }[] = [];
   private next = FIRST_LETTER;
@@ -106,7 +106,9 @@ function lineBreak(doc: ScreenplayDoc, id: string): MoveSpan | undefined {
   return start > doc.lead() ? textAt(doc, start - 1, 1)[0] : undefined;
 }
 function fields(doc: ScreenplayDoc): Set<string> {
-  return new Set(doc.paragraphs().flatMap(({ id, runs: _, ...rest }) => Object.entries(rest).map(([key, value]) => `${id} ${key} ${JSON.stringify(value)}`)));
+  // While part of the script is missing, a line can read as something else than what was written.
+  const written = doc.isWaiting ? (doc.body.toDelta() as { insert: string; attributes?: { id: string } }[]).flatMap(({ insert, attributes }) => insert.includes("\n") && attributes || []) : [];
+  return new Set([...doc.paragraphs(), ...written].flatMap(({ id, ...rest }) => Object.entries(rest).flatMap(([key, value]) => key === "runs" ? [] : `${id} ${key} ${JSON.stringify(value)}`)));
 }
 const mark = (letter: Letter | undefined, isUndo: boolean) => {
   if (!letter) return;
@@ -128,6 +130,11 @@ export const STEPS = {
   cut: (_, { wire }, a, b, c) => wire.cut({ sent: a % 4, writerHears: [0, 50, 4_000][b % 3]!, relayHears: [0, 2_000, 50_000][c % 3]! }),
   restore: (_, { wire }) => wire.restore(),
   restart: ({ room }) => room.restartRelay(),
+  /** A sync folder brings someone's change, sooner or later than the relay, and in any order. */
+  folder: ({ room }, peer, a, b) => {
+    const recent = room.written.slice(-1 - (b % 40)), { by, update } = recent[a % recent.length] ?? {};
+    if (update && by !== peer) peer.doc.applyUpdate(update, "folder");
+  },
   join: ({ room }, _p, a) => { if (room.peers.length < 7) room.join(a % 4 === 0); },
 
   // Writing.
@@ -166,8 +173,11 @@ export const STEPS = {
     if (p) s.edit(peer, (session) => session.edit(() => session.doc.rewriteText(p.id, s.letter() + s.letter(), b % (size(p) + 1), size(p))));
   },
   element: (s, peer, a, b) => {
-    const p = line(peer, a);
-    if (p) s.edit(peer, (session) => session.edit(() => session.doc.setType(p.id, at(TYPES, b)!)));
+    const p = line(peer, a), type = at(TYPES, b)!;
+    if (!p) return;
+    // It can look like that already, while the type a co-writer gave it is on its way.
+    s.given.add(`${p.id} type "${type}"`);
+    s.edit(peer, (session) => session.edit(() => session.doc.setType(p.id, type)));
   },
   bold: (s, peer, a, b, c) => {
     const p = line(peer, a);
@@ -283,6 +293,7 @@ export const MIXES = {
   structure: { ...NETWORK, ...WRITING, scene: 2, moveScene: 5, moveSection: 1.5, moveLines: 1, section: 1, unsection: 0.5, synopsis: 1, color: 0.5, titlePage: 0.5 },
   production: { ...NETWORK, ...WRITING, scene: 3, number: 1, unnumber: 0.3, lock: 2, lockPages: 1, revise: 1, omit: 1.5, unomit: 1, moveScene: 1.5, tag: 1, note: 1 },
   review: { ...NETWORK, ...WRITING, track: 1.5, decide: 4, moveScene: 2, scene: 1 },
+  folder: { ...NETWORK, ...WRITING, folder: 16, scene: 2, moveScene: 2, moveLines: 0.5, titlePage: 1, number: 0.5, lock: 0.5, revise: 0.5, track: 0.5, decide: 0.5, note: 1.5 },
 } satisfies Record<string, Mix>;
 export type MixName = keyof typeof MIXES;
 

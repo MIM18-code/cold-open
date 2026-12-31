@@ -108,6 +108,12 @@ function useDraft(value: string, commit: (change: Change) => void, pause = 0) {
   };
 }
 
+/** Leave a field from the keyboard, which stays on the card or row the field is in. */
+export function leaveField(field: HTMLElement): void {
+  field.blur();
+  field.closest<HTMLElement>("[tabindex]")?.focus({ preventScroll: true });
+}
+
 export function EditableText({ value, onCommit, label, placeholder, className, autoFocus }: {
   value: string;
   onCommit(change: Change): void;
@@ -131,8 +137,9 @@ export function EditableText({ value, onCommit, label, placeholder, className, a
       onChange={(event) => field.onChange(event.target.value)} onFocus={field.onFocus} onBlur={field.onBlur}
       onKeyDown={(event) => {
         event.stopPropagation();
-        if (event.key === "Enter") input.current?.blur();
-        else if (event.key === "Escape") (field.cancel(), input.current?.blur());
+        if (event.key !== "Enter" && event.key !== "Escape") return;
+        if (event.key === "Escape") field.cancel();
+        leaveField(event.currentTarget);
       }} />
   );
 }
@@ -166,7 +173,8 @@ export function SynopsisField({ value, onCommit, label, className, placeholder =
       onChange={(event) => field.onChange(event.target.value)} onFocus={field.onFocus} onBlur={field.onBlur}
       onKeyDown={(event) => {
         event.stopPropagation();
-        if (event.key === "Escape") (field.cancel(), area.current?.blur());
+        // The text saves itself while it is typed, so Escape leaves the field and keeps it.
+        if (event.key === "Escape") leaveField(event.currentTarget);
       }} />
   );
   if (!oneLine) return input;

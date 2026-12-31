@@ -110,6 +110,9 @@ test("a new card goes to the first open place in the part of the board on screen
     assert(taken.every((card) => Math.abs(card.x - spot.x) >= CARD.width || Math.abs(card.y - spot.y) >= CARD.height), "cards do not overlap");
     taken.push(spot);
   }
+  // A row ends where the board on screen does, and a board narrower than a card still finds open places.
+  assert.deepEqual(freeSpot([{ x: 24, y: 24 }, { x: 304, y: 24 }], undefined, 700), { x: 24, y: 224 });
+  assert.deepEqual(freeSpot([{ x: 24, y: 24 }], undefined, 200), { x: 24, y: 224 });
 });
 
 const session = (paragraphs: Paragraph[]) => new DocumentSession(ScreenplayDoc.fromScript({ titlePage: [], paragraphs }));

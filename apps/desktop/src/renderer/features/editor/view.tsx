@@ -3,6 +3,7 @@
 // popup. The ProseMirror view inside is owned by an EditorController.
 import { DUAL_COLUMN, MARKS, dualElement, paragraphOverrides, resolveLayout, plainText, returnKeyFlow, storedFdx, type ElementType, type Mark, type Marks, type Pagination } from "@screenplay/engine";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
+import { flushSync } from "react-dom";
 
 import { app } from "../../core/app.ts";
 import { fileName, type DocumentSession } from "../../core/session.ts";
@@ -15,6 +16,7 @@ import { SETTINGS, printOptions, readPrintSettings } from "../print/options.ts";
 import { EditorController } from "./controller.ts";
 import { watchGroupLayout } from "./group-view.ts";
 import { find } from "./find.ts";
+import { BeforeChange, PlaceKeeper, readableBottom, type Place } from "./place.ts";
 import type { Held } from "./positions.ts";
 import type { SearchScope } from "./search-scope.ts";
 import { ELEMENT_LABELS, ELEMENT_SHORTCUTS, typedText, writingTip } from "./rules.ts";
@@ -86,35 +88,30 @@ function useScriptLayout(): Layout {
   return useMemo(() => resolveLayout(printOptions({ titlePage: [], paragraphs: [], ...(fdx ? { fdx } : {}) }, readPrintSettings({ [SETTINGS.paper]: paper }))), [fdx, paper]);
 }
 
-const viewPositions = new WeakMap<DocumentSession, { selection: Held | null; scrollTop: number; caretTop?: number }>();
+const viewPositions = new WeakMap<DocumentSession, { selection: Held | null; place: Place | null }>();
 
 export function ScriptView() {
   const mount = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  const keeper = useRef<PlaceKeeper>(null), held = useRef<Place>(null);
   const [zoom] = useSetting("editor.zoom", 1);
   const [zoomMode] = useSetting<"fit" | "fixed">("editor.zoomMode", "fit");
   const [typewriter] = useSetting("editor.typewriter", false);
   const [continuous] = useSetting("editor.continuous", false);
   const layout = useScriptLayout();
   const css = useMemo(() => layoutCss(layout), [layout]);
-  const fit = useFitZoom(scroller, layout, zoomMode === "fit");
+  const fit = useFitZoom(scroller, layout, zoomMode === "fit", keeper);
+  // Fixed zoom is an explicit readability choice; fit mode alone follows sidebar/window width.
+  const page = zoomMode === "fit" ? fit : { zoom, left: 0, right: 0 };
+  // Anything that can move or rewrap the lines of the script.
+  const look = useMemo(() => ({ css, zoom: page.zoom, continuous }), [css, page.zoom, continuous]);
   const [controller, setController] = useState<EditorController | null>(null);
 
   // Pagination can finish in another view. Remember where the caret was on screen
   // before the sheet detaches, but keep the scroll position if the writer scrolled away.
   useLayoutEffect(() => {
-    const scroll = scroller.current;
-    if (!scroll || !controller) return;
-    return () => {
-      const { view } = controller;
-      const area = scroll.getBoundingClientRect();
-      const caret = view.coordsAtPos(view.state.selection.head);
-      const visible = caret.bottom > area.top && caret.top < area.bottom;
-      viewPositions.set(controller.session, {
-        selection: controller.hold(), scrollTop: scroll.scrollTop,
-        ...(visible ? { caretTop: caret.top - area.top } : {}),
-      });
-    };
+    if (!controller) return;
+    return () => { viewPositions.set(controller.session, { selection: controller.hold(), place: keeper.current?.find() ?? null }); };
   }, [controller]);
 
   useEffect(() => {
@@ -123,6 +120,7 @@ export function ScriptView() {
       commands: () => app.commands,
       activePanel: () => app.ui.rightPanel,
     });
+    keeper.current = new PlaceKeeper(editor.view, scroller.current!);
     setController(editor);
     app.setEditor(editor);
     const saved = viewPositions.get(editor.session);
@@ -137,15 +135,7 @@ export function ScriptView() {
         if (editor.currentParagraphId() === target.paragraphId) editor.revealParagraph(target.paragraphId);
         return;
       }
-      const scroll = scroller.current;
-      if (!saved || !scroll || editor.view.state.selection !== selection) return;
-      if (saved.caretTop === undefined) scroll.scrollTop = saved.scrollTop;
-      else {
-        const caret = editor.view.coordsAtPos(selection.head);
-        const area = scroll.getBoundingClientRect();
-        const top = Math.min(saved.caretTop, area.height - (caret.bottom - caret.top));
-        scroll.scrollTop += caret.top - area.top - top;
-      }
+      if (saved?.place && editor.view.state.selection === selection) keeper.current?.restore(saved.place);
     });
     return () => {
       cancelAnimationFrame(restore);
@@ -154,7 +144,12 @@ export function ScriptView() {
     };
   }, []);
 
-  useLayoutEffect(() => watchGroupLayout(mount.current!), [css, zoom, zoomMode, fit.zoom, continuous]);
+  useLayoutEffect(() => {
+    const stop = watchGroupLayout(mount.current!);
+    if (held.current) keeper.current?.restore(held.current);
+    held.current = null;
+    return stop;
+  }, [look]);
 
   useEffect(() => {
     if (find.state.open) find.refresh();
@@ -179,11 +174,22 @@ export function ScriptView() {
   }, [controller, typewriter]);
 
   const { readOnly, opening } = useSessionState();
+  // A script takes no keyboard while its file is read, so the focus on mount did nothing. Give it the caret once it can.
+  const waited = useRef(false);
+  useEffect(() => {
+    if (opening) waited.current = true;
+    if (opening || !waited.current || !controller) return;
+    waited.current = false;
+    const frame = requestAnimationFrame(() => {
+      const now = document.activeElement;
+      if (!app.ui.modal && !app.ui.paletteOpen && (!now || now === document.body)) controller.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [opening, controller]);
   const style = {
-    // Fixed zoom is an explicit readability choice; fit mode alone follows sidebar/window width.
-    "--editor-zoom": String(zoomMode === "fit" ? fit.zoom : zoom),
-    "--editor-trim-left": String(zoomMode === "fit" ? fit.left : 0),
-    "--editor-trim-right": String(zoomMode === "fit" ? fit.right : 0),
+    "--editor-zoom": String(page.zoom),
+    "--editor-trim-left": String(page.left),
+    "--editor-trim-right": String(page.right),
     "--editor-paper-width": String(layout.page.width),
     "--editor-paper-height": String(layout.page.height),
     "--editor-top": String(layout.page.top),
@@ -192,15 +198,16 @@ export function ScriptView() {
   } as CSSProperties;
   return (
     <div className="editor-view" style={style}>
+      <BeforeChange look={look} run={() => { held.current = keeper.current?.find() ?? null; }} />
       <style>{css}</style>
       <FindBar />
       {opening ? <div className="editor-banner" role="status">Opening {fileName(opening)}…</div>
         : readOnly ? <div className="editor-banner" role="status">Read-only. You can follow this script but not change it.</div> : null}
-      <FirstRunHint key={app.session.id} />
       <div ref={scroller} className={`editor-scroll ${typewriter ? "editor-typewriter" : ""}`} onMouseDown={(event) => {
         // Clicks on the desk around the paper put the caret back in the script.
         if (event.target === event.currentTarget) (event.preventDefault(), controller?.focus());
       }}>
+        <FirstRunHint key={app.session.id} />
         <div className="editor-frame">
           <div className="editor-sheet">
             <div ref={mount} className="editor-mount" />
@@ -213,7 +220,7 @@ export function ScriptView() {
 }
 
 /** Fit the scrolling area, allowing horizontal scrolling below the readable width. */
-function useFitZoom(scroller: RefObject<HTMLDivElement | null>, layout: Layout, enabled: boolean) {
+function useFitZoom(scroller: RefObject<HTMLDivElement | null>, layout: Layout, enabled: boolean, keeper: RefObject<PlaceKeeper | null>) {
   const [fit, setFit] = useState({ zoom: 1, left: 0, right: 0 });
   const reportPageRoom = useContext(PageRoomContext);
   const script = useScript();
@@ -236,13 +243,18 @@ function useFitZoom(scroller: RefObject<HTMLDivElement | null>, layout: Layout, 
       const gutters = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
       const scrollbar = element.offsetWidth - element.clientWidth;
       reportPageRoom(enabled ? readablePageRoom(layout.page.width, gutters + scrollbar, left, right) : 0);
-      setFit(pageFit(element.clientWidth - gutters, layout.page.width, left, right));
+      const next = pageFit(element.clientWidth - gutters, layout.page.width, left, right);
+      setFit((now) => now.zoom === next.zoom && now.left === next.left && now.right === next.right ? now : next);
     };
     measure();
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver(() => {
+      // Before this frame is painted, so the page never shows at its old size in the new width.
+      flushSync(measure);
+      keeper.current?.resized();
+    });
     observer.observe(element);
     return () => { observer.disconnect(); reportPageRoom(0); };
-  }, [scroller, layout, left, right, enabled, reportPageRoom]);
+  }, [scroller, layout, left, right, enabled, reportPageRoom, keeper]);
   return fit;
 }
 
@@ -282,10 +294,10 @@ function WritingTip({ hide }: { hide(): void }) {
   });
   if (!last || !atEnd) return null;
   const tip = writingTip(last.type, !length, { ...returnKeyFlow(script), ...next });
-  return tip && <div className="editor-hint">
+  return tip && <div className="editor-hint" onMouseDown={(event) => event.preventDefault()}>
     <span role="status">{tip}</span>
-    <button className="button" title="Turn tips back on in Settings > Writing"
-      onMouseDown={(event) => event.preventDefault()} onClick={() => { hide(); editor?.focus(); }}>Hide tips</button>
+    <button className="link-button" title="Turn tips back on in Settings > Writing"
+      onClick={() => { hide(); editor?.focus(); }}>Hide tips</button>
   </div>;
 }
 
@@ -301,7 +313,7 @@ function SmartTypePopup({ controller }: { controller: EditorController }) {
       if (caret.bottom <= area.top || caret.top >= area.bottom) return controller.closeSmart();
       const { offsetWidth: width, offsetHeight: height } = popup;
       const below = caret.bottom + 4;
-      popup.style.top = `${below + height <= area.bottom ? below : Math.max(area.top, caret.top - 4 - height)}px`;
+      popup.style.top = `${below + height <= readableBottom(scroll) ? below : Math.max(area.top, caret.top - 4 - height)}px`;
       popup.style.left = `${Math.max(4, Math.min(caret.left, window.innerWidth - width - 4))}px`;
     };
     place();
@@ -366,7 +378,11 @@ function FindBar() {
     <div className="editor-find" role="search" onKeyDown={(event) => { if (event.key === "Escape") (event.preventDefault(), find.close()); }}>
       <div className="editor-find-row">
         <input ref={input} className="input editor-find-input" placeholder="Find" aria-label="Find" value={state.query}
-          onChange={(event) => find.update({ query: event.target.value })} onKeyDown={(event) => keys(event, () => find.next())} />
+          onChange={(event) => find.type({ query: event.target.value })} onKeyDown={(event) => {
+            keys(event, () => find.next());
+            // Straight to the other field, past the search options. Shift+Tab from there still reaches them.
+            if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && replacement.current) (event.preventDefault(), replacement.current.select());
+          }} />
         <span className="editor-find-count" role="status">{state.query ? position : ""}</span>
         <button className="icon-button" title="Previous match" aria-label="Previous match" onClick={() => find.next(true)}>‹</button>
         <button className="icon-button" title="Next match" aria-label="Next match" onClick={() => find.next()}>›</button>
@@ -377,7 +393,7 @@ function FindBar() {
         <select aria-label="Search scope" title="Where to search" value={state.scope} onChange={(e) => find.update({ scope: e.target.value as SearchScope })}>
           <option value="all">Whole script</option><option value="scene">This scene</option>{state.hasSelectionScope ? <option value="selection">Selected text</option> : null}<option value="dialogue">Dialogue</option><option value="character">One character’s dialogue</option><option value="action">Action</option>
         </select>
-        {state.scope === "character" && <input className="input" aria-label="Search character" placeholder="Character" value={state.character} onChange={(e) => find.update({ character: e.target.value })} />}
+        {state.scope === "character" && <input className="input" aria-label="Search character" placeholder="Character" value={state.character} onChange={(e) => find.type({ character: e.target.value })} />}
         <button className="icon-button editor-find-toggle" aria-expanded={state.replacing} onClick={() => find.update({ replacing: !state.replacing })}>
           <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
             <path d="M3 1l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
@@ -387,7 +403,7 @@ function FindBar() {
       {state.replacing ? <>
         <div className="editor-find-row">
           <input ref={replacement} className="input editor-find-input" placeholder="Replace with" aria-label="Replace with" value={state.replacement}
-            onChange={(event) => find.update({ replacement: event.target.value })} onKeyDown={(event) => keys(event, () => find.replace())} />
+            onChange={(event) => find.type({ replacement: event.target.value })} onKeyDown={(event) => keys(event, () => find.replace())} />
           <button className="button" disabled={!count} onClick={() => replace(() => find.replace())}>Replace</button>
           <button className="button" disabled={!count} onClick={() => replace(() => find.replaceAll())}>Replace all</button>
           <button className="icon-button" aria-expanded={preview} aria-controls="replace-preview" disabled={!count} onClick={() => setPreview(!preview)}>{preview ? "Hide preview" : "Preview"}</button>
@@ -434,7 +450,7 @@ export function ElementPicker() {
   const { readOnly } = useSessionState();
   if (!editor) return null;
   return (
-    <select className="editor-element-picker" aria-label="Element" title="Screenplay element (see Tools > Keyboard Shortcuts…)" disabled={readOnly} value={type ?? ""}
+    <select className="editor-element-picker" aria-label="Element" title="Screenplay element (see Help > Keyboard Shortcuts…)" disabled={readOnly} value={type ?? ""}
       onMouseDown={(event) => event.stopPropagation()}
       onChange={(event) => {
         editor.setElementType(event.target.value as ElementType);

@@ -52,7 +52,7 @@ function harness() {
   const draft = new DraftFormatController({
     session: () => s, editor: () => editor, context: () => EMPTY_CONTEXT, invoke,
     alwaysReview: () => false, offerFormatterSetup: () => notices.push("formatter setup"),
-    review: () => { reviews++; }, notify: m => notices.push(m),
+    review: () => { reviews++; }, applied: m => notices.push(m), notify: m => notices.push(m),
     takeHeld: (session, target) => controller.takeHeld(session, target),
     heldContinuation: (session, selection, caret) => controller.heldContinuation(session, selection, caret),
     clearHeld: (target) => controller.clearHeld(target),

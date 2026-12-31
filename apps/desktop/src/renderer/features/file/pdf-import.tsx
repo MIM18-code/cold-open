@@ -4,15 +4,17 @@ import type { OpenedFile } from "../../../shared/api.ts";
 import { app, type ModalProps } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { DocumentSession } from "../../core/session.ts";
+import { ImportActions, useCancelImport } from "./import-actions.tsx";
 import { ScriptPreview } from "./script-preview.tsx";
 import { baseName } from "./formats.ts";
 
-export function PdfImport({ props: { file, session }, close }: ModalProps<{ file: OpenedFile; session: DocumentSession }>) {
+export function PdfImport({ props: { file, session }, close, dismissRef }: ModalProps<{ file: OpenedFile; session: DocumentSession }>) {
   const [status, setStatus] = useState("Opening PDF…");
   const [error, setError] = useState("");
   const [pdf, setPdf] = useState<InspectedPdf>();
   const [title, setTitle] = useState(false);
   const [headers, setHeaders] = useState(true);
+  const cancel = useCancelImport(session, close, dismissRef);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -54,9 +56,6 @@ export function PdfImport({ props: { file, session }, close }: ModalProps<{ file
         {!script.paragraphs.length && " · No script text to import. Check the options above."}</p>
     </>}
     {error && <p role="alert">{error}</p>}
-    <div className="modal-actions">
-      <button className="button" onClick={close}>Cancel</button>
-      <button className="button primary" disabled={!script?.paragraphs.length || !!error} onClick={open}>Open editable copy</button>
-    </div>
+    <ImportActions ready={!!script?.paragraphs.length && !error} cancel={cancel} open={open} />
   </div>;
 }

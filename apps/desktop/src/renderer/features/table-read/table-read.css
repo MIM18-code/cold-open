@@ -22,9 +22,22 @@
   flex: 1;
 }
 
+.reader-changed p {
+  margin: 0 0 10px;
+}
 .reader-setup {
   display: grid;
   gap: 8px;
+}
+
+.reader-download {
+  display: grid;
+  gap: 6px;
+  font-size: var(--text-s);
+}
+
+.reader-download progress {
+  width: 100%;
 }
 
 .reader-row {

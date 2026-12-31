@@ -89,7 +89,7 @@ async function useMock(page: Page, mock: Mock): Promise<void> {
 
 const openPanel = (page: Page, id: string) => page.evaluate((panel) => (window as any).__app.togglePanel(panel, true), id);
 
-test("an unavailable local provider opens setup once, becomes ready and retries the question", async () => {
+test("asking with no AI opens setup on every click, keeps the question and sends it once when AI is ready", async () => {
   const mock = await mockOllama();
   const unavailable = await mockOllama();
   await unavailable.close();
@@ -103,9 +103,13 @@ test("an unavailable local provider opens setup once, becomes ready and retries 
     await page.getByRole("button", { name: "Ask", exact: true }).click();
     const sheet = page.getByRole("dialog", { name: "Set Up AI", exact: true });
     await expect(sheet).toBeVisible();
-    await expect(page.locator(".assistant-error")).toContainText("Set up AI to use this feature.");
-    await expect(page.locator(".assistant-error").getByRole("button", { name: "Set up AI…" })).toBeVisible();
+    await expect(page.locator(".assistant-error")).toHaveCount(0);
     await expect(page.locator("body")).not.toContainText("Ollama is not running at that address");
+    // Closing the sheet leaves the question where it was, and the next click offers setup again.
+    await sheet.getByRole("button", { name: "Not now" }).click();
+    await expect(page.getByLabel("Ask about the script")).toHaveValue("What happens in the kitchen?");
+    await page.getByRole("button", { name: "Ask", exact: true }).click();
+    await expect(sheet).toBeVisible();
 
     mock.reply = "Maya pours coffee.";
     await useMock(page, mock);
@@ -113,15 +117,15 @@ test("an unavailable local provider opens setup once, becomes ready and retries 
     await expect(page.locator(".assistant-log")).toContainText("Maya pours coffee.");
     expect(mock.chats).toHaveLength(1);
     expect(mock.chats[0].messages.filter((m: any) => m.role === "user")).toHaveLength(1);
+    await expect(page.getByLabel("Ask about the script")).toHaveValue("");
     await sheet.getByRole("button", { name: "Done", exact: true }).click();
 
     await useMock(page, unavailable);
     await page.getByLabel("Ask about the script").fill("What about the yard?");
     await page.getByRole("button", { name: "Ask", exact: true }).click();
-    await expect(page.locator(".assistant-error").last()).toContainText("Set up AI to use this feature.");
-    await expect(sheet).toHaveCount(0);
-    await page.locator(".assistant-error").last().getByRole("button", { name: "Set up AI…" }).click();
     await expect(sheet).toBeVisible();
+    await expect(page.getByLabel("Ask about the script")).toHaveValue("What about the yard?");
+    await expect(page.locator(".assistant-log")).toContainText("Maya pours coffee.");
   } finally { await close(electronApp, page); await mock.close(); }
 });
 
@@ -483,13 +487,77 @@ test("the assistant answers from the script and Backlot data, streams, applies s
   await expect(page.getByRole("button", { name: "Ask", exact: true })).toBeVisible();
 
   // A provider problem is shown as an error, not hidden.
-  await page.evaluate(() => (window as any).__app.setSetting("ai.provider", "anthropic"));
+  mock.reply = (res) => res.end(JSON.stringify({ error: "the model ran out of memory" }) + "\n");
   await page.getByLabel("Ask about the script").fill("Hello?");
   await page.getByRole("button", { name: "Ask", exact: true }).click();
-  await expect(page.locator(".assistant-error").last()).toContainText("No API key is set for Anthropic (Claude)");
+  await expect(page.locator(".assistant-error").last()).toContainText("ran out of memory");
+
+  // A provider with no key opens setup and keeps the question.
+  await page.evaluate(() => (window as any).__app.setSetting("ai.provider", "anthropic"));
+  await page.getByLabel("Ask about the script").fill("Still there?");
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
+  await page.getByRole("dialog", { name: "Set Up AI", exact: true }).getByRole("button", { name: "Not now" }).click();
+  await expect(page.getByLabel("Ask about the script")).toHaveValue("Still there?");
   expect(errors).toEqual([]);
   await closeApp(electronApp, page);
   await mock.close();
+});
+
+test("Ask About the Script puts the question in its box, and reading back through a long answer is not interrupted", async () => {
+  const mock = await mockOllama();
+  const { electronApp, page } = await launch();
+  try {
+    await useMock(page, mock);
+    await page.evaluate(() => (window as any).__app.setSetting("ai.assistant.wholeScript", false));
+    await loadScript(page, KITCHEN);
+    await page.evaluate(() => (window as any).__app.editor.focus());
+    await runCommand(page, "assistant.open");
+    const question = page.getByLabel("Ask about the script");
+    await expect(question).toBeFocused();
+    await page.keyboard.type("Who is June?");
+    await expect(question).toHaveValue("Who is June?");
+    expect(await textOf(page, "h1")).toBe("INT. KITCHEN - DAY");
+
+    let answer!: http.ServerResponse;
+    const send = (text: string, done = false) => answer.write(JSON.stringify({ message: { content: text }, done }) + "\n");
+    mock.reply = (res) => { answer = res; send("Start. " + "June is a neighbor. ".repeat(200)); };
+    await page.keyboard.press("Enter");
+    const log = page.locator(".assistant-log"), top = () => log.evaluate((el) => el.scrollTop);
+    await expect.poll(top).toBeGreaterThan(200);
+    await log.evaluate((el) => { el.scrollTop = 0; });
+    await page.waitForTimeout(100);
+    send("She has a dog. ".repeat(40));
+    await expect(log).toContainText("She has a dog.");
+    expect(await top()).toBe(0);
+    // Back at the end, it follows again.
+    await log.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    await page.waitForTimeout(100);
+    send("The dog is old. ".repeat(40));
+    await expect(log).toContainText("The dog is old.");
+    expect(await log.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(40);
+
+    // The local model dies halfway: that is not a reason to set up AI again.
+    answer.destroy();
+    await expect(page.locator(".assistant-error")).toContainText("AI on this Mac stopped answering. Check that Ollama is running, then try again.");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    mock.reply = "June lives next door.";
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect(page.locator(".assistant-reply .assistant-text")).toHaveText("June lives next door.");
+    await expect(page.locator(".assistant-user")).toHaveCount(1);
+
+    // Stop leaves the keyboard in the question box, and closing the panel gives it back to the script.
+    mock.reply = (res) => { res.write(JSON.stringify({ message: { content: "Slow" }, done: false }) + "\n"); };
+    await page.getByRole("button", { name: "Summarize this scene" }).click();
+    await expect(question).toBeFocused();
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect(question).toBeFocused();
+    await runCommand(page, "assistant.open");
+    await expect(page.locator(".assistant")).toHaveCount(0);
+    await expect(page.locator(".editor-pm")).toBeFocused();
+  } finally {
+    await closeApp(electronApp, page);
+    await mock.close();
+  }
 });
 
 test("API keys are write-only: the renderer learns only whether one is set", async () => {
@@ -579,6 +647,7 @@ test("a whole-speech cut: proposed through tools, applied, undone in one step; a
   expect(await ids()).toContain("c2");
   await page.getByRole("button", { name: "Apply" }).click();
   await expect(page.getByRole("button", { name: "Applied" })).toBeDisabled();
+  await expect(page.locator(".editor-pm")).toBeFocused();
   expect(await ids()).not.toContain("c2");
   expect(await ids()).not.toContain("d2");
   await page.evaluate(() => (window as any).__app.session.undo.undo());

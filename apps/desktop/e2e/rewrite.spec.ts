@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { close, launch, runCommand } from "./helpers.ts";
@@ -103,7 +103,7 @@ test("delivery sides export actual PDF bytes and preview contains only selected 
   const dir=mkdtempSync(join(tmpdir(),"screenplay-delivery-")),path=join(dir,"Actor sides.pdf"),run=await launch();
   try{
     await draft(run.page);await runCommand(run.page,"delivery.open");
-    await run.page.getByRole("combobox",{name:"Delivery type"}).selectOption("sides");
+    await run.page.getByRole("combobox",{name:"Pages",exact:true}).selectOption("sides");
     await run.page.getByRole("combobox",{name:"Sides character"}).selectOption("MARA");
     await run.page.getByRole("textbox",{name:"Delivery recipient"}).fill("Reader copy");
     await run.page.getByRole("textbox",{name:"Delivery watermark"}).fill("For {recipient}");
@@ -113,5 +113,74 @@ test("delivery sides export actual PDF bytes and preview contains only selected 
     await expect.poll(()=>existsSync(path),{timeout:20000}).toBe(true);
     expect(readFileSync(path).subarray(0,5).toString()).toBe("%PDF-");
     expect(readFileSync(path).length).toBeGreaterThan(1000);
+  }finally{await close(run.electronApp,run.page);}
+});
+
+test("a recipient typed in Watermarked PDF is on every exported page",async()=>{
+  const dir=mkdtempSync(join(tmpdir(),"screenplay-watermark-")),path=join(dir,"Reader.pdf"),run=await launch();
+  const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  try{
+    await draft(run.page);await runCommand(run.page,"delivery.open");
+    const recipient=run.page.getByRole("textbox",{name:"Delivery recipient"}),mark=run.page.getByRole("textbox",{name:"Delivery watermark"});
+    await run.electronApp.evaluate(({dialog},file)=>{dialog.showSaveDialog=(async(_window:unknown,options:{defaultPath?:string})=>{(globalThis as any).suggested=options.defaultPath;return{canceled:false,filePath:file};}) as any;},path);
+    const exported=async()=>{
+      rmSync(path,{force:true});
+      await run.page.getByRole("button",{name:"Export PDF"}).click();
+      await expect.poll(()=>existsSync(path),{timeout:20000}).toBe(true);
+      await expect(run.page.getByRole("button",{name:"Export PDF"})).toBeEnabled();
+      const task=getDocument({data:new Uint8Array(readFileSync(path)),verbosity:0}),pdf=await task.promise,pages:string[]=[];
+      for(let n=1;n<=pdf.numPages;n++)pages.push((await (await pdf.getPage(n)).getTextContent()).items.map((item)=>"str" in item?item.str:"").join(" "));
+      await task.destroy();
+      return pages;
+    };
+    await recipient.fill("Jane Okoro");
+    for(const page of await exported())expect(page).toContain("For Jane Okoro");
+    expect(await run.electronApp.evaluate(()=>(globalThis as any).suggested)).toContain(" - Jane Okoro.pdf");
+    // The next reader's copy never carries the last one's name.
+    await run.page.getByRole("button",{name:"Use recipient’s name"}).click();
+    await expect(mark).toHaveValue("For Jane Okoro");
+    await recipient.fill("Sam Bell");
+    const second=(await exported()).join(" ");
+    expect(second).toContain("For Sam Bell");
+    expect(second).not.toContain("Jane");
+    // A mark in the writer's own words stays.
+    await mark.fill("CONFIDENTIAL");
+    await recipient.fill("Ada Wren");
+    expect((await exported()).join(" ")).toContain("CONFIDENTIAL");
+  }finally{await close(run.electronApp,run.page);}
+});
+
+test("a recipient stays with the script it was typed for, and the other delivery choices carry over",async()=>{
+  const run=await launch();
+  try{
+    const box=(name:string)=>run.page.getByRole("textbox",{name:`Delivery ${name}`}),mark=run.page.frameLocator(".delivery-preview-frame").locator(".delivery-watermark").first();
+    const next=async()=>{
+      await run.page.evaluate(()=>{const a=(window as any).__app;a.closeModal();a.setSession(new a.session.constructor(new a.session.doc.constructor()));});
+      await draft(run.page);await runCommand(run.page,"delivery.open");
+    };
+    // Kept by an earlier version, which carried the name everywhere.
+    await run.page.evaluate(()=>(window as any).__app.setSetting("delivery.preset",{watermark:"For Old Reader",recipient:"Old Reader",header:"{title} draft",footer:"{page}",highlight:false}));
+    await draft(run.page);await runCommand(run.page,"delivery.open");
+    await expect(box("recipient")).toHaveValue("");
+    await expect(box("watermark")).toHaveValue("");
+    await expect(mark).toHaveText("");
+    await box("recipient").fill("Pat Producer");
+    await run.page.getByRole("button",{name:"Use recipient’s name"}).click();
+    await expect(mark).toHaveText("For Pat Producer");
+    await run.page.evaluate(()=>(window as any).__app.closeModal());
+    await runCommand(run.page,"delivery.open");
+    await expect(box("recipient")).toHaveValue("Pat Producer");
+    await expect(box("watermark")).toHaveValue("For Pat Producer");
+    await next();
+    await expect(box("recipient")).toHaveValue("");
+    await expect(box("watermark")).toHaveValue("");
+    await expect(mark).toHaveText("");
+    expect(JSON.stringify(await run.page.evaluate(()=>(window as any).__app.settings["delivery.preset"]))).not.toMatch(/Pat|Old/);
+    await box("recipient").fill("Pat Producer");
+    await box("watermark").fill("CONFIDENTIAL");
+    await next();
+    await expect(box("recipient")).toHaveValue("");
+    await expect(mark).toHaveText("CONFIDENTIAL");
+    expect(await run.page.evaluate(()=>(window as any).__app.settings["delivery.preset"].header)).toBe("{title} draft");
   }finally{await close(run.electronApp,run.page);}
 });

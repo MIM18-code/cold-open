@@ -135,3 +135,6 @@ export function reviewForChange(state: BacklotProductionState | null, change: Pr
     if (change.after?.headingId && change.after.headingId !== change.before?.headingId) visit(index.byHeadingId.get(change.after.headingId));
     return { scheduled, issuedCallSheet, needsBacklotReview: scheduled || issuedCallSheet };
 }
+
+/** "1 new scene", "3 new scenes". */
+export const counted = (count: number, noun: string): string => `${count.toLocaleString("en-US")} ${noun}${count === 1 ? "" : "s"}`;

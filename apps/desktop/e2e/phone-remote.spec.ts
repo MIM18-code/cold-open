@@ -32,7 +32,7 @@ test("pair the iPhone reader, follow typing and review an anchored suggestion", 
     });
     await page.evaluate(() => (window as any).__app.setSetting("collab.name", "Jo"));
     await runCommand(page, "phone.open");
-    const address = page.getByLabel("Phone network address");
+    const address = page.getByRole("combobox", { name: "Connect through" });
     const addresses = await page.evaluate(async () => (await (window as any).desktop.invoke("phone:status")).addresses);
     const lan = addresses.find((a: { tailscale?: boolean }) => !a.tailscale);
     test.skip(!lan, "The Phone panel requires a private LAN interface for this test.");
@@ -41,6 +41,8 @@ test("pair the iPhone reader, follow typing and review an anchored suggestion", 
     await expect(page.getByLabel("Phone connection protection")).toHaveCount(0);
     await page.getByRole("button", { name: "Start phone pairing…" }).click();
     await expect(page.locator("figure svg")).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "Copy app pairing code" })).toBeFocused();
+    await expect(page.getByText("iPhone connected")).toHaveCount(0);
     const payload = await page.evaluate(async () => (await (window as any).desktop.invoke("phone:status")).pairing);
     await page.getByRole("button", { name: "Copy app pairing code" }).click();
     await expect(page.getByText("App pairing code copied.")).toBeVisible();
@@ -51,6 +53,11 @@ test("pair the iPhone reader, follow typing and review an anchored suggestion", 
     leave = connect(pair, r => { rows = r; }, p => { writers = p?.writers ?? []; }, s => { status = s; });
     await expect.poll(() => writers).toContain("Jo");
     await expect.poll(() => status).toBe("Live");
+    // The Mac says so too, and puts the code away until someone asks for it.
+    await expect(page.getByText("iPhone connected")).toBeVisible();
+    await expect(page.locator("figure")).toBeHidden();
+    await page.getByText("Show pairing code").click();
+    await expect(page.locator("figure svg")).toBeVisible();
     const text = "A red thermos on the counter.";
     const id = await page.evaluate(text => {
       const s = (window as any).__app.session;
@@ -94,7 +101,15 @@ test("pair the iPhone reader, follow typing and review an anchored suggestion", 
     expect(cut).toMatchObject({ paragraphs: [{ type: "dialogue", runs: [{ text: "TAKE THE LAST BOAT." }] }] });
     const draft: Take = { ...take, id: randomUUID(), kind: "draft",
       text: "INT. FERRY - NIGHT\n\nMARA\n(quietly)\nKeep the last boat." };
+    // With the panel closed, a message and the status bar say that something came, and lead to it.
+    await page.evaluate(() => { const a = (window as any).__app; a.togglePanel("phone", false); a.editor.focus(); });
+    await expect(page.locator(".statusbar")).not.toContainText("to review");
     await deliver(pair, draft, signal);
+    await expect(page.locator(".statusbar")).toContainText("1 from iPhone to review");
+    await expect(page.locator(".editor-pm")).toBeFocused();
+    await page.locator(".toast", { hasText: "1 item from your iPhone to review." }).getByRole("button", { name: "Review" }).click();
+    const panel = page.getByRole("region", { name: "Phone Companion" });
+    await expect(panel.getByRole("heading").nth(1)).toHaveText("Review inbox");
     await expect(page.locator("article p").filter({ hasText: /^Scene Heading INT. FERRY - NIGHT$/ })).toBeVisible();
     expect(rows.some(r => r.text === "Keep the last boat.")).toBe(false);
     await page.getByRole("button", { name: "Accept draft", exact: true }).click();
@@ -130,7 +145,7 @@ test("saving an untitled script keeps its one-off phone link", async () => {
     const addresses = await page.evaluate(async () => (await (window as any).desktop.invoke("phone:status")).addresses);
     const lan = addresses.find((a: { tailscale?: boolean }) => !a.tailscale);
     test.skip(!lan, "This test requires a private LAN interface.");
-    await page.getByLabel("Phone network address").selectOption(lan.address);
+    await page.getByRole("combobox", { name: "Connect through" }).selectOption(lan.address);
     await page.getByRole("button", { name: "Start phone pairing…" }).click();
     await expect(page.locator("figure svg")).toHaveCount(1);
     const active = () => page.evaluate(async () => (await (window as any).desktop.invoke("phone:status")).active);
@@ -160,7 +175,7 @@ test("remember an iPhone on a saved script and revoke it from the Phone panel", 
     const addresses = await page.evaluate(async () => (await (window as any).desktop.invoke("phone:status")).addresses);
     const lan = addresses.find((a: { tailscale?: boolean }) => !a.tailscale);
     test.skip(!lan, "This test requires a private LAN interface.");
-    await page.getByLabel("Phone network address").selectOption(lan.address);
+    await page.getByRole("combobox", { name: "Connect through" }).selectOption(lan.address);
     await page.getByLabel("Remember this iPhone", { exact: true }).check();
     await page.getByRole("button", { name: "Start phone pairing…" }).click();
     await expect(page.locator("figure svg")).toHaveCount(1);
@@ -218,9 +233,9 @@ test("Disconnect on a remembered iPhone removes it from the Mac's list, which sa
     const lan = addresses.find((a: { tailscale?: boolean }) => !a.tailscale);
     test.skip(!lan, "This test requires a private LAN interface.");
     // Home Wi-Fi is the default even when Tailscale is offered: a Tailscale pairing needs Tailscale on the iPhone.
-    await expect(page.getByLabel("Phone network address")).toHaveValue(lan.address);
+    await expect(page.getByRole("combobox", { name: "Connect through" })).toHaveValue(lan.address);
     const multiple = addresses.filter((a: { tailscale?: boolean }) => !a.tailscale).length > 1;
-    await expect(page.getByLabel("Phone network address").locator(`option[value="${lan.address}"]`))
+    await expect(page.getByRole("combobox", { name: "Connect through" }).locator(`option[value="${lan.address}"]`))
       .toHaveText(multiple ? `Home network · ${lan.address} (${lan.name})` : "Home network");
     await page.getByLabel("Remember this iPhone", { exact: true }).check();
     await page.getByRole("button", { name: "Start phone pairing…" }).click();

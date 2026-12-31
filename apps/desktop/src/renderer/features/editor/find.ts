@@ -6,6 +6,7 @@ import { scopedMatches, type SearchScope, type SearchContext } from "./search-sc
 
 import { formatAccelerator } from "../../../shared/accelerator.ts";
 import { app } from "../../core/app.ts";
+import type { DocumentSession } from "../../core/session.ts";
 import { desktop } from "../../core/platform.ts";
 import { whenStill } from "../../core/when-still.ts";
 import { findMatches, typedText, type Match } from "./rules.ts";
@@ -32,6 +33,7 @@ export interface FindState {
 }
 
 type Listener = () => void;
+type Step = DocumentSession["undo"]["undoStack"][number];
 
 class Find {
   state: FindState = {
@@ -41,6 +43,8 @@ class Find {
   /** Where the chosen match starts, wherever its text moves. */
   private chosen: Y.RelativePosition | null = null;
   private scopeSelection: { start: Y.RelativePosition; end: Y.RelativePosition; fromId: string; toId: string } | null = null;
+  /** The replacements made since the writer last typed in the bar, as the script's Undo and Redo steps. */
+  private replaced: Record<"undo" | "redo", Step[]> = { undo: [], redo: [] };
   private readonly listeners = new Set<Listener>();
   private offChange: (() => void) | null = null;
   private readonly refreshLater = whenStill(() => this.refresh(), REFRESH_DELAY);
@@ -92,6 +96,7 @@ class Find {
 
   close(): void {
     this.refreshLater.cancel();
+    this.replaced = { undo: [], redo: [] };
     this.set({ open: false, matches: [], current: -1 });
     this.offChange?.();
     this.offChange = null;
@@ -104,6 +109,35 @@ class Find {
     // One letter can match thousands of places in a long script, and marking them all would hold up the next key.
     if (patch.query !== undefined || patch.character !== undefined) this.refreshLater();
     else this.refresh();
+  }
+
+  /** The writer typed in one of the bar's fields. Undo there is about that text again. */
+  type(patch: Partial<Pick<FindState, "query" | "replacement" | "character">>): void {
+    this.replaced = { undo: [], redo: [] };
+    this.update(patch);
+  }
+
+  /** Make a replacement, and note its Undo step unless it changed nothing. */
+  private replacing(run: () => void): void {
+    const { undo } = app.session, before = undo.undoStack.at(-1);
+    undo.stopCapturing();
+    run();
+    undo.stopCapturing();
+    const step = undo.undoStack.at(-1);
+    if (step && step !== before) this.replaced = { undo: [...this.replaced.undo, step], redo: [] };
+  }
+
+  /** Whether Undo (or Redo) from the bar takes back a replacement: nothing was typed in the bar or the script since. */
+  canUndo(action: "undo" | "redo"): boolean {
+    const step = this.replaced[action].at(-1);
+    return !!step && !app.session.readOnly && step === app.session.undo[`${action}Stack`].at(-1) && !!document.activeElement?.closest(".editor-find");
+  }
+
+  undo(action: "undo" | "redo"): void {
+    const { undo } = app.session, other = action === "undo" ? "redo" : "undo";
+    const step = undo.onlyLast(action) ? undo[`${other}Stack`].at(-1) : undefined;
+    this.replaced = { ...this.replaced, [action]: this.replaced[action].slice(0, -1), [other]: step ? [...this.replaced[other], step] : this.replaced[other] };
+    this.refresh();
   }
 
   /** Re-run the search when the script changes while the bar is open. */
@@ -206,8 +240,10 @@ class Find {
     const match = this.state.matches[this.state.current];
     if (!match) return this.next();
     const replacement = replacementFor(match);
-    if (app.editor) app.editor.replaceText(match.paragraphId, match.from, match.to, replacement);
-    else app.session.edit(() => replaceIn(match));
+    this.replacing(() => {
+      if (app.editor) app.editor.replaceText(match.paragraphId, match.from, match.to, replacement);
+      else app.session.edit(() => replaceIn(match));
+    });
     const caret = { paragraphId: match.paragraphId, offset: match.from + replacement.length };
     app.editor?.setSelection(caret);
     this.set({ current: -1 });
@@ -220,13 +256,10 @@ class Find {
     this.settle();
     const matches = [...this.state.matches];
     if (!matches.length) return 0;
-    const session = app.session;
-    session.undo.stopCapturing();
     // From the end backwards, so earlier offsets in a paragraph stay valid.
-    session.edit(() => {
+    this.replacing(() => app.session.edit(() => {
       for (const match of matches.reverse()) replaceIn(match);
-    });
-    session.undo.stopCapturing();
+    }));
     this.refresh();
     const undo = app.commands.find((c) => c.id === "editor.undo")?.accelerator ?? "CmdOrCtrl+Z";
     const mac = desktop.platform === "darwin" || (desktop.platform === "browser" && typeof navigator !== "undefined" && navigator.platform.startsWith("Mac"));

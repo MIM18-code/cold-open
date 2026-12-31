@@ -249,3 +249,39 @@ test("random folder sync ends in one script with nothing lost", async () => {
     await play(seed, Number(COLLAB_STEPS)).catch((error) => { throw new Error(`seed ${seed}: ${error.message}`, { cause: error }); });
   }
 });
+
+test("folder sync passes on a change that has to wait, and says so when the rest does not come", async () => {
+  begin(1);
+  const script = ScreenplayDoc.fromScript({ titlePage: [], paragraphs: [{ id: "p1", type: "action", runs: [{ text: "One." }] }] });
+  const updates: Uint8Array[] = [];
+  const mac = new Mac(join(temp, "missing"), encodeNative(script), "device-0"), win = new Win(mac, 5);
+  mac.wins.push(win);
+  await idle();
+  script.ydoc.on("update", (update: Uint8Array) => updates.push(update));
+  script.insertText("p1", 4, " Two.");
+  script.insertText("p1", 9, " Three.");
+  const [first, second] = updates as [Uint8Array, Uint8Array], arrive = (update: Uint8Array) => inWindow.run(win, () => win.session.doc.applyUpdate(update, "co-writer"));
+  const logged = () => {
+    const late = new ScreenplayDoc();
+    for (const name of mac.logs()) for (const record of parseLog(new Uint8Array(mac.read(name))).records) late.applyUpdate(record, "log");
+    return late;
+  };
+  arrive(second);
+  await idle();
+  advance(30_000);
+  await idle();
+  assert.equal(win.client.state.error, null, "it can still be on its way");
+  assert.equal(logged().isWaiting, true, "the log has what waits");
+  advance(31_000);
+  await idle();
+  assert.match(win.client.state.error, /haven’t arrived, so this script is incomplete/);
+  arrive(first);
+  await idle();
+  advance(1000);
+  await idle();
+  assert.equal(win.client.state.error, null);
+  assert.deepEqual([lines(win.session.doc), lines(logged())], [["action:One. Two. Three."], ["action:One. Two. Three."]]);
+  win.close();
+  await idle();
+  syncs.clear();
+});

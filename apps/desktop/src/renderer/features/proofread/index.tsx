@@ -10,10 +10,16 @@ import { useSetting } from "../../core/hooks.ts";
 import { assertOpened } from "../../core/save-sheet.ts";
 import { ErrorBoundary } from "../../shell/ErrorBoundary.tsx";
 import { ProofreadPanel } from "./Panel.tsx";
+import { withAi } from "../assistant/setup.ts";
 import { proofreader } from "./format-check.ts";
+import type { AiScope } from "./store.ts";
 import "./proofread.css";
 
 const getStore = () => proofreader(app);
+const checkWithAi = (scope: AiScope) => {
+  app.togglePanel("proofread", true);
+  return withAi(() => void getStore().checkWithAi(scope));
+};
 
 function Panel() {
   return <ProofreadPanel store={getStore()} />;
@@ -67,8 +73,8 @@ const feature: Feature = {
     } },
     { id: "proofread.next", label: "Next Proofreading Suggestion", menu: "Tools", group: "proofread", accelerator: "CmdOrCtrl+;", run: () => getStore().next(1) },
     { id: "proofread.previous", label: "Previous Proofreading Suggestion", menu: "Tools", group: "proofread", run: () => getStore().next(-1) },
-    { id: "proofread.checkScene", label: "Check Scene with AI", menu: "Tools", group: "proofread", run: (a) => (a.togglePanel("proofread", true), getStore().checkWithAi("scene")) },
-    { id: "proofread.checkScript", label: "Check Script with AI", menu: "Tools", group: "proofread", run: (a) => (a.togglePanel("proofread", true), getStore().checkWithAi("script")) },
+    { id: "proofread.checkScene", label: "Check Scene with AI", menu: "Tools", group: "proofread", run: () => checkWithAi("scene") },
+    { id: "proofread.checkScript", label: "Check Script with AI", menu: "Tools", group: "proofread", run: () => checkWithAi("script") },
   ],
   activate: () => getStore().start(),
 };

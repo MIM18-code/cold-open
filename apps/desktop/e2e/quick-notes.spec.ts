@@ -8,6 +8,7 @@ import { join } from "node:path";
 
 import { decodeNative, encodeNative } from "../src/renderer/core/fileformat.ts";
 import { createRecord, putRecord } from "../src/renderer/features/rewrite/records.ts";
+import { SYNC } from "../src/shared/channels/sync.ts";
 import { fakeSpeechHelper } from "./fakes.ts";
 import { close, launch, runCommand } from "./helpers.ts";
 
@@ -79,7 +80,9 @@ test("⌘⇧M opens a small box that saves as you type, with no Save button and 
     await page.keyboard.press(`${KEY}+Enter`);
     await expect(box(page)).toHaveCount(0);
     await expect(page.locator(".editor-pm")).toBeFocused();
-    expect(await notes(page)).toMatchObject([{ text: "Make this quieter", author: "Writer", anchor: "d" }]);
+    // Signed as the Track Changes and Co-writing panels name this writer: the Mac account, until they choose a name.
+    const author = await page.evaluate((channel) => (window as any).desktop.invoke(channel), SYNC.userName);
+    expect(await notes(page)).toMatchObject([{ text: "Make this quieter", author, anchor: "d" }]);
     await runCommand(page, "rewrite.open");
     await expect(page.locator(".note-item").filter({ hasText: "Make this quieter" })).toBeVisible();
     await page.evaluate(() => (window as any).__app.session.undo.undo());
@@ -110,6 +113,35 @@ test("an empty box leaves nothing behind, and Escape right after typing still ke
     await page.keyboard.press("Escape");
     await expect(box(page)).toHaveCount(0);
     expect(await notes(page)).toMatchObject([{ text: "Quick one" }]);
+  } finally { await close(run.electronApp, run.page); }
+});
+
+test("a dialog or the palette opens over a note being written, which keeps its words and gets the keyboard back", async () => {
+  const run = await launch();
+  try {
+    await seed(run.page);
+    const { page } = run;
+    await page.keyboard.press(`${KEY}+Shift+M`);
+    await page.keyboard.type("Half a");
+    for (const command of ["workspace.settings", "workspace.palette"]) {
+      await runCommand(page, command);
+      const dialog = page.locator(".modal, .palette");
+      await expect.poll(() => dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+      // Nothing of the box is in front of the dialog, and the words are already in the script.
+      expect(await box(page).evaluate((el) => {
+        const { left, top, width, height } = el.getBoundingClientRect();
+        return [0.1, 0.5, 0.9].flatMap((x) => [0.1, 0.5, 0.9].map((y) => document.elementFromPoint(left + width * x, top + height * y)))
+          .some((at) => el.contains(at));
+      }), command).toBe(false);
+      await expect.poll(async () => (await notes(page)).length).toBe(1);
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(box(page).getByRole("textbox", { name: "Quick note text" })).toBeFocused();
+      await page.keyboard.type(" thought");
+    }
+    await page.keyboard.press("Escape");
+    await expect(box(page)).toHaveCount(0);
+    expect(await notes(page)).toMatchObject([{ text: "Half a thought thought" }]);
   } finally { await close(run.electronApp, run.page); }
 });
 
@@ -245,6 +277,39 @@ test("without a working speech helper the box says what to do and still takes ty
   } finally { await close(run.electronApp, run.page); }
 });
 
+test("iPhone notes waiting when a script opens are shown; one that arrives while the writer types is only counted", async () => {
+  const first = await launch();
+  const { userData } = first, path = join(userData, "phone.screenplay"), folder = join(userData, "phone-inbox");
+  const item = (id: string, text: string) => ({ id, kind: "note", text, cueId: "c", paragraphId: "", revision: "r", created: new Date().toISOString() });
+  let inbox = "";
+  try {
+    await seed(first.page);
+    await first.electronApp.evaluate(({ dialog }, file) => {
+      dialog.showSaveDialog = (async () => ({ canceled: false, filePath: file })) as any;
+    }, path);
+    await runCommand(first.page, "file.saveAs");
+    await expect.poll(() => first.page.evaluate(() => (window as any).__app.session.dirty)).toBe(false);
+    inbox = join(folder, await first.page.evaluate((file) => (window as any).desktop.invoke("phone:path-key", file), path) + ".json");
+  } finally { await close(first.electronApp, first.page); }
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(inbox, JSON.stringify([item("phone-message-0001", "Thought of on the train")]));
+
+  const { page, electronApp } = await launch([path], userData);
+  try {
+    await expect(tray(page)).toContainText("Thought of on the train");
+    await expect(page.locator(".toast")).toHaveCount(0);
+    await tray(page).getByRole("button", { name: "Close Notes Since Last Time" }).click();
+    await page.evaluate(() => { const a = (window as any).__app; a.editor.setSelection({ paragraphId: "d", offset: 4 }); a.editor.focus(); });
+    await page.keyboard.type(" up");
+    writeFileSync(inbox, JSON.stringify([item("phone-message-0002", "Sent from the couch")]));
+    await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.send("phone:inbox-changed"));
+    await expect(page.locator(".statusbar").getByRole("button", { name: "1 new note" })).toBeVisible();
+    await expect(tray(page)).toHaveCount(0);
+    await expect(page.locator(".toast")).toHaveCount(0);
+    await expect(page.locator(".editor-pm")).toBeFocused();
+  } finally { await close(electronApp, page); }
+});
+
 test("Since last time lists what arrived while the writer was away, and lets them act on it", async () => {
   test.setTimeout(120_000);
   const first = await launch();
@@ -260,12 +325,13 @@ test("Since last time lists what arrived while the writer was away, and lets the
     // A script this Mac has not seen before shows nothing, and starts remembering it.
     await expect(tray(first.page)).toHaveCount(0);
     await expect.poll(() => first.page.evaluate(() => Object.keys((window as any).__app.settings).filter((k) => k.startsWith("notes.since.")).length)).toBe(1);
-    // A note that arrives during that first visit, such as one filed from the phone, still shows.
+    // A note that arrives during that first visit, such as one filed from the phone, is counted and stays off the page.
     await first.page.evaluate(() => {
       const s = (window as any).__app.session, now = new Date().toISOString();
       s.edit(() => s.doc.meta.set("workbench.record.first-visit-note-0001", { id: "first-visit-note-0001", revision: "r1", kind: "note",
         title: "Phone note", text: "Arrived on the first visit", author: "Phone", created: now, updated: now }));
     });
+    await first.page.locator(".statusbar").getByRole("button", { name: "1 new note" }).click();
     await expect(tray(first.page)).toContainText("Arrived on the first visit");
   } finally { await close(first.electronApp, first.page); }
   const seenFile = join(userData, "workspace-positions.json");
@@ -341,6 +407,24 @@ test("Since last time lists what arrived while the writer was away, and lets the
     await expect(items).toHaveCount(1);
     await expect(items.first()).toContainText("Live from the phone");
     await expect(page.locator(".statusbar").getByRole("button", { name: /new note/ })).toHaveCount(0);
+
+    // Opened by the writer, it takes the keyboard: Escape closes it and gives the script back its caret.
+    await page.evaluate(() => { const a = (window as any).__app; a.editor.setSelection({ paragraphId: "d", offset: 4 }); a.editor.focus(); });
+    await runCommand(page, "notes.since");
+    await page.keyboard.press("Escape");
+    await expect(tray(page)).toHaveCount(0);
+    await page.keyboard.type("!");
+    expect(await page.evaluate(() => (window as any).__app.session.doc.paragraph("d").runs[0].text)).toBe("Open! the door.");
+
+    // It stays under dialogs, so their buttons can be clicked.
+    await runCommand(page, "notes.since");
+    await runCommand(page, "title-page.edit");
+    const title = page.getByRole("dialog", { name: "Title Page" });
+    await title.getByLabel("Title", { exact: true }).fill("The Door");
+    await title.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(title).toHaveCount(0);
+    expect(await page.evaluate(() => (window as any).__app.session.script().titlePage[0].values)).toEqual(["The Door"]);
+    await expect(tray(page)).toBeVisible();
 
     // Quick note while the tray is up (picture of both together).
     await page.evaluate(() => (window as any).__app.togglePanel("rewrite", true));

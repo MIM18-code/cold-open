@@ -23,6 +23,7 @@ const mockModules: Record<string, string> = {
     export const useEffect = (fn, deps) => globalThis.hooks.useEffect(fn, deps);
     export const useLayoutEffect = (fn, deps) => globalThis.hooks.useEffect(fn, deps);
     export const useRef = (value) => globalThis.hooks.useState(() => ({ current: value }))[0];
+    export const useSyncExternalStore = (_subscribe, get) => get();
   `,
   "react/jsx-runtime": `
     export const jsx = (type, props) => ({ type, props });
@@ -47,6 +48,10 @@ const mockModules: Record<string, string> = {
     export const confirmStopSharing = async () => true;
     export const getOneOffRoom = () => "";
     export const moveInbox = async () => undefined;
+    export const onPhones = () => () => {};
+    export const phonesOn = () => 0;
+    export const setToReview = () => {};
+    export const waitingIn = () => 0;
     export const pathKey = async (p) => "a".repeat(64);
     export const publishers = new Map();
     export const setOneOffRoom = () => {};
@@ -66,7 +71,7 @@ before(async () => {
     plugins: [{
       name: "phone-panel-mocks",
       setup(plugin) {
-        plugin.onResolve({ filter: /^react(?:\/jsx-runtime)?$|^qrcode\.react$|\/core\/(hooks|app|platform)\.ts$|^\.\/runtime\.ts$|\.\.\/history\/index\.tsx$/ }, (args) => {
+        plugin.onResolve({ filter: /^react(?:\/jsx-runtime)?$|^qrcode\.react$|\/core\/(hooks|app|platform)\.ts$|^\.\/app\.ts$|^\.\/runtime\.ts$|\.\.\/history\/index\.tsx$/ }, (args) => {
           const name = args.path.startsWith("react") || args.path === "qrcode.react"
             ? args.path
             : args.path.includes("history") ? "history.tsx" : args.path.split("/").at(-1)!;
@@ -105,6 +110,7 @@ function mountHarness(options: {
 }) {
   const modals: string[] = [];
   const toasts: string[] = [];
+  const cleared: string[] = [];
   const invokes: { channel: string; args: unknown[] }[] = [];
   let slots: any[] = [], cursor = 0;
   const hooks = {
@@ -134,6 +140,7 @@ function mountHarness(options: {
       ui: { modal: null },
       flushPending() {},
       toast(msg: string) { toasts.push(msg); },
+      clearToast(key: string) { cleared.push(key); },
       openModal(id: string) { modals.push(id); },
     },
     desktop: {
@@ -152,14 +159,14 @@ function mountHarness(options: {
   const mod = { exports: {} as { PhonePanel: () => El } };
   runInNewContext(bundleCode, {
     module: mod, exports: mod.exports, hooks, fixture,
-    crypto: globalThis.crypto, TextEncoder: globalThis.TextEncoder,
-    document: { activeElement: null },
+    crypto: globalThis.crypto, structuredClone, TextEncoder: globalThis.TextEncoder,
+    document: { activeElement: null }, requestAnimationFrame: () => 0,
     Date, Math, JSON, Set, Map, Promise, Error, Object, Array, Number, String, Boolean,
     require: (id: string) => id === "@screenplay/engine" ? engine : id === "yjs" ? yjs : id === "lib0/diff" ? diff : (() => { throw new Error(`Unexpected require: ${id}`); })(),
   });
   const render = () => { hooks.begin(); return walk(mod.exports.PhonePanel()); };
   const unmount = () => { for (const s of slots) if (s?.cleanup) s.cleanup(); hooks.reset(); };
-  return { render, unmount, modals, toasts, invokes };
+  return { render, unmount, modals, toasts, cleared, invokes };
 }
 
 const baseStatus = (inbox: PhoneInbox[], addresses = [{ address: "192.168.1.20", name: "en0" }]) => ({
@@ -215,6 +222,13 @@ test("typed Fountain writing sent to a scene destination accepts with zero AI an
     const acceptButtons = tree.filter(n => n.type === "button" && textOf(n).trim() === "Accept scene");
     assert.equal(acceptButtons.length, 2);
     assert.ok(acceptButtons.every(b => !b.props.disabled), "Accept scene is enabled immediately with zero AI");
+
+    acceptButtons[0]!.props.onClick();
+    await flush(); await flush();
+    assert.deepEqual(h.toasts, ["Scene inserted after the selected scene."]);
+    assert.deepEqual(h.cleared, []);
+    session.undo.undo();
+    assert.deepEqual(h.cleared, ["phone.inserted"], "the message goes with the scene it describes");
   } finally { h.unmount(); session.destroy(); }
 });
 

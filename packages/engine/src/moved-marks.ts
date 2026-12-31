@@ -17,13 +17,16 @@ export function keepMarks(step: Step, tx: Y.Transaction): void {
   if (changes) formats.set(step, [...formats.get(step) ?? [], ...changes]);
 }
 
-/** Gives each text its looks, all on one way through the script. */
+/** Gives each text its looks, all on one way through the script. None takes the type of a line away: it had none only while a new one was on its way. */
 function paint(doc: ScreenplayDoc, wanted: readonly { at: MoveSpan; looks: Looks }[]): void {
   if (wanted.length) doc.ydoc.transact(transaction => {
     const items = new Map<unknown, Looks>(), edits: { start: number; end: number; looks: Looks }[] = [];
     // Yjs splits the text where the spans begin and end.
     for (const { at } of wanted) Y.iterateDeletedStructs(transaction, deleteSetOf([at]), () => {});
-    for (const { at, looks } of wanted) Y.iterateDeletedStructs(transaction, deleteSetOf([at]), item => { items.set(item, { ...items.get(item), ...looks }); });
+    for (const { at, looks: { type, ...rest } } of wanted) {
+      const looks = type ? { ...rest, type } : rest;
+      Y.iterateDeletedStructs(transaction, deleteSetOf([at]), item => { items.set(item, { ...items.get(item), ...looks }); });
+    }
     for (let item = doc.body._start, start = 0; item; item = item.right) if (!item.deleted && item.countable) {
       const looks = items.get(item), last = edits.at(-1), end = start + item.length;
       if (looks) if (last?.end === start && isSame(last.looks, looks)) last.end = end; else edits.push({ start, end, looks });

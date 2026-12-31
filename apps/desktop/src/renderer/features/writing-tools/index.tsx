@@ -1,6 +1,6 @@
 import { plainText, scenesOf } from "@screenplay/engine";
 import { useState } from "react";
-import { CHANNELS } from "../../../shared/api.ts";
+import { CHANNELS, GUIDE_URL } from "../../../shared/api.ts";
 import { app, type App, type Feature, type ModalProps } from "../../core/app.ts";
 import { useApp, useSetting } from "../../core/hooks.ts";
 import { inOtherTextField } from "../../core/keyboard.ts";
@@ -42,6 +42,8 @@ function GoToPage({ close }: ModalProps) {
     if (!line) return setError(`There is no page ${value.trim()}.`);
     close();
     app.editor?.revealParagraph(line.paragraphId, { select: true, offset: line.from });
+    // To write there, wherever the dialog was opened from. Once the dialog has gone, and before it gives the focus back.
+    requestAnimationFrame(() => app.editor?.focus());
   };
   return <form onSubmit={(e) => { e.preventDefault(); go(); }}><label className="field"><span>Page number</span><input className="input" autoFocus value={value} onChange={(e) => setValue(e.target.value)} placeholder={`${pages[0]?.number ?? 1} to ${pages.at(-1)?.number ?? 1}`} /></label>{error && <p role="alert">{error}</p>}
     <div className="modal-actions"><button type="button" className="button" onClick={close}>Cancel</button><button className="button primary" type="submit">Go</button></div></form>;
@@ -70,14 +72,14 @@ const feature: Feature = {
     { id: "writing.focus", label: "Focus Mode", menu: "View", group: "writing", accelerator: "CmdOrCtrl+Shift+F", checked: (a) => !!a.ui.focusMode, run: (a) => a.setFocusMode(!a.ui.focusMode) },
     { id: "writing.typewriter", label: "Typewriter Mode", menu: "View", group: "writing", checked: (a) => a.setting("editor.typewriter", false), run: (a) => a.setSetting("editor.typewriter", !a.setting("editor.typewriter", false)) },
     // Navigate among work regions without tabbing through every toolbar button or scene.
-    { id: "writing.focusScript", label: "Write", menu: "View", group: "focus", accelerator: "CmdOrCtrl+Alt+1",
+    { id: "writing.focusScript", label: "Go to Script", menu: "View", group: "focus", accelerator: "CmdOrCtrl+Alt+1",
       run: (a) => { a.setView("script"); requestAnimationFrame(() => a.editor?.focus()); } },
-    { id: "writing.focusScenes", label: "Scenes", menu: "View", group: "focus", accelerator: "CmdOrCtrl+Alt+2",
+    { id: "writing.focusScenes", label: "Go to Scenes List", menu: "View", group: "focus", accelerator: "CmdOrCtrl+Alt+2",
       run: (a) => {
         a.setFocusMode(false); toggleLeftPanel(a, "navigator", true);
         requestAnimationFrame(() => document.querySelector<HTMLElement>('.navigator-list [data-scene-id][tabindex="0"]')?.focus());
       } },
-    { id: "writing.focusInspector", label: "Right Sidebar", menu: "View", group: "focus", accelerator: "CmdOrCtrl+Alt+3",
+    { id: "writing.focusInspector", label: "Go to Right Sidebar", menu: "View", group: "focus", accelerator: "CmdOrCtrl+Alt+3",
       run: (a) => {
         const panel = a.ui.rightPanel ?? a.panels.find((p) => p.side === "right")?.id;
         if (!panel) return;
@@ -93,7 +95,8 @@ const feature: Feature = {
     { id: "writing.previousScene", label: "Previous Scene", menu: "View", group: "navigate", accelerator: "CmdOrCtrl+Alt+Up", enabled: inScript, run: (a) => moveScene(a, -1) },
     { id: "writing.nextScene", label: "Next Scene", menu: "View", group: "navigate", accelerator: "CmdOrCtrl+Alt+Down", enabled: inScript, run: (a) => moveScene(a, 1) },
     { id: "writing.goToPage", label: "Go to Page…", menu: "View", group: "navigate", accelerator: "CmdOrCtrl+Alt+G", enabled: inScript, run: (a) => a.openModal("writing.page") },
-    { id: "writing.shortcuts", label: "Keyboard Shortcuts…", menu: "Tools", group: "help", accelerator: "CmdOrCtrl+/", run: (a) => a.openModal("writing.shortcuts") },
+    { id: "help.guide", label: "Cold Open User Guide", menu: "Help", group: "guide", inDialogs: true, run: () => desktop.invoke(CHANNELS.openExternal, GUIDE_URL) },
+    { id: "writing.shortcuts", label: "Keyboard Shortcuts…", menu: "Help", group: "shortcuts", accelerator: "CmdOrCtrl+/", run: (a) => a.openModal("writing.shortcuts") },
     ...(desktop.platform === "darwin" ? [
       { id: "writing.newTab", label: "New Document Tab", menu: "File" as const, group: "files", accelerator: "CmdOrCtrl+T", inDialogs: true, run: () => desktop.invoke(CHANNELS.newTab) },
       { id: "writing.nextTab", label: "Next Document Tab", menu: "View" as const, group: "tabs", accelerator: "Ctrl+Tab", inDialogs: true, run: () => desktop.invoke(CHANNELS.tabAction, "next") },

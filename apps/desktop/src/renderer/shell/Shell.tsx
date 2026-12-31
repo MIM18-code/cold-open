@@ -1,24 +1,29 @@
 // The document chrome stays separate from the writing tools, so a visual redesign can reuse either.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
 import { app, type Command } from "../core/app.ts";
+import { errorMessage } from "../core/errors.ts";
 import { takeEscape } from "../core/escape.ts";
-import { useApp, useSessionState, useSessionValue, useSetting } from "../core/hooks.ts";
+import { useApp, useSession, useSessionState, useSessionValue, useSetting } from "../core/hooks.ts";
 import { desktop } from "../core/platform.ts";
 import { fileName } from "../core/session.ts";
 import { CHANNELS } from "../../shared/api.ts";
 import { formatAccelerator as formatAcceleratorForPlatform } from "../../shared/accelerator.ts";
 import { inMenuOrder } from "../../shared/menu-order.ts";
+import { find } from "../features/editor/find.ts";
+import { backupNote, useRecoveryHealth } from "../features/file/recovery-health.ts";
 
 // macOS draws its native tab bar over the top of the page while a window shows document tabs; styles.css makes room.
 desktop.on(CHANNELS.nativeTabBar, (visible) => document.documentElement.toggleAttribute("data-native-tab-bar", visible === true));
 import { ErrorBoundary } from "./ErrorBoundary.tsx";
 import { MODAL_FOCUSABLE } from "./FocusModalBody.tsx";
+import { useHeldFocus } from "./held-focus.ts";
 import { Chevron, MenuButton } from "./MenuButton.tsx";
 import { PanelPicker } from "./PanelPicker.tsx";
 import { PanelTabs } from "./PanelTabs.tsx";
 import { PageRoomContext } from "./PageRoomContext.ts";
 import { MIN_PLAN_WIDTH, needsSceneCollapse, planWidthLimit } from "./page-room.ts";
 import { inScenePlan, SCENES_BESIDE_PLAN } from "./scenes-sidebar.ts";
+import { keepFocus, keepFocusFromButtons, runFromButton } from "./script-focus.ts";
 
 export function Shell({ titleBar }: { titleBar?: ReactNode }) {
   const views = useApp((a) => a.views);
@@ -33,34 +38,27 @@ export function Shell({ titleBar }: { titleBar?: ReactNode }) {
   const [leftWidth, setLeftWidth] = useState(240);
   const [rightWidth, setRightWidth] = useState(332);
   const [pageRoom, setPageRoom] = useState(0);
-  const [forceScenes, setForceScenes] = useState(false);
+  const leftByHand = useApp((a) => !!a.ui.leftByHand);
   const planLimit = planWidthLimit(bodyWidth, pageRoom);
-  const limitedRoom = !!right && view === "script" && needsSceneCollapse(
-    bodyWidth, Math.min(leftWidth, bodyWidth * 0.34), Math.min(rightWidth, right === "plan" ? planLimit : bodyWidth * 0.34), pageRoom,
+  const narrow = view === "script" && needsSceneCollapse(
+    bodyWidth, Math.min(leftWidth, bodyWidth * 0.34), right ? Math.min(rightWidth, right === "plan" ? planLimit : bodyWidth * 0.34) : 0, pageRoom,
   );
-  const narrow = limitedRoom && !focus;
   const [planScenes, setPlanScenes] = useSetting(SCENES_BESIDE_PLAN, false);
   const listsScenes = inScenePlan({ leftPanel: left, view });
-  const collapsed = !!left && ((narrow && !forceScenes) || (listsScenes && !planScenes));
+  const collapsed = !!left && ((narrow && !leftByHand) || (listsScenes && !planScenes));
   useEffect(() => {
     const observer = new ResizeObserver(() => setBodyWidth(body.current!.clientWidth));
     observer.observe(body.current!);
     return () => observer.disconnect();
   }, []);
-  useEffect(() => { if (!narrow) setForceScenes(false); }, [narrow]);
+  useLayoutEffect(() => app.setLeftNarrow(narrow), [narrow]);
   const toggleScenes = () => {
     app.setFocusMode(false);
     if (listsScenes) {
       void setPlanScenes(focus || !planScenes);
       return;
     }
-    if (collapsed || !left || focus) {
-      setForceScenes(limitedRoom);
-      if (!left) app.togglePanel(panels.find((panel) => panel.side === "left")?.id ?? "", true);
-    } else {
-      setForceScenes(false);
-      app.togglePanel(left, false);
-    }
+    app.togglePanel(left ?? panels.find((panel) => panel.side === "left")?.id ?? "", collapsed || !left || focus);
   };
   const active = views.find((v) => v.id === view) ?? views[0];
   const ActiveView = active?.component;
@@ -91,10 +89,16 @@ export function Shell({ titleBar }: { titleBar?: ReactNode }) {
 
 function TitleBar({ leftVisible, toggleScenes }: { leftVisible: boolean; toggleScenes: () => void }) {
   const { name, dirty, partialSave, readOnly, path, opening, format } = useSessionState();
+  const backup = useRecoveryHealth(useSession().id);
   const source = format === "fdx" ? "FDX" : format === "fountain" ? "Fountain" : "";
   const saved = partialSave ? "Text saved" : "Saved";
-  const saveLabel = !path ? "Save script…" : dirty ? (source ? `Save to ${source}` : "Save changes") : (source ? `${saved} · ${source}` : saved);
-  const saveHelp = !path ? "Choose a name and location for this draft" : `Save changes to ${fileName(path)}`;
+  // A narrow window shows only the first part.
+  const [save, saveRest] = !path ? ["Save", " script…"] : dirty ? ["Save", source ? ` to ${source}` : " changes"] : [saved, source && ` · ${source}`];
+  const saveHelp = [
+    withShortcut(!path ? "Choose a name and location for this draft" : `Save changes to ${fileName(path)}`, "file.save"),
+    source && "Choose File > Save As… to make a separate Cold Open copy",
+    dirty && backup.state === "saved" && backupNote(backup.at),
+  ].filter(Boolean).join(". ");
   const panels = useApp((a) => a.panels);
   const right = useApp((a) => a.ui.rightPanel);
   const focus = useApp((a) => !!a.ui.focusMode);
@@ -102,31 +106,31 @@ function TitleBar({ leftVisible, toggleScenes }: { leftVisible: boolean; toggleS
     <header className="titlebar">
       <div className="titlebar-left">
         <button className={`icon-button ${leftVisible ? "on" : ""}`} aria-label="Toggle left sidebar"
-          aria-pressed={leftVisible} title={withShortcut("Scenes and navigation", "workspace.leftSidebar")} onClick={toggleScenes}>
+          aria-pressed={leftVisible} title={withShortcut("Scenes and navigation", "workspace.leftSidebar")} onMouseDown={keepFocus} onClick={toggleScenes}>
           <SidebarIcon side="left" />
         </button>
-        <span className="titlebar-name" title={name}>{name}{dirty ? <span className="titlebar-dot" title="Unsaved changes">•</span> : null}</span>
+        <span className="titlebar-name" title={name}>{name}</span>
+        {dirty ? <span className="titlebar-dot" title="Unsaved changes">•</span> : null}
         {readOnly ? <span className="titlebar-state">{opening ? "Opening…" : "Read-only"}</span> :
-          <button className="save-state" data-pending={dirty || !path}
-            title={withShortcut(saveHelp, "file.save") + (source ? ". Choose File > Save As… to make a separate Cold Open copy." : "")}
-            onClick={() => void app.runCommand("file.save")}>{saveLabel}</button>}
+          <button className="save-state" data-pending={dirty || !path} data-backup={backup.state} title={saveHelp}
+            onMouseDown={keepFocus} onClick={(event) => void runFromButton(event.currentTarget, "file.save")}>{save}<span className="save-rest">{saveRest}</span></button>}
       </div>
       <WritingNavigation />
       <div className="titlebar-right">
         <button
           aria-pressed={right === "tableRead" && !focus}
           className={`icon-button header-tool ${right === "tableRead" && !focus ? "on" : ""}`}
-          onClick={() => void app.runCommand("tableRead.open")}
-          title={withShortcut("Listen", "tableRead.open")}
-        >Listen</button>
-        <button className="icon-button header-tool" onClick={() => void app.runCommand("reports.open")} title="Script reports and exports">Reports</button>
-        <button className="icon-button command-trigger" title={`Command Palette (${formatAccelerator("CmdOrCtrl+K")})`} aria-label={`Command Palette ${formatAccelerator("CmdOrCtrl+K")}`} onClick={() => app.setPalette(true)}>
+          onMouseDown={keepFocus} onClick={() => void app.runCommand("tableRead.open")}
+          title={withShortcut("Table Read", "tableRead.open")}
+        >Table Read</button>
+        <button className="icon-button header-tool" onMouseDown={keepFocus} onClick={() => void app.runCommand("reports.open")} title="Script reports and exports" data-tool="reports">Reports</button>
+        <button className="icon-button command-trigger" title={`Command Palette (${formatAccelerator("CmdOrCtrl+K")})`} aria-label={`Command Palette ${formatAccelerator("CmdOrCtrl+K")}`} onMouseDown={keepFocus} onClick={() => app.setPalette(true)}>
           <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><circle cx="6.75" cy="6.75" r="4.75" fill="none" stroke="currentColor" strokeWidth="1.5" /><path d="M10.4 10.4L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
         </button>
-        <button className="icon-button" aria-label="Settings" title={withShortcut("Settings", "workspace.settings")} onClick={() => app.openModal("workspace.settings")}><GearIcon /></button>
+        <button className="icon-button" aria-label="Settings" title={withShortcut("Settings", "workspace.settings")} onMouseDown={keepFocus} onClick={() => app.openModal("workspace.settings")}><GearIcon /></button>
         <span className="titlebar-sep" aria-hidden="true" />
         <button className={`icon-button ${right && !focus ? "on" : ""}`} aria-label="Toggle right sidebar" aria-pressed={!!right && !focus} title={withShortcut("Right sidebar", "workspace.rightSidebar")}
-          onClick={() => { app.setFocusMode(false); app.togglePanel(right ?? panels.find((p) => p.side === "right")?.id ?? ""); }}>
+          onMouseDown={keepFocus} onClick={() => { app.setFocusMode(false); app.togglePanel(right ?? panels.find((p) => p.side === "right")?.id ?? ""); }}>
           <SidebarIcon side="right" />
         </button>
       </div>
@@ -142,13 +146,15 @@ const PLAN_VIEW_DESCRIPTIONS: Record<string, string> = {
   storyboard: "Draw or import shots, link them to scenes and print a storyboard",
 };
 
-const COMPACT = "(max-width: 1140px)";
 function useCompact(): boolean {
-  return useSyncExternalStore((listener) => {
-    const query = window.matchMedia(COMPACT);
+  // Large interface text makes the row of views wider.
+  const compact = `(max-width: ${useApp((a) => a.setting("appearance.uiSize", "normal")) === "large" ? 1270 : 1180}px)`;
+  const subscribe = useCallback((listener: () => void) => {
+    const query = window.matchMedia(compact);
     query.addEventListener("change", listener);
     return () => query.removeEventListener("change", listener);
-  }, () => window.matchMedia(COMPACT).matches);
+  }, [compact]);
+  return useSyncExternalStore(subscribe, () => window.matchMedia(compact).matches);
 }
 
 /** Every view one click away, or Brainstorm, Write and a Plan menu when the window is too narrow for the row. */
@@ -157,14 +163,18 @@ function WritingNavigation() {
   const compact = useCompact();
   const plan = views.filter((v) => v.id !== "script" && v.id !== "brainstorm");
   const planning = plan.find((v) => v.id === current);
+  // The view that opens takes the keyboard, not the button that opened it.
+  const show = (id: string) => { if (id !== current) (document.activeElement as HTMLElement | null)?.blur(); app.setView(id); };
   const tab = (id: string, label: string, title?: string) => <button key={id} type="button" className={`view-tab ${current === id ? "on" : ""}`}
-    aria-current={current === id ? "page" : undefined} title={title} onClick={() => app.setView(id)}>{label}</button>;
+    aria-current={current === id ? "page" : undefined} title={title}
+    onMouseDown={current === id ? keepFocus : undefined}
+    onClick={() => id === "script" ? void app.runCommand("writing.focusScript") : show(id)}>{label}</button>;
   return <nav className="writing-navigation" aria-label="Writing workspace">
     {views.some((v) => v.id === "brainstorm") && tab("brainstorm", "Brainstorm", "Type or dictate loose ideas as notes")}
     {tab("script", "Write")}
     {compact
       ? <MenuButton className={`view-tab plan-trigger ${planning ? "on" : ""}`} menuLabel="Planning views"
-          groups={[{ items: plan.map((v) => ({ id: v.id, label: v.title, hint: PLAN_VIEW_DESCRIPTIONS[v.id], checked: v.id === current, run: () => app.setView(v.id) })) }]}>
+          groups={[{ items: plan.map((v) => ({ id: v.id, label: v.title, hint: PLAN_VIEW_DESCRIPTIONS[v.id], checked: v.id === current, run: () => show(v.id) })) }]}>
           {planning?.title ?? "Plan"}<Chevron />
         </MenuButton>
       : plan.map((v) => tab(v.id, v.title, PLAN_VIEW_DESCRIPTIONS[v.id]))}
@@ -239,7 +249,7 @@ function SidePanel({ side, collapsed = false, planLimit, onWidthChange }: {
 
 function StatusBar() {
   const items = useApp((a) => a.statusItems);
-  return <footer className="statusbar">{items.map((item) => (
+  return <footer className="statusbar" onMouseDown={keepFocusFromButtons}>{items.map((item) => (
     <div className="statusbar-item" key={item.id}>
       <ErrorBoundary name={item.id}><item.component /></ErrorBoundary>
     </div>
@@ -247,19 +257,25 @@ function StatusBar() {
 }
 
 /** Keep Tab inside a dialog; background chrome is inert while it is open. */
-function useDialogFocus(ref: RefObject<HTMLDivElement | null>, open: boolean, close: () => void) {
+function useDialogFocus(ref: RefObject<HTMLDivElement | null>, open: boolean, close: () => void, screen?: number) {
   const onClose = useRef(close); onClose.current = close;
   // Noted while rendering, because an autoFocus field in the dialog takes the focus before any effect runs.
   const previous = useRef<Element | null>(null), wasOpen = useRef(false);
   if (open !== wasOpen.current) { wasOpen.current = open; if (open) previous.current = document.activeElement; }
+  // `screen` changes when one dialog takes the place of another.
   useLayoutEffect(() => {
     if (!open) return;
-    const from = previous.current as HTMLElement | null;
     const frame = requestAnimationFrame(() => {
-      if (ref.current?.contains(document.activeElement)) return;
+      const at = document.activeElement;
+      if (at !== ref.current && ref.current?.contains(at)) return;
       // The header's Close button comes first in the DOM; landing there means Return or Space dismisses the dialog.
       (ref.current?.querySelector<HTMLElement>(`.modal-body ${MODAL_FOCUSABLE}`) ?? ref.current?.querySelector<HTMLElement>(MODAL_FOCUSABLE))?.focus();
     });
+    return () => cancelAnimationFrame(frame);
+  }, [open, ref, screen]);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const from = previous.current as HTMLElement | null;
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape") {
         if (event.isComposing) return;
@@ -277,7 +293,7 @@ function useDialogFocus(ref: RefObject<HTMLDivElement | null>, open: boolean, cl
     window.addEventListener("keydown", onKey, true);
     const dialog = ref.current;
     return () => {
-      cancelAnimationFrame(frame); window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keydown", onKey, true);
       requestAnimationFrame(() => {
         // Put focus back only if it fell out with the dialog. A command run from the dialog (Find from the palette)
         // may already have focused its own field, and pulling focus back would send typing into the script.
@@ -309,7 +325,8 @@ function ModalHost() {
   // An answer from a native prompt can arrive after a different dialog opened.
   const close = () => { if (app.ui.modal === modal) app.closeModal(); };
   const requestClose = () => (dismissRef.current ?? close)();
-  useDialogFocus(ref, !!def, requestClose);
+  useDialogFocus(ref, !!def, requestClose, modal?.key);
+  useHeldFocus(ref, { open: !!def, dialog: true, screen: modal?.key });
   const dismiss = useBackdropDismiss(requestClose);
   if (!modal || !def) return null;
   const Body = def.component;
@@ -357,6 +374,8 @@ const commandTerms: Record<string, string> = {
   "rhymes.find": "rhyme rhyming dictionary lyrics song poem music",
   "personal.wordGoal": "writing goal target sprint session progress count timer words",
   "scenes.rewrite": "blank page pop out fresh start replace scene",
+  "tableRead.open": "listen voices show panel sidebar",
+  "localFeatures.open": "listen",
 };
 
 /** Mounted afresh each time, so the last search is never still in the field when typing starts. */
@@ -373,18 +392,24 @@ function PaletteDialog() {
   const list = useRef<HTMLUListElement>(null);
   // Snapshot availability before palette input takes focus; commands continue to be rechecked on execution.
   // Unlike the old palette, disabled actions stay searchable and explain why they cannot run.
-  const commands = useMemo(() => inMenuOrder(app.commands.filter((c) => !c.hidden)).map((command) =>
-    ({ command, available: !command.enabled || command.enabled(app) })), []);
+  const commands = useMemo(() => {
+    const shown = app.commands.filter((c) => !c.hidden);
+    // A panel with a command of the same name (Table Read) is listed once.
+    const twice = (c: Command) => c.id.startsWith("panel.") && shown.some((other) => other !== c && other.label === c.label);
+    return inMenuOrder(shown.filter((c) => !twice(c))).map((command) => ({ command, available: !command.enabled || command.enabled(app) }));
+  }, []);
   const matches = useMemo(() => {
     const wanted = query.trim().toLowerCase(), words = wanted.split(/\s+/);
     // A command named by what was typed comes before one found by its menu or a search term.
     const rank = ({ command }: (typeof commands)[number]) => {
       const label = command.label.toLowerCase();
-      return label.startsWith(wanted) ? 0 : words.every((word) => label.includes(word)) ? 1 : 2;
+      return label === wanted ? -1 : label.startsWith(wanted) ? 0 : words.every((word) => label.includes(word)) ? 1 : 2;
     };
     return commands.filter(({ command }) => {
-      const terms = `${command.menu ?? ""} ${command.label} ${command.id.startsWith("panel.") ? "show panel sidebar" : ""} ${commandTerms[command.id] ?? ""}`.toLowerCase();
-      return words.every(word => terms.includes(word));
+      const name = `${command.menu ?? ""} ${command.label} ${command.id.startsWith("panel.") ? "show panel sidebar" : ""}`.toLowerCase();
+      // Search terms match from the start of a word: "print" is not in "sprint".
+      const terms = ` ${commandTerms[command.id] ?? ""}`;
+      return words.every((word) => name.includes(word) || terms.includes(` ${word}`));
     }).sort((a, b) => rank(a) - rank(b));
   }, [commands, query]);
   const selected = Math.min(index, Math.max(0, matches.length - 1));
@@ -399,14 +424,21 @@ function PaletteDialog() {
     app.setPalette(false);
     requestAnimationFrame(() => { app.editor?.focus(); void app.runCommand(item.command.id); });
   };
+  // The magnifying glass also reads as a search of the script, so a word no command knows can be looked for there.
+  const words = matches.length || app.session.opening ? "" : query.trim();
+  const findInScript = () => {
+    app.setPalette(false);
+    app.setView("script");
+    requestAnimationFrame(() => { find.show(false); find.update({ query: words, scope: "all" }); });
+  };
   return <div className="modal-backdrop palette-backdrop" {...dismiss}>
     <div ref={ref} className="palette" role="dialog" aria-modal="true" aria-label="Command Palette">
-      <input ref={input} value={query} placeholder="Type a command" aria-label="Command" role="combobox" aria-expanded="true" aria-controls="command-options" aria-activedescendant={matches.length ? `command-${selected}` : undefined} autoComplete="off"
+      <input ref={input} value={query} placeholder="Type a command" aria-label="Command" role="combobox" aria-expanded="true" aria-controls="command-options" aria-activedescendant={matches.length || words ? `command-${selected}` : undefined} autoComplete="off"
         onChange={(event) => { setQuery(event.target.value); setIndex(0); setHint(""); }} onKeyDown={(event) => {
           if (event.isDefaultPrevented() || event.nativeEvent.isComposing) return;
           if (event.key === "ArrowDown") { event.preventDefault(); setIndex(Math.min(selected + 1, Math.max(0, matches.length - 1))); }
           else if (event.key === "ArrowUp") { event.preventDefault(); setIndex(Math.max(selected - 1, 0)); }
-          else if (event.key === "Enter") { event.preventDefault(); choose(matches[selected]); }
+          else if (event.key === "Enter") { event.preventDefault(); if (words) findInScript(); else choose(matches[selected]); }
         }} />
       <ul ref={list} id="command-options" role="listbox" aria-label="Commands">
         {matches.map((item, i) => <li id={`command-${i}`} role="option" aria-selected={i === selected} aria-disabled={!item.available} key={item.command.id}
@@ -415,7 +447,9 @@ function PaletteDialog() {
           <span>{item.command.menu ? <span className="palette-menu">{item.command.id === "workspace.settings" && desktop.platform === "darwin" ? "Cold Open" : item.command.menu} ›</span> : null}{item.command.label}{!item.available ? " · unavailable" : ""}</span>
           {item.command.accelerator ? <kbd>{formatAccelerator(item.command.accelerator)}</kbd> : null}
         </li>)}
-        {!matches.length && <li className="palette-none" role="presentation">No matching command</li>}
+        {words ? <li id="command-0" role="option" aria-selected className="on" onMouseDown={(event) => { event.preventDefault(); findInScript(); }}>
+          <span>Find “{words}” in script</span>
+        </li> : !matches.length && <li className="palette-none" role="presentation">No matching command</li>}
       </ul>
       {hint && <p className="palette-reason" role="status">{hint}</p>}
     </div>
@@ -427,12 +461,29 @@ export function formatAccelerator(accelerator: string): string {
   return formatAcceleratorForPlatform(accelerator, mac);
 }
 function Toasts() {
-  const toasts = useApp((a) => a.ui.toasts);
+  const toasts = useApp((a) => a.ui.toasts.filter((toast) => !a.toastWaits(toast)));
+  // Where the keyboard was before it came to a message, and where it goes back to when the message has been answered.
+  const from = useRef<Element | null>(null);
+  const answer = (button: HTMLElement, id: number, run?: () => unknown) => {
+    const held = document.activeElement === button;
+    app.dismissToast(id);
+    void (async () => run?.())().catch((error) => app.toast(errorMessage(error), "error"));
+    if (held) requestAnimationFrame(() => {
+      if (document.activeElement && document.activeElement !== document.body) return;
+      if (from.current instanceof HTMLElement && from.current.isConnected && !from.current.closest(".editor-pm")) from.current.focus();
+      if (!document.activeElement || document.activeElement === document.body) app.editor?.focus();
+    });
+  };
+  const release = (event: { currentTarget: HTMLElement }, id: number) => { if (!event.currentTarget.matches(":hover, :focus-within")) app.holdToast(id, false); };
   const notices = toasts.filter((toast) => toast.kind !== "error"), errors = toasts.filter((toast) => toast.kind === "error");
   const item = (toast: (typeof toasts)[number]) => <div key={toast.id} className={`toast toast-${toast.kind}`}
-    onMouseEnter={() => app.holdToast(toast.id, true)} onMouseLeave={() => app.holdToast(toast.id, false)}>
+    onMouseDown={keepFocus} onMouseEnter={() => app.holdToast(toast.id, true)} onMouseLeave={(event) => release(event, toast.id)}
+    onFocus={(event) => { app.holdToast(toast.id, true); if (!(event.relatedTarget as Element | null)?.closest(".toast")) from.current = event.relatedTarget as Element | null; }}
+    onBlur={(event) => release(event, toast.id)}>
     <span className="toast-message">{toast.message}</span>
-    <button className="toast-close" aria-label="Dismiss message" title="Dismiss" onClick={() => app.dismissToast(toast.id)}>
+    {toast.action && <button className="toast-action" onClick={(event) => answer(event.currentTarget, toast.id, toast.action!.run)}>{toast.action.label}</button>}
+    <button className="toast-close" aria-label={toast.action?.close?.label ?? "Dismiss message"} title={toast.action?.close?.label ?? "Dismiss"}
+      onClick={(event) => answer(event.currentTarget, toast.id, toast.action?.close?.run)}>
       <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
     </button>
   </div>;

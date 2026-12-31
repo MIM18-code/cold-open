@@ -209,7 +209,7 @@ test("a swapped document drops the old marks at once and is checked in the backg
   let marks: unknown[] = [];
   const app = {
     ...fakeApp(first),
-    editor: { setDecorations: (_source: string, list: unknown[]) => void (marks = list) },
+    editor: { setDecorations: (_source: string, list: unknown[]) => void (marks = list), onSelectionChange: () => () => undefined },
     onSession: (listener: (next: DocumentSession) => void) => (sessionListeners.push(listener), () => undefined),
     subscribe: (listener: () => void) => (appListeners.push(listener), () => undefined),
   } as unknown as App & { session: DocumentSession };
@@ -319,4 +319,31 @@ test("Learn asks the spell checker about no other word again", (t) => {
   asked.length = 0;
   store.learn(store.findings[0]!);
   assert.deepEqual([store.findings.map((f) => f.message), added, asked], [['"quark" may be misspelled.'], ["zorp"], []]);
+});
+
+test("a heading being typed is not faulted until the caret leaves it, and a stage play's scenes never are", () => {
+  const s = session([{ id: "a", type: "sceneHeading", runs: [{ text: "INT. ROOM - DAY" }] }, { id: "b", type: "action", runs: [{ text: "She waits." }] }]);
+  let line = "a", moved = () => {};
+  const editor = {
+    setDecorations: () => undefined, hasFocus: () => true, currentParagraphId: () => line,
+    onSelectionChange: (listener: () => void) => { moved = listener; return () => undefined; },
+  };
+  const store = new ProofreadStore({ ...fakeApp(s), editor } as unknown as App), stop = store.start();
+  const faults = () => store.findings.filter(({ rule }) => rule.startsWith("structure.heading-")).length;
+  store.runNow();
+  s.edit(() => s.doc.rewriteText("a", "INT"));
+  store.runNow();
+  assert.equal(faults(), 0);
+  assert.equal(store.ignoredCount, 0);
+  line = "b";
+  moved();
+  assert.ok(faults() > 0);
+  // Going back to it does not hide it again.
+  line = "a";
+  moved();
+  assert.ok(faults() > 0);
+  s.edit(() => s.doc.meta.set("template", "stage"));
+  store.runNow();
+  assert.equal(faults(), 0);
+  stop();
 });

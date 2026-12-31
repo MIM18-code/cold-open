@@ -50,15 +50,46 @@ export interface RewriteTarget {
   original: string;
 }
 
+/** The original scene as Review compares a rewrite with it. The IDs are those of its own lines. */
+export interface RewriteComparison {
+  heading: Paragraph;
+  original: Paragraph[];
+  /** The lines with notes, bookmarks or alternate lines on them. */
+  annotated: string[];
+}
+
+/** What a request to replace the scene comes back with: null when it was done, or why it wasn't. */
+export type RewriteAnswer = string | null | { changed: RewriteComparison };
+
+/** The scene isn't the one the writer compared with. Nothing was replaced. */
+export class SceneChangedError extends Error {
+  readonly comparison: RewriteComparison;
+  constructor(comparison: RewriteComparison) {
+    super("The original scene changed. Nothing was replaced.");
+    this.comparison = comparison;
+  }
+}
+
+function comparisonOf(session: DocumentSession, scene: readonly Paragraph[]): RewriteComparison {
+  const heading = scene[0]!;
+  const anchors = new Set(scriptNotes(session.doc).flatMap(note => [note.from?.paragraphId, note.to?.paragraphId]));
+  for (const record of records(session.doc)) anchors.add(record.anchor?.paragraphId);
+  return {
+    heading: { id: heading.id, type: "sceneHeading", runs: cleanRuns(heading), sceneNumber: heading.sceneNumber },
+    original: scene.slice(1).filter(printed).map(p => foreignParagraph(p)!),
+    annotated: scene.filter(p => anchors.has(p.id)).map(p => p.id),
+  };
+}
+
 export function beginRewrite(session: DocumentSession, headingId: string, smartType: Record<string, string[]>) {
   if (session.readOnly) throw new ReadOnlyError();
   const ps = session.doc.paragraphs(), scene = sourceScene(session.doc, headingId);
   const target: RewriteTarget = { sessionId: session.id, headingId, original: JSON.stringify(scene) };
-  const heading = scene[0]!, id = newId();
+  const { heading, original, annotated } = comparisonOf(session, scene), id = newId();
   const script: Script = {
     titlePage: [],
     paragraphs: [
-      { id, sceneId: id, type: "sceneHeading", runs: cleanRuns(heading), sceneNumber: heading.sceneNumber },
+      { ...heading, id, sceneId: id },
       { id: newId(), type: "action", runs: [] },
     ],
     template: session.script().template,
@@ -68,12 +99,9 @@ export function beginRewrite(session: DocumentSession, headingId: string, smartT
     const layout = [...fdx.before, ...fdx.after].filter(node => node.name === "ElementSettings" || node.name === "PageLayout");
     script.fdx = { rootAttrs: [], contentAttrs: [], before: [], after: layout };
   }
-  const anchors = new Set(scriptNotes(session.doc).flatMap(note => [note.from?.paragraphId, note.to?.paragraphId]));
-  for (const record of records(session.doc)) anchors.add(record.anchor?.paragraphId);
   const seed: RewriteSeed = {
-    name: session.name, script,
-    original: scene.slice(1).filter(printed).map(p => foreignParagraph(p)!),
-    annotated: scene.filter(p => anchors.has(p.id)).map(p => p === heading ? id : p.id),
+    name: session.name, script, original,
+    annotated: annotated.map(p => p === heading.id ? id : p),
     smartType: {
       ...smartType,
       names: [...new Set([...(smartType.names ?? []), ...characterNames(ps)])].slice(0, 250),
@@ -159,7 +187,9 @@ export function applyRewrite(session: DocumentSession, target: RewriteTarget, re
   if (session.readOnly) throw new ReadOnlyError();
   const doc = session.doc, scene = sourceScene(doc, target.headingId);
   if (JSON.stringify(scene) !== target.original) {
-    throw new Error("The original scene changed. Nothing was replaced. Save this version separately or copy your text into the updated scene.");
+    // The writer sees the scene as it is now, and can then replace that. Another change is refused again.
+    target.original = JSON.stringify(scene);
+    throw new SceneChangedError(comparisonOf(session, scene));
   }
   const paragraphs = request.paragraphs.map(p => {
     const clean = foreignParagraph(p);

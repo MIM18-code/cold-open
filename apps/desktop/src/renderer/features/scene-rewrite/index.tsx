@@ -5,10 +5,11 @@ import { errorMessage } from "../../core/errors.ts";
 import { encodeNative } from "../../core/fileformat.ts";
 import { desktop, isDesktop } from "../../core/platform.ts";
 import { isClosing } from "../file/index.tsx";
+import { announceEdit } from "../format-draft/announce.ts";
 import { recordVersion } from "../history/index.tsx";
 import { revealScene } from "../navigator/structure-data.ts";
 import { normalizeSmartLists } from "../writer-preferences/index.tsx";
-import { applyRewrite, beginRewrite, rewriteHeading, type RewriteTarget } from "./model.ts";
+import { applyRewrite, beginRewrite, rewriteHeading, SceneChangedError, type RewriteAnswer, type RewriteTarget } from "./model.ts";
 
 const targets = new Map<number, RewriteTarget>();
 
@@ -52,14 +53,15 @@ const feature: Feature = {
           });
         }
       } catch (error) {
-        void desktop.invoke(REWRITE.result, id, errorMessage(error));
+        const answer: RewriteAnswer = error instanceof SceneChangedError ? { changed: error.comparison } : errorMessage(error);
+        void desktop.invoke(REWRITE.result, id, answer);
         return;
       }
       targets.delete(id as number);
       void desktop.invoke(REWRITE.result, id, null);
       revealScene(end.paragraphId, end.offset);
       a.editor?.focus();
-      a.toast("Scene updated. Undo restores the original.", "success");
+      announceEdit("scene-rewrite.applied", "Scene updated. Undo restores the original.");
     });
     let editor = a.editor, enabled = canRewrite(a);
     const check = () => {

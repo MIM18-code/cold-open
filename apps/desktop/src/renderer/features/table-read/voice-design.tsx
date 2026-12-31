@@ -6,6 +6,7 @@ import { errorMessage } from "../../core/errors.ts";
 import { desktop, messageBox } from "../../core/platform.ts";
 import { castForScript } from "./cast-parse.ts";
 import { readStoredCast, storedCharacter, writeCast } from "./cast-store.ts";
+import { cancelSpeech } from "./voice-download.ts";
 import { memoryWarning, VOICES_CHANGED } from "./voice-setup.ts";
 
 interface DesignProps { session: string; character: string; name: string; }
@@ -19,7 +20,7 @@ export function VoiceDesign({ props, close }: ModalProps<DesignProps>) {
   const original = useRef<{ voice?: string; locked: boolean } | undefined>(undefined);
   useEffect(() => () => {
     mounted.current = false;
-    void desktop.invoke(TABLE_READ.cancel).then(() => desktop.invoke(TABLE_READ.design, { action: "discard" })).catch(() => {});
+    void cancelSpeech().then(() => desktop.invoke(TABLE_READ.design, { action: "discard" })).catch(() => {});
   }, []);
   useEffect(() => {
     if (!audition) { setUrl(""); return; }
@@ -49,7 +50,7 @@ export function VoiceDesign({ props, close }: ModalProps<DesignProps>) {
       const pack = status.models?.find((p) => p.id === "qwen-design");
       if (!pack?.installed) throw new Error("Install the Voice Design pack in Settings > Dictation & Voices first.");
       const warning = memoryWarning(pack, status.memoryGB);
-      if (warning && await messageBox({ type: "warning", message: "Load Voice Design with less memory?", detail: warning, buttons: ["Load Anyway", "Cancel"], defaultId: 1, cancelId: 1 }) !== 0) return;
+      if (warning && await messageBox({ type: "warning", message: "Load Voice Design anyway?", detail: warning, buttons: ["Load Anyway", "Cancel"], defaultId: 1, cancelId: 1 }) !== 0) return;
       if (!mounted.current) return;
       await desktop.invoke(TABLE_READ.prepare, "qwen-design", true, warning ? pack.id : undefined, true);
       if (!mounted.current) return;

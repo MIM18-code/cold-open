@@ -1,6 +1,7 @@
 // The renderer side of folder sync: start it for a saved .screenplay document when the writer turned it on (or a
 // sync folder already sits next to the file), send local changes to the main process, and apply other devices'
 // changes with their own origin so undo skips them.
+import { passOn, watchMissing } from "@screenplay/relay/waiting";
 import * as Y from "yjs";
 
 import { SYNC, type FolderStartResult } from "../../../shared/channels/sync.ts";
@@ -10,6 +11,10 @@ import { desktop, isDesktop } from "../../core/platform.ts";
 import type { DocumentSession } from "../../core/session.ts";
 
 export const FOLDER_ORIGIN = Symbol("folder-sync");
+
+/** Each device's changes are in a file of their own, and iCloud Drive or Dropbox can bring one well after another. */
+const MISSING_TIMEOUT_MS = 60_000;
+const MISSING = "Some changes from another Mac haven’t arrived, so this script is incomplete. Check that iCloud Drive or Dropbox has finished syncing on every Mac.";
 
 export interface FolderState {
   active: boolean;
@@ -75,13 +80,13 @@ export class FolderSyncClient {
       const path = this.path!;
       await this.stop();
       await desktop.invoke(SYNC.folderSet, path, false);
-      this.app.toast("Folder sync is off for this script.");
+      this.app.toast("Folder sync is off for this script.", "info", "folder-sync");
       return;
     }
     if (!this.eligible(session)) throw new Error("Save the script as a Cold Open file first. Folder sync works only with Cold Open files.");
     await desktop.invoke(SYNC.folderSet, session.path, true);
     await this.start(session);
-    this.app.toast(`Syncing through ${this.state.folder?.split("/").pop() ?? "the sync folder"}. Keep it in iCloud Drive or Dropbox next to the script.`, "success");
+    this.app.toast(`Syncing through ${this.state.folder?.split("/").pop() ?? "the sync folder"}. Keep it in iCloud Drive or Dropbox next to the script.`, "success", "folder-sync");
   }
 
   /** Re-send the complete local state; later incremental updates alone cannot repair a missing append. */
@@ -124,21 +129,24 @@ export class FolderSyncClient {
     }
     // Changes made while the main process starts must reach the log too: every later change from this window
     // builds on them, and the other devices would hold all of it back until they arrived.
-    const early: Uint8Array[] = [];
-    const collect = (update: Uint8Array, origin: unknown) => void (origin !== FOLDER_ORIGIN && early.push(update));
-    session.doc.ydoc.on("update", collect);
+    const early: Uint8Array[] = [], state = session.doc.encodeState();
+    let send = (update: Uint8Array) => void early.push(update);
+    const stopPassingOn = passOn(session.doc.ydoc, (update) => send(update), (origin) => origin === FOLDER_ORIGIN);
     const starting = { path, updates: [] as Uint8Array[] };
     this.starting.add(starting);
     let result: FolderStartResult;
     try {
-      result = await desktop.invoke<FolderStartResult>(SYNC.folderStart, path, session.doc.encodeState());
+      result = await desktop.invoke<FolderStartResult>(SYNC.folderStart, path, state);
+    } catch (error) {
+      stopPassingOn();
+      throw error;
     } finally {
-      session.doc.ydoc.off("update", collect);
       this.starting.delete(starting);
     }
     // Revert or Open replaced the document meanwhile (perhaps with one at the same path, which the main process
     // tells apart only by subscription), or another start got there first: end this start's subscription alone.
     if (generation !== this.generation || this.app.session !== session || session.path !== path || this.path) {
+      stopPassingOn();
       await desktop.invoke(SYNC.folderStop, path, result.subscription).catch(() => undefined);
       return;
     }
@@ -146,21 +154,24 @@ export class FolderSyncClient {
     this.session = session;
     this.path = path;
     this.subscription = subscription;
-    const send = (update: Uint8Array) => void desktop.invoke(SYNC.folderAppend, path, subscription, update).catch((error) => {
+    send = (update) => void desktop.invoke(SYNC.folderAppend, path, subscription, update).catch((error) => {
       // A late failure belongs to its old subscription, not a newly opened script.
       if (this.session !== session || this.subscription !== subscription) return;
       const message = `Folder sync couldn't save an edit: ${errorMessage(error)}. Save this draft and click Retry folder sync.`;
       if (!this.state.error) this.app.toast(message, "error");
       this.set({ error: message });
     });
-    const onUpdate = (update: Uint8Array, origin: unknown) => {
-      if (origin !== FOLDER_ORIGIN) send(update);
-    };
-    session.doc.ydoc.on("update", onUpdate);
-    this.stopSession.push(() => session.doc.ydoc.off("update", onUpdate));
+    this.stopSession.push(stopPassingOn);
     if (early.length) send(Y.mergeUpdates(early));
     this.set({ active: true, folder: result.folder, error: null });
     this.apply(session, [...result.updates, ...starting.updates]);
+    this.stopSession.push(watchMissing(session.doc.ydoc, MISSING_TIMEOUT_MS, (isMissing) => {
+      if (this.session !== session) return;
+      if (isMissing && !this.state.error) {
+        this.app.toast(MISSING, "error", "folder-sync");
+        this.set({ error: MISSING });
+      } else if (!isMissing && this.state.error === MISSING) this.set({ error: null });
+    }));
   }
 
   /**

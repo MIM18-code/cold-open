@@ -72,7 +72,18 @@ test("pagination, page breaks, preview, PDF export, printing and the title page"
   await page.locator('.title-page-form textarea[name="Author"]').fill("A. Writer");
   await page.locator('.title-page-form input[name="Draft date"]').fill("October 30, 2026");
   await page.locator('.title-page-form textarea[name="Contact"]').fill("A. Writer\nwriter@example.com");
-  await page.locator(".title-page-form button[type=submit]").click();
+  // A stray click beside the dialog asks before it drops the form. Cancel goes back to it.
+  await electronApp.evaluate(() => {
+    const g = globalThis as any;
+    g.e2eMessageBox = (options: any) => { g.asked = options.buttons; return 2; };
+  });
+  await page.mouse.click(5, 5);
+  await expect.poll(() => electronApp.evaluate(() => (globalThis as any).asked)).toEqual(["Save", "Don't Save", "Cancel"]);
+  await expect(page.locator('.title-page-form input[name="Title"]')).toHaveValue("The Test Script");
+  await electronApp.evaluate(() => { (globalThis as any).e2eMessageBox = () => 0; });
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".title-page-form")).toHaveCount(0);
+  await electronApp.evaluate(() => { delete (globalThis as any).e2eMessageBox; });
   const titlePage = await page.evaluate(() => (window as any).__app.session.script().titlePage);
   expect(titlePage).toEqual([
     { key: "Title", values: ["The Test Script"] }, { key: "Credit", values: ["Written by"] }, { key: "Author", values: ["A. Writer"] },

@@ -29,4 +29,5 @@
 .backlot-handoff ul { padding-left: 20px; }
 .backlot-impact blockquote { margin: 4px 0; white-space: pre-wrap; }
 .backlot-footnote { color: var(--ink-2); }
+.backlot-handoff p[role="alert"] { color: var(--error); }
 .backlot-handoff .modal-actions { flex-wrap: wrap; }

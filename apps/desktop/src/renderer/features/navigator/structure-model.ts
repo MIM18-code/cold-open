@@ -1,8 +1,8 @@
 // The derived structure of a script, and where a drop should land, as plain functions of a Script. No app or
 // DOM imports, so desktop unit tests can run it in Node.
 import {
-  movableScenes, outlineOf, paginate, sceneBlocks, sceneEndAnchor, sceneSummaries, sectionEndAnchor, sectionStartAnchor,
-  type OtherNames, type OutlineNode, type OutlineSection, type Pagination, type SceneSummary, type Script,
+  movableScenes, outlineOf, paginate, plainText, sceneBlocks, sceneColor, sceneEndAnchor, sceneSummaries, sectionEndAnchor, sectionStartAnchor,
+  type OtherNames, type OutlineNode, type OutlineSection, type Pagination, type Paragraph, type SceneSummary, type Script,
 } from "@screenplay/engine";
 
 import { planningLengths } from "../outline/plan.ts";
@@ -21,6 +21,37 @@ export interface Structure {
 }
 
 const NO_NAMES: OtherNames = new Map();
+
+/** The empty heading a new script starts with, while it is all there is. It does not count as a scene. */
+export function starterHeading({ paragraphs }: { paragraphs: readonly Paragraph[] }): string | undefined {
+  const [first] = paragraphs;
+  return paragraphs.length === 1 && first!.type === "sceneHeading" && !plainText(first!.runs) && !first!.sceneNumber && !sceneColor(first!) ? first!.id : undefined;
+}
+
+/** The script as lists and reports of its scenes read it: without the heading a new script starts with. */
+export function writtenScript(script: Script): Script {
+  return starterHeading(script) ? { ...script, paragraphs: [] } : script;
+}
+
+/**
+ * Where Add section puts a top-level section: before the scene the writer is in, with what leads into it ("FADE IN:",
+ * a New Act line). Null is the end of the script. The new section goes there when that scene already opens a section,
+ * so acts added one after another stay in order, and when it is the last scene of an outline under way, where the next
+ * act has no scenes yet.
+ */
+export function newSectionAnchor(script: Script, caretId: string | null): string | null {
+  const { paragraphs } = script, blocks = movableScenes(paragraphs);
+  const caret = paragraphs.findIndex((p) => p.id === caretId);
+  const at = caret < 0 ? -1 : blocks.findIndex((block) => block.end > caret), scene = blocks[at];
+  if (!scene) return starterHeading(script) ?? null;
+  if (at === blocks.length - 1 && paragraphs.some((p) => p.type === "section")) return null;
+  const from = blocks[at - 1]?.end ?? 0;
+  let start = scene.start;
+  while (start > from && paragraphs[start - 1]!.type !== "section" && paragraphs[start - 1]!.type !== "endOfAct") start--;
+  if (paragraphs[start - 1]?.type === "section") return null;
+  return start === scene.start ? scene.sceneId : paragraphs[start]!.id;
+}
+
 // During typing the navigator can see the next script with the previous pages. Using those pages
 // alone as the key would keep the next script alive, then its pages via sharedPagination, and so on.
 const cache = new WeakMap<Script, WeakMap<Pagination | Script, Structure>>();
@@ -41,14 +72,15 @@ export function structureOf(script: Script, pagination?: Pagination, names = NO_
   let structure = layouts.get(key);
   if (!structure || structure.names !== names) {
     const pages = pagination ?? paginate(script);
-    const summaries = sceneSummaries(script, { pagination: pages, names });
+    const blank = starterHeading(script) !== undefined;
+    const summaries = blank ? [] : sceneSummaries(script, { pagination: pages, names });
     if (script.paragraphs.some(p => p.type === "section")) {
       const { scenes, openings } = planningLengths(script, pages);
       if (openings.size) for (const scene of summaries) scene.eighths = scenes.get(scene.sceneId) ?? 0;
     }
     let owner: Map<string, string> | undefined;
     structure = {
-      script, pagination: pages, names, summaries, scenes: new Map(summaries.map((s) => [s.sceneId, s])), outline: outlineOf(script),
+      script, pagination: pages, names, summaries, scenes: new Map(summaries.map((s) => [s.sceneId, s])), outline: blank ? [] : outlineOf(script),
       sceneOfParagraph(paragraphId) {
         if (!owner) {
           owner = new Map();

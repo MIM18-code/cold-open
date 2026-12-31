@@ -1,4 +1,4 @@
-// New Scene at Selection: the "New scene here" button over a selection in the Script view and the Script menu
+// New Scene at Selection: the "New scene here" button beside a selection in the Script view and the Script menu
 // command, driven through the built app with its window hidden.
 import { expect, test, type ElectronApplication, type Page } from "@playwright/test";
 
@@ -60,10 +60,10 @@ test("the button shows for a passage in a scene, not one word, another scene or 
   await select(["a1", SECOND], ["d1", 8]);
   await expect(button()).toBeVisible();
   expect(await enabled()).toBe(true);
-  // It floats just above where the selection starts.
-  const start = await point("The kettle", 0), box = (await button().boundingBox())!;
-  expect(box.y + box.height).toBeLessThanOrEqual(start.y);
-  expect(Math.abs(box.x - start.x)).toBeLessThan(4);
+  // It stands in the margin beside the line the selection starts on.
+  const start = await point("The kettle", 0), text = await point("Mara pours", 0), box = (await button().boundingBox())!;
+  expect(Math.abs(box.y + box.height / 2 - start.y)).toBeLessThan(2);
+  expect(box.x + box.width).toBeLessThan(text.x);
 
   await select(["a1", SECOND + 4], ["a1", SECOND + 10]);
   await expect(button()).toHaveCount(0);
@@ -168,4 +168,50 @@ test("the button goes away when the script loses focus and leaves Escape to the 
   await page.evaluate(() => (window as any).__app.editor.focus());
   expect(await caret()).toEqual({ anchor: { paragraphId: "a1", offset: SECOND }, head: { paragraphId: "d1", offset: 8 } });
   await expect(button()).toBeVisible();
+});
+
+test("the button covers no words and stays on the page at any zoom, window width and text size", async () => {
+  const long = "The kettle screams on the stove while Mara counts the cracks in the ceiling and the rain keeps coming down over the valley below. ";
+  await page.evaluate((text) => {
+    const app = (window as any).__app, runs = (value: string) => [{ text: value }];
+    app.session.edit(() => app.session.doc.load({ titlePage: [], paragraphs: [
+      { id: "s1", type: "sceneHeading", sceneId: "s1", sceneNumber: "101", runs: runs("INT. KITCHEN - DAY") },
+      { id: "a1", type: "action", runs: runs(text.repeat(3)) },
+      { id: "c1", type: "character", dual: { block: "dd", side: 1 }, runs: runs("MARA") },
+      { id: "d1", type: "dialogue", dual: { block: "dd", side: 1 }, runs: runs("Not now, not ever. I said it once and I will say it again.") },
+      { id: "c2", type: "character", dual: { block: "dd", side: 2 }, runs: runs("ELI") },
+      { id: "d2", type: "dialogue", dual: { block: "dd", side: 2 }, runs: runs("Then say it to me and not to the wall.") },
+      { id: "a2", type: "action", runs: runs(text) },
+    ] }));
+  }, long);
+  for (const [width, size] of [[1280, "normal"], [760, "normal"], [760, "large"]] as const) {
+    await electronApp.evaluate(({ BrowserWindow }, w) => BrowserWindow.getAllWindows()[0]!.setContentSize(w, 800), width);
+    for (const zoom of ["fit", 0.5, 1, 1.5]) {
+      await page.evaluate(({ zoom, size }) => {
+        const app = (window as any).__app;
+        app.setSetting("appearance.uiSize", size);
+        app.setSetting("editor.zoomMode", zoom === "fit" ? "fit" : "fixed");
+        if (zoom !== "fit") app.setSetting("editor.zoom", zoom);
+      }, { zoom, size });
+      for (const [from, to] of [[["a1", 20], ["a1", 90]], [["d1", 4], ["a2", 9]], [["d2", 5], ["a2", 9]]] as const) {
+        await select([...from], [...to]);
+        await page.waitForTimeout(80);
+        const where = `${from[0]} at ${width}, ${zoom}, ${size}`;
+        await expect.poll(() => page.evaluate((id) => {
+          const el = document.querySelector(".scene-split-float"), start = document.querySelector(`[data-id="${id}"]`)!.getBoundingClientRect();
+          const area = document.querySelector(".editor-scroll")!.getBoundingClientRect();
+          // The start of a wide page can be off to the side in a narrow window.
+          if (!el) return (window as any).__app.editor.selectionRectAt((window as any).__app.editor.getSelection().anchor) ? "missing" : "clear";
+          const box = el.getBoundingClientRect(), sheet = document.querySelector(".editor-sheet")!.getBoundingClientRect();
+          if (box.left < Math.max(sheet.left, area.left) || box.bottom < start.top) return "off the page";
+          const walker = document.createTreeWalker(document.querySelector(".editor-pm")!, NodeFilter.SHOW_TEXT), range = document.createRange();
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            range.selectNodeContents(node);
+            for (const r of range.getClientRects()) if (r.left < box.right && r.right > box.left && r.top < box.bottom && r.bottom > box.top) return `over "${node.textContent!.slice(0, 20)}"`;
+          }
+          return "clear";
+        }, from[0]), where).toBe("clear");
+      }
+    }
+  }
 });

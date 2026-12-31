@@ -20,6 +20,9 @@ export function hasSelection(selection: Selection | null | undefined): boolean {
   return !!selection && (selection.anchor.paragraphId !== selection.head.paragraphId || selection.anchor.offset !== selection.head.offset);
 }
 
+/** Says what to select or click first. Nothing went wrong, so it is not logged as an error. */
+export class DraftGuidance extends Error {}
+
 export function captureDraftTarget(session: DocumentSession, selection: Selection | null, caret: string | null): DraftTarget {
   if (session.readOnly) throw new Error("This script is read-only.");
   const all = session.script().paragraphs;
@@ -52,13 +55,13 @@ export function captureDraftTarget(session: DocumentSession, selection: Selectio
     throw new Error("Format Draft is for rough writing. Unlock pages and scene numbers first, and keep numbered scenes, omitted scenes, and dual dialogue outside the selection.");
   }
   if (selected.some((p, i) => p.type === "sceneHeading" && (i > 0 || from.offset > 0))) {
-    throw new Error("Format one existing scene at a time, keeping its scene heading outside the selection.");
+    throw new DraftGuidance("Select text inside one scene.");
   }
   if (selected.some((p) => p.runs.some((r) => r.note) || p.fdx?.before?.length || p.fdx?.after?.length)) {
     throw new Error("This passage has attached notes or Final Draft data. Select only the rough text so they stay intact.");
   }
   const text = selected.map((p, i) => plainText(p.runs).slice(i === 0 ? from.offset : 0, i === selected.length - 1 ? to.offset : undefined)).join("\n");
-  if (!text.trim()) throw new Error("There is no draft text to format. Dictate or paste into the page first.");
+  if (!text.trim()) throw new DraftGuidance("Click in the text you want to format.");
   if (text.length > MAX_DRAFT_CHARS) throw new Error(`Select a shorter passage (up to ${MAX_DRAFT_CHARS.toLocaleString("en-US")} characters).`);
   const styled = selected.some((p) => p.runs.some((r) => r.bold || r.italic || r.underline || r.strikeout || r.allCaps || r.fdx));
   return { sessionId: session.id, from, to, text, paragraphIds: selected.map((p) => p.id), fingerprint: JSON.stringify(selected),

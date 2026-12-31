@@ -6,7 +6,7 @@
 // and drop) arrives as a transaction; its effect is diffed against the last drawing and replayed on the
 // engine, so nothing reaches the document any other way.
 import {
-  cutRuns, follow, MARKS, plainText, rangesOf, returnKeyFlow, storedFdx, type ElementType, type Mark, type Marks, type Paragraph, type Run, type ScreenplayDoc, type TextPosition,
+  cutRuns, documentTemplate, follow, MARKS, plainText, rangesOf, returnKeyFlow, storedFdx, type ElementType, type Mark, type Marks, type Paragraph, type Run, type ScreenplayDoc, type TextPosition,
 } from "@screenplay/engine";
 import type { Node as PMNode } from "prosemirror-model";
 import { EditorState, Selection as PMSelection, TextSelection, type Transaction } from "prosemirror-state";
@@ -27,10 +27,11 @@ import {
 } from "./clipboard.ts";
 import { indexDecorations, replaceSource, type DecorationBatch } from "./decoration-index.ts";
 import { groupView, updateGroups } from "./group-view.ts";
+import { readableBottom } from "./place.ts";
 import { charactersAt, holdSelection, relativeAt, selectionNow, type Held } from "./positions.ts";
 import { deleteInDocument, replaceInDocument } from "./replace.ts";
 import {
-  EMPTY_ENTER, enterContext, nextElement, parentheticalInput, suggestions, tabAction, typedText, unwrapParenthetical, type Suggestions,
+  EMPTY_ENTER, enterContext, nextElement, parentheticalInput, startsScene, suggestions, tabAction, typedText, unwrapParenthetical, type Suggestions,
 } from "./rules.ts";
 import {
   bodyIndexOf, buildDoc, continues, drawingChange, drawingRanges, movedBlock, paragraphPositions, paragraphStart, sameDisplay, sameToken, schema, tokensBetween, type Token,
@@ -45,6 +46,8 @@ const GHOST_SOURCE = "editor:ghost";
 const CARET_KEY = "editor-caret";
 const PLACEHOLDER = "INT. LOCATION - DAY";
 const PASTE_AGAIN = "The cursor moved before the text could be pasted. Paste again.";
+/** Lines that plan a script before its first scene is written. */
+const PLANNING: ReadonlySet<ElementType> = new Set(["newAct", "endOfAct", "section", "synopsis", "note"]);
 const DIALOGUE_FAMILY: ReadonlySet<ElementType> = new Set(["character", "parenthetical", "dialogue", "lyrics"]);
 /** What an empty read-only script shows: a line that is not in the document. */
 const EMPTY_LINE: Paragraph = { id: "", type: "sceneHeading", runs: [] };
@@ -127,6 +130,8 @@ export class EditorController implements EditorBridge {
   readonly view: EditorView;
   session!: DocumentSession;
   smart: SmartTypeState | null = null;
+  /** The line that Return on a suggestion has just begun, and that Undo step. A second Return, from habit, leaves it as it is. */
+  private begun: { id: string; step: unknown } | null = null;
   private ghost: GhostText | null = null;
   private readonly options: EditorOptions;
   /** The engine paragraphs and the ProseMirror document as last drawn. */
@@ -183,6 +188,7 @@ export class EditorController implements EditorBridge {
       handleKeyDown: (_view, event) => this.keyDown(event),
       handleClick: (_view, pos) => this.click(pos),
       handleDrop: (_view, event, _slice, moved) => this.drop(event, moved),
+      handleScrollToSelection: () => this.scrollAboveMessages(),
       decorations: (state) => indexDecorations(this.visibleDecorations(state)),
       // A read-only session (a read-only co-writing invite) shows the script but takes no typing.
       editable: () => !this.session?.readOnly,
@@ -198,6 +204,7 @@ export class EditorController implements EditorBridge {
         },
         blur: () => {
           this.hasInput = false;
+          this.begun = null;
           this.closeSmart();
           // Controls that float beside the selection go away with focus (selectionRectAt).
           this.emitSelection();
@@ -213,10 +220,12 @@ export class EditorController implements EditorBridge {
         },
         mousedown: (_view, event) => {
           this.hasInput = true;
-          this.leftLine = null;
-          if ((event as MouseEvent).button === 0) this.mouseSelecting = true;
+          this.leftLine = this.begun = null;
+          // Control-click opens a menu, which takes the button's release.
+          if ((event as MouseEvent).button === 0 && !(event as MouseEvent).ctrlKey) this.mouseSelecting = true;
           return false;
         },
+        contextmenu: (_view, event) => this.contextMenu(event as MouseEvent),
       },
     });
     window.addEventListener("mouseup", this.mouseUp);
@@ -238,12 +247,20 @@ export class EditorController implements EditorBridge {
     this.pageBreakSnapshot = null;
     this.printMarks = null;
     this.view.updateState(EditorState.create({ doc: pmDoc, selection: PMSelection.atStart(pmDoc) }));
+    // Where the last script was scrolled to means nothing in this one.
+    const scroll = this.view.dom.closest(".editor-scroll");
+    if (scroll) scroll.scrollTop = 0;
     this.drawnDoc = this.view.state.doc;
     this.drawnLead = doc.lead();
     this.closeSmart();
     // A Bold or Italic turned on for the next letters belongs to the script it was turned on in.
     this.storedMarks = null;
     this.leftLine = null;
+    if (session.fromTemplate && session.pristine) {
+      const line = this.drawn.find((p) => p.type === "sceneHeading" && !plainText(p.runs)) ?? this.drawn.at(-1)!;
+      const start = { paragraphId: line.id, offset: plainText(line.runs).length };
+      this.select({ anchor: start, head: start }, false);
+    }
 
     const onBody = (_event: Y.YTextEvent, transaction: Y.Transaction) => this.sync(!transaction.local);
     const offState = session.onState(() => {
@@ -386,6 +403,16 @@ export class EditorController implements EditorBridge {
     if (top !== undefined) (this.view.dom.closest(".editor-scroll") ?? this.view.dom).scrollTop += caretTop() - top;
   }
 
+  /** Keep the line being typed out from under the messages. ProseMirror does the rest of the scrolling. */
+  private scrollAboveMessages(): boolean {
+    const scroll = this.view.dom.closest(".editor-scroll");
+    if (scroll) {
+      const caret = this.view.coordsAtPos(this.view.state.selection.head), covered = caret.bottom + 5 - readableBottom(scroll);
+      if (covered > 0) scroll.scrollTop += Math.min(covered, Math.max(0, caret.top - 5 - scroll.getBoundingClientRect().top));
+    }
+    return false;
+  }
+
   /** Whether the writer has the caret in view. */
   private showsCaret(): boolean {
     if (!this.hasFocus()) return false;
@@ -479,12 +506,16 @@ export class EditorController implements EditorBridge {
     if (sync && tr.docChanged && !tr.scrolledIntoView) updateGroups(this.view, next, "text");
     else this.view.updateState(next);
     if (!sync && tr.selectionSet) {
-      this.storedMarks = null;
+      this.storedMarks = this.begun = null;
       if (!tr.docChanged) this.leftLine = null;
       this.closeSmart();
     }
     // A redraw that leaves the caret and its line as they were is no news of the caret.
-    if (!sameSelection(state, this.view.state)) this.emitSelection();
+    if (!sameSelection(state, this.view.state)) {
+      // A caret moved by a jump leaves a Bold turned on for the next letters behind, as a click elsewhere does.
+      if (!tr.docChanged) this.storedMarks = null;
+      this.emitSelection();
+    }
   }
 
   /** Replay a change ProseMirror made to its own document onto the engine. */
@@ -725,12 +756,33 @@ export class EditorController implements EditorBridge {
     const a = this.textPosition(doc, from, 1), b = this.textPosition(doc, to, -1);
     if (!a || !b || !this.session.doc.has(a.paragraphId) || !this.session.doc.has(b.paragraphId)) return false;
     const marks = this.storedMarks;
+    // "(" on an empty Dialogue line starts a parenthetical, as Tab does there. One Undo gives back the empty line.
+    const line = text === "(" && samePosition(a, b) ? this.session.doc.paragraph(a.paragraphId) : null;
+    const wrap = line?.type === "dialogue" && !plainText(line.runs);
+    if (wrap) this.session.undo.stopCapturing();
     this.change((engine) => {
+      if (wrap) engine.setType(a.paragraphId, "parenthetical");
       return this.typeAt(engine, engine.deleteRange(a, b), text, marks);
     });
     this.storedMarks = null;
+    if (/^\s$/.test(text)) this.startScene();
     this.refreshSmart(true);
     return true;
+  }
+
+  /** "INT. " typed on an action line starts a scene, except in a stage play. An Undo step of its own: one Undo leaves the line as it was typed. */
+  private startScene(): void {
+    const at = this.range()?.from;
+    if (!at || documentTemplate(this.session.doc) === "stage") return;
+    const paragraph = this.session.doc.paragraph(at.paragraphId), text = plainText(paragraph.runs);
+    if (at.offset !== text.length || !startsScene(paragraph.type, text)) return;
+    this.session.undo.stopCapturing();
+    this.change((doc) => {
+      doc.setType(at.paragraphId, "sceneHeading");
+      doc.rewriteText(at.paragraphId, typedText("sceneHeading", text));
+      return at;
+    });
+    this.session.undo.stopCapturing();
   }
 
   private typeAt(doc: ScreenplayDoc, at: TextPosition, text: string, marks: Marks | null): TextPosition {
@@ -750,6 +802,8 @@ export class EditorController implements EditorBridge {
 
   private keyDown(event: KeyboardEvent): boolean {
     if (event.isComposing || event.keyCode === 229 || this.view.composing) return false;
+    const begun = this.begun;
+    this.begun = null;
     this.afterComposition();
     if (this.ghost && this.ghostKey(event)) return true;
     if (this.smart && this.smartKey(event)) return true;
@@ -761,7 +815,7 @@ export class EditorController implements EditorBridge {
       case "Enter":
         if (event.metaKey || event.ctrlKey) break;
         if (event.shiftKey) this.insertLineBreak();
-        else this.enter();
+        else if (!begun || begun.step !== this.session.undo.undoStack.at(-1) || !this.isEmptyAt(begun.id)) this.enter();
         return true;
       case "Tab":
         if (modified) break;
@@ -849,13 +903,15 @@ export class EditorController implements EditorBridge {
     return true;
   }
 
-  /** Return: a new paragraph of the next element, Final Draft style. */
-  enter(): void {
+  /** Return: a new paragraph of the next element, Final Draft style. `complete` finishes the line first, in the same Undo step. */
+  enter(complete?: (doc: ScreenplayDoc) => TextPosition): void {
     const range = this.range();
     if (!range) return;
+    // Undo takes back one line at a time, however fast the lines were typed.
+    this.session.undo.stopCapturing();
     const overrides = { ...returnKeyFlow({ fdx: storedFdx(this.session.doc) }), ...app.setting<Partial<Record<ElementType, ElementType>>>("editor.nextElement", {}) };
     this.change((doc) => {
-      const at = doc.deleteRange(range.from, range.to), id = at.paragraphId;
+      const at = complete?.(doc) ?? doc.deleteRange(range.from, range.to), id = at.paragraphId;
       const paragraph = doc.paragraph(id);
       const text = plainText(paragraph.runs), length = text.length;
       const { empty, atEnd } = enterContext(paragraph.type, text, at.offset);
@@ -880,6 +936,8 @@ export class EditorController implements EditorBridge {
       }
       return { paragraphId: doc.splitParagraph(id, length, type), offset: 0 };
     });
+    // What is typed on the new line has its own Undo, so taking it back leaves the completed line.
+    if (complete) this.session.undo.stopCapturing();
     this.closeSmart();
   }
 
@@ -895,6 +953,7 @@ export class EditorController implements EditorBridge {
     const range = this.range();
     if (!range || !range.collapsed) return;
     const at = range.from, id = at.paragraphId;
+    this.session.undo.stopCapturing();
     this.change((doc) => {
       const paragraph = doc.paragraph(id);
       const text = plainText(paragraph.runs);
@@ -1229,6 +1288,12 @@ export class EditorController implements EditorBridge {
     })] : []);
   }
 
+  /** Whether the caret is on this line and nothing is written there yet. */
+  private isEmptyAt(id: string): boolean {
+    const range = this.range();
+    return !!range && range.from.paragraphId === id && range.to.paragraphId === id && !plainText(this.session.doc.paragraph(range.from.paragraphId).runs);
+  }
+
   private smartKey(event: KeyboardEvent): boolean {
     const smart = this.smart!;
     if (event.metaKey || event.ctrlKey || event.altKey) return false;
@@ -1240,7 +1305,15 @@ export class EditorController implements EditorBridge {
       return true;
     }
     if ((event.key === "Enter" || event.key === "Tab") && smart.index >= 0) {
-      this.acceptSmart(smart.index);
+      const item = smart.items[smart.index]!;
+      // Return on a name, a time of day or a transition finishes the line and goes on. A scene's INT. or its location,
+      // which end in a space, wait for the rest of the heading.
+      if (event.key === "Enter" && !event.shiftKey && !item.endsWith(" ")) {
+        this.enter((doc) => this.complete(doc, smart, item));
+        const at = this.range()?.from.paragraphId;
+        this.begun = at ? { id: at, step: this.session.undo.undoStack.at(-1) } : null;
+      }
+      else this.acceptSmart(smart.index);
       return true;
     }
     if (event.key === "Escape") {
@@ -1250,15 +1323,17 @@ export class EditorController implements EditorBridge {
     return false;
   }
 
+  private complete(doc: ScreenplayDoc, smart: SmartTypeState, item: string): TextPosition {
+    doc.deleteText(smart.paragraphId, smart.from, smart.to - smart.from);
+    doc.insertText(smart.paragraphId, smart.from, item);
+    return { paragraphId: smart.paragraphId, offset: smart.from + item.length };
+  }
+
   acceptSmart(index: number): void {
     const smart = this.smart;
     const item = smart?.items[index];
     if (!smart || item === undefined) return;
-    this.change((doc) => {
-      doc.deleteText(smart.paragraphId, smart.from, smart.to - smart.from);
-      doc.insertText(smart.paragraphId, smart.from, item);
-      return { paragraphId: smart.paragraphId, offset: smart.from + item.length };
-    });
+    this.change((doc) => this.complete(doc, smart, item));
     // A location ends in " - " and leads straight into the times of day.
     if (item.endsWith(" ")) this.refreshSmart(true);
     else this.closeSmart();
@@ -1275,7 +1350,7 @@ export class EditorController implements EditorBridge {
 
   // Decorations.
 
-  /** An empty script shows what a scene heading looks like in its first, empty heading. */
+  /** Until the first scene is started, its empty heading shows what one looks like, also between acts planned in Outline. */
   private visibleDecorations({ doc, selection }: EditorState): DecorationSet {
     // A selection inside an inline note reveals its original editable text, including adjacent spaces.
     const open = this.decorations.find(selection.from, selection.to, spec => spec.note);
@@ -1287,11 +1362,24 @@ export class EditorController implements EditorBridge {
       });
       return this.decorations.remove(hidden);
     }
-    const first = doc.firstChild;
-    if (doc.childCount !== 1 || !first || first.type !== schema.nodes.paragraph || first.content.size || first.attrs.type !== "sceneHeading") {
-      return this.decorations;
+    let at = -1;
+    for (let i = 0, pos = 0; i < doc.childCount; pos += doc.child(i++).nodeSize) {
+      const { type, attrs, content } = doc.child(i);
+      if (type === schema.nodes.paragraph && attrs.type !== "sceneHeading" && (!content.size || PLANNING.has(attrs.type))) continue;
+      if (type !== schema.nodes.paragraph || content.size || attrs.type !== "sceneHeading" || at >= 0) return this.decorations;
+      at = pos;
     }
-    return this.decorations.add(doc, [Decoration.node(0, first.nodeSize, { class: "editor-placeholder", "data-placeholder": PLACEHOLDER })]);
+    if (at < 0) return this.decorations;
+    return this.decorations.add(doc, [Decoration.node(at, at + 2, { class: "editor-placeholder", "data-placeholder": PLACEHOLDER })]);
+  }
+
+  /** A right-click on a proofreading mark opens its suggestion (click). Anywhere else it opens the menu with Cut, Copy and Paste. */
+  private contextMenu(event: MouseEvent): boolean {
+    const pos = this.view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos, { selection } = this.view.state;
+    if (pos === undefined || !selection.empty && pos >= selection.from && pos <= selection.to) return false;
+    if (!this.decorations.find(pos, pos, (spec) => spec.source === "proofread" && typeof spec.onClick === "function").length) return false;
+    event.preventDefault();
+    return true;
   }
 
   private click(pos: number): boolean {
@@ -1549,9 +1637,13 @@ export class EditorController implements EditorBridge {
   }
 
   revealParagraph(paragraphId: string, options: { select?: boolean; offset?: number; ifNeeded?: boolean } = {}): void {
-    if (options.select) this.setSelection({ paragraphId, offset: options.offset ?? 0 });
     const start = paragraphStart(this.view.state.doc, paragraphId);
     if (start === undefined) return;
+    if (options.select) {
+      // Words typed after a jump to a scene never go in front of its INT., and Return starts the line under it.
+      const { attrs, content } = this.view.state.doc.nodeAt(start)!;
+      this.setSelection({ paragraphId, offset: options.offset ?? (attrs.type === "sceneHeading" ? content.size : 0) });
+    }
     if (options.ifNeeded) {
       const scroll = this.view.dom.closest(".editor-scroll");
       if (scroll) {

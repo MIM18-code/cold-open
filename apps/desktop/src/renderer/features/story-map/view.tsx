@@ -12,17 +12,18 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { app } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { useDocVersion, useSession, useSessionState } from "../../core/hooks.ts";
-import { EditableText, PlanHeader, PlanningNotice, ReadOnlyNotice } from "../navigator/shared.tsx";
+import { EditableText, leaveField, PlanHeader, PlanningNotice, ReadOnlyNotice } from "../navigator/shared.tsx";
 import { useOtherNames } from "../characters/use-names.ts";
-import { keptViews, revealScene, useCaretScene, useKept, useKeptScroll } from "../navigator/structure-data.ts";
+import { keptViews, revealScene, useArrivalFocus, useCaretScene, useKept, useKeptScroll } from "../navigator/structure-data.ts";
 import { structureOf } from "../navigator/structure-model.ts";
 import type { PaginatedScript } from "../print/latest.ts";
 import { usePaginatedScript } from "../print/live.ts";
 import { PRESENCE_ROW, PresenceChart } from "./presence.tsx";
 import "./story-map.css";
 
-/** The sticky column of row names, as in story-map.css: narrower in a narrow view. */
-const gutterWidth = (width: number) => (width < 640 ? 132 : 184);
+/** The sticky column of row names, as in story-map.css: narrower in a narrow view, where it has no room for Pages. */
+const NARROW_GUTTER = 132;
+const gutterWidth = (width: number) => (width < 640 ? NARROW_GUTTER : 184);
 /** Heights the presence chart leaves for the ruler, the scene lane, and its own header and "Show all" row. */
 const ABOVE_ROWS = 24 + 236 + 26 + 30;
 const MIN_ROWS = 6;
@@ -34,7 +35,8 @@ export function blockLabel(width: number, number: string): "across" | "down" | "
   return number.length * 6.5 + 4 <= width ? "down" : "down-all";
 }
 
-const ZOOM_LEVELS = [6, 10, 16, 24, 36, 56, 84, 120, 168];
+/** Pixels per page. The widest are for a script of a few pages, which Fit already draws large. */
+const ZOOM_LEVELS = [6, 10, 16, 24, 36, 56, 84, 120, 168, 250, 375, 560, 840, 1260];
 
 function edit<T>(change: () => T): T | undefined {
   try {
@@ -96,7 +98,8 @@ const SceneTrack = memo(function SceneTrack({ map, pixelsPerPage, playScene }: {
   return (
     <>
       {map.scenes.map((scene, index) => {
-        const width = Math.max(1, scene.length * pixelsPerPage);
+        // Wide enough to see and click, and as wide as the characters' marks under it (presence.tsx).
+        const width = Math.max(3, scene.length * pixelsPerPage);
         const tint = scene.color ?? revisionTint(scene);
         const band = scene.color ? revisionTint(scene) : undefined;
         const variables = tint ? ({ "--block-color": tint } as CSSProperties) : {};
@@ -175,7 +178,9 @@ function TargetField({ point, pages, pageLabels, onCommit, disabled }: {
     if (s.draft === s.base) return;
     const position = parsePointPosition(s.draft, s.pages, s.pageLabels);
     if (position === undefined) {
-      app.toast("Enter a page number, or a share of the script like 25%.", "error");
+      const page = /^(?:p\.?|page)?\s*(\d+(?:\.\d+)?)$/i.exec(s.draft.trim()), last = s.pageLabels.at(-1) ?? "1";
+      if (page && Number(page[1]) > Number.parseFloat(last)) app.toast(`The script ends on page ${last} so far. Enter a percentage, like 50%.`);
+      else app.toast("Enter a page number, or a share of the script like 25%.", "error");
       s.draft = s.base;
       setDraft(s.base);
       return;
@@ -207,12 +212,12 @@ function TargetField({ point, pages, pageLabels, onCommit, disabled }: {
         }}
         onKeyDown={(event) => {
           event.stopPropagation();
-          if (event.key === "Enter") event.currentTarget.blur();
+          if (event.key === "Enter") leaveField(event.currentTarget);
           else if (event.key === "Escape") {
             state.current.dirty = false;
             state.current.draft = state.current.base;
             setDraft(state.current.base);
-            event.currentTarget.blur();
+            leaveField(event.currentTarget);
           }
         }} />
     </label>
@@ -235,15 +240,11 @@ function PointRow({ point, map, selected, readOnly, focus, onSelect, onRemoved }
     edit(() => updateStructurePoint(app.session.doc, point.id, patch));
   const scenes = map.scenes;
   return (
-    <div className={`story-map-point ${selected ? "on" : ""}`} data-point-id={point.id}
+    <div className={`story-map-point ${selected ? "on" : ""}`} data-point-id={point.id} tabIndex={-1}
       onPointerDown={onSelect} onFocusCapture={onSelect}>
       <div className="story-map-point-head">
         <EditableText className="story-map-point-name" value={point.name} label={`Name of ${point.name}`} placeholder="Point name"
           autoFocus={focus} onCommit={(rename) => change({ name: rename(structurePoints(app.session.doc).find(({ id }) => id === point.id)?.name ?? "") })} />
-        <button className="icon-button story-map-remove" type="button" aria-label={`Remove ${point.name}`} title="Remove this point"
-          disabled={readOnly} onClick={() => {
-            if (edit(() => removeStructurePoint(app.session.doc, point.id))) onRemoved();
-          }}>×</button>
       </div>
       <div className="story-map-point-targetline">
         <TargetField point={point} pages={map.pages} pageLabels={map.pageLabels} disabled={readOnly} onCommit={(position) => change({ position })} />
@@ -264,6 +265,15 @@ function PointRow({ point, map, selected, readOnly, focus, onSelect, onRemoved }
           {scene ? `Scene starts ${pageText(scene.page)} · ${deltaText(delta)}` : "The scene this point was pinned to is gone."}
         </p>
       ) : null}
+      {/* Drawn beside the name. Last here, so Tab goes from the name to the target and not to ×. */}
+      <button className="icon-button story-map-remove" type="button" aria-label={`Remove ${point.name}`} title="Remove this point"
+        disabled={readOnly} onClick={() => {
+          app.session.undo.stopCapturing();
+          if (!edit(() => removeStructurePoint(app.session.doc, point.id))) return;
+          app.session.undo.stopCapturing();
+          app.toast("Point removed. Undo brings it back.");
+          onRemoved();
+        }}>×</button>
     </div>
   );
 }
@@ -299,6 +309,7 @@ function Timeline({ layout }: { layout: PaginatedScript }) {
   const [focusId, setFocusId] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ id: string; position: number } | null>(null);
   const scroll = useRef<HTMLDivElement>(null), scrollRef = useKeptScroll("storyMap", scroll);
+  useArrivalFocus(scroll);
   const rows = useRef(new Map<string, HTMLDivElement>());
   const drag = useRef<{ id: string; x: number; start: number; position: number; moved: boolean; pointerId: number } | null>(null);
 
@@ -380,14 +391,8 @@ function Timeline({ layout }: { layout: PaginatedScript }) {
     else app.toast("Those points are already in the list.");
   };
 
-  const zoomIn = () => {
-    const next = ZOOM_LEVELS.find((level) => level > pixelsPerPage + 0.01);
-    setZoomMode(next ?? ZOOM_LEVELS.at(-1)!);
-  };
-  const zoomOut = () => {
-    const next = [...ZOOM_LEVELS].reverse().find((level) => level < pixelsPerPage - 0.01);
-    setZoomMode(next ?? ZOOM_LEVELS[0]!);
-  };
+  const closer = ZOOM_LEVELS.find((level) => level > pixelsPerPage + 0.01);
+  const farther = ZOOM_LEVELS.findLast((level) => level < pixelsPerPage - 0.01);
 
   // Ruler ticks: page 1, then every 1, 2, 5, 10 or more pages, far enough apart to hold a number.
   const tickStep = [1, 2, 5, 10, 20, 25, 50, 100].find((step) => step * pixelsPerPage >= 46) ?? 100;
@@ -465,17 +470,17 @@ function Timeline({ layout }: { layout: PaginatedScript }) {
           <option value="beatSheet">Beat sheet</option>
         </select>
         <div className="story-map-zoom" role="group" aria-label="Timeline zoom">
-          <button type="button" className="icon-button" aria-label="Zoom out" title="Zoom out" onClick={zoomOut}>−</button>
+          <button type="button" className="icon-button" aria-label="Zoom out" title="Zoom out" disabled={!farther} onClick={() => setZoomMode(farther!)}>−</button>
           <button type="button" className={`icon-button ${zoomMode === "fit" ? "on" : ""}`} aria-pressed={zoomMode === "fit"}
             title="Fit the whole script in the window" onClick={() => setZoomMode("fit")}>Fit</button>
-          <button type="button" className="icon-button" aria-label="Zoom in" title="Zoom in" onClick={zoomIn}>+</button>
+          <button type="button" className="icon-button" aria-label="Zoom in" title="Zoom in" disabled={!closer} onClick={() => setZoomMode(closer!)}>+</button>
         </div>
       </PlanHeader>
       <ReadOnlyNotice />
       <PlanningNotice />
       <div className="story-map-body">
-        <div className="story-map-scroll" ref={scrollRef}>
-          <div className="story-map-canvas" style={{ width: `${gutter + trackWidth + 16}px`, "--gutter": `${gutter}px`, "--track": `${trackWidth}px` } as CSSProperties}>
+        <div className="story-map-scroll" tabIndex={-1} ref={scrollRef}>
+          <div className={`story-map-canvas ${gutter === NARROW_GUTTER ? "narrow" : ""}`} style={{ width: `${gutter + trackWidth + 16}px`, "--gutter": `${gutter}px`, "--track": `${trackWidth}px` } as CSSProperties}>
             <div className="story-map-row story-map-ruler-row" aria-hidden="true">
               <span className="story-map-gutter">Page</span>
               <div className="story-map-ruler">

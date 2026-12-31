@@ -20,10 +20,10 @@ export function isTemplateId(value: unknown): value is TemplateId {
 
 /** One line for the template picker. It says what the app will do, not how to write. */
 export const TEMPLATE_NOTES: Record<TemplateId, string> = {
-  feature: "Standard US screenplay layout. Number Scenes numbers 1, 2, 3.",
-  oneHourDrama: "A teaser and five acts, each act on a new page and closed with END OF ACT. Number Scenes numbers 1, 2, 3.",
-  halfHourComedy: "A cold open, three acts and a tag, each on a new page. Number Scenes numbers 1, 2, 3.",
-  multiCamera: "A cold open, two acts and a tag. Double-spaced dialogue, capitalized action, underlined entrances and exits. Number Scenes gives them letters: A, B, C.",
+  feature: "Standard US screenplay layout.",
+  oneHourDrama: "A teaser and five acts, each act on a new page and closed with END OF ACT.",
+  halfHourComedy: "A cold open, three acts and a tag, each on a new page.",
+  multiCamera: "A cold open, two acts and a tag. Double-spaced dialogue and capitalized action. Scenes are lettered A, B, C. Format > Underline Entrances underlines entrances and exits.",
   stage: "Centered character names, wide dialogue, indented italic stage directions, and centered act and scene headings.",
 };
 

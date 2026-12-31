@@ -10,7 +10,8 @@ import { inOtherTextField } from "../../core/keyboard.ts";
 import { desktop } from "../../core/platform.ts";
 import { AiClientError, runAi, type AiRun } from "../assistant/client.ts";
 import { preferredProvider, sendTo } from "../assistant/provider.ts";
-import { activeReady } from "../assistant/setup-state.ts";
+import { openAiSetup, withAi } from "../assistant/setup.ts";
+import { activeReady, needsAiSetup } from "../assistant/setup-state.ts";
 import { COMPLETE_SETTING, COMPLETE_TYPES, answerSentence, completionFrom, completionRequest, visibleBefore, visibleText, type CompleteMode } from "./complete.ts";
 
 const PAUSE_MS = 1200;
@@ -84,7 +85,9 @@ async function complete(auto: boolean): Promise<void> {
   } catch (error) {
     if (!current()) return;
     editor.setGhostText(null);
-    if (!auto && !(error instanceof AiClientError && error.code === "cancelled")) app.toast(errorMessage(error), "error");
+    if (auto || (error instanceof AiClientError && error.code === "cancelled")) return;
+    if (needsAiSetup(error)) openAiSetup();
+    else app.toast(errorMessage(error), "error");
   } finally {
     if (mine === token) run = undefined;
   }
@@ -96,7 +99,7 @@ const feature: Feature = {
     id: "ai.completeSentence", label: "Complete Sentence", menu: "Edit", group: "ai", accelerator: "CmdOrCtrl+Enter",
     // ⌘Return also finishes a quick note or other text field, and the main process sends it to any enabled command.
     enabled: () => mode() !== "off" && !!app.editor && !app.session.readOnly && !app.ui.modal && !inOtherTextField(),
-    run: () => complete(false),
+    run: () => withAi(() => void complete(false), preferredProvider),
   }],
   activate(a) {
     let editor: EditorBridge | null = null, offSelection: (() => void) | undefined, last = { id: "", offset: -1, text: "" };

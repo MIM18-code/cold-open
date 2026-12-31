@@ -6,7 +6,7 @@ import { executeTool, scriptTools, type ToolContext } from "./tools.ts";
 
 export const MAX_AGENT_STEPS = 12;
 export const TOOL_RESULT_BUDGET = 120_000;
-export const FALLBACK_NOTE = "Script lookup failed. Answered from a shortened script.";
+export const FALLBACK_NOTE = "Script lookup failed.";
 const stepLimit = (proposals: Suggestion[]): AgentAnswer => ({ text: "Stopped after 12 steps. Ask about a smaller part of the script to continue.", proposals, note: "Step limit reached" });
 
 export interface AgentAnswer {
@@ -120,7 +120,7 @@ export async function runAgent(options: AgentOptions): Promise<AgentAnswer> {
         continue;
       }
       if (step === MAX_AGENT_STEPS - 1) return finish(stepLimit(proposals));
-      options.onStep?.("Answering from a shortened script");
+      options.onStep?.("Answering without script lookup");
       const answer = await request(options.fallback, options.onDelta);
       return { text: answer.text, proposals, note: FALLBACK_NOTE, ...(answeredModel ? { model: answeredModel } : {}) };
     }

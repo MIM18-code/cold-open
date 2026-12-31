@@ -135,6 +135,53 @@ export function useCaretPlace(view: string, scroller: RefObject<HTMLElement | nu
   }, [session, view]);
 }
 
+/**
+ * A planning view takes the keyboard as it opens, unless something in it already has: the caret's scene, else the first
+ * one showing. The writer's scrolling stays, so with neither on screen the area itself takes it, for the arrow keys.
+ */
+export function useArrivalFocus(scroller: RefObject<HTMLElement | null>): void {
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      const area = scroller.current, active = document.activeElement;
+      if (!area || area.closest(".plan-beside") || app.ui.modal || app.ui.paletteOpen || (active && active !== document.body)) return;
+      const box = area.getBoundingClientRect(), current = area.querySelector<HTMLElement>('[data-scene-id][aria-current="true"]');
+      const shown = [current, ...area.querySelectorAll<HTMLElement>("[data-scene-id]")].find((row) => {
+        const own = row?.getBoundingClientRect();
+        return own && own.top >= box.top && own.top < box.bottom;
+      });
+      ((shown && sceneStop(shown)) ?? area).focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [scroller]);
+}
+
+/** What takes the keyboard for a scene: the card itself, or the heading in an outline row. */
+const sceneStop = (row: HTMLElement) => row.matches("[tabindex]") ? row : row.querySelector<HTMLElement>(".outline-heading");
+
+/** The arrow keys go from card to card and from heading to heading. */
+export function walkScenes(event: KeyboardEvent<HTMLElement>): void {
+  if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || !/^Arrow/.test(event.key)) return;
+  const row = (event.target as HTMLElement).closest<HTMLElement>("[data-scene-id]");
+  if (!row || event.target !== sceneStop(row)) return;
+  const rows = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-scene-id]")], at = rows.indexOf(row);
+  const back = event.key === "ArrowUp" || event.key === "ArrowLeft", ahead = back ? rows.slice(0, at).reverse() : rows.slice(at + 1);
+  let to: HTMLElement | undefined;
+  if (event.key === "ArrowLeft" || event.key === "ArrowRight") to = row === event.target ? ahead[0] : undefined;
+  else {
+    // The nearest one in the next line of cards. An outline row is a line of its own.
+    const from = row.getBoundingClientRect(), left = (el: HTMLElement) => Math.abs(el.getBoundingClientRect().left - from.left);
+    const next = ahead.findIndex((el) => Math.abs(el.getBoundingClientRect().top - from.top) > 1), top = ahead[next]?.getBoundingClientRect().top;
+    for (const el of next < 0 ? [] : ahead.slice(next)) {
+      if (Math.abs(el.getBoundingClientRect().top - top!) > 1) break;
+      if (!to || left(el) < left(to)) to = el;
+    }
+  }
+  if (!to) return;
+  event.preventDefault();
+  sceneStop(to)?.focus({ preventScroll: true });
+  to.scrollIntoView({ block: "nearest" });
+}
+
 /** How far to scroll so the rows above `row` start the area and `row` itself is whole. Cards share a row when their tops match. */
 function contextOffset(area: HTMLElement, row: HTMLElement, rows: number): number {
   const box = area.getBoundingClientRect(), own = row.getBoundingClientRect();

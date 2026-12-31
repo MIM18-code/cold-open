@@ -121,7 +121,7 @@ test("command search finds writing and production tasks without knowing menu nam
     }
     await input.fill("make actor sides");
     await input.press("Enter");
-    await expect(run.page.getByLabel("Delivery type")).toHaveValue("sides");
+    await expect(run.page.getByRole("combobox", { name: "Pages", exact: true })).toHaveValue("sides");
   } finally { await close(run.electronApp, run.page); }
 });
 

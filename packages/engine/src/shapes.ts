@@ -72,7 +72,7 @@ const fdxCache = new WeakMap<object, FdxDocumentExtras | undefined>();
 
 /** The document's own FDX data ("fdx" in meta), or undefined when it has the wrong shape. */
 export function storedFdx(doc: ScreenplayDoc): FdxDocumentExtras | undefined {
-  return readOnce(fdxCache, doc.meta.get("fdx"), asFdxExtras);
+  return readOnce(fdxCache, doc.stored("fdx"), asFdxExtras);
 }
 
 /** A paragraph's FDX extras with the fields of the wrong shape left out; undefined when none is left. */

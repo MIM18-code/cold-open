@@ -49,6 +49,7 @@ const mockModules: Record<string, string> = {
   "controller.ts": `
     export const NAME_SETTING = "collab.name";
     export const RELAY_SETTING = "collab.relayUrl";
+    export const INCOMPLETE = "";
     export class CollabController {
       name = "Tester";
       folder = { eligible: () => false };

@@ -72,10 +72,10 @@ const and = (items: readonly string[]) => (items.length > 1 ? `${items.slice(0, 
 
 /** "the title page and pages 2, 5 and 9", from page keys. */
 export function pageList(pages: readonly string[]): string {
-  const numbers = pages.filter((key) => key !== "title");
+  const numbers = pages.filter((key) => !key.startsWith("title"));
   const shown = numbers.length > 4 ? [...numbers.slice(0, 3), `${numbers.length - 3} more`] : numbers;
   return [
-    ...(pages.includes("title") ? ["the title page"] : []),
+    ...(pages.some((key) => key.startsWith("title")) ? ["the title page"] : []),
     ...(numbers.length ? [`${numbers.length === 1 ? "page" : "pages"} ${and(shown)}`] : []),
   ].join(" and ");
 }

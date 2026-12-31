@@ -1,8 +1,15 @@
-/* "New scene here" floats above a selection in the Script view, styled like the SmartType list. */
+/* "New scene here" stands in the page margin beside a selection in the Script view. Where that has no room for the words it is a plus sign. */
+.scene-split-room { position: fixed; z-index: 50; display: flex; container-type: inline-size; font-size: var(--text-s); pointer-events: none; }
 .scene-split-float {
-  position: fixed; z-index: 50; display: inline-flex; align-items: center; padding: 0 10px;
-  background: var(--bg-raised); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-2);
+  display: inline-flex; align-items: center; justify-content: center; height: 100%; padding: 0 8px; pointer-events: auto;
+  background: var(--bg-raised); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-1);
   font-size: var(--text-s); font-weight: 500; color: var(--ink); white-space: nowrap; cursor: default;
+}
+.scene-split-float svg { display: none; }
+@container (max-width: 9em) {
+  .scene-split-float { width: 22px; padding: 0; }
+  .scene-split-float span { display: none; }
+  .scene-split-float svg { display: block; }
 }
 .scene-split-float:hover { background: var(--accent-fill); color: var(--accent-ink); border-color: transparent; }
 .scene-split-float:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

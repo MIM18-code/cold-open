@@ -25,6 +25,9 @@ export function resetRecoveryOffer(): void {
 /** The recovery copies each open window keeps, by web contents ID. They belong to that window, so no list offers them. */
 export const recoveryInUse = new Map<number, string[]>();
 
+/** The recovery copies of scripts that were saved or given up in a quit. They are removed once every window has closed. */
+export const recoveryDone = new Set<string>();
+
 const MAX_CLIPBOARD_RICH = 10_000_000;
 const MAX_CLIPBOARD_TEXT = 2_000_000;
 
@@ -152,10 +155,15 @@ export function register(ctx: ServiceContext): void {
   });
 
   const write = fileWriter(ctx.isAllowedPathLater);
+  /** The last write asked for of each recovery copy, until it ends. */
+  const recoveryWrites = new Map<string, Promise<unknown>>();
   ctx.handle(CHANNELS.writeFile, async (event, path: string, data: Uint8Array | string, hash?: string) => {
     checkRewriteDestination(event.sender, path);
-    try { return await write(event, path, data, hash); }
-    catch (error) { throw await saveError(error, path, dirname(resolve(path)) === autosaveDir ? "The recovery copy" : undefined); }
+    const file = resolve(path), isRecovery = dirname(file) === autosaveDir, writing = write(event, path, data, hash);
+    if (isRecovery) recoveryWrites.set(file, writing);
+    try { return await writing; }
+    catch (error) { throw await saveError(error, path, isRecovery ? "The recovery copy" : undefined); }
+    finally { if (recoveryWrites.get(file) === writing) recoveryWrites.delete(file); }
   });
 
   // Crash-recovery copies. Backups found at launch belong to a previous run, so only the first request sees them;
@@ -169,6 +177,11 @@ export function register(ctx: ServiceContext): void {
       return [];
     }
   };
+  ctx.onQuit(() => Promise.all([...recoveryDone].map(async (name) => {
+    const file = join(autosaveDir, basename(name));
+    await recoveryWrites.get(file)?.catch(() => undefined);
+    await rm(file, { force: true });
+  })));
   ctx.handle("files:autosave-dir", async () => {
     await mkdir(autosaveDir, { recursive: true });
     return autosaveDir;

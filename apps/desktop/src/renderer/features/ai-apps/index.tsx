@@ -1,6 +1,6 @@
 // Explicitly share one live script with one local client. Nothing here is saved with the document or workspace.
 import { formatEighths } from "@screenplay/engine";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Request } from "../../../main/ai-apps/tools.ts";
 import { AI_APPS, type LinkState, type Reply } from "../../../shared/channels/ai-apps.ts";
 import { app, type Feature } from "../../core/app.ts";
@@ -8,6 +8,7 @@ import { errorMessage } from "../../core/errors.ts";
 import { useApp, useDocVersion, useSession, useSessionState } from "../../core/hooks.ts";
 import { desktop } from "../../core/platform.ts";
 import { revealScene } from "../../core/reveal-scene.ts";
+import { useHeldFocus } from "../../shell/held-focus.ts";
 import { replaceInParagraph } from "../proofread/apply.ts";
 import { useScenePlan } from "../outline/preview.ts";
 import { moveBlock } from "../outline/move.ts";
@@ -143,7 +144,9 @@ function Panel() {
     void desktop.invoke(AI_APPS.config).then(spec =>
       setConfig(JSON.stringify({ mcpServers: { "cold-open": spec } }, null, 2))).catch(showError);
   }, []);
-  return <div className="ai-apps">
+  const panel = useRef<HTMLDivElement>(null);
+  useHeldFocus(panel);
+  return <div className="ai-apps" ref={panel}>
     <section>
       <h3>{session.name}</h3>
       <p role="status">{link === "off" ? "Sharing is off." : link === "waiting" ? "Waiting for an AI app on this Mac." : "An AI app is connected."}</p>
@@ -157,9 +160,9 @@ function Panel() {
     <details>
       <summary>Connect an AI app</summary>
       <p>Add this server to your AI app’s MCP settings. Choose Share this script, ask the app to list the scenes, then confirm the request here.</p>
-      <pre>{config}</pre>
       <button className="button" disabled={!config} onClick={() => void navigator.clipboard.writeText(config)
         .then(() => app.toast("Copied AI app settings.")).catch(showError)}>Copy settings</button>
+      <pre tabIndex={0} aria-label="AI app settings">{config}</pre>
     </details>
   </div>;
 }

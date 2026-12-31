@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { counted } from "../src/shared/channels/backlot.ts";
 import { castLines, planGroups } from "../src/renderer/features/backlot/plan-text.ts";
 
 test("Backlot's import plan reads as writer-facing groups", () => {
@@ -36,6 +37,7 @@ test("Backlot's own review of the changed scenes reads as one group, issued days
 
 test("the production panel names where its schedule flags came from", () => {
   assert.deepEqual(PRODUCTION_SOURCE_LABELS, { live: "Live from Backlot", service: "From Backlot on this Mac", file: "From the Backlot project file (update Backlot for live updates)", closed: "From the Backlot project file (Backlot isn’t running)" });
+  assert.equal(partialListNote(0, 1), "Backlot sent part of the list (0 of 1 scene).");
   assert.equal(partialListNote(800, 1214), "Backlot sent part of the list (800 of 1,214 scenes).");
 });
 
@@ -64,4 +66,10 @@ test("the first import counts distinct roles, lists each new scene once and keep
   const later = planGroups({ ...plan, castApplied: [...rows, change], castRemoved: [change] }, "sync");
   assert.deepEqual(later.find(group => group.key === "castApplied")?.rows, ["2A: + KIM; − MAX"]);
   assert.deepEqual(later.find(group => group.key === "castRemoved")?.rows, ["2A: − MAX"]);
+});
+
+test("counts name one thing in the singular", () => {
+  assert.equal(counted(1, "new breakdown element"), "1 new breakdown element");
+  assert.equal(counted(0, "new scene"), "0 new scenes");
+  assert.equal(counted(1214, "new scene"), "1,214 new scenes");
 });
