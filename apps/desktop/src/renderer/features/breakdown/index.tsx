@@ -22,7 +22,7 @@ function BreakdownPanel() {
   const onSelection = useCallback((onChange: () => void) => editor?.onSelectionChange(onChange) ?? (() => undefined), [editor]);
   const selected = useSyncExternalStore(onSelection, () => hasSelection(editor?.getSelection()));
   const needsSetup = store.providerKnown && !store.providerReady && !store.busy;
-  const suggest = (all: boolean) => void withAi(() => void store.suggest(all), preferredProvider);
+  const suggest = (all: boolean) => void withAi(() => void store.suggest(all), preferredProvider, store);
   const panel = useRef<HTMLDivElement>(null);
   useHeldFocus(panel);
   return <div className="breakdown-panel" ref={panel}>

@@ -155,9 +155,9 @@ export function AssistantPanel() {
       void current.send(text, options);
       // Anything typed since stays.
       if (questionDraft === text) setText("");
-    });
+    }, undefined, current);
   };
-  const quick = (kind: "notes" | "summarize" | "continuity") => void withAi(() => void current.quick(kind, options));
+  const quick = (kind: "notes" | "summarize" | "continuity") => void withAi(() => void current.quick(kind, options), undefined, current);
   const active = status?.active;
   const ready = status?.providers.find((p) => p.provider === active?.provider)?.ready;
   const notReady = !!status && !ready;
@@ -181,7 +181,7 @@ export function AssistantPanel() {
         <button className="button" disabled={current.busy} onClick={() => quick("notes")}>Notes on this scene</button>
         <button className="button" disabled={current.busy} onClick={() => quick("summarize")}>Summarize this scene</button>
         {active && !judgesWholeScript(active.provider)
-          ? <div><button className="button" disabled aria-describedby="assistant-needs">Find continuity issues</button><span id="assistant-needs" className="assistant-needs">{WHOLE_SCRIPT_NEEDS}</span></div>
+          ? <div><button className="button" disabled aria-describedby="assistant-needs">Find continuity issues</button><span id="assistant-needs" className="assistant-needs">{WHOLE_SCRIPT_NEEDS}</span> <button className="link-button" onClick={() => app.openModal("workspace.settings", { section: "ai" })}>Set up…</button></div>
           : <button className="button" disabled={current.busy} onClick={() => quick("continuity")}>Find continuity issues</button>}
       </div>}
       <div className="assistant-log" role="log" aria-live="polite" onScroll={(event) => {
@@ -189,7 +189,7 @@ export function AssistantPanel() {
         following.current = log.scrollHeight - log.scrollTop - log.clientHeight <= FOLLOWING;
       }}>
         {current.messages.map((message) => <Message key={message.id} message={message}
-          {...(message === current.messages.at(-1) && !current.busy ? { retry: () => { current.retry(); questionBox?.focus(); } } : {})} />)}
+          {...(message === current.messages.at(-1) && !current.busy ? { retry: () => { void current.retry(); questionBox?.focus(); } } : {})} />)}
         {notReady && !current.messages.at(-1)?.setupRequired &&
           <div><button className="button primary" onClick={openAiSetup}>Set up AI…</button></div>}
         <div ref={end} />
@@ -202,7 +202,7 @@ export function AssistantPanel() {
           </div>
         ) : null}
         <textarea ref={holdQuestionBox}
-          aria-label="Ask about the script" value={text} rows={3} placeholder={backlotPath ? "Which scenes need the stunt coordinator?" : "Ask about a scene, character, or continuity…"}
+          aria-label="Ask about the script" value={text} rows={3} placeholder={backlotPath ? "Which scenes need the stunt coordinator?" : active && judgesWholeScript(active.provider) ? "Ask about a scene, character, or continuity…" : "Ask about a scene or character…"}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) (event.preventDefault(), submit());

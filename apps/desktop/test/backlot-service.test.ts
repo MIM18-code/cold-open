@@ -312,7 +312,7 @@ test("ai:pick-backlot validates the chosen file before saving grants.backlotProj
       windowOf: () => ({}),
       send: () => {},
       broadcast: () => {},
-      settings,
+      settings: Object.assign(settings, { onChange: () => () => {} }),
       paths: { userData: dir, appRoot: dir, repoRoot: dir },
       onQuit: () => {},
     });

@@ -95,12 +95,17 @@ export function checkNotices(tree) {
 /** The packaged app: its version, its notices and no private text in anything it carries. */
 async function checkApp(bundle, version) {
   const resources = join(bundle, 'Contents/Resources');
-  for (const name of ['speech-helper', 'voice-helper/voice-helper', 'voice-helper/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib', 'window-tabs/window_tabs.node']) {
-    assert.ok(existsSync(join(resources, name)), `Missing bundled speech resource: ${name}`);
+  for (const name of ['speech-helper', 'grammar-helper', 'voice-helper/voice-helper', 'voice-helper/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib', 'window-tabs/window_tabs.node']) {
+    assert.ok(existsSync(join(resources, name)), `Missing bundled resource: ${name}`);
   }
   // A wrong-architecture add-on fails to load and the app quietly falls back, so check what Electron will load.
   const addon = join(resources, 'window-tabs/window_tabs.node');
   assert.equal(spawnSync('lipo', ['-archs', addon], { encoding: 'utf8' }).stdout?.trim(), 'arm64', 'window_tabs.node must be arm64');
+  // The grammar check is silent when its helper is missing or can't run, so run it.
+  const grammar = join(resources, 'grammar-helper');
+  assert.equal(spawnSync('codesign', ['--verify', '--strict', grammar]).status, 0, 'grammar-helper must carry a valid signature');
+  const read = spawnSync(grammar, { input: JSON.stringify({ id: 1, texts: ['Their going home.'] }) + '\n', encoding: 'utf8', timeout: 30_000 });
+  assert.deepEqual(JSON.parse(read.stdout).results[0].issues[0]?.fixes, ["They're"], 'grammar-helper must find a mistake');
   // Signed with the app before anything here runs it.
   assert.equal(spawnSync('codesign', ['--verify', '--strict', addon]).status, 0, 'window_tabs.node must carry a valid signature');
   // Load a copy: a loaded add-on stays open, and the original may be on the DMG, which must unmount afterwards.

@@ -1,7 +1,7 @@
 // Everything proofreading runs on a script, as plain functions: the engine's checks plus spelling through an
 // injected checker (the macOS one in the app, a fake in tests), minus ignored findings and learned words.
 import {
-  type Finding, type FindingKind, type Paragraph, type Script, commonTypo, findingId, proofread, scriptVocabulary, spellingWords,
+  type Finding, type FindingKind, type Paragraph, type Script, commonTypo, findingId, isEnglish, proofread, scriptVocabulary, spellingWords,
 } from "@screenplay/engine";
 
 /** Check speeches in context. A page of sides can begin in the middle of perfectly good dialogue. */
@@ -23,7 +23,7 @@ export class SpellCache {
   private readonly bad = new Map<string, boolean>();
   private readonly options = new Map<string, string[]>();
   private readonly checker: SpellChecker;
-  private script?: { known: Set<string>; lines: WeakMap<Paragraph, Finding[]> };
+  private script?: { known: Set<string>; english: boolean; lines: WeakMap<Paragraph, Finding[]> };
 
   constructor(checker: SpellChecker) {
     this.checker = checker;
@@ -51,11 +51,11 @@ export class SpellCache {
    * only a new paragraph object needs its words checked again.
    * Each new word is a blocking call to macOS that takes several milliseconds, so slices end by the clock. */
   *batches(paragraphs: readonly Paragraph[], learned: ReadonlySet<string>, vocabulary: ReadonlySet<string>) {
-    const known = new Set([...learned, ...vocabulary]);
+    const known = new Set([...learned, ...vocabulary]), english = isEnglish(paragraphs);
     const previous = this.script;
-    const lines = previous && previous.known.size === known.size && [...known].every(word => previous.known.has(word))
+    const lines = previous && previous.english === english && previous.known.size === known.size && [...known].every(word => previous.known.has(word))
       ? previous.lines : new WeakMap<Paragraph, Finding[]>();
-    this.script = { known, lines };
+    this.script = { known, english, lines };
     const isKnown = knownWords(learned, vocabulary);
     let batch: Finding[] = [], visited = 0, started = performance.now();
     for (const paragraph of paragraphs) {
@@ -64,7 +64,7 @@ export class SpellCache {
         // Ask about the words first. What was answered stays cached if typing stops the check halfway.
         for (const { word } of wordsOf(paragraph)) {
           if (isKnown(word)) continue;
-          if (commonTypo(word) || this.isMisspelled(word)) this.suggestions(word);
+          if (english && commonTypo(word) || this.isMisspelled(word)) this.suggestions(word);
           if (performance.now() - started >= SLICE_MS) {
             yield batch;
             batch = [];
@@ -72,7 +72,7 @@ export class SpellCache {
             started = performance.now();
           }
         }
-        hits = spellingFindings([paragraph], this, learned, vocabulary);
+        hits = spellingFindings([paragraph], this, learned, vocabulary, english);
         lines.set(paragraph, hits);
       }
       for (const hit of hits) batch.push(hit);
@@ -147,14 +147,15 @@ function knownWords(learned: ReadonlySet<string>, vocabulary: ReadonlySet<string
 }
 
 /** Spelling findings for paragraphs. The vocabulary is the whole script's, so a slice of it can be checked alone. */
-export function spellingFindings(paragraphs: readonly Paragraph[], spell: SpellCache, learned: ReadonlySet<string>, vocabulary: ReadonlySet<string> = scriptVocabulary(paragraphs)): Finding[] {
+export function spellingFindings(paragraphs: readonly Paragraph[], spell: SpellCache, learned: ReadonlySet<string>, vocabulary: ReadonlySet<string> = scriptVocabulary(paragraphs), english = isEnglish(paragraphs)): Finding[] {
   const known = knownWords(learned, vocabulary);
   const findings: Finding[] = [];
   for (const paragraph of paragraphs) {
     const seen = new Map<string, number>();
     for (const span of wordsOf(paragraph)) {
       if (known(span.word)) continue;
-      const slip = commonTypo(span.word);
+      // "dont" is a French word.
+      const slip = english ? commonTypo(span.word) : undefined;
       if (!slip && !spell.isMisspelled(span.word)) continue;
       const n = seen.get(span.word) ?? 0;
       seen.set(span.word, n + 1);

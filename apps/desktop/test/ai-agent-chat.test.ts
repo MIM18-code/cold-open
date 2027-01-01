@@ -225,6 +225,9 @@ test("setup replaces missing-provider errors once, quiet requests stay silent, a
   assert.equal(h.chat.messages.at(-1)?.text, "Scene 12.");
   assert.equal(h.requests.length, 2);
   assert.equal(h.chat.messages.filter((m) => m.role === "user" && m.text === "Which room?").length, 1);
+  // The question that never got an answer stays on screen and out of what is sent.
+  assert.equal(h.chat.messages[0]!.text, "Where is the gun?");
+  assert.doesNotMatch(JSON.stringify(h.requests), /Where is the gun/);
 });
 
 test("a missing local model offers setup; one that stops answering says to start it again", async () => {
@@ -240,7 +243,7 @@ test("a missing local model offers setup; one that stops answering says to start
     };
     const run = runAiTurn({ tier: "smart", system: "Read", messages: [] });
     await assert.rejects(run.done, streamed
-      ? (e: any) => !e.setupRequired && e.message === "AI on this Mac stopped answering. Check that Ollama is running, then try again."
+      ? (e: any) => !e.setupRequired && e.message === "AI on this Mac stopped answering."
       : (e: any) => e.setupRequired && e.message === "Set up AI to use this feature.");
     assert.equal(listeners.size, 0);
   }
@@ -298,8 +301,72 @@ test("a question cut off by a stopped local model can be sent again, once and in
   assert.equal(h.chat.messages.at(-1)!.retryable, true);
   assert.equal(h.chat.messages.at(-1)!.setupRequired, false);
   down = false;
-  h.chat.retry();
+  const retrying = h.chat.retry();
+  assert.equal(h.chat.busy, true);
+  // A second question waits its turn, as it does for any answer.
+  await h.chat.send("Who is June?");
+  await retrying;
   for (let i = 0; i < 50 && h.chat.busy; i++) await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(h.chat.messages.map((m) => [m.role, m.error]), [["user", undefined], ["assistant", undefined]]);
   assert.equal(h.chat.messages[0]!.text, "Where is the gun?");
+});
+
+test("a retry never sends the question to a provider picked while AI on this Mac starts", async (t) => {
+  const settings: Record<string, unknown> = {}, h = harness(settings); t.after(h.dispose);
+  const original = handle;
+  let down = true;
+  handle = (channel, ...args) => {
+    if (channel === AI_CHANNELS.localSetup) { settings[AI_SETTINGS.provider] = "openai"; return { installed: true, running: true, model: true }; }
+    if (channel !== AI_CHANNELS.start || !down) return original(channel, ...args);
+    emit({ id: (args[0] as AiRequest).id, type: "error", code: "unreachable", message: "x" });
+    return { id: (args[0] as AiRequest).id, provider: "ollama", model: "test" };
+  };
+  await h.chat.send("Where is the gun?");
+  down = false;
+  await h.chat.retry();
+  assert.equal(h.requests.length, 0);
+  assert.equal(h.chat.busy, false);
+  assert.equal(h.chat.messages.at(-1)!.retryable, true);
+  // Asked again with the new provider on screen, it goes there.
+  await h.chat.retry();
+  for (let i = 0; i < 50 && (h.chat.busy || !h.requests.length); i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(h.chat.messages.at(-1)!.text, "Scene 12.");
+});
+
+test("after setup in Settings only the newest request runs, and a slow answer leaves the next one waiting", async () => {
+  const { app } = await import("../src/renderer/core/app.ts");
+  const { aiSetupReady, retryWhenAiReady, setUpInSettings, withAi } = await import("../src/renderer/features/assistant/setup.ts");
+  let ready = false, hold: Promise<void> | null = null;
+  const ran: string[] = [], settle = async () => { for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0)); };
+  handle = async (channel) => {
+    if (channel !== AI_CHANNELS.status) return undefined;
+    const answer = { active: { provider: "openai" }, providers: [{ provider: "openai", ready }] };
+    await hold;
+    return answer;
+  };
+  const ask = {};
+  retryWhenAiReady(ask, () => ran.push("old question"));
+  await withAi(() => ran.push("new question"), undefined, ask);
+  setUpInSettings();
+  ready = true;
+  app.closeModal();
+  await settle();
+  assert.deepEqual(ran, ["new question"]);
+
+  ran.length = 0; ready = false;
+  await withAi(() => ran.push("first"));
+  setUpInSettings();
+  let release = () => undefined as void;
+  hold = new Promise((resolve) => { release = resolve; });
+  app.closeModal();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  hold = null;
+  await withAi(() => ran.push("second"));
+  release();
+  await settle();
+  ready = true;
+  aiSetupReady();
+  app.closeModal();
+  await settle();
+  assert.deepEqual(ran, ["second"]);
 });

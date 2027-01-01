@@ -171,6 +171,8 @@ for (const command of ["file.save", "file.saveAs", "file.exportFdx", "file.expor
       });
       await holdSheet(electronApp);
       page = await electronApp.firstWindow();
+      // A reload before the window has its address cancels the load.
+      await page.waitForURL(/[?&]open=/);
       await page.reload();
       await expect.poll(() => electronApp.evaluate(() => (globalThis as any).heldReads)).toBeGreaterThan(0);
       await expect(page.locator(".editor-banner", { hasText: "Opening Lantern.fountain…" })).toBeVisible();

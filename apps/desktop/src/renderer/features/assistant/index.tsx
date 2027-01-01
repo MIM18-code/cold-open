@@ -10,7 +10,7 @@ import "./assistant.css";
 
 const askAbout = (kind: "notes" | "summarize" | "continuity") => (app: App) => {
   app.togglePanel("assistant", true);
-  void withAi(() => void getChat().quick(kind, { backlot: true }));
+  void withAi(() => void getChat().quick(kind, { backlot: true }), undefined, getChat());
 };
 
 const AiSection = () => <ErrorBoundary name="AI settings"><AiSettings /></ErrorBoundary>;

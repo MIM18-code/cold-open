@@ -313,9 +313,12 @@ test("error history outlives toast dismissal, and workspace presets do not chang
     await expect(r.page.getByRole("dialog")).toContainText("No recent errors.");
     await r.page.keyboard.press("Escape");
     await runCommand(r.page, "workspace.preset.rehearsal");
-    await expect(r.page.getByLabel("Voice engine")).toBeVisible();
+    // With no voice downloaded yet, the engine menu waits under "Other voices".
+    const tableRead = r.page.getByRole("region", { name: "Table Read" });
+    await expect(tableRead).toBeVisible();
+    await expect(tableRead.getByLabel("Voice engine")).toHaveCount(1);
     await runCommand(r.page, "workspace.preset.writing");
-    await expect(r.page.getByLabel("Voice engine")).toHaveCount(0);
+    await expect(tableRead).toHaveCount(0);
     expect(await script(r.page)).toEqual(before);
 }
 finally {

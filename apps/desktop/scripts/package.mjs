@@ -74,6 +74,12 @@ extraResources.push({ from: voiceStage, to: "voice-helper" });
 execFileSync(join(repo, "native/window-tabs/build.sh"), { stdio: "inherit" });
 extraResources.push({ from: join(repo, "native/window-tabs/build/window_tabs.node"), to: "window-tabs/window_tabs.node" });
 
+// The Mac's grammar checker for the Proofread panel (native/grammar-helper). Small, and quick to build.
+execFileSync(join(repo, "native/grammar-helper/build.sh"), { stdio: "inherit" });
+const grammar = join(stage, "grammar-helper");
+cpSync(join(repo, "native/grammar-helper/build/grammar-helper"), grammar); strip(grammar);
+extraResources.push({ from: grammar, to: "grammar-helper" });
+
 const document = (ext, name, role = "Editor", rank = "Default") => ({ ext, name, role, rank, icon: join(root, "build/icon.icns") });
 
 const fused = policy.release || process.env.SCREENPLAY_FUSES === "1";

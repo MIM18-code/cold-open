@@ -4,7 +4,7 @@
 import { type Paragraph, plainText } from "./model.ts";
 import { isOmitted } from "./revisions.ts";
 
-export const FINDING_KINDS = ["name", "structure", "punctuation", "spacing", "repeat", "capital", "spelling", "ai"] as const;
+export const FINDING_KINDS = ["name", "structure", "punctuation", "spacing", "repeat", "capital", "spelling", "grammar", "ai"] as const;
 export type FindingKind = (typeof FINDING_KINDS)[number];
 
 export const FINDING_KIND_LABELS: Record<FindingKind, string> = {
@@ -15,6 +15,7 @@ export const FINDING_KIND_LABELS: Record<FindingKind, string> = {
   repeat: "Repeated words",
   capital: "Capitals",
   spelling: "Spelling",
+  grammar: "Grammar",
   ai: "AI check",
 };
 
@@ -36,7 +37,7 @@ export interface Finding {
 }
 
 export interface ProofreadOptions {
-  /** Kinds to run. Default: all except spelling and ai, which the app runs itself. */
+  /** Kinds to run. Default: all except spelling, grammar and ai, which the app runs itself. */
   kinds?: readonly FindingKind[];
   /** Check unfinished speeches too, including the cue the writer may still be typing. */
   forDelivery?: boolean;
@@ -57,6 +58,12 @@ export function hashText(text: string): string {
 
 export function findingId(rule: string, paragraphId: string, text: string, occurrence = 0): string {
   return `${rule}:${hashText(`${paragraphId}\u0000${text}\u0000${occurrence}`)}`;
+}
+
+/** The flagged text with the word on each side, for an ID that stays with this place when the same slip before it is fixed. */
+export function findingContext(text: string, from: number, to: number): string {
+  const word = /[\p{L}\p{N}'’-]+/gu;
+  return `${text.slice(0, from).match(word)?.at(-1) ?? ""}|${text.slice(from, to)}|${text.slice(to).match(/[\p{L}\p{N}'’-]+/u)?.[0] ?? ""}`;
 }
 
 /** Levenshtein distance, counting a swap of two neighbouring letters as one edit. */
@@ -491,6 +498,20 @@ const COMMON_TYPOS: Record<string, string> = {
 export function commonTypo(word: string): string | undefined {
   const lower = word.toLowerCase();
   return Object.hasOwn(COMMON_TYPOS, lower) ? COMMON_TYPOS[lower] : undefined;
+}
+
+const ENGLISH = new Set("the and of to his her he she you they it its it's is are was with for at that this what i'm don't from into my we your not have but does you're".split(" "));
+// The commonest words of German, French, Spanish, Italian, Portuguese, Dutch and the Nordic languages that an English script
+// hardly uses: not "van", "son", "um", "do" or the "Los" in Los Angeles. With no English around, one is enough.
+const FOREIGN = new Set(`der das und nicht ist ein eine ich sie auf mit dem den zu wir le la les des et est une un dans que qui pas je tu il elle nous vous ce cette du au aux sur mais avec sont el en una y por se su che sono
+  uma não ele ela het een niet zijn og som på jeg ikke är och att inte en ett`.split(/\s+/));
+/** Whether a script is in English, as far as its commonest words tell. When they don't, it counts as English. */
+export function isEnglish(paragraphs: readonly Paragraph[]): boolean {
+  const lines = paragraphs.filter(({ type }) => type === "action" || type === "dialogue"), step = Math.max(1, Math.floor(lines.length / 300));
+  let english = 0, foreign = 0;
+  for (let i = 0; i < lines.length; i += step)
+    for (const [word] of checkedText(lines[i]!).toLowerCase().replace(/’/g, "'").matchAll(/\p{L}+(?:'\p{L}+)?/gu)) { if (ENGLISH.has(word)) english++; else if (FOREIGN.has(word)) foreign++; }
+  return foreign <= english;
 }
 
 /** The paragraph's plain text, as the offsets in findings count it. */

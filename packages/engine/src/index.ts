@@ -19,6 +19,7 @@ export * from "./story-map.ts";
 export * from "./reports.ts";
 export * from "./compare.ts";
 export * from "./proofread.ts";
+export * from "./grammar.ts";
 export * from "./revisions.ts";
 // For readers outside the engine that need the document's raw FDX data: the guarded read, never meta.get("fdx").
 export { storedFdx, asParagraph, asRun } from "./shapes.ts";

@@ -5,10 +5,13 @@ import { app, type ModalProps } from "../../core/app.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { desktop } from "../../core/platform.ts";
 import { ChatgptRow } from "./Settings.tsx";
-import { aiSetupReady } from "./setup.ts";
+import { destinationName, isLoopbackAddress } from "./provider.ts";
+import { aiSetupReady, setUpInSettings } from "./setup.ts";
 import { chatgptReady, setupStep } from "./setup-state.ts";
 
-export function AiSetup({ close }: ModalProps) {
+export function AiSetup({ close, props: purpose }: ModalProps) {
+  const endpoint = app.setting<string>(AI_SETTINGS.ollamaEndpoint, DEFAULT_OLLAMA_ENDPOINT);
+  const localName = isLoopbackAddress(endpoint) ? "AI on this Mac" : destinationName("ollama", endpoint);
   const [local, setLocal] = useState<LocalAiSetup | null>(null), [status, setStatus] = useState<AiStatus | null>(null);
   const [progress, setProgress] = useState<ModelProgress | null>(null), [busy, setBusy] = useState(false);
   const [canPause, setCanPause] = useState(false), [error, setError] = useState("");
@@ -95,8 +98,14 @@ export function AiSetup({ close }: ModalProps) {
   useEffect(() => {
     if (loaded && (document.activeElement === apiKey.current || document.activeElement === document.body)) sheet.current?.querySelector<HTMLElement>("button:not([disabled])")?.focus();
   }, [loaded]);
+  // Setting it up here always uses this Mac, whatever address is in Settings.
+  const installs = step === "not-installed" || step === "not-running";
+  const done = (step === "ready" && localChosen) || step === "chatgpt-ready";
   return <div className="ai-setup" ref={sheet}>
+    {!done && (status?.active.provider === "chatgpt" && !status.chatgpt.signedIn ? <p>You aren't signed in to ChatGPT. Sign in, or choose another option.</p>
+      : !purpose && <p>Spelling and grammar are already checked as you type. AI catches more mistakes and answers questions about your script.</p>)}
     <section className="rewrite-item" aria-label="Use your ChatGPT plan">
+      {!done && <p>Uses your own ChatGPT plan. {!purpose && "Checks spelling, grammar and continuity. "}Your script goes to OpenAI.</p>}
       {!status ? <p role="status">Checking ChatGPT sign-in…</p>
         : signedIn ? step !== "chatgpt-ready" && <button className="button" onClick={() => setUseChatgpt(true)}>Use ChatGPT</button>
         : <ChatgptRow status={status.chatgpt} refresh={() => void refresh()} setup onSignIn={() => { signingIn.current = true; sawPending.current = false; }} />}
@@ -104,15 +113,16 @@ export function AiSetup({ close }: ModalProps) {
     </section>
     <section className="rewrite-item" aria-label="Run on this Mac">
       <div role="status" aria-live="polite">
-        {step === "checking" && <p>Checking AI on this Mac…</p>}
-        {(step === "not-installed" || step === "not-running") && <>
+        {step === "checking" && <p>Checking {localName}…</p>}
+        {!done && step !== "checking" && <p>Free. {!purpose && "Checks spelling and grammar, not continuity. "}{(installs || isLoopbackAddress(endpoint)) && "Your script stays on this Mac."}</p>}
+        {installs && <>
           <p>{step === "not-installed"
             ? "Cold Open will install Ollama and a writing model (about 4 GB)."
-            : "Cold Open will start Ollama and download a writing model if needed (about 4 GB)."} Your script stays on this Mac.</p>
+            : "Cold Open will start Ollama and download a writing model if needed (about 4 GB)."}</p>
           {app.setting<string>(AI_SETTINGS.ollamaEndpoint, DEFAULT_OLLAMA_ENDPOINT).trim().replace(/\/+$/, "") !== DEFAULT_OLLAMA_ENDPOINT &&
             <p>This switches AI from the server in Settings to this Mac.</p>}
           <button className="button" disabled={busy} onClick={() => void pull(true)}>Set up local AI</button></>}
-        {(step === "no-model" || step === "paused") && <><p>{step === "paused" ? "Download paused. Completed files are saved." : "Ollama needs a writing model (about 4 GB)."}</p>
+        {(step === "no-model" || step === "paused") && <><p>{step === "paused" ? "Download paused. Completed files are saved." : `${isLoopbackAddress(endpoint) ? "Ollama" : localName} needs a writing model (about 4 GB).`}</p>
           <button className={`button${step === "paused" ? " primary" : ""}`} disabled={busy} onClick={() => void pull()}>{step === "paused" ? "Resume model download" : error ? "Retry model download" : "Download writing model"}</button></>}
         {(step === "preparing" || step === "downloading") && <><progress aria-label="AI download" value={percent} max={100} />
           <p>{progress?.state === "preparing" ? progress.status : progress?.state === "verifying" ? "Checking the download…" : percent === undefined ? "Preparing download…" : `Downloading: ${percent}%`}</p>
@@ -120,13 +130,13 @@ export function AiSetup({ close }: ModalProps) {
             pausing.current = true;
             void desktop.invoke("models:cancel").catch(() => { pausing.current = false; setError("Could not pause the download. Try again."); });
           }}>Pause</button><p className="ai-settings-hint">{canPause ? "Pausing keeps completed files." : "Pause this download in the window where it started."} The download continues if you close setup.</p></>}
-        {step === "ready" && (localChosen ? <p>AI on this Mac is ready.</p>
-          : <button className="button" onClick={local_}>Use AI on this Mac</button>)}
+        {step === "ready" && (localChosen ? <p>{localName} is ready.</p>
+          : <button className="button" onClick={local_}>Use {localName}</button>)}
       </div>
     </section>
-    <div><button ref={apiKey} className="button" onClick={() => app.openModal("workspace.settings", { section: "ai" })}>Add an API key in Settings…</button></div>
+    <div><button ref={apiKey} className="button" onClick={setUpInSettings}>Add an API key in Settings…</button></div>
     {error && <p className="ai-settings-error" role="alert">{error}</p>}
-    <div className="ai-setup-actions"><button className="button" onClick={close}>{busy ? "Close setup" : "Not now"}</button>
-      {((step === "ready" && localChosen) || step === "chatgpt-ready") && <button className="button primary" onClick={close}>Done</button>}</div>
+    <div className="ai-setup-actions">{done ? <button className="button primary" onClick={close}>Done</button>
+      : <button className="button" onClick={close}>{busy ? "Close setup" : "Not now"}</button>}</div>
   </div>;
 }

@@ -325,41 +325,32 @@ test("spelling uses the macOS checker, skips names, and Learn remembers a word i
   await closeApp(electronApp, page);
 });
 
-test("Check with AI on this Mac keeps only typos whose quote is in the script and never applies them by itself", async () => {
+test("Check with AI on this Mac suggests the words the model corrected and never applies them by itself", async () => {
   const mock = await mockOllama();
   const { electronApp, page } = await launch();
   await useMock(page, mock);
-  await loadScript(page, KITCHEN);
-  await page.evaluate(() => (window as any).__app.session.doc.setField("c4", "type", "character"));
-  mock.reply = JSON.stringify({ findings: [
-    { paragraph: 2, quote: "pours coffee", kind: "typo", message: "Coffee is spelled pours in the next line.", replacement: "pours cofee" },
-    { paragraph: 2, quote: "MAYA pours coffee.", kind: "typo", message: "A rewrite, not a typo.", replacement: "Maya sips tea." },
-    { paragraph: 2, quote: "she drank tea", kind: "continuity", message: "Invented quote." },
-    { paragraph: 12, quote: "Where did everyone go?", kind: "continuity", message: "Nobody else was in the scene." },
-    { paragraph: 3, quote: "MAYA", kind: "typo", message: "Capitals.", replacement: "Maya" },
-  ] });
+  await loadScript(page, KITCHEN.map((row) => row.id === "a1" ? { ...row, text: "Half the lights in the hallway flickers." } : row));
+  // The second line is a synonym, not a mistake, and is dropped.
+  mock.reply = "1 [action] Half the lights in the hallway flicker.\n2 [action] She rests.\n3 [dialogue] Where did everyone go?";
   await openPanel(page, "proofread");
   await page.locator(".proofread-item").first().waitFor();
   const before = await textOf(page, "a1");
 
   await page.getByRole("button", { name: "Check with AI" }).click();
-  // A local model checks typos only: the continuity finding, the capitals-only "fix" and the rewrite are dropped.
-  await expect(page.locator(".proofread-ai-status")).toContainText("1 found");
+  await expect(page.locator(".proofread-ai-status")).toContainText("1 from AI");
   const chat = mock.chats.at(-1);
   expect(chat.model).toBe("qwen3.5:4b");
   expect(chat.stream).toBe(true);
   expect(chat.think).toBe(false);
-  expect(chat.format).toBe("json");
-  expect(chat.messages[0].content).toContain("typing mistakes only");
-  expect(chat.messages[1].content).not.toContain("Character names used");
-  expect(chat.messages[1].content).toContain("P2 [action] MAYA pours coffee.");
-  expect(chat.messages[1].content).not.toContain("Rain falls");
+  expect(chat.format).toBeUndefined();
+  expect(chat.messages[0].content).toContain("same numbered lines");
+  expect(chat.messages[1].content).toBe("1 [action] Half the lights in the hallway flickers.\n2 [action] She sits.\n3 [dialogue] Where did everyone go?");
 
   const aiGroup = page.locator(".proofread-list section", { has: page.getByRole("heading", { name: /AI check/ }) });
   await expect(aiGroup.locator(".proofread-item")).toHaveCount(1);
   expect(await textOf(page, "a1")).toBe(before);
-  await aiGroup.locator(".proofread-item", { hasText: "Coffee is spelled" }).getByRole("button", { name: /Accept/ }).click();
-  expect(await textOf(page, "a1")).toBe("MAYA pours cofee.");
+  await aiGroup.getByRole("button", { name: /Accept/ }).click();
+  expect(await textOf(page, "a1")).toBe("Half the lights in the hallway flicker.");
   await expect(aiGroup.locator(".proofread-item")).toHaveCount(0);
   await closeApp(electronApp, page);
   await mock.close();
@@ -398,9 +389,9 @@ test("Proofread shows the scope and waits for a successful check before reportin
     await expect(clean).toHaveCount(0);
     await expect(scope).toHaveValue("script");
 
-    mock.reply = JSON.stringify({ findings: [] });
+    mock.reply = "1 Maya pours coffee.\n2 Rain falls on the car.";
     await page.getByRole("button", { name: "Check with AI" }).click();
-    await expect(page.locator(".proofread-ai-status")).toContainText("0 found");
+    await expect(page.locator(".proofread-ai-status")).toContainText("No AI suggestions");
     await expect(clean).toHaveText("No suggestions to review.");
     expect(mock.chats.at(-1).messages[1].content).toContain("Rain falls on the car.");
   } finally { await closeApp(electronApp, page); await mock.close(); }
@@ -538,7 +529,7 @@ test("Ask About the Script puts the question in its box, and reading back throug
 
     // The local model dies halfway: that is not a reason to set up AI again.
     answer.destroy();
-    await expect(page.locator(".assistant-error")).toContainText("AI on this Mac stopped answering. Check that Ollama is running, then try again.");
+    await expect(page.locator(".assistant-error")).toContainText("AI on this Mac stopped answering.");
     await expect(page.getByRole("dialog")).toHaveCount(0);
     mock.reply = "June lives next door.";
     await page.getByRole("button", { name: "Try again" }).click();
@@ -812,4 +803,34 @@ test("Settings AI Automatic label uses the runner's cached pick on list failure 
   } finally {
     await closeApp(electronApp, page);
   }
+});
+
+test("an API key added from the setup sheet runs the check that was waiting", async () => {
+  const unavailable = await mockOllama();
+  await unavailable.close();
+  const { electronApp, page } = await launch();
+  try {
+    await useMock(page, unavailable);
+    await loadScript(page, KITCHEN);
+    await electronApp.evaluate(({ ipcMain }) => {
+      const original = (ipcMain as any)._invokeHandlers.get("ai:status"), state = (globalThis as any).key = { set: false, asked: 0 };
+      const on = (channel: string, handler: any) => { ipcMain.removeHandler(channel); ipcMain.handle(channel, handler); };
+      on("ai:status", async (event: any, ...args: any[]) => {
+        const status = await original(event, ...args);
+        return { ...status, providers: status.providers.map((p: any) => p.provider === "anthropic" ? { ...p, ready: state.set, keySet: state.set } : p) };
+      });
+      on("ai:set-key", () => { state.set = true; });
+      on("ai:start", (event: any, request: any) => { state.asked++; setTimeout(() => event.sender.send("ai:event", { id: request.id, type: "done", text: '{"findings":[]}' }), 50); return { id: request.id, provider: "anthropic", model: "test" }; });
+    });
+    await openPanel(page, "proofread");
+    await page.getByRole("button", { name: "Check with AI" }).click();
+    await page.getByRole("button", { name: "Add an API key in Settings…" }).click();
+    await page.getByLabel("Provider", { exact: true }).selectOption("anthropic");
+    await page.getByLabel(/API key$/).fill("test-value");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    expect(await electronApp.evaluate(() => (globalThis as any).key.asked)).toBe(0);
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".proofread-ai-status")).toContainText("No AI suggestions");
+    await expect(page.locator(".proofread-ai-active")).toContainText("Claude: spelling, grammar and continuity");
+  } finally { await closeApp(electronApp, page); }
 });

@@ -1,7 +1,7 @@
-// "Check with AI": split the script into scene-sized chunks, ask the provider for typo and continuity findings as
-// JSON anchored by exact quotes, and keep only findings whose quote appears verbatim in the paragraph. Nothing the
+// "Check with AI": split the script into scene-sized chunks, ask the provider for typo, grammar and continuity
+// findings as JSON anchored by exact quotes, and keep only findings whose quote appears verbatim in the paragraph. Nothing the
 // model says is applied; each kept finding goes through the same accept or ignore list as the engine's.
-import { type Finding, type Paragraph, checkedText, findingId, parseCue } from "@screenplay/engine";
+import { type Finding, type Paragraph, checkedText, findingContext, findingId, parseCue } from "@screenplay/engine";
 
 export interface ChunkLine {
   /** Number the model sees for this paragraph, from 1. */
@@ -20,6 +20,9 @@ const SKIPPED = new Set(["section", "synopsis", "note"]);
 function lineText(paragraph: Paragraph): string {
   return checkedText(paragraph).replace(/\u0001/g, " ").replace(/\n/g, " ");
 }
+
+/** Whether a span of the paragraph holds a line break or an inline note, which the model saw as spaces. */
+export const spansBreak = (paragraph: Paragraph, from: number, to: number): boolean => /[\n\u0001]/.test(checkedText(paragraph).slice(from, to));
 
 /** Group paragraphs into chunks that end at scene boundaries where possible and never exceed `maxChars` unless one scene does. */
 export function chunkParagraphs(paragraphs: readonly Paragraph[], maxChars: number): Chunk[] {
@@ -63,30 +66,17 @@ function makeChunk(paragraphs: Paragraph[]): Chunk {
 }
 
 export const AI_CHECK_SYSTEM = [
-  "You proofread screenplay excerpts. Report only clear problems:",
-  "- typos and misspellings, including names spelled two different ways",
-  "- repeated or missing words",
-  "- continuity slips visible inside the excerpt, such as a prop, age or time of day that contradicts an earlier line",
-  "Do not comment on story, style, pacing or the quality of dialogue. Do not suggest rewrites. Stay quiet and factual.",
+  "You proofread screenplay excerpts. Report every clear mistake of these kinds:",
+  '- "typo": misspelled words, repeated or missing words, and names spelled two different ways',
+  '- "grammar": a wrong word that sounds right (their for they\'re, your for you\'re, its for it\'s, then for than, could of for could have), a subject and verb that don\'t agree, a wrong verb form, a wrong pronoun form, a missing or extra apostrophe',
+  '- "continuity": slips visible inside the excerpt, such as a prop, age or time of day that contradicts an earlier line',
+  "The rules differ by element type.",
+  "[dialogue], [parenthetical] and [lyrics]: characters break grammar on purpose, and some are still learning English. Report only misspelled words, a word typed twice by accident, and mistakes an audience could not hear, such as their for they're. Leave everything an audience would hear alone: slang, dialect, accents, broken English, a for an, double negatives, missing words, wrong verb forms, unfinished sentences.",
+  "[action]: report every grammar mistake, including him, her, he or she in the wrong place (\"Him and Ray enter\"). Action is written in the present tense and often in fragments. Dropped subjects, sentences without a verb and a clipped style without articles are normal. But when a sentence uses articles and one is missing by accident, as in \"A kettle whistles in kitchen\", report it.",
+  "Do not comment on story, style, pacing, punctuation style or the quality of dialogue. Do not suggest rewrites. Stay quiet and factual.",
   "Each line of the excerpt starts with its paragraph number and element type, like: P3 [dialogue] text.",
-  'Answer with one JSON object and nothing else: {"findings":[{"paragraph":3,"quote":"exact words copied from that paragraph","kind":"typo","message":"what is wrong","replacement":"the corrected quote, only for typos"}]}.',
-  'kind is "typo" or "continuity". Copy quote exactly as written, letter for letter, and keep it short. If nothing is wrong, answer {"findings":[]}.',
-].join("\n");
-
-/**
- * The local model's check: typos only. On the Night Ferry sample, qwen3.5:4b given AI_CHECK_SYSTEM reported a
- * "continuity slip" in nearly every run, none of them real ("Seattle is not on the ferry", "Dana" in action against
- * the DANA cue), and long messages ran past the token limit into unreadable JSON. Given the cast list it reports
- * capital letters as name misspellings, so this prompt goes without one; the Character names check covers names.
- */
-export const AI_TYPO_SYSTEM = [
-  "You proofread screenplay excerpts for typing mistakes only:",
-  "- misspelled words",
-  '- repeated words, like "the the"',
-  "Report nothing else: no names, capital letters, continuity, logic, story, style, formatting or rewrites. Most excerpts have no typos; then the answer is empty.",
-  "Each line of the excerpt starts with its paragraph number and element type, like: P3 [dialogue] text.",
-  'Answer with one JSON object and nothing else: {"findings":[{"paragraph":3,"quote":"the misspelled word","kind":"typo","message":"what is wrong, in under 10 words","replacement":"the corrected word"}]}.',
-  'Copy quote exactly as written, letter for letter, and keep it short. If nothing is wrong, answer {"findings":[]}.',
+  'Answer with one JSON object and nothing else: {"findings":[{"paragraph":3,"quote":"exact words copied from that paragraph","kind":"grammar","message":"what is wrong, in under 12 words","replacement":"the corrected quote, for typo and grammar only"}]}.',
+  'kind is "typo", "grammar" or "continuity". Report each mistake once, on its own. Copy quote exactly as written, letter for letter, and keep it to the few words that are wrong. If nothing is wrong, answer {"findings":[]}.',
 ].join("\n");
 
 export function checkPrompt(chunk: Chunk, names: readonly string[]): string {
@@ -107,7 +97,9 @@ export function characterNames(paragraphs: readonly Paragraph[]): string[] {
 
 function extractJson(raw: string): unknown {
   const text = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-  for (const candidate of [text, text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1), text.slice(text.indexOf("["), text.lastIndexOf("]") + 1)]) {
+  const object = text.indexOf("{"), list = text.indexOf("[");
+  // A list inside an object that never closes is the start of a cut-off answer, not the whole of it.
+  for (const candidate of [text, text.slice(object, text.lastIndexOf("}") + 1), ...(object < 0 || list < object ? [text.slice(list, text.lastIndexOf("]") + 1)] : [])]) {
     try {
       return JSON.parse(candidate);
     } catch {
@@ -117,13 +109,20 @@ function extractJson(raw: string): unknown {
   return null;
 }
 
-/** Whether the answer holds JSON at all. An unreadable answer is an error, not "nothing found". */
-export function isReadable(raw: string): boolean {
-  return extractJson(raw) !== null;
+const isFinding = (item: any): boolean => typeof item?.quote === "string" && !!item.quote.trim() && item.quote.length <= 240 && typeof item.message === "string" && !!item.message.trim();
+
+/** The findings in an answer, or null when it isn't the list that was asked for, such as {"error": "bad request"}. */
+function findingList(raw: string): any[] | null {
+  const parsed = extractJson(raw) as { findings?: unknown } | unknown[] | null;
+  const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.findings) ? parsed.findings : null;
+  return list && (!list.length || list.some(isFinding)) ? list : null;
 }
 
+/** Whether the answer is a list of findings. Anything else is an error, not "nothing found". */
+export const isReadable = (raw: string): boolean => findingList(raw) !== null;
+
 /** Edits (insert, delete, replace) between two short strings. */
-function distance(a: string, b: string): number {
+export function distance(a: string, b: string): number {
   let row = Array.from({ length: b.length + 1 }, (_, i) => i);
   for (let i = 1; i <= a.length; i++) {
     const next = [i];
@@ -133,15 +132,19 @@ function distance(a: string, b: string): number {
   return row[b.length]!;
 }
 
-/** A typo fix changes a few letters. Anything bigger is a rewrite, or the model's fix for a different, shorter quote. */
-const isTypoFix = (quote: string, fix: string) => distance(quote, fix) <= Math.max(3, Math.floor(quote.length / 5));
+/**
+ * A typo fix changes a few letters, and a grammar fix a word or two ("Him and Ray goes" to "He and Ray go"). Anything
+ * bigger is a rewrite, or the model's fix for a different, shorter quote.
+ */
+const isSmallFix = (quote: string, fix: string, grammar: boolean) =>
+  distance(quote, fix) <= (grammar ? Math.max(6, Math.floor(quote.length / 4)) : Math.max(3, Math.floor(quote.length / 5)));
 
 /**
- * Where in the model's quote a typo fix applies. A model sometimes quotes a whole line and gives only the corrected
+ * Where in the model's quote a typo or grammar fix applies. A model sometimes quotes a whole line and gives only the corrected
  * word; then the fix narrows to the one word it corrects, so Accept can't replace the line with that word. When no
  * single word in the quote fits, there is no fix: the finding stays, with nothing to accept.
  */
-function typoSpan(quote: string, fix: string): { offset: number; length: number; fix?: string } {
+function fixSpan(quote: string, fix: string, grammar: boolean): { offset: number; length: number; fix?: string } {
   const whole = { offset: 0, length: quote.length };
   const words = [...quote.matchAll(/[\p{L}\p{N}'’-]+/gu)];
   const word = fix.trim();
@@ -155,40 +158,77 @@ function typoSpan(quote: string, fix: string): { offset: number; length: number;
     const candidates = bare ? words.filter((w) => w[0] !== bare && distance(w[0], bare) < w[0].length && distance(w[0], bare) <= Math.max(2, Math.floor(bare.length / 3))) : [];
     return candidates.length === 1 ? { offset: candidates[0]!.index, length: candidates[0]![0].length, fix: bare } : whole;
   }
-  return isTypoFix(quote, fix) ? { ...whole, fix } : whole;
+  // "whistles in kitchen" to "whistles in the kitchen": mark the word before the missing one. Where a sentence or clause
+  // starts with it, mark the word after: "Phone rings" to "The phone rings".
+  const now = [...fix.matchAll(/[\p{L}\p{N}'’-]+/gu)], at = now.findIndex((w, i) => w[0] !== words[i]?.[0]);
+  if (words.length && now.length === words.length + 1 && now[at]![0].length <= 6) {
+    const before = words[at - 1], after = words[at], joined = before && (!after || /^\s+$/.test(quote.slice(before.index + before[0].length, after.index)));
+    const beside = joined ? before : after!, narrow = { offset: beside.index, length: beside[0].length, fix: joined ? `${beside[0]} ${now[at]![0]}` : `${now[at]![0]} ${now[at + 1]![0]}` };
+    const lowered = joined || now[at + 1]![0].toLowerCase() === beside[0].toLowerCase();
+    if (lowered && quote.slice(0, narrow.offset) + narrow.fix + quote.slice(narrow.offset + narrow.length) === fix) return narrow;
+  }
+  // "the the counter" to "the counter": only the repeat goes, however long the word.
+  if (quote.replace(/(?<![\p{L}\p{N}])([\p{L}\p{N}'’]+)\s+\1(?![\p{L}\p{N}])/giu, "$1") === fix) return { ...whole, fix };
+  return isSmallFix(quote, fix, grammar) ? { ...whole, fix } : whole;
 }
 
-/**
- * Findings from the model's answer, with every one whose quote is not found verbatim dropped. With `typosOnly`
- * (the local model), only typos with a fix that changes more than capital letters are kept.
- */
-export function parseAiFindings(raw: string, chunk: Chunk, { typosOnly = false } = {}): Finding[] {
-  const parsed = extractJson(raw) as { findings?: unknown } | unknown[] | null;
-  const list = Array.isArray(parsed) ? parsed : Array.isArray((parsed as { findings?: unknown } | null)?.findings) ? (parsed as { findings: unknown[] }).findings : [];
-  const out: Finding[] = [];
+/** Whether a stretch of text starts and ends where words do: "can" in "can't" and "form" in "reform" don't. */
+export function atWordEdges(text: string, from: number, to: number): boolean {
+  for (const { index, 0: word } of text.matchAll(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu))
+    for (const edge of [from, to]) if (index < edge && edge < index + word.length) return false;
+  return true;
+}
+
+/** Where the quote stands in the line as whole words. */
+function wholeMatches(text: string, quote: string): number[] {
+  const out: number[] = [];
+  for (let at = text.indexOf(quote); at >= 0; at = text.indexOf(quote, at + 1)) if (atWordEdges(text, at, at + quote.length)) out.push(at);
+  return out;
+}
+
+/** `proposed` is the fix for a finding that has none to accept because it isn't clear where it goes. */
+export type AiFinding = Finding & { proposed?: string };
+
+/** Findings from the model's answer, with every one whose quote is not found verbatim dropped. */
+export function parseAiFindings(raw: string, chunk: Chunk): AiFinding[] {
+  const list = findingList(raw) ?? [];
+  const out: AiFinding[] = [];
   const seen = new Set<string>();
   for (const item of list) {
-    if (!item || typeof item !== "object") continue;
-    const { paragraph, quote, kind, message, replacement } = item as Record<string, unknown>;
-    if (typeof quote !== "string" || !quote.trim() || quote.length > 240 || typeof message !== "string" || !message.trim()) continue;
+    if (!isFinding(item)) continue;
+    const { paragraph, quote, kind, message, replacement } = item as { paragraph: unknown; quote: string; kind: unknown; message: string; replacement: unknown };
     const preferred = typeof paragraph === "number" ? chunk.lines.find((line) => line.n === paragraph) : undefined;
-    const home = [preferred, ...chunk.lines].find((line) => line && line.text.includes(quote));
+    // Whole words only: "form" is not in "reform". A continuity slip is never applied, so there any match will do.
+    const holds = (line: ChunkLine) => wholeMatches(line.text, quote).length > 0 || kind === "continuity" && line.text.includes(quote);
+    const homes = preferred && holds(preferred) ? [preferred] : chunk.lines.filter(holds), home = homes[0];
     if (!home) continue;
     const span = kind !== "continuity" && typeof replacement === "string" && replacement !== quote && replacement.length <= 480
-      ? typoSpan(quote, replacement) : { offset: 0, length: quote.length, fix: undefined };
-    const flagged = quote.slice(span.offset, span.offset + span.length);
-    const same = (a: string, b: string) => a.replace(/\s+/g, " ").trim().toLowerCase() === b.replace(/\s+/g, " ").trim().toLowerCase();
-    if (typosOnly && (kind !== "typo" || span.fix === undefined || same(span.fix, flagged))) continue;
-    const from = home.text.indexOf(quote) + span.offset;
-    const rule = kind === "continuity" ? "ai.continuity" : "ai.typo";
-    // The model's own quote, so the ID (and a saved Ignore) doesn't change with how the fix is narrowed.
-    const id = findingId(rule, home.paragraph.id, `${quote}\u0000${message}`);
-    if (seen.has(id)) continue;
-    seen.add(id);
+      ? fixSpan(quote, replacement, kind === "grammar") : { offset: 0, length: quote.length, fix: undefined };
+    const places = wholeMatches(home.text, quote), from = (places[0] ?? home.text.indexOf(quote)) + span.offset;
+    const proposed = span.fix;
+    // "takes the form form the drawer": the quote doesn't say which one is wrong, so there is nothing safe to accept.
+    if (places.length > 1 || homes.length > 1) span.fix = undefined;
+    // A fix across a line break or an inline note would take it out.
+    if (spansBreak(home.paragraph, from, from + span.length)) span.fix = undefined;
+    const rule = kind === "continuity" ? "ai.continuity" : kind === "grammar" ? "ai.grammar" : "ai.typo";
+    // A saved Ignore holds when the model words the same mistake another way. Two continuity slips can share a quote.
+    const context = kind === "continuity" ? `${quote}\u0000${message}` : `${findingContext(home.text, from, from + span.length)}\u0000${span.fix ?? ""}`;
+    // The same mistake reported twice is one finding. The same words wrong in two places are two.
+    const same = `${home.paragraph.id} ${from} ${context}`;
+    if (seen.has(same)) continue;
+    seen.add(same);
     out.push({
-      id, paragraphId: home.paragraph.id, from, to: from + span.length, kind: "ai", rule, message: message.trim().slice(0, 300),
-      ...(span.fix !== undefined ? { replacement: span.fix } : {}),
+      id: context, paragraphId: home.paragraph.id, from, to: from + span.length, kind: "ai", rule, message: message.trim().slice(0, 300),
+      ...(span.fix !== undefined ? { replacement: span.fix } : proposed !== undefined ? { proposed } : {}),
     });
+  }
+  // Numbered from the start of the line, whatever order the model reports them in, so a saved Ignore stays on its own copy.
+  const taken = new Set<string>();
+  for (const finding of [...out].sort((a, b) => a.from - b.from)) {
+    const context = finding.id;
+    let n = 0;
+    while (taken.has(findingId(finding.rule, finding.paragraphId, context, n))) n++;
+    taken.add(finding.id = findingId(finding.rule, finding.paragraphId, context, n));
   }
   return out;
 }

@@ -1,8 +1,10 @@
 // The renderer's side of "ai:start": stream, cancel, and route setup failures to the shared sheet.
 import { CHANNELS } from "../../../shared/api.ts";
-import { AI_CHANNELS, CHATGPT_USAGE_URL, PLAN_LIMIT_MESSAGE, type AiErrorCode, type AiEvent, type AiRequest, type AiStarted, type AiStartResult, type AiStatus, type AiTurn } from "../../../shared/channels/ai.ts";
+import { AI_CHANNELS, AI_SETTINGS, CHATGPT_USAGE_URL, PLAN_LIMIT_MESSAGE, type AiErrorCode, type AiEvent, type AiRequest, type AiStarted, type AiStartResult, type AiStatus, type AiTurn } from "../../../shared/channels/ai.ts";
 import { errorMessage } from "../../core/errors.ts";
 import { desktop, messageBox } from "../../core/platform.ts";
+import { app } from "../../core/app.ts";
+import { isLoopbackAddress } from "./provider.ts";
 import { offerAiSetup } from "./setup.ts";
 import { AI_SETUP_MESSAGE, LOCAL_AI_STOPPED } from "./setup-state.ts";
 
@@ -65,7 +67,7 @@ export function runAiTurn(request: Omit<AiRequest, "id">, onDelta?: (text: strin
     const setup = (provider === "ollama" && code === "not-configured")
       || (provider === "chatgpt" && status?.chatgpt.signedIn === false && code === "not-configured");
     if (setup && !options.quiet && !cancelled) offerAiSetup();
-    return new AiClientError(code, setup ? AI_SETUP_MESSAGE : provider === "ollama" && code === "unreachable" ? LOCAL_AI_STOPPED : message, setup);
+    return new AiClientError(code, setup ? AI_SETUP_MESSAGE : provider === "ollama" && code === "unreachable" && isLoopbackAddress(request.ollamaEndpoint ?? app.setting<string>(AI_SETTINGS.ollamaEndpoint, "")) ? LOCAL_AI_STOPPED : message, setup);
   };
   let rejectDone!: (error: AiClientError) => void;
   const done = new Promise<AiTurn>((resolve, reject) => {

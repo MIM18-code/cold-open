@@ -29,6 +29,8 @@ export interface Decoration {
   title?: string;
   /** Called when the writer clicks the decorated text. */
   onClick?: () => void;
+  /** Called for a right-click on the decorated text, after the text is selected. */
+  onMenu?: () => void;
 }
 
 /** Another writer's caret and selection, from the co-writing awareness state. */

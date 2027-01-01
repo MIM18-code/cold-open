@@ -53,6 +53,7 @@ export function register(ctx: ServiceContext): void {
     chatgpt: new ChatgptDirect(account, fetchFn),
     onStatusChange: () => ctx.broadcast(AI_CHANNELS.statusChanged) });
   shared = runner;
+  ctx.settings.onChange((key) => { if (key === AI_SETTINGS.provider) runner.providerChanged(); });
   // Quit waits for credential writes still in flight (a rotated refresh token, a key being saved); context.ts bounds it.
   ctx.onQuit(() => Promise.all([account.stop(), keys.close()]));
 

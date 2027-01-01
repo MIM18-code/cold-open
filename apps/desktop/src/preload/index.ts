@@ -3,6 +3,7 @@
 import { contextBridge, ipcRenderer, webFrame } from "electron";
 
 import type { DesktopBridge } from "../shared/api.ts";
+import { PROOFREAD } from "../shared/channels/proofread.ts";
 
 const bridge: DesktopBridge = {
   invoke: async (channel, ...args) => {
@@ -22,7 +23,7 @@ const bridge: DesktopBridge = {
   spelling: {
     isMisspelled: (word) => webFrame.isWordMisspelled(word),
     suggestions: (word) => webFrame.getWordSuggestions(word),
-    addToDictionary: (word) => void ipcRenderer.invoke("spelling:add-word", word),
+    addToDictionary: (word) => void ipcRenderer.invoke(PROOFREAD.addWord, word),
   },
   platform: process.platform,
 };

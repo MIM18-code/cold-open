@@ -253,6 +253,7 @@ test("duplicate AI typo findings on the same span as a spelling finding are hidd
   assert.equal(coveredBySpelling(aiSame, [spellEnigne], map), true);
   assert.equal(coveredBySpelling(aiWideSame, [spellEnigne], map), true);
   assert.equal(coveredBySpelling(aiDifferent, [spellWrnech], map), false);
+  assert.equal(coveredBySpelling({ ...aiSame, rule: "ai.grammar" }, [spellEnigne], map), true);
   assert.equal(coveredBySpelling(aiContinuity, [spellEnigne], map), false);
   assert.equal(coveredBySpelling(aiMessageOnly, [spellEnigne], map), false);
 
@@ -273,12 +274,7 @@ test("duplicate AI typo findings on the same span as a spelling finding are hidd
     if (ch === "ai:status") return { active: { provider: "ollama", contextChars: 16_000 }, providers: [{ provider: "ollama", ready: true }], chatgpt: { signedIn: false } };
     if (ch === "ai:start") {
       const id = (arg as { id: string }).id;
-      const text = JSON.stringify({
-        findings: [
-          { paragraph: 1, quote: "enigne", kind: "typo", message: "enigne is misspelled", replacement: "engine" },
-          { paragraph: 1, quote: "wrnech", kind: "typo", message: "wrnech should be wrench", replacement: "wrench" },
-        ],
-      });
+      const text = "1 [action] Dana checks the engine and the wrench beside the lamp.";
       queueMicrotask(() => {
         for (const fn of listeners.get("ai:event") ?? []) fn({ id, type: "done", text });
       });

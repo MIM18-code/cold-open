@@ -261,7 +261,7 @@ export function AiSettings() {
           {provider === "ollama" && providerStatus?.ready === false ? <button className="button primary" onClick={openAiSetup}>Set up AI…</button> : null}
         </div>
         <small className="ai-settings-hint">
-          {provider === "ollama" ? (isLoopbackAddress(endpoint) ? "Your text stays on this Mac."
+          {provider === "ollama" ? (isLoopbackAddress(endpoint) ? "Your script stays on this Mac. Checks spelling and grammar, not continuity."
             : "Your text goes to the Ollama server under Advanced.") : "This provider receives the text you send."}
         </small>
       </div>

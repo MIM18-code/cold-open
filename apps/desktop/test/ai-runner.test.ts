@@ -187,6 +187,41 @@ test("a caller's last check runs after the key is unlocked, and a no there sends
   assert.deepEqual(requests.filter((url) => url.includes("/v1/responses")), []);
 });
 
+test("a check pinned to the chosen provider sends nothing once Settings names another", async () => {
+  const requests: string[] = [], keys = new KeyStore(join(folder(), "keys.json"), cipher);
+  await keys.set("openai", "sk-test-key-123");
+  const settings: Record<string, unknown> = { [AI_SETTINGS.provider]: "openai", [AI_SETTINGS.model("openai")]: "gpt-test" };
+  const { runner } = runnerWith(settings, async (url) => { requests.push(url); return new Response(OPENAI_OK); }, keys);
+  const read = keys.get.bind(keys);
+  keys.get = async (provider) => { const key = await read(provider); settings[AI_SETTINGS.provider] = "ollama"; return key; };
+  await assert.rejects(runner.start("w", request({ provider: "openai", whileSelected: true }), () => undefined), (error: AiError) => error.code === "cancelled");
+  assert.deepEqual(requests.filter((url) => url.includes("/v1/responses")), []);
+});
+
+test("switching provider mid-check stops a retry from sending the text again", async () => {
+  const keys = new KeyStore(join(folder(), "keys.json"), cipher), sends: string[] = [];
+  await keys.set("openai", "sk-test-key-123");
+  const settings: Record<string, unknown> = { [AI_SETTINGS.provider]: "openai" };
+  const { runner } = runnerWith(settings, async (url, init) => {
+    if (url.endsWith("/v1/models")) return new Response(JSON.stringify({ data: [{ id: "gpt-9-luna" }] }));
+    sends.push(JSON.parse(String(init.body)).model);
+    settings[AI_SETTINGS.provider] = "ollama";
+    runner.providerChanged();
+    return new Response(JSON.stringify({ error: { message: "model not ready" } }), { status: 404 });
+  }, keys);
+  const sink = collect();
+  await runner.start("w", request({ tier: "fast", provider: "openai", whileSelected: true }), sink.emit);
+  const last = await sink.finished;
+  assert.deepEqual([sends, last.type], [["gpt-9-luna"], "error"]);
+
+  // A request that isn't tied to the choice (Casting names its own provider) still gets its second try.
+  settings[AI_SETTINGS.provider] = "openai"; sends.length = 0;
+  const other = collect();
+  await runner.start("w", request({ id: "r2", tier: "fast", provider: "openai" }), other.emit);
+  await other.finished;
+  assert.equal(sends.length, 2);
+});
+
 test("an Ollama request approved for one address is refused once Settings names another, and sends nothing", async () => {
   const settings: Record<string, unknown> = { "ai.ollama.endpoint": "http://127.0.0.1:9", "ai.model.ollama": "m" };
   const chats: string[] = [];

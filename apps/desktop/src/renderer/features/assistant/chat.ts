@@ -9,8 +9,8 @@ import { readStoredCast } from "../table-read/cast-store.ts";
 import { FALLBACK_NOTE, runAgent } from "./agent.ts";
 import { sceneNames, type SceneNames, type Suggestion } from "./suggestions.ts";
 import { QUICK_ACTIONS, assistantSystem, buildScriptContext, selectedText } from "./context.ts";
-import { cancelAiRetry, retryWhenAiReady } from "./setup.ts";
-import { needsAiSetup } from "./setup-state.ts";
+import { cancelAiRetry, retryWhenAiReady, startLocalAi } from "./setup.ts";
+import { LOCAL_AI_STOPPED, chosenAi, needsAiSetup } from "./setup-state.ts";
 
 export interface ChatMessage {
   id: number;
@@ -45,7 +45,7 @@ export class Chat {
   /** Bumped when the conversation is cleared, so an answer still on its way for the old one is dropped. */
   private generation = 0;
   private nextId = 1;
-  private again: (() => void) | null = null;
+  private again: { send: () => void; to: string } | null = null;
   private readonly listeners = new Set<() => void>();
   private readonly app: App;
 
@@ -85,8 +85,24 @@ export class Chat {
   }
 
   /** Send the question whose answer was cut off again. */
-  retry(): void {
-    if (!this.busy) this.again?.();
+  async retry(): Promise<void> {
+    const { again } = this, last = this.messages.at(-1);
+    if (this.busy || !again) return;
+    // Started first when it is the one on this Mac that stopped. If that fails, sending the question says so.
+    if (last?.error === LOCAL_AI_STOPPED && again.to === chosenAi(this.app)) {
+      const { generation } = this, controller = this.controller = new AbortController();
+      const show = (message: ChatMessage) => { this.messages = this.messages.map((other) => other.id === last.id ? message : other); this.emit(); };
+      this.busy = true;
+      show({ ...last, error: undefined, retryable: false, note: "Starting AI on this Mac…" });
+      await Promise.race([startLocalAi().catch(() => undefined), new Promise((resolve) => controller.signal.addEventListener("abort", resolve))]);
+      if (generation !== this.generation) return;
+      this.busy = false;
+      this.controller = null;
+      show(last);
+      // Picking another provider meanwhile is no request to send the question there.
+      if (controller.signal.aborted || again.to !== chosenAi(this.app)) return;
+    }
+    if (this.again === again && !this.busy) again.send();
   }
 
   /** The label of the scene holding the caret, for quick actions. */
@@ -119,10 +135,10 @@ export class Chat {
     if (!question || this.busy) return;
     cancelAiRetry(this);
     this.again = null;
-    const generation = this.generation;
+    const generation = this.generation, to = chosenAi(this.app);
     const controller = new AbortController();
     this.controller = controller;
-    const history: AiMessage[] = this.messages.filter((m) => !m.error && m.text).map((m) => ({ role: m.role, content: m.text }));
+    const history: AiMessage[] = this.messages.filter((m, i) => !m.error && m.text && !this.messages[i + 1]?.error).map((m) => ({ role: m.role, content: m.text }));
     this.messages = [...this.messages, { id: this.nextId++, role: "user", text: question }];
     const reply: ChatMessage = { id: this.nextId++, role: "assistant", text: "", streaming: true };
     this.messages = [...this.messages, reply];
@@ -195,7 +211,7 @@ export class Chat {
       };
       if (generation === this.generation) {
         if (setupRequired) retryWhenAiReady(this, again);
-        if (retryable) this.again = again;
+        if (retryable) this.again = { send: again, to };
       }
       update({ streaming: false, setupRequired, ...(retryable ? { retryable } : {}), ...(cancelled ? { note: "Stopped" } : { error: errorMessage(error) }) });
     } finally {

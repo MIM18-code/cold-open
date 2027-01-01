@@ -115,6 +115,9 @@ export class AiRunner {
     this.deps = deps;
   }
 
+  /** Running requests that only make sense while their provider is the chosen one (AiRequest.whileSelected). */
+  private readonly pinned = new Map<string, ProviderId>();
+
   provider(): ProviderId {
     const chosen = this.deps.setting<string>(AI_SETTINGS.provider);
     return (PROVIDERS as readonly string[]).includes(chosen ?? "") ? (chosen as ProviderId) : "ollama";
@@ -245,6 +248,7 @@ export class AiRunner {
       this.sessionCleanup.set(key, () => accountSignal.removeEventListener("abort", cancel));
     }
     this.active.set(key, controller);
+    if (request.whileSelected) this.pinned.set(key, provider);
     try {
       const tier = request.tier === "smart" ? "smart" : "fast";
       // Read the key once so a key replaced while the model list loads cannot pair one key's pick with the other key.
@@ -256,6 +260,7 @@ export class AiRunner {
       if (controller.signal.aborted) throw new AiError("cancelled", "Cancelled.");
       const chat = { model, tier, system, messages, maxTokens: clampTokens(request.maxTokens), json: !!request.json, ...(tools ? { tools } : {}) } as const;
       if (allow && !allow()) throw new AiError("cancelled", "Cancelled.");
+      if (request.whileSelected && provider !== this.provider()) throw new AiError("cancelled", "Cancelled.");
       // Checked in the same turn as run() reads the address, so nothing goes to an address the writer didn't approve.
       if (provider === "ollama" && request.ollamaEndpoint !== undefined && ollamaUrl(request.ollamaEndpoint) !== this.endpoint()) throw new AiError("failed", ENDPOINT_CHANGED);
       void this.run(key, provider, chat, apiKey, request.id, emit, builtin !== model ? builtin : undefined);
@@ -263,6 +268,7 @@ export class AiRunner {
     } catch (error) {
       this.sessionCleanup.get(key)?.();
       this.sessionCleanup.delete(key);
+      this.pinned.delete(key);
       this.active.delete(key);
       throw error;
     }
@@ -339,8 +345,14 @@ export class AiRunner {
     } finally {
       this.sessionCleanup.get(key)?.();
       this.sessionCleanup.delete(key);
+      this.pinned.delete(key);
       this.active.delete(key);
     }
+  }
+
+  /** Settings may name another provider now: stop what was only for the old one, before a retry sends the text again. */
+  providerChanged(): void {
+    for (const [key, provider] of this.pinned) if (provider !== this.provider()) this.active.get(key)?.abort();
   }
 
   cancel(owner: string, id: string): void {

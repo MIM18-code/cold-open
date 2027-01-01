@@ -1,6 +1,6 @@
-// Proofreading: always on, suggestions only. The engine's checks and the macOS spell checker run a moment after
+// Proofreading: always on, suggestions only. The engine's checks and the macOS spelling and grammar checkers run a moment after
 // the script changes; findings are underlined in the script and listed in the Proofread panel, where the writer
-// accepts or ignores each one. "Check with AI" adds typo and continuity findings the same way.
+// accepts or ignores each one. "Check with AI" adds typo, grammar and continuity findings the same way.
 import { FINDING_KINDS, FINDING_KIND_LABELS } from "@screenplay/engine";
 import { useSyncExternalStore } from "react";
 
@@ -66,6 +66,7 @@ const feature: Feature = {
   status: [{ id: "proofread", order: 80, component: Status }],
   settings: [{ id: "proofread", title: "Proofreading", order: 30, component: Settings }],
   commands: [
+    { id: "proofread.check", label: "Check Spelling and Grammar", menu: "Tools", group: "proofread", run: () => getStore().review() },
     { id: "proofread.format", label: "Check Script Format", menu: "Tools", group: "proofread", run: (a) => {
       assertOpened(a.session);
       a.flushPending();

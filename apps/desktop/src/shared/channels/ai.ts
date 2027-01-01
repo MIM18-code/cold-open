@@ -151,6 +151,8 @@ export interface AiRequest {
   backlot?: boolean;
   /** Use this provider instead of the one chosen in Settings. Casting picks a signed-in or keyed provider this way. */
   provider?: ProviderId;
+  /** Refuse the request if `provider` is no longer the one chosen in Settings when it would be sent. */
+  whileSelected?: boolean;
   /**
    * The Ollama address the writer approved sending this text to. An Ollama request is refused when Settings names a
    * different address by the time it would be sent.

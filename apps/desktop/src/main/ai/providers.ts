@@ -458,6 +458,8 @@ export async function streamChat(
   }
   if (signal.aborted) throw new AiError("cancelled", "Cancelled.");
   if (!finished && !text) throw new AiError("bad-response", `${NAMES[provider]} finished without an answer.`);
+  // Ollama always says when it is done. Without that it stopped partway, and the text so far looks whole.
+  if (!finished && provider === "ollama") throw new AiError("unreachable", "The connection to Ollama dropped. Make sure Ollama is running and try again.");
   return text;
 }
 

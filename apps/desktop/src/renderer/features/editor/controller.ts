@@ -192,7 +192,8 @@ export class EditorController implements EditorBridge {
       decorations: (state) => indexDecorations(this.visibleDecorations(state)),
       // A read-only session (a read-only co-writing invite) shows the script but takes no typing.
       editable: () => !this.session?.readOnly,
-      attributes: { class: "editor-pm", tabindex: "0", spellcheck: "true", autocorrect: "off", autocapitalize: "off", role: "textbox", "aria-multiline": "true", "aria-label": "Script" },
+      // Proofreading draws its own spelling marks, which know the names in the script and can be turned off.
+      attributes: { class: "editor-pm", tabindex: "0", spellcheck: "false", autocorrect: "off", autocapitalize: "off", role: "textbox", "aria-multiline": "true", "aria-label": "Script" },
       handleDOMEvents: {
         beforeinput: (_view, event) => this.beforeInput(event as InputEvent),
         copy: (_view, event) => this.copy(event as ClipboardEvent, false),
@@ -1373,12 +1374,17 @@ export class EditorController implements EditorBridge {
     return this.decorations.add(doc, [Decoration.node(at, at + 2, { class: "editor-placeholder", "data-placeholder": PLACEHOLDER })]);
   }
 
-  /** A right-click on a proofreading mark opens its suggestion (click). Anywhere else it opens the menu with Cut, Copy and Paste. */
+  /** A right-click on a proofreading mark opens a menu of its corrections. Anywhere else it opens the one with Cut, Copy and Paste. */
   private contextMenu(event: MouseEvent): boolean {
     const pos = this.view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos, { selection } = this.view.state;
-    if (pos === undefined || !selection.empty && pos >= selection.from && pos <= selection.to) return false;
-    if (!this.decorations.find(pos, pos, (spec) => spec.source === "proofread" && typeof spec.onClick === "function").length) return false;
+    const mark = pos === undefined ? undefined : this.decorations.find(pos, pos, (spec) => typeof spec.onMenu === "function")[0];
+    if (!mark) return false;
+    // In a longer selection the click is about all of it: Cut, Copy and Paste.
+    if (!selection.empty && pos! >= selection.from && pos! <= selection.to && (selection.from < mark.from || selection.to > mark.to)) return false;
     event.preventDefault();
+    // The menu is about this word, and its Cut and Copy act on the selection.
+    this.view.dispatch(this.view.state.tr.setSelection(TextSelection.create(this.view.state.doc, mark.from, mark.to)));
+    (mark.spec.onMenu as () => void)();
     return true;
   }
 
@@ -1443,7 +1449,7 @@ export class EditorController implements EditorBridge {
       if (!line) continue;
       const { start, node } = line;
       const attrs = { class: item.className, ...(item.title ? { title: item.title } : {}) };
-      const spec = { source, onClick: item.onClick };
+      const spec = { source, onClick: item.onClick, onMenu: item.onMenu };
       if (item.from === undefined || item.to === undefined) {
         decorations.push(Decoration.node(start, start + node.nodeSize, attrs, spec));
         continue;

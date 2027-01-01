@@ -28,6 +28,19 @@ const pictures = [
   ["settings-ai", settings("ai")],
   ["ai-setup", (page) => page.evaluate(() => window.__app.openModal("ai.setup"))],
   ["panel-dictation", panel("dictation")],
+  ["panel-proofread", async (page) => {
+    // The sample has no mistakes, so the picture plants three in its first scene.
+    await page.evaluate(() => {
+      const { session } = window.__app, slips = [["A TICKET AGENT waves", "waves", "wave"], ["Rain on the windshield", "windshield", "windsheild"], ["Twelve minutes", "Plenty", "Your late. Plenty"]];
+      session.edit(() => { for (const [start, was, now] of slips) {
+        const { id, runs } = session.doc.paragraphs().find(({ runs }) => runs.map((run) => run.text).join("").startsWith(start)), at = runs.map((run) => run.text).join("").indexOf(was);
+        session.doc.deleteText(id, at, was.length);
+        session.doc.insertText(id, at, now);
+      } });
+    });
+    await command("proofread.check")(page);
+    await page.waitForTimeout(3000);
+  }],
   ["panel-breakdown", panel("breakdown")],
   ["panel-backlot.productionChanges", panel("backlot.productionChanges")],
   ["panel-collab", panel("collab")],

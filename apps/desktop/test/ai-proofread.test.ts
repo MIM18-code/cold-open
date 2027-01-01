@@ -3,7 +3,8 @@ import { test } from "node:test";
 
 import { type ElementType, type FindingKind, type Paragraph } from "@screenplay/engine";
 
-import { AI_CHECK_SYSTEM, AI_TYPO_SYSTEM, chunkParagraphs, characterNames, checkPrompt, isReadable, parseAiFindings, sceneParagraphs } from "../src/renderer/features/proofread/aicheck.ts";
+import { AI_CHECK_SYSTEM, chunkParagraphs, characterNames, checkPrompt, isReadable, parseAiFindings, sceneParagraphs } from "../src/renderer/features/proofread/aicheck.ts";
+import { LOCAL_CHECK_SYSTEM, answeredLines, localBatches, localPrompt, parseLocalCheck } from "../src/renderer/features/proofread/localcheck.ts";
 import { SpellCache, computeFindings, formatFindings, spellingFindings } from "../src/renderer/features/proofread/check.ts";
 
 let n = 0;
@@ -176,19 +177,84 @@ test("AI findings keep only quotes found verbatim, anchored to the right paragra
   assert.equal(moved!.paragraphId, SCRIPT[5]!.id);
 });
 
-test("a local model's check keeps only typos with a fix beyond capital letters", () => {
-  const [chunk] = chunkParagraphs(SCRIPT, 1e6);
-  const answer = JSON.stringify({ findings: [
-    { paragraph: 4, quote: "Morning, Ray.", kind: "typo", message: "Ray is spelled Rae elsewhere.", replacement: "Morning, Rae." },
-    { paragraph: 2, quote: "MAYA walks in.", kind: "continuity", message: "Maya was already inside." },
-    { paragraph: 2, quote: "MAYA", kind: "typo", message: "Name in capitals.", replacement: "Maya" },
-    { paragraph: 6, quote: "A dog barks.", kind: "typo", message: "No fix given." },
-  ] });
-  assert.equal(parseAiFindings(answer, chunk!).length, 4);
-  const local = parseAiFindings(answer, chunk!, { typosOnly: true });
-  assert.deepEqual(local.map((finding) => finding.replacement), ["Morning, Rae."]);
-  assert.match(AI_TYPO_SYSTEM, /typing mistakes only/);
-  assert.doesNotMatch(AI_TYPO_SYSTEM, /continuity slips/);
+const local = (type: Paragraph["type"], text: string, answer: string) => {
+  const lines = [{ n: 1, paragraph: p(type, text), text }];
+  return parseLocalCheck(`1 [${type}] ${answer}`, lines).map((finding) => [text.slice(finding.from, finding.to), finding.replacement]);
+};
+
+test("a local model's rewritten line becomes a fix for each word it corrected", () => {
+  for (const [text, answer, ...fixes] of [
+    ["Half the lights in the hallway flickers.", "Half the lights in the hallway flicker.", ["flickers", "flicker"]],
+    ["Him and Maya has the key.", "He and Maya have the key.", ["Him", "He"], ["has", "have"]],
+    ["She has already went home.", "She has already gone home.", ["went", "gone"]],
+    ["He seen the truck.", "He saw the truck.", ["seen", "saw"]],
+    ["Nora slams on the break.", "Nora slams on the brake.", ["break", "brake"]],
+    ["The bartender' jar is full.", "The bartender's jar is full.", ["bartender'", "bartender's"]],
+    ["Ruth sets the envelope on table.", "Ruth sets the envelope on the table.", ["on", "on the"]],
+    ["He steps into into the street.", "He steps into the street.", ["into into", "into"]],
+    ["A letter form home.", "A letter from home.", ["form", "from"]],
+    ["He waits in side.", "He waits inside.", ["in side", "inside"]],
+    ["Smoke’s thick. They is gone.", "Smoke's thick. They are gone.", ["is", "are"]],
+  ] as [string, string, ...string[][]][]) assert.deepEqual(local("action", text, answer), fixes, text);
+});
+
+test("a local model's spelling fix counts when the Mac's dictionary agrees", () => {
+  const line = (text: string, answer: string) => parseLocalCheck(`1 ${answer}`, [{ n: 1, paragraph: p("dialogue", text), text }], (word) => ["definately", "tellin'", "babcia"].includes(word.toLowerCase())).map(({ rule, replacement }) => [rule, replacement]);
+  assert.deepEqual(line("It was definately him.", "It was definitely him."), [["ai.typo", "definitely"]]);
+  assert.deepEqual(line("Babcia is tellin' me.", "Babka is telling me."), []);
+});
+
+test("a local model's restyling is dropped: capitals, synonyms, contractions, added phrases and whole rewrites", () => {
+  for (const [text, answer] of [
+    ["A row of HIRED CLAPPERS applauds.", "A row of hired clappers applauds."], ["He pushes his glasses up his snout.", "He pushes his glasses up his nose."],
+    ["He takes it on the shoulder.", "He takes it on his shoulder."], ["He is late.", "He's late."], ["Past the gate.", "He runs past the gate."],
+    ["The sticker reads I BRAKE FOR NO ONE.", "The sticker reads I BREAK FOR NO ONE."], ["The coat is yours.", "The coat is your's."],
+    ["She passes out.", "She passed out."], ["I was tired.", "I am tired."], ["He walks in and sat down.", "He walked in and sat down."], ["They had it.", "They have it."], ["She has already gone.", "She has already went."], ["She has, after all, already gone.", "She has, after all, already went."], ["She had a key and went home.", "She had a key and gone home."],
+    ["Rain. A dog barks at nothing.", "It is raining while an old dog is barking at nobody."],
+  ] as const) assert.deepEqual(local("action", text, answer), [], text);
+});
+
+test("in dialogue a local model only fixes what an audience can't hear", () => {
+  for (const [text, answer] of [["We was robbed, man.", "We were robbed, man."], ["He don't get tired.", "He doesn't get tired."], ["I been tellin' you that.", "I've been telling you that."], ["Your English is scared.", "Your English is scary."]] as const)
+    assert.deepEqual(local("dialogue", text, answer), [], text);
+  assert.deepEqual(local("dialogue", "Their late. Lets go.", "They're late. Let's go."), [["Their", "They're"], ["Lets", "Let's"]]);
+});
+
+test("a quote that fits two places in the line is shown with no fix to accept", () => {
+  const check = (text: string, quote: string, replacement: string) => parseAiFindings(JSON.stringify({ findings: [{ paragraph: 1, quote, kind: "typo", message: "wrong word", replacement }] }), { lines: [{ n: 1, paragraph: p("action", text), text }], text: "" }).map((finding) => [finding.from, finding.replacement]);
+  assert.deepEqual(check("She takes the form form the drawer.", "form", "from"), [[14, undefined]]);
+  assert.deepEqual(check("A reform letter form home.", "form", "from"), [[16, "from"]]);
+});
+
+test("an AI fix never takes out a line break or an inline note", () => {
+  const text = "He waits in\nside.", seen = "He waits in side.";
+  assert.deepEqual(parseLocalCheck("1 He waits inside.", [{ n: 1, paragraph: p("action", text), text: seen }]), []);
+});
+
+test("a local model gets a few lines at a time, and a line it skips or an answer with none is not a finding", () => {
+  const script = [p("sceneHeading", "INT. BAR - DAY"), ...Array.from({ length: 6 }, (_, i) => p("action", `Glass number ${i} break.`)), p("character", "MAYA"), p("dialogue", "No.")];
+  const batches = localBatches(chunkParagraphs(script, 1e6), 4);
+  assert.deepEqual(batches.map((lines) => lines.length), [4, 2]);
+  assert.match(localPrompt(batches[0]!), /^1 \[action\] Glass number 0 break\.\n2 \[action\]/);
+  const found = parseLocalCheck("2. Glass number 1 breaks.\n9 Nothing.", batches[0]!);
+  assert.deepEqual(found.map(({ paragraphId, replacement, kind, rule }) => [paragraphId, replacement, kind, rule]), [[script[2]!.id, "breaks", "ai", "ai.grammar"]]);
+  const covered = (raw: string) => answeredLines(raw, batches[0]!).map((line) => batches[0]!.indexOf(line) + 1);
+  assert.deepEqual(covered("I can't help with that."), []);
+  assert.deepEqual(covered("1 Glass number 0 break.\n3 Glass number 2 break."), [1, 3]);
+  // Cut off in the middle of its second line.
+  assert.deepEqual(covered("1 Glass number 0 breaks.\n2 Glass"), [1]);
+  const one = (text: string, raw: string) => answeredLines(raw, [{ n: 1, paragraph: p("action", text), text }]).length;
+  assert.equal(one("She walk home today.", "1 She"), 0);
+  assert.equal(one("She walk home today.", "1 [action]"), 0);
+  assert.equal(one("She walk home today", "1 She walk home toda"), 0);
+  assert.equal(one("She walk home today.", "1 She walk home toda"), 0);
+  assert.equal(one("Him have.", "1 He has."), 1);
+  assert.equal(one("She walks home. He run.", "1 She walks home."), 0);
+  assert.equal(one("He runs runs.", "1 He runs."), 1);
+  assert.equal(one("Him have", "1 He has"), 1);
+  assert.deepEqual(covered("1 [action]\n2 She walks home."), [2]);
+  assert.equal(one("He he runs.", "1 He runs."), 1);
+  assert.doesNotMatch(LOCAL_CHECK_SYSTEM, /continuity/);
 });
 
 test("a typo fix narrows to the word it corrects and never replaces a line with something unlike it", () => {
@@ -203,13 +269,12 @@ test("a typo fix narrows to the word it corrects and never replaces a line with 
   assert.deepEqual([engine!.from, engine!.to, engine!.replacement], [19, 25, "engine"]);
   assert.equal(glasses!.replacement, undefined);
   assert.equal(space!.replacement, "Dana ");
-  assert.deepEqual(parseAiFindings(answer, chunk!, { typosOnly: true }).map((finding) => finding.replacement), ["engine"]);
 });
 
 test("a narrowed typo fix lands on the one word it fits, or offers no fix", () => {
-  const one = (text: string, quote: string, replacement: string, kind = "typo", typosOnly = false) => {
+  const one = (text: string, quote: string, replacement: string, kind = "typo") => {
     const [chunk] = chunkParagraphs([p("action", text)], 1e6);
-    return parseAiFindings(JSON.stringify({ findings: [{ paragraph: 1, quote, kind, message: "Check spelling", replacement }] }), chunk!, { typosOnly });
+    return parseAiFindings(JSON.stringify({ findings: [{ paragraph: 1, quote, kind, message: "Check spelling", replacement }] }), chunk!);
   };
   // The intended word, not an earlier word that starts with it.
   const [late] = one("The enigneXYZ rattles beside the enigne.", "The enigneXYZ rattles beside the enigne.", "engine");
@@ -233,9 +298,6 @@ test("a narrowed typo fix lands on the one word it fits, or offers no fix", () =
   assert.deepEqual([sar!.from, sar!.to, sar!.replacement], [4, 7, "car"]);
   const [teh] = one("Hand me teh wrench.", "Hand me teh", " the ");
   assert.deepEqual([teh!.from, teh!.to, teh!.replacement], [8, 11, "the"]);
-  // The local check keeps typos only.
-  assert.equal(one("The enigne.", "enigne", "engine", "style", true).length, 0);
-  assert.equal(one("The enigne.", "enigne", "engine", "typo", true).length, 1);
   // Two quotes narrowed to the same word stay two findings, each in its own sentence.
   const [chunk] = chunkParagraphs([p("action", "The enigne rattles. The enigne stalls.")], 1e6);
   const both = parseAiFindings(JSON.stringify({ findings: [
@@ -243,6 +305,25 @@ test("a narrowed typo fix lands on the one word it fits, or offers no fix", () =
     { paragraph: 1, quote: "The enigne stalls.", kind: "typo", message: "Check spelling", replacement: "engine" },
   ] }), chunk!);
   assert.deepEqual(both.map((finding) => finding.from), [4, 24]);
+});
+
+test("a grammar finding keeps its own rule and a fix of a word or two, and never a rewrite", () => {
+  const one = (text: string, quote: string, replacement: string, kind = "grammar") => {
+    const [chunk] = chunkParagraphs([p("dialogue", text)], 1e6);
+    return parseAiFindings(JSON.stringify({ findings: [{ paragraph: 1, quote, kind, message: "Wrong word", replacement }] }), chunk!)[0];
+  };
+  const their = one("Their going home.", "Their going", "They're going");
+  assert.deepEqual([their!.kind, their!.rule, their!.from, their!.to, their!.replacement], ["ai", "ai.grammar", 0, 11, "They're going"]);
+  assert.equal(one("I should of called.", "should of", "should have")!.replacement, "should have");
+  assert.equal(one("Him and Ray goes in.", "Him and Ray goes", "He and Ray go")!.replacement, "He and Ray go");
+  // A rewrite keeps the message and offers nothing to accept.
+  assert.equal(one("We was robbed blind.", "We was robbed", "Somebody stole everything we own")!.replacement, undefined);
+  // The same size of change is too much for a typo.
+  assert.equal(one("I should of called.", "should of", "should have", "typo")!.replacement, undefined);
+  // A repeated word goes, however long the quote around it.
+  assert.equal(one("Past the the counter.", "the the counter", "the counter", "typo")!.replacement, "the counter");
+  assert.match(AI_CHECK_SYSTEM, /their for they're/);
+  assert.match(AI_CHECK_SYSTEM, /characters break grammar on purpose/);
 });
 
 test("AI answers wrapped in prose or code fences still parse; junk gives nothing; IDs are stable", () => {
@@ -270,4 +351,68 @@ test("an answer with no JSON is unreadable, an empty list is not", () => {
   assert.equal(isReadable('{"findings":[{"paragraph":1,"quote":"x"'), false);
   assert.equal(isReadable('{"findings":[]}'), true);
   assert.equal(isReadable("```json\n[]\n```"), true);
+});
+
+test("two copies of one slip are two findings, and a correction in two halves is one", () => {
+  const local = (text: string, answer: string) => parseLocalCheck(`1 ${answer}`, [{ n: 1, paragraph: p("action", text), text }]);
+  const twice = local("She walk home. She walk home.", "She walks home. She walks home.");
+  assert.deepEqual(twice.map(({ from, replacement }) => [from, replacement]), [[4, "walks"], [19, "walks"]]);
+  assert.equal(new Set(twice.map(({ id }) => id)).size, 2);
+  assert.deepEqual(local("Him  have the keys.", "He has the keys.").map(({ from, to, replacement }) => [from, to, replacement]), [[0, 9, "He  has"]]);
+  const [chunk] = chunkParagraphs([p("action", "Today she walk home. Tomorrow she walk home.")], 1e6);
+  const cloud = parseAiFindings(JSON.stringify({ findings: ["Today she walk home", "Tomorrow she walk home", "Today she walk home"].map((quote) => ({ paragraph: 1, quote, kind: "grammar", message: "x", replacement: "walks" })) }), chunk!);
+  assert.deepEqual(cloud.map(({ from }) => from), [10, 34]);
+  assert.equal(new Set(cloud.map(({ id }) => id)).size, 2);
+  const turned = parseAiFindings(JSON.stringify({ findings: ["Tomorrow she walk home", "Today she walk home"].map((quote) => ({ paragraph: 1, quote, kind: "grammar", message: "x", replacement: "walks" })) }), chunk!);
+  assert.deepEqual(turned.map(({ id, from }) => [id, from]).reverse(), cloud.map(({ id, from }) => [id, from]));
+  assert.deepEqual(local("Him have the keys.", "He has the keys.").map(({ from, to, replacement }) => [from, to, replacement]), [[0, 8, "He has"]]);
+});
+
+test("a fix is for whole words, and never for part of another word", () => {
+  const check = (texts: string[], quote: string, replacement: string) => {
+    const [chunk] = chunkParagraphs(texts.map((text) => p("action", text)), 1e6);
+    return parseAiFindings(JSON.stringify({ findings: [{ paragraph: 1, quote, kind: "typo", message: "wrong word", replacement }] }), chunk!).map((finding) => [chunk!.lines.findIndex((line) => line.paragraph.id === finding.paragraphId), finding.from, finding.replacement]);
+  };
+  assert.deepEqual(check(["He signs the reform bill."], "form", "from"), []);
+  assert.deepEqual(check(["He signs the reform bill.", "A letter form home."], "form", "from"), [[1, 9, "from"]]);
+  assert.deepEqual(check(["Rain.", "A letter form home.", "A note form Ray."], "form", "from"), [[1, 9, undefined]]);
+  assert.deepEqual(check(["I can't go."], "can", "may"), []);
+  assert.deepEqual(check(["I can't go."], "can'", "may"), []);
+  assert.deepEqual(check(["A well-known face."], "known", "know"), []);
+});
+
+test("a missing word can be accepted, marked beside where it goes", () => {
+  const check = (text: string, quote: string, replacement: string) => {
+    const [chunk] = chunkParagraphs([p("action", text)], 1e6);
+    const [found] = parseAiFindings(JSON.stringify({ findings: [{ paragraph: 1, quote, kind: "typo", message: "Missing word", replacement }] }), chunk!);
+    return found?.replacement === undefined ? null : text.slice(0, found.from) + found.replacement + text.slice(found.to);
+  };
+  assert.equal(check("A kettle whistles in kitchen.", "whistles in kitchen", "whistles in the kitchen"), "A kettle whistles in the kitchen.");
+  assert.equal(check("Phone rings on the desk.", "Phone rings", "The phone rings"), "The phone rings on the desk.");
+  assert.equal(check("He stops. Door opens.", "He stops. Door opens.", "He stops. The door opens."), "He stops. The door opens.");
+  assert.equal(check("He walks, then opens door.", "walks, then opens door", "walks, then opens the door"), "He walks, then opens the door.");
+  assert.equal(check("He sits, door open.", "sits, door open", "sits, the door open"), "He sits, the door open.");
+  assert.equal(check("She sets cup down.", "cup down", "the cup down"), "She sets the cup down.");
+  assert.equal(check("She crosses to window.", "crosses to window", "slowly crosses over to the window"), null);
+});
+
+test("an answer that isn't a list of findings can't pass for a clean script", () => {
+  assert.equal(isReadable('{"error":"bad request"}'), false);
+  assert.equal(isReadable('{"findings":[]}'), true);
+  assert.equal(isReadable("[]"), true);
+  assert.equal(isReadable('{"findings":[]'), false);
+  assert.equal(isReadable('{"findings":[{}]}'), false);
+  assert.equal(isReadable('{"findings":[{"quote":"","message":""}]}'), false);
+  assert.equal(isReadable('Here it is: {"findings":[]}'), true);
+});
+
+test("English slips are left alone in other languages when the dictionary knows the word", () => {
+  const spell = () => new SpellCache({ isMisspelled: () => false, suggestions: () => [] });
+  const words = (...texts: string[]) => spellingFindings(texts.map((text) => p("action", text)), spell(), new Set()).map(({ replacement }) => replacement);
+  assert.deepEqual(words("Les livres dont tu parles sont sur la table.", "Il est dans la cuisine."), []);
+  assert.deepEqual(words("Le livre dont tu parles."), []);
+  for (const line of ["Ce dont je rêve.", "La femme dont je parle.", "La femme dont tu parles.", "Le film dont Marie parle.", "Voilà ce dont papa parle."]) assert.deepEqual(words(line), [], line);
+  assert.deepEqual(words("Do I look tired? I dont sleep."), ["don't"]);
+  assert.deepEqual(words("Um, dont. The van, son."), ["don't"]);
+  assert.deepEqual(words("I dont know.", "Calm water."), ["don't"]);
 });

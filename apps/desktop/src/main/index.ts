@@ -232,6 +232,8 @@ function createWindow(path?: string, mode: WindowMode = "open", tabParent?: Brow
   // A reloaded page never answers a close request sent to the page it replaced, so forget that request too.
   // Whatever it was opening, it no longer is.
   window.webContents.on("did-start-loading", () => { if (ready.has(id)) claims.delete(id); ready.delete(id); closing.delete(id); recording.stop(id); cannotAnswerQuit(id); });
+  // The page being replaced can still say it is ready after that, and the new one would be refused its own script.
+  window.webContents.on("did-navigate", () => { if (ready.delete(id)) claims.delete(id); });
   // One key press runs one command. A menu command's key could otherwise reach both the page (the editor runs
   // its own shortcuts, and Chromium turns Cmd+B in editable text into its own bold) and the menu. Electron emits
   // before-input-event ahead of the page's keydown and the menu's key equivalents, and preventDefault here stops
